@@ -4,6 +4,14 @@ on:
   push:
     tags:
       - "v*"
+    # Dry run: build, inspect and smoke-test every target (never publishes)
+    # whenever the release plumbing changes on a branch.
+    branches: ["**"]
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/install.sh"
+      - "Cargo.toml"
+      - "Cargo.lock"
 
 permissions:
   contents: read
@@ -15,16 +23,20 @@ concurrency:
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Tag must match Cargo.toml version
+      - name: Resolve version (tag must match Cargo.toml)
+        id: version
         run: |
           CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "v${CARGO_VERSION}" != "${GITHUB_REF_NAME}" ]; then
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "v${CARGO_VERSION}" != "${GITHUB_REF_NAME}" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${CARGO_VERSION}"
             exit 1
           fi
+          echo "version=v${CARGO_VERSION}" >> "$GITHUB_OUTPUT"
 
   build-archives:
     needs: preflight
@@ -50,6 +62,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -92,7 +105,7 @@ jobs:
         shell: bash
         run: |
           BIN="target/${TARGET}/release/codeproof"
-          "$BIN" --version | grep -qx "codeproof ${GITHUB_REF_NAME#v}"
+          "$BIN" --version | grep -qx "codeproof ${VERSION#v}"
           # demo-auth contains planted defects: scan must find them and exit non-zero.
           if "$BIN" scan fixtures/demo-auth --format json > scan.json; then
             echo "::error::scan did not flag the planted defects"; exit 1
@@ -103,7 +116,7 @@ jobs:
       - name: Package release tarball
         shell: bash
         run: |
-          STAGE="codeproof-${GITHUB_REF_NAME}-${TARGET}"
+          STAGE="codeproof-${VERSION}-${TARGET}"
           mkdir -p "$STAGE"
           cp "target/${TARGET}/release/codeproof" "$STAGE/codeproof"
           cp LICENSE README.md CHANGELOG.md "$STAGE/"
@@ -112,16 +125,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}
-          path: codeproof-${{ github.ref_name }}-*.tar.gz
+          path: codeproof-${{ env.VERSION }}-*.tar.gz
           if-no-files-found: error
 
-  publish-release:
-    needs: build-archives
+  verify-dist:
+    needs: [preflight, build-archives]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -133,7 +144,7 @@ jobs:
       - name: Generate SHA-256 checksums
         working-directory: dist
         run: |
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          sha256sum -- *.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
           test "$(wc -l < SHA256SUMS.txt)" -eq 5
 
@@ -143,8 +154,42 @@ jobs:
           sleep 1
           CODEPROOF_DOWNLOAD_URL=http://127.0.0.1:8765 \
           CODEPROOF_INSTALL_DIR="$RUNNER_TEMP/bin" \
-            sh scripts/install.sh "${GITHUB_REF_NAME}"
-          "$RUNNER_TEMP/bin/codeproof" --version
+            sh scripts/install.sh "$VERSION"
+          "$RUNNER_TEMP/bin/codeproof" --version | grep -qx "codeproof ${VERSION#v}"
+
+      - name: Installer must reject a tampered archive
+        run: |
+          cp -R dist tampered
+          ARCHIVE="codeproof-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          printf 'x' >> "tampered/${ARCHIVE}"
+          python3 -m http.server 8766 --directory tampered &
+          sleep 1
+          if CODEPROOF_DOWNLOAD_URL=http://127.0.0.1:8766 CODEPROOF_INSTALL_DIR="$RUNNER_TEMP/bad" \
+            sh scripts/install.sh "$VERSION"; then
+            echo "::error::installer accepted a tampered archive"; exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/bad/codeproof"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish-release:
+    if: github.ref_type == 'tag'
+    needs: verify-dist
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2

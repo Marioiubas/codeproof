@@ -1,0 +1,5 @@
+self-hosted-runner:
+  # GitHub-hosted Intel macOS runner (successor of the retired macos-13);
+  # newer than the label list bundled with the pinned actionlint release.
+  labels:
+    - macos-15-intel

@@ -107,11 +107,13 @@ jobs:
           fetch-depth: 0
 
       - name: Scan full git history for secrets
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
-          GITLEAKS_ENABLE_SUMMARY: true
+        # The gitleaks action only scans the pushed commit range; run the pinned
+        # image directly so every commit on every push is scanned.
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            ghcr.io/gitleaks/gitleaks:v8.24.3 \
+            git /repo --config /repo/.gitleaks.toml --redact --verbose --exit-code 1
 
       - name: Shellcheck
         run: shellcheck scripts/*.sh fixtures/isolation-probe/probe.sh

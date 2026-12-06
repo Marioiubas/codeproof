@@ -13,9 +13,9 @@
 
 ### Added
 - **Live isolation verification in CI**: `scripts/isolation-smoke.sh` + `fixtures/isolation-probe` run a hostile probe suite in a real Docker container on every push (network, rootfs, capabilities, no-new-privs, mount, chown, Docker socket, decoy host secrets, uid), plus injection refusal, fail-closed and orphan-container checks.
-- **Hardened release pipeline**: tag/version preflight; static `x86_64`/`aarch64` musl Linux builds; glibc build on Ubuntu 22.04 for older distros; stripped, thin-LTO binaries (14 MB → 11 MB) with builder paths remapped out of Rust and C objects; per-target binary inspection and smoke tests; GitHub build provenance attestations; installer verification against the built archives before publishing.
+- **Hardened release pipeline**: tag/version preflight; static `x86_64`/`aarch64` musl Linux builds; glibc build on Ubuntu 22.04 for older distros; stripped, thin-LTO binaries (14 MB → 11 MB) with builder paths remapped out of Rust and C objects; per-target binary inspection and smoke tests; GitHub build provenance attestations; installer verification (including tampered-archive rejection) against the built archives before publishing; branch pushes that touch release plumbing run the whole pipeline as a no-publish dry run.
 - **`scripts/install.sh`**: platform-detecting installer that verifies `SHA256SUMS.txt` before installing (also attached to each release).
-- **CI**: `--locked` everywhere, MSRV job, gitleaks full-history secret scan, shellcheck, actionlint, least-privilege `contents: read` token, CI on every branch push.
+- **CI**: `--locked` everywhere, MSRV job, gitleaks full-history secret scan (pinned container), shellcheck, actionlint, least-privilege `contents: read` token, CI on every branch push.
 
 ## [0.7.0] - 2026-12-06
 
