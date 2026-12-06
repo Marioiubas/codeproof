@@ -98,6 +98,8 @@ pub fn resolve_execution_policy(
                 if let Some(rt) = container_runtime {
                     cfg.runtime = Some(ContainerRuntime::parse(rt)?);
                 }
+                // Fail before any work starts if repository-supplied values are unsafe.
+                cfg.validate()?;
                 Ok(ExecutionPolicy::isolated_with_container(cfg))
             }
             None => Ok(ExecutionPolicy::isolated()),

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.7.1] - 2026-12-06
+
+### Security
+- **Container argument injection (`src/exec.rs`, `src/verifier.rs`)**: `[project].container_image` is read from the *verified repository's own* `codeproof.toml`, and its value was passed to `docker run` unchecked for a leading `-`. A hostile repository could set `container_image = "--privileged"` and have it parsed as a `docker run` flag. Container values starting with `-` are now rejected, mount paths may not contain `:`/`,`, `--` terminates option parsing before the image, and the policy is validated before any work starts.
+- **Isolated containers no longer run as root**: `--user <host-uid>:<host-gid>` (with `HOME=/tmp`) is now passed by default on Unix, matching the documented "unprivileged container" guarantee and keeping workspace file ownership correct.
+
+### Fixed
+- **Release pipeline could never publish**: the `x86_64-apple-darwin` job targeted the retired `macos-13` runner and stayed queued indefinitely, blocking the `v0.7.0` release. It now uses `macos-15-intel`.
+- **False MSRV**: `rust-version` claimed 1.85, but the locked dependency graph (`tree-sitter-language`, `globset`, `ignore`) requires rustc 1.90. Now `1.90`, enforced by a CI job.
+- **Broken install instructions**: README advertised `cargo install codeproof`, but the crate is not on crates.io.
+
+### Added
+- **Live isolation verification in CI**: `scripts/isolation-smoke.sh` + `fixtures/isolation-probe` run a hostile probe suite in a real Docker container on every push (network, rootfs, capabilities, no-new-privs, mount, chown, Docker socket, decoy host secrets, uid), plus injection refusal, fail-closed and orphan-container checks.
+- **Hardened release pipeline**: tag/version preflight; static `x86_64`/`aarch64` musl Linux builds; glibc build on Ubuntu 22.04 for older distros; stripped, thin-LTO binaries (14 MB → 11 MB) with builder paths remapped out of Rust and C objects; per-target binary inspection and smoke tests; GitHub build provenance attestations; installer verification against the built archives before publishing.
+- **`scripts/install.sh`**: platform-detecting installer that verifies `SHA256SUMS.txt` before installing (also attached to each release).
+- **CI**: `--locked` everywhere, MSRV job, gitleaks full-history secret scan, shellcheck, actionlint, least-privilege `contents: read` token, CI on every branch push.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added (Isolated Container Execution, Per-Test Collection, Go/Java Data-Flow & CP014)

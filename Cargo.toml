@@ -1,8 +1,8 @@
 [package]
 name = "codeproof"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
 license = "MIT"
 readme = "README.md"
@@ -46,3 +46,10 @@ wait-timeout = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[profile.release]
+# Smaller, faster distributable binaries; symbols are not needed by end users.
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

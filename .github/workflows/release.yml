@@ -6,21 +6,50 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match Cargo.toml version
+        run: |
+          CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v${CARGO_VERSION}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${CARGO_VERSION}"
+            exit 1
+          fi
+
   build-archives:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Static, glibc-independent Linux builds (run on any distro).
           - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            musl: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
+          # glibc build on the oldest supported runner for the widest glibc compatibility.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-13
+          # macos-13 has been retired; macos-15-intel is the native x86_64 runner.
+          - os: macos-15-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
 
@@ -28,27 +57,74 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Install musl toolchain
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          TARGET_UNDERSCORE=$(echo "$TARGET" | tr '-' '_')
+          echo "CC_${TARGET_UNDERSCORE}=musl-gcc" >> "$GITHUB_ENV"
+
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          # Strip builder-specific absolute paths from Rust and C (tree-sitter) objects.
+          export RUSTFLAGS="--remap-path-prefix=${HOME}=/cargo-home --remap-path-prefix=${PWD}=/codeproof"
+          export CFLAGS="-ffile-prefix-map=${HOME}=/cargo-home -ffile-prefix-map=${PWD}=/codeproof"
+          cargo build --release --locked --target "$TARGET"
+
+      - name: Inspect binary
+        shell: bash
+        run: |
+          BIN="target/${TARGET}/release/codeproof"
+          file "$BIN"
+          ls -l "$BIN"
+          case "$TARGET" in
+            *-linux-musl) file "$BIN" | grep -Eq 'static(-pie)? linked|statically linked' ;;
+            *-linux-gnu)  echo "glibc floor: $(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)" ;;
+            *-darwin)     otool -L "$BIN" ;;
+          esac
+          if strings "$BIN" | grep -E "${HOME}|/Users/runner|/home/runner" ; then
+            echo "::error::binary leaks builder paths"; exit 1
+          fi
+
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          BIN="target/${TARGET}/release/codeproof"
+          "$BIN" --version | grep -qx "codeproof ${GITHUB_REF_NAME#v}"
+          # demo-auth contains planted defects: scan must find them and exit non-zero.
+          if "$BIN" scan fixtures/demo-auth --format json > scan.json; then
+            echo "::error::scan did not flag the planted defects"; exit 1
+          fi
+          python3 -c 'import json; assert json.load(open("scan.json"))["findings"], "no findings"'
+          "$BIN" bench --suite regression
 
       - name: Package release tarball
         shell: bash
         run: |
-          STAGE="codeproof-${{ github.ref_name }}-${{ matrix.target }}"
+          STAGE="codeproof-${GITHUB_REF_NAME}-${TARGET}"
           mkdir -p "$STAGE"
-          cp "target/${{ matrix.target }}/release/codeproof" "$STAGE/codeproof"
-          cp LICENSE README.md "$STAGE/"
+          cp "target/${TARGET}/release/codeproof" "$STAGE/codeproof"
+          cp LICENSE README.md CHANGELOG.md "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
 
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}
           path: codeproof-${{ github.ref_name }}-*.tar.gz
+          if-no-files-found: error
 
   publish-release:
     needs: build-archives
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -56,7 +132,26 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: dist
-        run: sha256sum *.tar.gz > SHA256SUMS.txt
+        run: |
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 5
+
+      - name: Verify install script against the built archives
+        run: |
+          python3 -m http.server 8765 --directory dist &
+          sleep 1
+          CODEPROOF_DOWNLOAD_URL=http://127.0.0.1:8765 \
+          CODEPROOF_INSTALL_DIR="$RUNNER_TEMP/bin" \
+            sh scripts/install.sh "${GITHUB_REF_NAME}"
+          "$RUNNER_TEMP/bin/codeproof" --version
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -64,4 +159,5 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/SHA256SUMS.txt
+            scripts/install.sh
           generate_release_notes: true
