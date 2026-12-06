@@ -1,0 +1,509 @@
+use crate::model::{
+    ContractOutcome, EvidenceStatus, Finding, MutantStatus, MutationSummary, Severity, Verdict,
+    VerificationReport,
+};
+use owo_colors::OwoColorize;
+
+/// Renders a rich Unicode terminal verification report.
+pub fn render_terminal(report: &VerificationReport) -> String {
+    let mut out = String::new();
+
+    let header_bar = "═".repeat(66);
+    out.push_str(&format!("╔{header_bar}╗\n"));
+    let verdict_badge = match report.verdict {
+        Verdict::Pass => "PASS".green().bold().to_string(),
+        Verdict::Fail => "FAIL".red().bold().to_string(),
+        Verdict::Inconclusive => "INCONCLUSIVE".yellow().bold().to_string(),
+    };
+    let short_hash = &report.proof_hash[..report.proof_hash.len().min(12)];
+    out.push_str(&format!(
+        "║ {}  ·  {}  ·  Verdict: {}  ·  Heuristic Score: {}/100\n",
+        "CodeProof Verification Report".bold(),
+        report.project_name.cyan(),
+        verdict_badge,
+        report.trust_score
+    ));
+    let digest_label = match &report.signature {
+        Some(sig) => format!("Signed ({} {})", sig.algorithm, sig.key_id),
+        None => format!("Digest (unsigned): {}", short_hash.dimmed()),
+    };
+    out.push_str(&format!(
+        "║ {}  |  Files: {}  |  Tests discovered: {}\n",
+        digest_label, report.files_scanned, report.test_cases_found
+    ));
+    out.push_str(&format!(
+        "║ Exec Mode: {}  |  Scope: {}  |  Suppressed: {}\n",
+        report.manifest.environment.execution_mode.label(),
+        report.diff_base.as_deref().unwrap_or("full repo").dimmed(),
+        report.suppressed_findings
+    ));
+    out.push_str(&format!("╚{header_bar}╝\n\n"));
+
+    let test_status = match &report.test_run {
+        Some(tr) if tr.timed_out => "TIMEOUT (inconclusive)".yellow().bold().to_string(),
+        Some(tr) if tr.zero_tests_detected => "ZERO TESTS EXECUTED (inconclusive)"
+            .yellow()
+            .bold()
+            .to_string(),
+        Some(tr) if tr.passed => format!("PASS ({} ms)", tr.duration_ms).green().to_string(),
+        Some(tr) => format!("FAIL (exit {})", tr.exit_code).red().to_string(),
+        None => "NOT EXECUTED".yellow().to_string(),
+    };
+    let mut_status = match &report.mutation {
+        Some(m) => {
+            let score_txt = match m.conclusive_score_pct {
+                Some(s) => format!("{s:.1}%"),
+                None => "INCONCLUSIVE (0 conclusive)".to_string(),
+            };
+            let mut extra = String::new();
+            if m.coverage_guided {
+                extra.push_str(&format!(
+                    ", cov-guided {}",
+                    m.prioritized_covered_candidates
+                ));
+            }
+            if m.fast_fail_kills > 0 {
+                extra.push_str(&format!(", {} fast-fail kills", m.fast_fail_kills));
+            }
+            format!(
+                "{score_txt} ({} killed / {} survived / {} timeout / {} compile_err / {} infra_err / {} eligible, {} cached{extra})",
+                m.killed,
+                m.survived,
+                m.timeouts,
+                m.compile_errors,
+                m.infra_errors,
+                m.eligible_candidates,
+                m.cached_hits
+            )
+        }
+        None => "not run (pass --mutate)".dimmed().to_string(),
+    };
+    let verified_count = report
+        .requirements
+        .iter()
+        .filter(|r| r.status == EvidenceStatus::Verified)
+        .count();
+    out.push_str(&format!("  Test Suite       : {test_status}\n"));
+    out.push_str(&format!("  Mutation Score   : {mut_status}\n"));
+    out.push_str(&format!(
+        "  Requirements     : {verified_count}/{}\n",
+        report.requirements.len()
+    ));
+    out.push_str(&format!("  Integrity Alerts : {}\n", report.findings.len()));
+    if let Some(ref qm) = report.quality_metrics {
+        out.push_str(&format!(
+            "  Quality Metrics  : {:.2} assertions/test  ·  avg complexity {:.2} (max {})\n",
+            qm.avg_assertions_per_test, qm.avg_function_complexity, qm.max_function_complexity
+        ));
+    }
+    if let Some(ref rt) = report.runtime_evidence {
+        let line_s = rt
+            .line_coverage_pct
+            .map(|p| format!("{p:.1}%"))
+            .unwrap_or_else(|| "N/A".to_string());
+        let branch_s = rt
+            .branch_coverage_pct
+            .map(|p| format!("{p:.1}%"))
+            .unwrap_or_else(|| "N/A".to_string());
+        out.push_str(&format!(
+            "  Runtime Coverage : lines {line_s} ({}/{}), branches {branch_s} ({}/{})  [{}]\n",
+            rt.total_lines_executed,
+            rt.total_lines_instrumented,
+            rt.total_branches_executed,
+            rt.total_branches_instrumented,
+            rt.attribution.label()
+        ));
+    }
+    if !report.contract_results.is_empty() {
+        let passed = report
+            .contract_results
+            .iter()
+            .filter(|c| c.outcome == ContractOutcome::Passed)
+            .count();
+        out.push_str(&format!(
+            "  Contracts        : {passed}/{} passed\n",
+            report.contract_results.len()
+        ));
+    }
+    out.push('\n');
+
+    if !report.requirements.is_empty() {
+        out.push_str(&format!(
+            "{}\n",
+            "Requirements Traceability".bold().underline()
+        ));
+        for req in &report.requirements {
+            let status_str = match req.status {
+                EvidenceStatus::Verified => "Verified".green().bold().to_string(),
+                EvidenceStatus::Weak => "Weak".yellow().bold().to_string(),
+                EvidenceStatus::Failed => "Failed".red().bold().to_string(),
+                EvidenceStatus::Inconclusive => "Inconclusive".yellow().bold().to_string(),
+                EvidenceStatus::NotTested => "NotTested".yellow().to_string(),
+                EvidenceStatus::NotApplicable => "NotApplicable".dimmed().to_string(),
+            };
+            let cov_note = req
+                .coverage_evidence
+                .as_ref()
+                .and_then(|c| c.line_coverage_pct)
+                .map(|p| format!("  cov: {p:.0}%"))
+                .unwrap_or_default();
+            let mut_note = req
+                .mutation_evidence
+                .as_ref()
+                .and_then(|m| m.conclusive_score_pct)
+                .map(|p| format!("  mut: {p:.0}%"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "  {:<10} {:<36} [{}]  tests: {}  assertions: {}  runtime: {}{}{}\n",
+                req.id.bold(),
+                truncate(&req.title, 36),
+                status_str,
+                req.matched_tests.len(),
+                req.total_assertions,
+                req.runtime_evidence.label(),
+                cov_note,
+                mut_note
+            ));
+            for reason in &req.reasons {
+                out.push_str(&format!("             └─ {}\n", reason.dimmed()));
+            }
+        }
+        out.push('\n');
+    }
+
+    if !report.findings.is_empty() {
+        out.push_str(&render_findings_terminal(&report.findings));
+        out.push('\n');
+    }
+
+    if let Some(ref mut_summary) = report.mutation {
+        let survivors: Vec<_> = mut_summary
+            .results
+            .iter()
+            .filter(|r| r.status == MutantStatus::Survived)
+            .collect();
+        if !survivors.is_empty() {
+            out.push_str(&format!(
+                "{}\n",
+                "Surviving Mutants (Test Suite Blind Spots)"
+                    .bold()
+                    .underline()
+            ));
+            for r in survivors {
+                out.push_str(&format!(
+                    "  {} {}:{}  {} -> {}  ({})\n",
+                    "SURVIVED".yellow().bold(),
+                    r.mutant.file,
+                    r.mutant.line,
+                    r.mutant.original.red(),
+                    r.mutant.replacement.green(),
+                    r.mutant.operator.dimmed()
+                ));
+            }
+            out.push('\n');
+        }
+    }
+
+    if !report.contract_results.is_empty() {
+        out.push_str(&format!("{}\n", "Behavioral Contracts".bold().underline()));
+        for cr in &report.contract_results {
+            let tag = match cr.outcome {
+                ContractOutcome::Passed => "PASS".green().bold().to_string(),
+                ContractOutcome::Failed | ContractOutcome::Error => {
+                    cr.outcome.label().red().bold().to_string()
+                }
+                ContractOutcome::Skipped => "SKIPPED".yellow().to_string(),
+            };
+            out.push_str(&format!(
+                "  [{tag}] {} ({}) -> {} ({} ms): {}\n",
+                cr.name, cr.requirement_id, cr.target, cr.duration_ms, cr.message
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !report.threshold_failures.is_empty() {
+        out.push_str(&format!("{}\n", "Gate Failures".red().bold().underline()));
+        for tf in &report.threshold_failures {
+            out.push_str(&format!("  {} {tf}\n", "✗".red()));
+        }
+        out.push('\n');
+    }
+
+    if !report.inconclusive_gates.is_empty() {
+        out.push_str(&format!(
+            "{}\n",
+            "Inconclusive / Missing Evidence Gates"
+                .yellow()
+                .bold()
+                .underline()
+        ));
+        for ig in &report.inconclusive_gates {
+            out.push_str(&format!("  {} {ig}\n", "?".yellow()));
+        }
+        out.push('\n');
+    }
+
+    out
+}
+
+/// Renders standalone findings list for `codeproof scan`.
+pub fn render_findings_terminal(findings: &[Finding]) -> String {
+    if findings.is_empty() {
+        return format!("{} No static integrity issues found.\n", "✓".green().bold());
+    }
+    let mut out = format!(
+        "{}\n",
+        "Integrity & Test-Quality Findings".bold().underline()
+    );
+    for f in findings {
+        let sev = match f.severity {
+            Severity::Critical => f.severity.label().red().bold().to_string(),
+            Severity::High => f.severity.label().yellow().bold().to_string(),
+            Severity::Medium => f.severity.label().cyan().to_string(),
+            Severity::Low => f.severity.label().dimmed().to_string(),
+        };
+        out.push_str(&format!(
+            "  [{sev}] {} [{}]  {}:{}:{} — {}\n",
+            f.kind.label().bold(),
+            f.confidence.label(),
+            f.file,
+            f.line,
+            f.column,
+            f.message
+        ));
+        if !f.snippet.is_empty() {
+            out.push_str(&format!("           {}\n", f.snippet.dimmed()));
+        }
+    }
+    out
+}
+
+/// Renders standalone mutation summary for `codeproof mutate`.
+pub fn render_mutation_terminal(summary: &MutationSummary) -> String {
+    let mut out = String::new();
+    let score_str = match summary.conclusive_score_pct {
+        Some(s) => format!("{s:.1}%"),
+        None => "INCONCLUSIVE".to_string(),
+    };
+    out.push_str(&format!(
+        "{}  Conclusive Score: {}  (eligible: {}, tested: {}, killed: {}, survived: {}, timeouts: {}, compile_err: {}, infra_err: {})\n\n",
+        "Mutation Summary".bold(),
+        score_str,
+        summary.eligible_candidates,
+        summary.tested,
+        summary.killed,
+        summary.survived,
+        summary.timeouts,
+        summary.compile_errors,
+        summary.infra_errors
+    ));
+    for r in &summary.results {
+        let tag = match r.status {
+            MutantStatus::Killed => "KILLED".green().to_string(),
+            MutantStatus::Timeout => "TIMEOUT (inconclusive)".yellow().to_string(),
+            MutantStatus::Survived => "SURVIVED".yellow().bold().to_string(),
+            MutantStatus::CompileError => "COMPILE_ERR".dimmed().to_string(),
+            MutantStatus::InfraError => "INFRA_ERR".red().to_string(),
+        };
+        out.push_str(&format!(
+            "  [{tag}] {} ({} ms)\n",
+            r.mutant.description, r.duration_ms
+        ));
+    }
+    out
+}
+
+/// Renders a GitHub Pull Request friendly Markdown verification comment.
+pub fn render_markdown(report: &VerificationReport) -> String {
+    let mut out = String::new();
+    let badge = report.verdict.label();
+    let verified_count = report
+        .requirements
+        .iter()
+        .filter(|r| r.status == EvidenceStatus::Verified)
+        .count();
+
+    out.push_str(&format!(
+        "## CodeProof Verification Report — `{}` ({badge})\n\n",
+        report.project_name
+    ));
+    let digest_md = match &report.signature {
+        Some(sig) => format!(
+            "**Artifact Digest ({} `key_id={}`):** `{}`",
+            sig.algorithm,
+            sig.key_id,
+            &report.proof_hash[..report.proof_hash.len().min(16)]
+        ),
+        None => format!(
+            "**Artifact Digest (unsigned):** `{}`",
+            &report.proof_hash[..report.proof_hash.len().min(16)]
+        ),
+    };
+    out.push_str(&format!(
+        "- **Heuristic Score:** `{}/100`\n- {}\n- **Source Tree Hash:** `{}`\n- **Execution Mode:** `{}`\n",
+        report.trust_score,
+        digest_md,
+        &report.source_tree_hash[..report.source_tree_hash.len().min(16)],
+        report.manifest.environment.execution_mode.label()
+    ));
+    if let Some(ref tr) = report.test_run {
+        out.push_str(&format!(
+            "- **Baseline Tests (`{}`):** {} ({} ms)\n",
+            tr.command,
+            if tr.timed_out {
+                "TIMEOUT"
+            } else if tr.zero_tests_detected {
+                "ZERO TESTS"
+            } else if tr.passed {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+            tr.duration_ms
+        ));
+    }
+    if !report.contract_results.is_empty() {
+        out.push_str("### Behavioral Contracts\n\n");
+        out.push_str("| Contract | Requirement | Outcome | Target | Message |\n");
+        out.push_str("| --- | --- | --- | --- | --- |\n");
+        for cr in &report.contract_results {
+            out.push_str(&format!(
+                "| {} | `{}` | **{}** | `{}` | {} |\n",
+                cr.name,
+                cr.requirement_id,
+                cr.outcome.label(),
+                cr.target,
+                cr.message
+            ));
+        }
+        out.push('\n');
+    }
+
+    if let Some(ref m) = report.mutation {
+        let score_txt = m
+            .conclusive_score_pct
+            .map(|s| format!("{s:.1}%"))
+            .unwrap_or_else(|| "INCONCLUSIVE".to_string());
+        out.push_str(&format!(
+            "- **Conclusive Mutation Score:** `{score_txt}` ({} killed / {} survived / {} inconclusive / {} eligible)\n",
+            m.killed,
+            m.survived,
+            m.timeouts + m.compile_errors + m.infra_errors,
+            m.eligible_candidates
+        ));
+    }
+    if let Some(ref rt) = report.runtime_evidence {
+        let line_s = rt
+            .line_coverage_pct
+            .map(|p| format!("{p:.1}%"))
+            .unwrap_or_else(|| "N/A".to_string());
+        let branch_s = rt
+            .branch_coverage_pct
+            .map(|p| format!("{p:.1}%"))
+            .unwrap_or_else(|| "N/A".to_string());
+        out.push_str(&format!(
+            "- **Runtime Coverage ({}):** lines `{line_s}` ({}/{}), branches `{branch_s}` ({}/{})\n",
+            rt.attribution.label(),
+            rt.total_lines_executed,
+            rt.total_lines_instrumented,
+            rt.total_branches_executed,
+            rt.total_branches_instrumented
+        ));
+    }
+    out.push_str(&format!(
+        "- **Requirements Verified:** `{verified_count}/{}`\n\n",
+        report.requirements.len()
+    ));
+
+    if !report.requirements.is_empty() {
+        out.push_str("### Requirements Traceability\n\n");
+        out.push_str("| ID | Requirement | Status | Runtime | Tests | Assertions | Notes |\n");
+        out.push_str("| --- | --- | --- | --- | ---: | ---: | --- |\n");
+        for req in &report.requirements {
+            let notes = if req.reasons.is_empty() {
+                "—".to_string()
+            } else {
+                req.reasons.join("; ")
+            };
+            out.push_str(&format!(
+                "| `{}` | {} | **{}** | `{}` | {} | {} | {} |\n",
+                req.id,
+                req.title,
+                req.status.label(),
+                req.runtime_evidence.label(),
+                req.matched_tests.len(),
+                req.total_assertions,
+                notes
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !report.findings.is_empty() {
+        out.push_str("### Integrity Findings\n\n");
+        out.push_str("| Severity | Type | Location | Detail |\n");
+        out.push_str("| --- | --- | --- | --- |\n");
+        for f in &report.findings {
+            out.push_str(&format!(
+                "| {} | {} | `{}:{}` | {} |\n",
+                f.severity.label(),
+                f.kind.label(),
+                f.file,
+                f.line,
+                f.message
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !report.contract_results.is_empty() {
+        out.push_str("### Behavioral Contracts\n\n");
+        out.push_str("| Contract | Requirement | Outcome | Target | Message |\n");
+        out.push_str("| --- | --- | --- | --- | --- |\n");
+        for cr in &report.contract_results {
+            out.push_str(&format!(
+                "| {} | `{}` | **{}** | `{}` | {} |\n",
+                cr.name,
+                cr.requirement_id,
+                cr.outcome.label(),
+                cr.target,
+                cr.message
+            ));
+        }
+        out.push('\n');
+    }
+
+    if let Some(ref m) = report.mutation {
+        let survivors: Vec<_> = m
+            .results
+            .iter()
+            .filter(|r| r.status == MutantStatus::Survived)
+            .collect();
+        if !survivors.is_empty() {
+            out.push_str("### Surviving Mutants\n\n");
+            for r in survivors {
+                out.push_str(&format!(
+                    "- `{}:{}` `{}` -> `{}` (`{}`)\n",
+                    r.mutant.file,
+                    r.mutant.line,
+                    r.mutant.original,
+                    r.mutant.replacement,
+                    r.mutant.operator
+                ));
+            }
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let clipped: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{clipped}...")
+    }
+}

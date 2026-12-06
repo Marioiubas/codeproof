@@ -1,0 +1,97 @@
+# Changelog
+
+## [0.7.0] - 2026-12-06
+
+### Added (Isolated Container Execution, Per-Test Collection, Go/Java Data-Flow & CP014)
+- **Hardened `ExecutionMode::Isolated` Container Backend (`src/exec.rs`, `src/runner.rs`, `src/verifier.rs`, `src/main.rs`)**:
+  - Added `ContainerRuntime` (`docker` / `podman`) and `ContainerIsolationConfig` (`--network none`, `--read-only` rootfs with `--tmpfs /tmp:rw,nosuid,size=512m`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--pids-limit 256`, `--memory 2g`, `--cpus 2`, shell-metacharacter validation, host secret/PATH stripping, and timeout container `rm -f` cleanup).
+  - Kept strict fail-closed enforcement: refuses execution whenever `--container-image` / `[project].container_image` is missing or no Docker/Podman daemon responds cleanly (`probe_container_runtime`).
+  - Records `container_runtime` and `container_image` inside `EnvironmentManifest` and folds them into `manifest.environment.fingerprint`.
+- **Automated Runtime & Per-Test Node.js Coverage Collection (`src/runtime.rs`, `src/verifier.rs`)**:
+  - Added `codeproof verify --collect-coverage` (and `[project].coverage_command` / `[project].coverage_path`), with native per-test `NODE_V8_COVERAGE` orchestration via `node --test --test-name-pattern=^<test>$ <file>` emitting genuine `CoverageAttribution::PerTest` edges in `ExecutionGraph` and exact unioned V8 line/branch summaries.
+- **Go & Java Assertion Data-Flow + Cross-File TS/JS Helper Provenance (`src/dataflow.rs`, `src/analyzer/mod.rs`)**:
+  - Extended conservative intraprocedural reaching-definitions (`CP009`, `CP012`) to **Go** (`*_test.go` `func Test*`, `statement_list`, `if ... { t.Fatal* }`, `assert.*`/`require.*`, `_ = fn()`) and **Java** (`*Test.java` `@Test`, `assertEquals`/`assertTrue`/`assertThrows`, discarded service calls), completing static assertion data-flow across all 5 primary server languages.
+  - Added `resolve_ts_helper_exports` two-pass cross-file TS/JS test-helper export summarization in `analyze_repo`, distinguishing pure fixture helpers (`makeStaticUser` -> `CP009`) from production-backed helper wrappers without misclassifying production modules.
+- **Diff-Based Requirement Invalidation Rule `CP014` (`StaleRequirementEvidence`) & Enhanced Compare (`src/model.rs`, `src/verifier.rs`, `src/compare.rs`, `src/sarif.rs`)**:
+  - Added `CP014` (`StaleRequirementEvidence`, High) when `--diff <REF>` modifies requirement-mapped production files while tests do not pass or runtime coverage misses the changed lines (`--baseline <REPORT_JSON>` supported for stale baseline context).
+  - Updated `ReportDiff` (`compare_reports`, terminal, Markdown, SARIF, `codeproof explain CP014`) with `invalidated_requirements`.
+- **Expanded 80-Case Dev Benchmark & v0.7 Test Suite (`src/bench.rs`, `tests/v07_isolation_and_polyglot_tests.rs`)**:
+  - Expanded `bench --suite dev` from 60 to 80 cases (adding 10 Go/Java `CP009`/`CP012` defective cases and 10 Go/Java clean controls), while preserving the locked 60-case `regression` tier at 100%/100%.
+  - Registered `CP-26`–`CP-30` in `codeproof.toml` with live Node.js per-test coverage, cross-file TS helpers, Go/Java data-flow, `CP014` git-diff invalidation, and container hardening tests.
+
+## [0.6.0] - 2026-12-06
+
+### Added (Depth, Coverage-Guided Mutation, Contracts & Cryptographic Signing)
+- **Polyglot Assertion Data-Flow & Mock-Hiding Rule `CP013` (`src/dataflow.rs`, `src/analyzer/mod.rs`)**:
+  - Extended conservative intraprocedural reaching-definitions (`CP009`, `CP012`) to **Rust** (`#[test]`, `&mut`/receiver-method tainting, `let _ = ...`, `assert*!`) and **Python** (`def test_*`, `with pytest.raises(...)`, `assert`/`self.assert*`).
+  - Added `CP013` (`CriticalBehaviorHiddenBehindMocks`) detecting TS/JS and Python tests that mock/patch target modules (`vi.mock`, `jest.mock`, `@patch`, `monkeypatch.setattr`) and assert mocked values with zero unmocked production evidence.
+- **Native Node.js V8 Coverage (`src/runtime.rs`)**: Added `parse_v8_coverage_json` supporting `NODE_V8_COVERAGE` directories and `.json` files with outermost-to-innermost byte-range painting so uncovered child blocks clear parent spans accurately.
+- **Coverage-Guided & Two-Stage Fast-Fail Mutation Testing (`src/mutation/mod.rs`)**:
+  - Prioritizes mutants on runtime-executed lines (`coverage_guided`, `prioritized_covered_candidates`) before `max_mutants` truncation.
+  - Runs Stage 1 per-test fast-fail kills on `PerTest` execution graph edges with Stage 2 full-suite fallback (`--full-suite` disables fast-fail; `fast_fail_kills` recorded on `MutationSummary`).
+- **CLI & SQLite Behavioral Contract Adapters (`src/contracts/cli.rs`, `src/contracts/sqlite.rs`)**: Added `CliContractAdapter` (`kind = "cli"`) and workspace-confined read-only `SqliteContractAdapter` (`kind = "sqlite"` via `sqlite3 -readonly -json`).
+- **Ed25519 Cryptographic Signing & Verification (`src/artifact.rs`, `src/main.rs`, `src/mcp.rs`)**: Added `codeproof keygen`, `verify --sign-key <PRIV.pem>`, `check-proof --verify-key <PUB.pem>`, `ArtifactSignature`, and MCP `verify_proof(verify_key=...)` using OpenSSL Ed25519, rejecting tampered + rehashed artifacts.
+- **Expanded 60-Case Dev Benchmark & Depth Test Suite**: Expanded `bench --suite dev` from 40 to 60 cases (30 defective + 30 clean controls across 7 languages) and added `tests/v06_depth_tests.rs` (`@req(CP-21)`–`@req(CP-25)`).
+
+### Fixed
+- **Mutation `looks_like_infra_error` False Positives (`src/mutation/mod.rs`)**: Added `has_test_failure_signal` so failing test assertions mentioning `"no such file or directory"` are classified honestly as `MutantStatus::Killed` rather than `InfraError`.
+
+## [0.5.0] - 2026-12-06
+
+### Added (Behavioral Intelligence)
+- **Runtime Coverage & Execution Graph (`src/runtime.rs`)**: Added LCOV (`*.info`), Istanbul/Vitest (`coverage-final.json`), and explicit per-test JSON coverage parsers via `--coverage <PATH>`. Builds `ExecutionGraph` preserving honest `AggregateOnly` vs `PerTest` attribution, and emits `CP010` (`RequirementCodeNeverExecuted`) and `CP011` (`CriticalBranchNotExercised`).
+- **TypeScript/JS Intraprocedural Data-Flow Analyzer (`src/dataflow.rs`)**: Conservative reaching-definitions provenance tracking (`ProductionDerived`, `LocalPure`, `Unknown`) detecting `CP009` (`DisconnectedAssertion`) and `CP012` (`IgnoredProductionReturn`) while handling async/await, destructuring, `.rejects`/`.toThrow()`, callback captures, and local pure closures, with abstention on unresolved helpers.
+- **Requirement-Scoped Evidence Policies (`src/config.rs`, `src/verifier.rs`)**: Added `[requirements.evidence]` (`runtime_required`, `min_line_coverage`, `min_branch_coverage`, `min_mutation_score`, `min_conclusive_rate`, `min_evaluated_mutants`, `require_contracts`) plus per-requirement `RequirementCoverageEvidence`, `RequirementMutationEvidence`, and `contract_results`.
+- **Behavioral Contract Engine (`src/contracts/`)**: Added `ContractAdapter` trait and zero-dependency HTTP/1.1 `HttpContractAdapter` behind opt-in `--run-contracts`, `ExecutionPolicy`, loopback-only defaults, bounded 1 MiB response reads, chunked decoding, JSON field assertions, and secret redaction.
+- **Three-Tier CodeProof Bench (`src/bench.rs`)**: Locked 60-case `regression` tier, added 40-case `dev` tier and `--suite heldout --corpus <FILE.json>` loader, per-language metrics, false-verification rate, and 95% Wilson score confidence intervals (`wilson_ci_95`).
+- **Schema v0.5.0, CLI, SARIF & MCP**: Added `Confidence` on findings, SARIF rules `CP009`–`CP012`, terminal/markdown/HTML coverage and contract views, CLI flags `--coverage`, `--run-contracts`, `--contract-base-url`, `--allow-remote-contracts`, `--suite`, `--corpus`, and MCP tools `check_dataflow` and `run_contracts` (9 total tools).
+- **v0.5 Test & Doc Suite**: Added `tests/v05_behavioral_tests.rs` (`@req(CP-16)`–`@req(CP-20)`), registered `CP-16`–`CP-20` in `codeproof.toml`, and created `docs/V0.5_AUDIT.md`, `docs/V0.5_TEST_REPORT.md`, `docs/RUNTIME_EVIDENCE.md`, `docs/DATA_FLOW_ANALYSIS.md`, `docs/CONTRACT_SPEC.md`, `docs/BENCHMARK_METHODOLOGY.md`, and `ROADMAP.md`.
+
+### Fixed (Self-Verification Discoveries)
+- Fixed `try_extract_js_test` in `src/analyzer/js_ts.rs` to inspect preceding comment siblings on wrapping `expression_statement` nodes so `// @req(...)` comments above `test(...)` are extracted reliably.
+- Fixed `normalize_coverage_path` in `src/runtime.rs` to handle macOS `/var/` vs `/private/var/` canonical paths.
+- Fixed `copy_project_to_workspace` in `src/mutation/mod.rs` to skip only heavy VCS/build directories (`default_excludes()`) rather than user AST-scan excludes (like `fixtures/**`), preserving runtime test fixtures inside mutation sandboxes.
+
+## [0.4.0] - 2026-12-05
+
+### Fixed (Verification Integrity & Audit Remediations)
+- **Strict 6-state evidence semantics** (`EvidenceStatus::{Verified, Failed, Weak, Inconclusive, NotTested, NotApplicable}`) and 3-state `Verdict::{Pass, Fail, Inconclusive}` (exit code `3` on `Inconclusive`): absent tests (`--skip-tests`), zero-test runs (`running 0 tests`), and missing mutation runs when `min_mutation_score` is set can no longer silently pass or mark requirements `Verified`.
+- **Honest mutation scoring**: zero candidates return `conclusive_score_pct: None` (never `100.0%`); timeouts, compile errors, and infra errors are excluded from `killed` and tracked via `conclusive_score_pct` + `conclusive_rate_pct` alongside `eligible_candidates`.
+- **AST fixes uncovered by CodeProof Bench**: fixed Python `except_clause` body lookup (`CP005`) and JS/TS chained mock call double-counting (`jest.fn().mockReturnValue(...)`, `CP008`).
+- **Precise requirement matching**: path-boundary/glob file matching (`path_matches_spec`) and bounded test `[line, end_line]` finding correlation.
+
+### Added (Security, Reproducibility & Benchmarking)
+- **Execution security (`src/exec.rs`, `src/runner.rs`)**: `ExecutionPolicy::{StaticOnly, TrustedLocal, Isolated}` (explicitly refusing unimplemented `Isolated` instead of faking sandbox claims), `env_clear()` with safe toolchain allowlist, Unix process-group termination (`kill(-pgid, SIGKILL)`), 1 MiB per-stream bounded output capture, and secret redaction.
+- **Cross-mutant cleanup & dependency-aware cache**: cleans test-created side-effect files between mutants, validates baseline tests in every worker workspace, caches only conclusive outcomes (`Killed`/`Survived`), and includes `config_digest`, `dependency_digest`, and `env_fingerprint` in cache keys with atomic writes.
+- **Reproducible `ArtifactManifest`**: captures full 40-char git commit, dirty flag, config digest, dependency digest, toolchain metadata, and explicit `"unsigned_sha256_integrity_only"` authenticity note.
+- **MCP containment**: `--allow-root` canonical path enforcement and `--read-only` flag on `codeproof mcp`.
+- **CodeProof Bench (`codeproof bench`)**: 60-case labeled static benchmark (30 defective + 30 clean controls) reporting per-rule Precision, Recall, and F1.
+- Documentation suite: `docs/V0.4_AUDIT.md`, `docs/EVIDENCE_MODEL.md`, `docs/THREAT_MODEL.md`, `docs/ARTIFACT_SPEC.md`, `docs/BENCHMARKS.md`, `SECURITY.md`.
+
+## [0.3.0] - 2026-12-05
+
+### Added
+- **Content-addressed mutant cache** (`src/cache.rs`): caches mutant outcomes keyed by `SHA-256(mutant + source_tree_hash + test_command)` in `.codeproof/cache.json` (`--no-cache` to bypass).
+- **Requirement auto-discovery** (`codeproof discover`): infers `[[requirements]]` from public/exported module symbols and matching tests across all 7 languages (`--format toml|json|terminal`, `--write`).
+- **AST complexity & quality metrics** (`src/metrics.rs`): reports cyclomatic complexity hotspots and test assertion density inside `VerificationReport`, terminal, and HTML outputs.
+- **Developer DX commands**:
+  - `codeproof watch`: polls repository changes and re-runs verification automatically (`--max-cycles` for bounded runs).
+  - `codeproof doctor`: checks `codeproof.toml`, `git`, stack test tools, and active tree-sitter grammars.
+  - `codeproof explain <RULE|all>`: prints rule severity, suppression syntax, and bad/good code examples (`CP001`–`CP008`, `CP101`).
+- **7th MCP tool**: `discover_requirements` exposed in `codeproof mcp`.
+- Open-source documentation: `CONTRIBUTING.md`, `CHANGELOG.md`, and `examples/github-action.yml`.
+
+## [0.2.0] - 2026-12-05
+
+### Added
+- **Go & Java support** (`src/analyzer/go.rs`, `src/analyzer/java.rs`, Go/Java mutation operators).
+- **Deeper detectors**: `CP007` Hardcoded Secrets, `CP008` Excessive Mocking, and inline suppression comments (`codeproof:ignore` / `codeproof:ignore[<kind>]`).
+- **Git-diff scoping** (`--diff <REF>` via `src/git_diff.rs`) and **parallel mutation workers** (`--jobs N`).
+- **SARIF 2.1.0** (`--format sarif`) and **single-file HTML dashboard** (`--format html`).
+- **Proof integrity & regression gates**: `codeproof check-proof`, `codeproof compare`, and MCP tools `verify_proof` + `suggest_fixes`.
+- Polyglot showcase fixture (`fixtures/demo-polyglot`).
+
+## [0.1.0] - 2026-12-05
+
+### Added
+- Initial Rust CLI and MCP server supporting Rust, TypeScript/TSX, JavaScript, and Python AST integrity scanning, requirements traceability (`codeproof.toml`), isolated mutation testing, and SHA-256 proof artifacts.

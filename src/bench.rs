@@ -1,0 +1,1551 @@
+use crate::analyzer::analyze_source;
+use crate::language::Language;
+use crate::model::FindingKind;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::time::Instant;
+
+/// Benchmark evaluation tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchSuite {
+    Regression,
+    Dev,
+    Heldout,
+    All,
+}
+
+impl BenchSuite {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Regression => "regression",
+            Self::Dev => "dev",
+            Self::Heldout => "heldout",
+            Self::All => "all",
+        }
+    }
+}
+
+/// 95% Wilson score confidence interval for a binomial proportion in `[0.0, 1.0]`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConfidenceInterval {
+    pub lower: f64,
+    pub upper: f64,
+}
+
+/// A single labeled benchmark case in CodeProof Bench.
+#[derive(Debug, Clone)]
+pub struct BenchCase {
+    pub id: String,
+    pub language: Language,
+    pub file_path: String,
+    pub expected_defect: Option<FindingKind>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleBenchMetrics {
+    pub rule_id: String,
+    pub label: String,
+    pub expected: usize,
+    pub tp: usize,
+    pub fp: usize,
+    pub fn_count: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub precision_ci_95: ConfidenceInterval,
+    pub recall_ci_95: ConfidenceInterval,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LangBenchMetrics {
+    pub language: String,
+    pub total_cases: usize,
+    pub tp: usize,
+    pub fp: usize,
+    pub tn: usize,
+    pub fn_count: usize,
+    pub precision: f64,
+    pub recall: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BenchFailureDetail {
+    pub case_id: String,
+    pub kind: String,
+    pub expected: Option<String>,
+    pub observed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BenchReport {
+    pub suite: String,
+    pub total_cases: usize,
+    pub defective_cases: usize,
+    pub clean_cases: usize,
+    pub tp: usize,
+    pub fp: usize,
+    pub tn: usize,
+    pub fn_count: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub f1: f64,
+    pub false_verification_rate: f64,
+    pub precision_ci_95: ConfidenceInterval,
+    pub recall_ci_95: ConfidenceInterval,
+    pub elapsed_ms: u64,
+    pub per_rule: Vec<RuleBenchMetrics>,
+    pub per_language: Vec<LangBenchMetrics>,
+    pub misclassified: Vec<BenchFailureDetail>,
+    pub unsupported_defect_classes: Vec<String>,
+}
+
+/// Computes a 95% Wilson score confidence interval (`z = 1.96`).
+pub fn wilson_ci_95(successes: usize, total: usize) -> ConfidenceInterval {
+    if total == 0 {
+        return ConfidenceInterval {
+            lower: 0.0,
+            upper: 1.0,
+        };
+    }
+    let n = total as f64;
+    let p = successes as f64 / n;
+    let z = 1.96_f64;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let half = (z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt()) / denom;
+    ConfidenceInterval {
+        lower: round2((center - half).clamp(0.0, 1.0)),
+        upper: round2((center + half).clamp(0.0, 1.0)),
+    }
+}
+
+/// Runs the default 60-case regression benchmark corpus (30 defective + 30 clean controls).
+pub fn run_benchmark() -> BenchReport {
+    evaluate_cases(BenchSuite::Regression.label(), &build_corpus())
+}
+
+/// Runs a selected benchmark suite (`regression`, `dev`, `heldout`, or `all`).
+pub fn run_benchmark_suite(suite: BenchSuite, corpus_path: Option<&Path>) -> Result<BenchReport> {
+    let cases = match suite {
+        BenchSuite::Regression => build_corpus(),
+        BenchSuite::Dev => build_dev_corpus(),
+        BenchSuite::Heldout => {
+            let p = corpus_path.ok_or_else(|| {
+                anyhow::anyhow!("`--corpus <FILE.json>` is required when using `--suite heldout`")
+            })?;
+            load_external_corpus(p)?
+        }
+        BenchSuite::All => {
+            let mut combined = build_corpus();
+            combined.extend(build_dev_corpus());
+            if let Some(p) = corpus_path {
+                combined.extend(load_external_corpus(p)?);
+            }
+            combined
+        }
+    };
+    Ok(evaluate_cases(suite.label(), &cases))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExternalBenchCase {
+    id: String,
+    language: String,
+    file_path: String,
+    expected_defect: Option<String>,
+    source: String,
+}
+
+/// Loads an external JSON held-out benchmark corpus without altering or tuning detectors.
+pub fn load_external_corpus(path: &Path) -> Result<Vec<BenchCase>> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read held-out corpus {}", path.display()))?;
+    let items: Vec<ExternalBenchCase> = serde_json::from_str(&raw)
+        .with_context(|| format!("Failed to parse held-out corpus JSON {}", path.display()))?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let language = parse_language_name(&item.language).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Unsupported language `{}` in held-out case `{}`",
+                item.language,
+                item.id
+            )
+        })?;
+        let expected_defect = match item.expected_defect {
+            Some(ref spec) => Some(parse_finding_kind(spec).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Unknown expected_defect `{}` in held-out case `{}`",
+                    spec,
+                    item.id
+                )
+            })?),
+            None => None,
+        };
+        out.push(BenchCase {
+            id: item.id,
+            language,
+            file_path: item.file_path,
+            expected_defect,
+            source: item.source,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_language_name(name: &str) -> Option<Language> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "rust" | "rs" => Some(Language::Rust),
+        "typescript" | "ts" => Some(Language::TypeScript),
+        "tsx" => Some(Language::Tsx),
+        "javascript" | "js" => Some(Language::JavaScript),
+        "python" | "py" => Some(Language::Python),
+        "go" | "golang" => Some(Language::Go),
+        "java" => Some(Language::Java),
+        _ => None,
+    }
+}
+
+fn parse_finding_kind(spec: &str) -> Option<FindingKind> {
+    let norm = spec.trim();
+    FindingKind::all()
+        .iter()
+        .copied()
+        .find(|k| k.rule_id().eq_ignore_ascii_case(norm) || k.slug().eq_ignore_ascii_case(norm))
+}
+
+fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
+    let start = Instant::now();
+
+    let mut tp = 0usize;
+    let mut fp = 0usize;
+    let mut tn = 0usize;
+    let mut fn_count = 0usize;
+    let mut misclassified = Vec::new();
+
+    // Per-rule counters: (expected, tp, fp, fn)
+    let mut rule_stats: BTreeMap<&'static str, (usize, usize, usize, usize)> = BTreeMap::new();
+    for k in FindingKind::all() {
+        rule_stats.insert(k.rule_id(), (0, 0, 0, 0));
+    }
+
+    // Per-language counters: (total, tp, fp, tn, fn)
+    let mut lang_stats: BTreeMap<&'static str, (usize, usize, usize, usize, usize)> =
+        BTreeMap::new();
+
+    let mut defective_cases = 0usize;
+    let mut clean_cases = 0usize;
+
+    for case in cases {
+        let lang_entry = lang_stats
+            .entry(case.language.display_name())
+            .or_insert((0, 0, 0, 0, 0));
+        lang_entry.0 += 1;
+
+        let analysis = analyze_source(&case.file_path, case.language, &case.source)
+            .expect("benchmark fixture must parse");
+        let observed_kinds: Vec<FindingKind> = analysis.findings.iter().map(|f| f.kind).collect();
+
+        match case.expected_defect {
+            Some(expected) => {
+                defective_cases += 1;
+                if let Some(entry) = rule_stats.get_mut(expected.rule_id()) {
+                    entry.0 += 1;
+                }
+                if observed_kinds.contains(&expected) {
+                    tp += 1;
+                    lang_entry.1 += 1;
+                    if let Some(entry) = rule_stats.get_mut(expected.rule_id()) {
+                        entry.1 += 1;
+                    }
+                } else {
+                    fn_count += 1;
+                    lang_entry.4 += 1;
+                    if let Some(entry) = rule_stats.get_mut(expected.rule_id()) {
+                        entry.3 += 1;
+                    }
+                    misclassified.push(BenchFailureDetail {
+                        case_id: case.id.clone(),
+                        kind: "false_negative".to_string(),
+                        expected: Some(expected.rule_id().to_string()),
+                        observed: observed_kinds
+                            .iter()
+                            .map(|k| k.rule_id().to_string())
+                            .collect(),
+                    });
+                }
+            }
+            None => {
+                clean_cases += 1;
+                if observed_kinds.is_empty() {
+                    tn += 1;
+                    lang_entry.3 += 1;
+                } else {
+                    fp += 1;
+                    lang_entry.2 += 1;
+                    for k in &observed_kinds {
+                        if let Some(entry) = rule_stats.get_mut(k.rule_id()) {
+                            entry.2 += 1;
+                        }
+                    }
+                    misclassified.push(BenchFailureDetail {
+                        case_id: case.id.clone(),
+                        kind: "false_positive".to_string(),
+                        expected: None,
+                        observed: observed_kinds
+                            .iter()
+                            .map(|k| k.rule_id().to_string())
+                            .collect(),
+                    });
+                }
+            }
+        }
+    }
+
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let precision = ratio(tp, tp + fp);
+    let recall = ratio(tp, tp + fn_count);
+    let f1 = if precision + recall == 0.0 {
+        0.0
+    } else {
+        round2((2.0 * precision * recall) / (precision + recall))
+    };
+    let false_verification_rate = if defective_cases == 0 {
+        0.0
+    } else {
+        round2(fn_count as f64 / defective_cases as f64)
+    };
+    let precision_ci_95 = wilson_ci_95(tp, tp + fp);
+    let recall_ci_95 = wilson_ci_95(tp, tp + fn_count);
+
+    let per_rule = FindingKind::all()
+        .iter()
+        .map(|k| {
+            let (expected, r_tp, r_fp, r_fn) = rule_stats[k.rule_id()];
+            RuleBenchMetrics {
+                rule_id: k.rule_id().to_string(),
+                label: k.label().to_string(),
+                expected,
+                tp: r_tp,
+                fp: r_fp,
+                fn_count: r_fn,
+                precision: ratio(r_tp, r_tp + r_fp),
+                recall: ratio(r_tp, r_tp + r_fn),
+                precision_ci_95: wilson_ci_95(r_tp, r_tp + r_fp),
+                recall_ci_95: wilson_ci_95(r_tp, r_tp + r_fn),
+            }
+        })
+        .collect();
+
+    let per_language = lang_stats
+        .into_iter()
+        .map(|(lang, (total, l_tp, l_fp, l_tn, l_fn))| LangBenchMetrics {
+            language: lang.to_string(),
+            total_cases: total,
+            tp: l_tp,
+            fp: l_fp,
+            tn: l_tn,
+            fn_count: l_fn,
+            precision: ratio(l_tp, l_tp + l_fp),
+            recall: ratio(l_tp, l_tp + l_fn),
+        })
+        .collect();
+
+    BenchReport {
+        suite: suite_label.to_string(),
+        total_cases: cases.len(),
+        defective_cases,
+        clean_cases,
+        tp,
+        fp,
+        tn,
+        fn_count,
+        precision,
+        recall,
+        f1,
+        false_verification_rate,
+        precision_ci_95,
+        recall_ci_95,
+        elapsed_ms,
+        per_rule,
+        per_language,
+        misclassified,
+        unsupported_defect_classes: vec![
+            "Concurrency race conditions / non-deterministic data races".to_string(),
+            "Semantic business-logic or authorization bugs without static placeholder/mock/dataflow markers"
+                .to_string(),
+            "Semantically equivalent mutants".to_string(),
+            "Multi-hop interprocedural call chains beyond direct imports and TS/JS test-helper summaries (use --coverage + behavioral contracts)".to_string(),
+        ],
+    }
+}
+
+fn ratio(num: usize, den: usize) -> f64 {
+    if den == 0 {
+        1.0
+    } else {
+        round2(num as f64 / den as f64)
+    }
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
+}
+
+pub fn render_bench_terminal(report: &BenchReport) -> String {
+    let mut out = format!(
+        "CodeProof Bench [{}] ({} cases: {} defective, {} clean) — {} ms\n\n",
+        report.suite,
+        report.total_cases,
+        report.defective_cases,
+        report.clean_cases,
+        report.elapsed_ms
+    );
+    out.push_str(&format!(
+        "  TP: {}  FP: {}  TN: {}  FN: {}\n  Precision: {:.2}% (95% CI [{:.2}%, {:.2}%])\n  Recall   : {:.2}% (95% CI [{:.2}%, {:.2}%])\n  F1       : {:.2}%  |  False-verification rate: {:.2}%\n\n",
+        report.tp,
+        report.fp,
+        report.tn,
+        report.fn_count,
+        report.precision * 100.0,
+        report.precision_ci_95.lower * 100.0,
+        report.precision_ci_95.upper * 100.0,
+        report.recall * 100.0,
+        report.recall_ci_95.lower * 100.0,
+        report.recall_ci_95.upper * 100.0,
+        report.f1 * 100.0,
+        report.false_verification_rate * 100.0
+    ));
+    out.push_str("  Rule   Label                           Exp   TP   FP   FN   Prec    Rec\n");
+    for r in &report.per_rule {
+        out.push_str(&format!(
+            "  {:<6} {:<30} {:>4} {:>4} {:>4} {:>4} {:>5.1}% {:>5.1}%\n",
+            r.rule_id,
+            r.label,
+            r.expected,
+            r.tp,
+            r.fp,
+            r.fn_count,
+            r.precision * 100.0,
+            r.recall * 100.0
+        ));
+    }
+    if !report.per_language.is_empty() {
+        out.push_str("\n  Language     Total   TP   FP   TN   FN   Prec    Rec\n");
+        for l in &report.per_language {
+            out.push_str(&format!(
+                "  {:<12} {:>5} {:>4} {:>4} {:>4} {:>4} {:>5.1}% {:>5.1}%\n",
+                l.language,
+                l.total_cases,
+                l.tp,
+                l.fp,
+                l.tn,
+                l.fn_count,
+                l.precision * 100.0,
+                l.recall * 100.0
+            ));
+        }
+    }
+    out.push_str("\nUnsupported defect classes (static bench):\n");
+    for u in &report.unsupported_defect_classes {
+        out.push_str(&format!("  - {u}\n"));
+    }
+    out
+}
+
+pub fn render_bench_markdown(report: &BenchReport) -> String {
+    let mut out = format!(
+        "## CodeProof Bench Results — `{}` ({} cases)\n\n- **Precision:** `{:.2}%` (95% Wilson CI `[{:.2}%, {:.2}%]`)\n- **Recall:** `{:.2}%` (95% Wilson CI `[{:.2}%, {:.2}%]`)\n- **F1:** `{:.2}%`\n- **False-Verification Rate:** `{:.2}%`\n- **TP/FP/TN/FN:** `{}/{}/{}/{}`\n- **Runtime:** `{} ms`\n\n",
+        report.suite,
+        report.total_cases,
+        report.precision * 100.0,
+        report.precision_ci_95.lower * 100.0,
+        report.precision_ci_95.upper * 100.0,
+        report.recall * 100.0,
+        report.recall_ci_95.lower * 100.0,
+        report.recall_ci_95.upper * 100.0,
+        report.f1 * 100.0,
+        report.false_verification_rate * 100.0,
+        report.tp,
+        report.fp,
+        report.tn,
+        report.fn_count,
+        report.elapsed_ms
+    );
+    out.push_str("| Rule | Name | Expected | TP | FP | FN | Precision | Recall |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    for r in &report.per_rule {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} | {} | {} | {:.1}% | {:.1}% |\n",
+            r.rule_id,
+            r.label,
+            r.expected,
+            r.tp,
+            r.fp,
+            r.fn_count,
+            r.precision * 100.0,
+            r.recall * 100.0
+        ));
+    }
+    if !report.per_language.is_empty() {
+        out.push_str("\n| Language | Total | TP | FP | TN | FN | Precision | Recall |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+        for l in &report.per_language {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {:.1}% | {:.1}% |\n",
+                l.language,
+                l.total_cases,
+                l.tp,
+                l.fp,
+                l.tn,
+                l.fn_count,
+                l.precision * 100.0,
+                l.recall * 100.0
+            ));
+        }
+    }
+    out
+}
+
+fn case(
+    id: &'static str,
+    language: Language,
+    file_path: &'static str,
+    expected_defect: Option<FindingKind>,
+    source: impl Into<String>,
+) -> BenchCase {
+    BenchCase {
+        id: id.to_string(),
+        language,
+        file_path: file_path.to_string(),
+        expected_defect,
+        source: source.into(),
+    }
+}
+
+fn build_corpus() -> Vec<BenchCase> {
+    let synth_sk = format!(
+        "pub const KEY: &str = \"{}{}\";\n",
+        concat!("sk", "-"),
+        "benchtoken0123456789abcdef"
+    );
+    let synth_gh = format!(
+        "const GH_TOKEN = \"{}{}\";\n",
+        concat!("ghp", "_"),
+        "benchtoken0123456789abcdef"
+    );
+
+    vec![
+        // === 30 DEFECTIVE CASES ===
+        // Placeholders (8)
+        case(
+            "D01",
+            Language::Rust,
+            "src/d01.rs",
+            Some(FindingKind::PlaceholderImpl),
+            "pub fn charge() { todo!(\"pay\") }",
+        ),
+        case(
+            "D02",
+            Language::Rust,
+            "src/d02.rs",
+            Some(FindingKind::PlaceholderImpl),
+            "pub fn settle() { unimplemented!() }",
+        ),
+        case(
+            "D03",
+            Language::Rust,
+            "src/d03.rs",
+            Some(FindingKind::PlaceholderImpl),
+            "pub fn empty_fn() {}",
+        ),
+        case(
+            "D04",
+            Language::TypeScript,
+            "src/d04.ts",
+            Some(FindingKind::PlaceholderImpl),
+            "export function refund(): void { throw new Error(\"Not implemented\"); }",
+        ),
+        case(
+            "D05",
+            Language::TypeScript,
+            "src/d05.ts",
+            Some(FindingKind::PlaceholderImpl),
+            "export function emptyTs(): void {}",
+        ),
+        case(
+            "D06",
+            Language::Python,
+            "src/d06.py",
+            Some(FindingKind::PlaceholderImpl),
+            "def ship():\n    raise NotImplementedError(\"todo\")\n",
+        ),
+        case(
+            "D07",
+            Language::Go,
+            "src/d07.go",
+            Some(FindingKind::PlaceholderImpl),
+            "package p\nfunc Pending() { panic(\"not implemented\") }\n",
+        ),
+        case(
+            "D08",
+            Language::Java,
+            "src/D08.java",
+            Some(FindingKind::PlaceholderImpl),
+            "class D08 { void run() { throw new UnsupportedOperationException(\"todo\"); } }",
+        ),
+        // Skipped tests (6)
+        case(
+            "D09",
+            Language::Rust,
+            "src/d09.rs",
+            Some(FindingKind::SkippedTest),
+            "#[cfg(test)]\nmod t { #[test] #[ignore] fn skip_me() { assert_eq!(1, 2); } }",
+        ),
+        case(
+            "D10",
+            Language::TypeScript,
+            "src/d10.test.ts",
+            Some(FindingKind::SkippedTest),
+            "test.skip(\"auth\", () => { expect(1).toBe(2); });",
+        ),
+        case(
+            "D11",
+            Language::JavaScript,
+            "src/d11.spec.js",
+            Some(FindingKind::SkippedTest),
+            "it.skip(\"calc\", () => { expect(1).toBe(2); });",
+        ),
+        case(
+            "D12",
+            Language::Python,
+            "tests/test_d12.py",
+            Some(FindingKind::SkippedTest),
+            "import pytest\n@pytest.mark.skip(reason=\"wip\")\ndef test_a():\n    assert 1 == 2\n",
+        ),
+        case(
+            "D13",
+            Language::Go,
+            "src/d13_test.go",
+            Some(FindingKind::SkippedTest),
+            "package p\nimport \"testing\"\nfunc TestSkip(t *testing.T) { t.Skip(\"later\") }\n",
+        ),
+        case(
+            "D14",
+            Language::Java,
+            "src/D14Test.java",
+            Some(FindingKind::SkippedTest),
+            "class D14Test { @Test @Disabled void skip() { assertEquals(1, 2); } }",
+        ),
+        // Tautological & assertionless tests (8)
+        case(
+            "D15",
+            Language::Rust,
+            "src/d15.rs",
+            Some(FindingKind::TautologicalAssertion),
+            "#[cfg(test)]\nmod t { #[test] fn bad() { assert!(true); } }",
+        ),
+        case(
+            "D16",
+            Language::Rust,
+            "src/d16.rs",
+            Some(FindingKind::TautologicalAssertion),
+            "#[cfg(test)]\nmod t { #[test] fn bad() { assert_eq!(x, x); } }",
+        ),
+        case(
+            "D17",
+            Language::TypeScript,
+            "src/d17.test.ts",
+            Some(FindingKind::TautologicalAssertion),
+            "test(\"bad\", () => { expect(true).toBe(true); });",
+        ),
+        case(
+            "D18",
+            Language::Python,
+            "tests/test_d18.py",
+            Some(FindingKind::TautologicalAssertion),
+            "def test_bad():\n    assert True\n",
+        ),
+        case(
+            "D19",
+            Language::Java,
+            "src/D19Test.java",
+            Some(FindingKind::TautologicalAssertion),
+            "class D19Test { @Test void bad() { assertTrue(true); } }",
+        ),
+        case(
+            "D20",
+            Language::Rust,
+            "src/d20.rs",
+            Some(FindingKind::AssertionlessTest),
+            "#[cfg(test)]\nmod t { #[test] fn empty() { let x = 1 + 1; let _ = x; } }",
+        ),
+        case(
+            "D21",
+            Language::TypeScript,
+            "src/d21.test.ts",
+            Some(FindingKind::AssertionlessTest),
+            "test(\"no assert\", () => { const a = 1 + 2; });",
+        ),
+        case(
+            "D22",
+            Language::Go,
+            "src/d22_test.go",
+            Some(FindingKind::AssertionlessTest),
+            "package p\nimport \"testing\"\nfunc TestNoAssert(t *testing.T) { _ = 1 + 1 }\n",
+        ),
+        // Swallowed errors (4)
+        case(
+            "D23",
+            Language::Rust,
+            "src/d23.rs",
+            Some(FindingKind::SwallowedError),
+            "pub fn f(r: Result<(), ()>) { match r { Ok(()) => {}, Err(_) => {} } }",
+        ),
+        case(
+            "D24",
+            Language::TypeScript,
+            "src/d24.ts",
+            Some(FindingKind::SwallowedError),
+            "export function f() { try { work(); } catch (e) {} }",
+        ),
+        case(
+            "D25",
+            Language::Python,
+            "src/d25.py",
+            Some(FindingKind::SwallowedError),
+            "def f():\n    try:\n        work()\n    except Exception:\n        pass\n",
+        ),
+        case(
+            "D26",
+            Language::Go,
+            "src/d26.go",
+            Some(FindingKind::SwallowedError),
+            "package p\nfunc f(fn func() error) { if err := fn(); err != nil {} }\n",
+        ),
+        // Mocked prod, excessive mocking, hardcoded secrets (4)
+        case(
+            "D27",
+            Language::Rust,
+            "src/d27.rs",
+            Some(FindingKind::MockedProduction),
+            "pub fn mock_gateway() -> bool { true }",
+        ),
+        case(
+            "D28",
+            Language::TypeScript,
+            "src/d28.test.ts",
+            Some(FindingKind::ExcessiveMocking),
+            "test(\"m\", () => { jest.mock(\"./a\"); jest.fn().mockReturnValue(1); expect(run()).toBe(1); });",
+        ),
+        case(
+            "D29",
+            Language::Rust,
+            "src/d29.rs",
+            Some(FindingKind::HardcodedSecret),
+            synth_sk,
+        ),
+        case(
+            "D30",
+            Language::TypeScript,
+            "src/d30.ts",
+            Some(FindingKind::HardcodedSecret),
+            synth_gh,
+        ),
+        // === 30 CLEAN CONTROL CASES ===
+        case(
+            "C01",
+            Language::Rust,
+            "src/c01.rs",
+            None,
+            "pub fn add(a: i32, b: i32) -> i32 { a + b }",
+        ),
+        case(
+            "C02",
+            Language::Rust,
+            "src/c02.rs",
+            None,
+            "pub fn div(a: i32, b: i32) -> Result<i32, &'static str> { if b == 0 { Err(\"zero\") } else { Ok(a / b) } }",
+        ),
+        case(
+            "C03",
+            Language::Rust,
+            "src/c03.rs",
+            None,
+            "pub trait Hook { fn on_tick(&self) {} }\npub struct S; impl Drop for S { fn drop(&mut self) {} }",
+        ),
+        case(
+            "C04",
+            Language::Rust,
+            "src/c04.rs",
+            None,
+            "pub fn noop() { /* intentionally empty */ }",
+        ),
+        case(
+            "C05",
+            Language::Rust,
+            "src/c05.rs",
+            None,
+            "pub fn check(r: Result<i32, i32>) -> i32 { match r { Ok(v) => v, Err(e) => { eprintln!(\"{e}\"); 0 } } }",
+        ),
+        case(
+            "C06",
+            Language::Rust,
+            "src/c06.rs",
+            None,
+            "#[cfg(test)]\nmod t { #[test] fn ok() { assert_eq!(2 + 3, 5); assert!(5 > 4); } }",
+        ),
+        case(
+            "C07",
+            Language::Rust,
+            "src/c07.rs",
+            None,
+            "#[cfg(test)]\nmod t { #[test] #[should_panic] fn panics() { panic!(\"boom\"); } }",
+        ),
+        case(
+            "C08",
+            Language::Rust,
+            "src/c08.rs",
+            None,
+            "pub fn suppressed() {\n    // codeproof:ignore[placeholder_impl]\n    todo!(\"intentional\")\n}",
+        ),
+        case(
+            "C09",
+            Language::Rust,
+            "src/c09.rs",
+            None,
+            "pub fn short_prefix() -> &'static str { \"sk-short\" }",
+        ),
+        case(
+            "C10",
+            Language::Rust,
+            "src/c10.rs",
+            None,
+            "pub fn read_key() -> Option<String> { std::env::var(\"API_KEY\").ok() }",
+        ),
+        case(
+            "C11",
+            Language::TypeScript,
+            "src/c11.ts",
+            None,
+            "export function tax(cents: number): number { return Math.round(cents * 0.2); }",
+        ),
+        case(
+            "C12",
+            Language::TypeScript,
+            "src/c12.ts",
+            None,
+            "export function parse(s: string): number { try { return JSON.parse(s); } catch (e) { throw e; } }",
+        ),
+        case(
+            "C13",
+            Language::TypeScript,
+            "src/c13.ts",
+            None,
+            "export function noop(): void { /* intentionally empty */ }",
+        ),
+        case(
+            "C14",
+            Language::TypeScript,
+            "src/c14.test.ts",
+            None,
+            "test(\"adds\", () => { expect(add(2, 3)).toBe(5); });",
+        ),
+        case(
+            "C15",
+            Language::TypeScript,
+            "src/c15.test.ts",
+            None,
+            "test(\"single mock\", () => { const fn1 = jest.fn().mockReturnValue(5); expect(run(fn1)).toBe(5); expect(fn1).toHaveBeenCalled(); });",
+        ),
+        case(
+            "C16",
+            Language::JavaScript,
+            "src/c16.js",
+            None,
+            "function clamp(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }",
+        ),
+        case(
+            "C17",
+            Language::Python,
+            "src/c17.py",
+            None,
+            "def total(prices):\n    return sum(p for p in prices if p > 0)\n",
+        ),
+        case(
+            "C18",
+            Language::Python,
+            "src/c18.py",
+            None,
+            "def safe_int(s):\n    try:\n        return int(s)\n    except ValueError:\n        return 0\n",
+        ),
+        case(
+            "C19",
+            Language::Python,
+            "tests/test_c19.py",
+            None,
+            "def test_total():\n    assert total([1, 2, 3]) == 6\n",
+        ),
+        case(
+            "C20",
+            Language::Python,
+            "tests/test_c20.py",
+            None,
+            "def test_raises():\n    with pytest.raises(ValueError):\n        int('x')\n",
+        ),
+        case(
+            "C21",
+            Language::Go,
+            "src/c21.go",
+            None,
+            "package p\nfunc Clamp(x, lo, hi int) int { if x < lo { return lo }; if x > hi { return hi }; return x }\n",
+        ),
+        case(
+            "C22",
+            Language::Go,
+            "src/c22.go",
+            None,
+            "package p\nfunc Handle(fn func() error) error { if err := fn(); err != nil { return err }; return nil }\n",
+        ),
+        case(
+            "C23",
+            Language::Go,
+            "src/c23_test.go",
+            None,
+            "package p\nimport \"testing\"\nfunc TestClamp(t *testing.T) { if Clamp(5, 0, 3) != 3 { t.Fatal(\"bad\") } }\n",
+        ),
+        case(
+            "C24",
+            Language::Java,
+            "src/C24.java",
+            None,
+            "interface Repo { void save(String id); }",
+        ),
+        case(
+            "C25",
+            Language::Java,
+            "src/C25.java",
+            None,
+            "class C25 { int add(int a, int b) { return a + b; } }",
+        ),
+        case(
+            "C26",
+            Language::Java,
+            "src/C26.java",
+            None,
+            "class C26 { void run(Runnable r) { try { r.run(); } catch (RuntimeException e) { throw e; } } }",
+        ),
+        case(
+            "C27",
+            Language::Java,
+            "src/C27Test.java",
+            None,
+            "class C27Test { @Test void adds() { assertEquals(5, C25.add(2, 3)); } }",
+        ),
+        case(
+            "C28",
+            Language::Rust,
+            "src/c28.rs",
+            None,
+            "pub fn explain() -> &'static str { \"Note: TODO comments in docs are ignored\" }",
+        ),
+        case(
+            "C29",
+            Language::TypeScript,
+            "src/c29.ts",
+            None,
+            "// comment mentioning todo!(x) does not trigger\nexport const READY = true;",
+        ),
+        case(
+            "C30",
+            Language::Python,
+            "src/c30.py",
+            None,
+            concat!(
+                "# ",
+                "sk",
+                "-",
+                "commentonly0123456789\ndef ok():\n    return True\n"
+            ),
+        ),
+    ]
+}
+
+fn build_dev_corpus() -> Vec<BenchCase> {
+    let akia_secret = format!(
+        "pub const AWS_ID: &str = \"{}{}\";\n",
+        concat!("AK", "IA"),
+        "0123456789ABCDEFGH12"
+    );
+
+    vec![
+        // === 20 DEFECTIVE v0.5 DEV CASES ===
+        case(
+            "DEV-D01",
+            Language::TypeScript,
+            "tests/dev_d01.test.ts",
+            Some(FindingKind::DisconnectedAssertion),
+            "import { verifyToken } from '../src/auth';\ntest('rejects expired', () => {\n  expect(2 + 2).toBe(4);\n});",
+        ),
+        case(
+            "DEV-D02",
+            Language::TypeScript,
+            "tests/dev_d02.test.ts",
+            Some(FindingKind::DisconnectedAssertion),
+            "import { calcTax } from '../src/tax';\ntest('tax rate', () => {\n  const expected = 10 + 5;\n  expect(expected).toBe(15);\n});",
+        ),
+        case(
+            "DEV-D03",
+            Language::TypeScript,
+            "tests/dev_d03.test.ts",
+            Some(FindingKind::DisconnectedAssertion),
+            "import { hashPassword } from '../src/crypto';\ntest('hashes pw', () => {\n  const { a, b } = { a: 'hello', b: 5 };\n  expect(a.length).toBe(b);\n});",
+        ),
+        case(
+            "DEV-D04",
+            Language::TypeScript,
+            "tests/dev_d04.test.ts",
+            Some(FindingKind::DisconnectedAssertion),
+            "import { parseOrder } from '../src/orders';\nimport assert from 'node:assert';\ntest('parses order', () => {\n  const x = [1, 2, 3];\n  assert.equal(x.length, 3);\n});",
+        ),
+        case(
+            "DEV-D05",
+            Language::JavaScript,
+            "tests/dev_d05.test.js",
+            Some(FindingKind::DisconnectedAssertion),
+            "const { formatName } = require('../src/fmt');\nit('formats name', () => {\n  const s = `user-${1 + 2}`;\n  expect(s).toBe('user-3');\n});",
+        ),
+        case(
+            "DEV-D06",
+            Language::TypeScript,
+            "tests/dev_d06.test.ts",
+            Some(FindingKind::DisconnectedAssertion),
+            "import { authorize } from '../src/authz';\ntest('checks role', () => {\n  let role = 'guest';\n  role = 'admin';\n  expect(role).toBe('admin');\n});",
+        ),
+        case(
+            "DEV-D07",
+            Language::TypeScript,
+            "tests/dev_d07.test.ts",
+            Some(FindingKind::DisconnectedAssertion),
+            "import { applyDiscount } from '../src/pricing';\ntest('discount helper', () => {\n  const pureCalc = () => 100 - 20;\n  expect(pureCalc()).toBe(80);\n});",
+        ),
+        case(
+            "DEV-D08",
+            Language::Tsx,
+            "tests/dev_d08.test.tsx",
+            Some(FindingKind::DisconnectedAssertion),
+            "import { Badge } from '../src/Badge';\ntest('renders label', () => {\n  const count = Number('42');\n  expect(count).toBe(42);\n});",
+        ),
+        case(
+            "DEV-D09",
+            Language::TypeScript,
+            "tests/dev_d09.test.ts",
+            Some(FindingKind::IgnoredProductionReturn),
+            "import { verifyToken } from '../src/auth';\ntest('expired token ignored', () => {\n  verifyToken('expired-jwt');\n  expect(2 + 2).toBe(4);\n});",
+        ),
+        case(
+            "DEV-D10",
+            Language::TypeScript,
+            "tests/dev_d10.test.ts",
+            Some(FindingKind::IgnoredProductionReturn),
+            "import { chargeCard } from '../src/billing';\ntest('charges card ignored', async () => {\n  await chargeCard('tok_123', 500);\n  expect(true).toBe(true);\n});",
+        ),
+        case(
+            "DEV-D11",
+            Language::TypeScript,
+            "tests/dev_d11.test.ts",
+            Some(FindingKind::IgnoredProductionReturn),
+            "import * as sessions from '../src/sessions';\ntest('namespace call ignored', () => {\n  sessions.revokeAll('user-1');\n  expect(1 + 2).toBe(3);\n});",
+        ),
+        case(
+            "DEV-D12",
+            Language::JavaScript,
+            "tests/dev_d12.test.js",
+            Some(FindingKind::IgnoredProductionReturn),
+            "const { refund } = require('../src/refunds');\nit('cjs require ignored', () => {\n  refund('ord-9');\n  expect('ok'.length).toBe(2);\n});",
+        ),
+        case(
+            "DEV-D13",
+            Language::TypeScript,
+            "tests/dev_d13.test.ts",
+            Some(FindingKind::IgnoredProductionReturn),
+            "import { checkQuota } from '../src/quota';\nfunction runCheck() { return checkQuota('tenant-a'); }\ntest('local wrapper ignored', () => {\n  runCheck();\n  expect(10).toBe(10);\n});",
+        ),
+        case(
+            "DEV-D14",
+            Language::TypeScript,
+            "tests/dev_d14.test.ts",
+            Some(FindingKind::IgnoredProductionReturn),
+            "import { validateCoupon } from '../src/coupons';\ntest('validation ignored assertionless', () => {\n  validateCoupon('SAVE20');\n});",
+        ),
+        case(
+            "DEV-D15",
+            Language::Rust,
+            "src/dev_d15.rs",
+            Some(FindingKind::PlaceholderImpl),
+            "pub fn settle_batch(_id: u64) -> Result<(), &'static str> { panic!(\"not implemented yet\") }",
+        ),
+        case(
+            "DEV-D16",
+            Language::Python,
+            "src/dev_d16.py",
+            Some(FindingKind::SwallowedError),
+            "def sync():\n    try:\n        push()\n    except OSError:\n        pass\n",
+        ),
+        case(
+            "DEV-D17",
+            Language::Go,
+            "src/dev_d17_test.go",
+            Some(FindingKind::SkippedTest),
+            "package billing\nimport \"testing\"\nfunc TestRefund(t *testing.T) { t.Skip(\"flaky under ci\") }",
+        ),
+        case(
+            "DEV-D18",
+            Language::Rust,
+            "src/dev_d18.rs",
+            Some(FindingKind::HardcodedSecret),
+            akia_secret,
+        ),
+        case(
+            "DEV-D19",
+            Language::TypeScript,
+            "tests/dev_d19.test.ts",
+            Some(FindingKind::ExcessiveMocking),
+            "test('heavily mocked billing', () => {\n  jest.mock('./db');\n  const fn1 = jest.fn().mockReturnValue(1);\n  const fn2 = jest.fn().mockReturnValue(2);\n  expect(fn1()).toBe(1);\n});",
+        ),
+        case(
+            "DEV-D20",
+            Language::Java,
+            "src/DevD20Test.java",
+            Some(FindingKind::TautologicalAssertion),
+            "class DevD20Test { @Test void taut() { assertEquals(42, 42); } }",
+        ),
+        // === 20 CLEAN v0.5 DEV CONTROLS ===
+        case(
+            "DEV-C01",
+            Language::TypeScript,
+            "tests/dev_c01.test.ts",
+            None,
+            "import { verifyToken } from '../src/auth';\ntest('rejects expired tokens', () => {\n  const res = verifyToken('expired');\n  expect(res.valid).toBe(false);\n  expect(res.error).toBe('TOKEN_EXPIRED');\n});",
+        ),
+        case(
+            "DEV-C02",
+            Language::TypeScript,
+            "tests/dev_c02.test.ts",
+            None,
+            "import { verifyToken } from '../src/auth';\ntest('destructured async verify', async () => {\n  const { valid, error } = await verifyToken('expired');\n  expect(valid).toBe(false);\n  expect(error).toBe('EXPIRED');\n});",
+        ),
+        case(
+            "DEV-C03",
+            Language::TypeScript,
+            "tests/dev_c03.test.ts",
+            None,
+            "import { verifyToken } from '../src/auth';\ntest('promise rejection check', async () => {\n  await expect(verifyToken('bad')).rejects.toThrow('EXPIRED');\n});",
+        ),
+        case(
+            "DEV-C04",
+            Language::TypeScript,
+            "tests/dev_c04.test.ts",
+            None,
+            "import { parseConfig } from '../src/config';\ntest('throws on invalid', () => {\n  expect(() => parseConfig('')).toThrow('empty');\n});",
+        ),
+        case(
+            "DEV-C05",
+            Language::TypeScript,
+            "tests/dev_c05.test.ts",
+            None,
+            "import * as billing from '../src/billing';\ntest('namespace call checked', () => {\n  const invoice = billing.computeTotal([10, 20]);\n  expect(invoice.total).toBe(30);\n});",
+        ),
+        case(
+            "DEV-C06",
+            Language::JavaScript,
+            "tests/dev_c06.test.js",
+            None,
+            "const { splitPair } = require('../src/pair');\nit('array destructuring', () => {\n  const [ok, reason] = splitPair('a:b');\n  expect(ok).toBe(true);\n  expect(reason).toBe('b');\n});",
+        ),
+        case(
+            "DEV-C07",
+            Language::TypeScript,
+            "tests/dev_c07.test.ts",
+            None,
+            "function makeLocalOrder() { return { total: 42 }; }\ntest('abstains on local helper', () => {\n  const order = makeLocalOrder();\n  expect(order.total).toBe(42);\n});",
+        ),
+        case(
+            "DEV-C08",
+            Language::TypeScript,
+            "tests/dev_c08.test.ts",
+            None,
+            "import { registerAuditHook, triggerLogin } from '../src/events';\ntest('side effect callback checked', () => {\n  const events: string[] = [];\n  registerAuditHook((e: string) => events.push(e));\n  triggerLogin('alice');\n  expect(events.length).toBe(1);\n});",
+        ),
+        case(
+            "DEV-C09",
+            Language::TypeScript,
+            "tests/dev_c09.test.ts",
+            None,
+            "import { createUser, lookupUser } from '../src/users';\ntest('chained prod calls', () => {\n  const created = createUser('bob');\n  const found = lookupUser(created.id);\n  expect(found?.name).toBe('bob');\n});",
+        ),
+        case(
+            "DEV-C10",
+            Language::TypeScript,
+            "tests/dev_c10.test.ts",
+            None,
+            "import { evaluatePolicy } from '../src/policy';\ntest('template string checks prod value', () => {\n  const verdict = evaluatePolicy('read');\n  expect(`decision:${verdict}`).toBe('decision:allow');\n});",
+        ),
+        case(
+            "DEV-C11",
+            Language::Tsx,
+            "tests/dev_c11.test.tsx",
+            None,
+            "import { renderLabel } from '../src/ui';\ntest('renders user label', () => {\n  const out = renderLabel('Admin');\n  expect(out).toBe('Role: Admin');\n});",
+        ),
+        case(
+            "DEV-C12",
+            Language::TypeScript,
+            "tests/dev_c12.test.ts",
+            None,
+            "import { checkLimit } from '../src/limit';\ntest('reassignment updates provenance', () => {\n  let status = 'pending';\n  status = checkLimit(5);\n  expect(status).toBe('ok');\n});",
+        ),
+        case(
+            "DEV-C13",
+            Language::Rust,
+            "src/dev_c13.rs",
+            None,
+            "pub fn clamp_score(v: i32) -> i32 { if v < 0 { 0 } else if v > 100 { 100 } else { v } }\n#[cfg(test)]\nmod tests {\n  use super::*;\n  #[test]\n  fn clamps() { assert_eq!(clamp_score(120), 100); }\n}",
+        ),
+        case(
+            "DEV-C14",
+            Language::Python,
+            "tests/test_dev_c14.py",
+            None,
+            "def test_normalize_email():\n    assert normalize_email('A@B.COM') == 'a@b.com'\n",
+        ),
+        case(
+            "DEV-C15",
+            Language::Go,
+            "src/dev_c15_test.go",
+            None,
+            "package auth\nimport \"testing\"\nfunc TestVerify(t *testing.T) {\n  if got := Verify(\"ok\"); got != true {\n    t.Fatalf(\"unexpected %v\", got)\n  }\n}",
+        ),
+        case(
+            "DEV-C16",
+            Language::Java,
+            "src/DevC16Test.java",
+            None,
+            "class DevC16Test { @Test void checksBalance() { assertEquals(250, Ledger.balanceFor(\"acct-1\")); } }",
+        ),
+        case(
+            "DEV-C17",
+            Language::Rust,
+            "src/dev_c17.rs",
+            None,
+            "pub fn read_env() -> Result<String, std::env::VarError> { std::env::var(\"SERVICE_KEY\") }",
+        ),
+        case(
+            "DEV-C18",
+            Language::TypeScript,
+            "tests/dev_c18.test.ts",
+            None,
+            "import assert from 'node:assert/strict';\nimport { parseAmount } from '../src/money';\ntest('node assert on prod call', () => {\n  assert.equal(parseAmount('12.50'), 1250);\n});",
+        ),
+        case(
+            "DEV-C19",
+            Language::TypeScript,
+            "tests/dev_c19.test.ts",
+            None,
+            "import { isValidSlug } from '../src/slug';\ntest('single mock below threshold', () => {\n  const spy = vi.fn();\n  expect(isValidSlug('valid-slug')).toBe(true);\n  expect(spy).not.toHaveBeenCalled();\n});",
+        ),
+        case(
+            "DEV-C20",
+            Language::JavaScript,
+            "tests/dev_c20.test.js",
+            None,
+            "// @ts-ignore test fixture check\nconst { isAdult } = require('../src/age');\ntest('checks age threshold', () => {\n  const { allowed } = isAdult(21);\n  expect(allowed).toBe(true);\n});",
+        ),
+        // === 10 ADDITIONAL DEFECTIVE v0.6 DEV CASES (Rust/Python dataflow & CP013) ===
+        case(
+            "DEV-D21",
+            Language::Rust,
+            "tests/dev_d21.rs",
+            Some(FindingKind::DisconnectedAssertion),
+            "use crate::auth::verify;\n#[test]\nfn test_local_math() {\n  let sum = 10 + 5;\n  assert_eq!(sum, 15);\n}",
+        ),
+        case(
+            "DEV-D22",
+            Language::Rust,
+            "tests/dev_d22.rs",
+            Some(FindingKind::DisconnectedAssertion),
+            "use crate::tax::calc;\n#[test]\nfn test_local_tuple() {\n  let pair = (3, 4);\n  assert!(pair.0 < pair.1);\n}",
+        ),
+        case(
+            "DEV-D23",
+            Language::Rust,
+            "tests/dev_d23.rs",
+            Some(FindingKind::IgnoredProductionReturn),
+            "use crate::auth::verify;\n#[test]\nfn test_ignored_ret() {\n  verify(\"expired\");\n  assert_eq!(2 + 2, 4);\n}",
+        ),
+        case(
+            "DEV-D24",
+            Language::Rust,
+            "tests/dev_d24.rs",
+            Some(FindingKind::IgnoredProductionReturn),
+            "use crate::billing::charge;\n#[test]\nfn test_discarded_let() {\n  let _ = charge(100);\n  assert_eq!(1 + 2, 3);\n}",
+        ),
+        case(
+            "DEV-D25",
+            Language::Python,
+            "tests/test_dev_d25.py",
+            Some(FindingKind::DisconnectedAssertion),
+            "from app.auth import verify\ndef test_py_local():\n    val = 2 + 2\n    assert val == 4\n",
+        ),
+        case(
+            "DEV-D26",
+            Language::Python,
+            "tests/test_dev_d26.py",
+            Some(FindingKind::DisconnectedAssertion),
+            "from app.pricing import discount\nimport unittest\nclass TestD26(unittest.TestCase):\n    def test_unit(self):\n        x = 50\n        self.assertEqual(x, 50)\n",
+        ),
+        case(
+            "DEV-D27",
+            Language::Python,
+            "tests/test_dev_d27.py",
+            Some(FindingKind::IgnoredProductionReturn),
+            "from app.auth import verify\ndef test_py_ignored():\n    verify('expired')\n    assert 2 + 2 == 4\n",
+        ),
+        case(
+            "DEV-D28",
+            Language::Python,
+            "tests/test_dev_d28.py",
+            Some(FindingKind::CriticalBehaviorHiddenBehindMocks),
+            "from unittest.mock import patch\nfrom app.billing import charge_card\n@patch('app.billing.charge_card')\ndef test_py_mock(m):\n    res = charge_card(99)\n    assert res is True\n",
+        ),
+        case(
+            "DEV-D29",
+            Language::TypeScript,
+            "tests/dev_d29.test.ts",
+            Some(FindingKind::CriticalBehaviorHiddenBehindMocks),
+            "import { chargeCard } from '../src/billing';\nvi.mock('../src/billing');\ntest('mocked billing only', () => {\n  const out = chargeCard(50);\n  expect(out).toBe(true);\n});",
+        ),
+        case(
+            "DEV-D30",
+            Language::TypeScript,
+            "tests/dev_d30.test.ts",
+            Some(FindingKind::CriticalBehaviorHiddenBehindMocks),
+            "import * as sessions from '../src/sessions';\njest.mock('../src/sessions');\ntest('mocked namespace only', () => {\n  expect(sessions.isValid('abc')).toBe(true);\n});",
+        ),
+        // === 10 ADDITIONAL CLEAN v0.6 DEV CONTROLS ===
+        case(
+            "DEV-C21",
+            Language::Rust,
+            "tests/dev_c21.rs",
+            None,
+            "use crate::auth::verify;\n#[test]\nfn test_real_rust() {\n  let ok = verify(\"good\");\n  assert!(ok);\n}",
+        ),
+        case(
+            "DEV-C22",
+            Language::Rust,
+            "tests/dev_c22.rs",
+            None,
+            "use crate::store::append;\n#[test]\nfn test_mut_receiver() {\n  let mut log = vec![];\n  append(&mut log, \"ev\");\n  assert_eq!(log.len(), 1);\n}",
+        ),
+        case(
+            "DEV-C23",
+            Language::Rust,
+            "tests/dev_c23.rs",
+            None,
+            "use crate::billing::refund;\n#[test]\n#[should_panic(expected = \"empty\")]\nfn test_should_panic() {\n  refund(\"\");\n}",
+        ),
+        case(
+            "DEV-C24",
+            Language::Python,
+            "tests/test_dev_c24.py",
+            None,
+            "from app.auth import verify\ndef test_py_real():\n    res = verify('expired')\n    assert res['valid'] is False\n",
+        ),
+        case(
+            "DEV-C25",
+            Language::Python,
+            "tests/test_dev_c25.py",
+            None,
+            "from app.auth import verify\nimport pytest\ndef test_py_raises():\n    with pytest.raises(ValueError):\n        verify('')\n",
+        ),
+        case(
+            "DEV-C26",
+            Language::Python,
+            "tests/test_dev_c26.py",
+            None,
+            "from unittest.mock import patch\nfrom app.billing import charge_card\nfrom app.audit import log_tx\n@patch('app.audit.log_tx')\ndef test_py_mixed_mock_and_real(m):\n    res = charge_card(100)\n    assert res['settled'] is True\n",
+        ),
+        case(
+            "DEV-C27",
+            Language::TypeScript,
+            "tests/dev_c27.test.ts",
+            None,
+            "import { chargeCard } from '../src/billing';\nimport { sendEmail } from '../src/email';\nvi.mock('../src/email');\ntest('mocks collaborator but tests real chargeCard', () => {\n  const out = chargeCard(100);\n  expect(out.charged).toBe(true);\n});",
+        ),
+        case(
+            "DEV-C28",
+            Language::Rust,
+            "tests/dev_c28.rs",
+            None,
+            "use crate::repo::Db;\n#[test]\nfn test_method_setup_and_check() {\n  let mut items = vec![];\n  items.push(Db::ping());\n  assert_eq!(items.len(), 1);\n}",
+        ),
+        case(
+            "DEV-C29",
+            Language::Python,
+            "tests/test_dev_c29.py",
+            None,
+            "import app.tax as tax\ndef test_py_alias():\n    assert tax.compute(100) == 20\n",
+        ),
+        case(
+            "DEV-C30",
+            Language::Rust,
+            "tests/dev_c30.rs",
+            None,
+            "#[test]\nfn test_isolated_fixture_math() {\n  assert_eq!(2 + 2, 4);\n}",
+        ),
+        // === 10 ADDITIONAL DEFECTIVE v0.7 DEV CASES (Go & Java CP009/CP012 dataflow) ===
+        case(
+            "DEV-D31",
+            Language::Go,
+            "pkg/dev_d31_test.go",
+            Some(FindingKind::DisconnectedAssertion),
+            "package pkg\nimport \"testing\"\nfunc TestLocalMath(t *testing.T) {\n\tx := 2 + 2\n\tif x != 4 {\n\t\tt.Fatal(\"unexpected\")\n\t}\n}",
+        ),
+        case(
+            "DEV-D32",
+            Language::Go,
+            "pkg/dev_d32_test.go",
+            Some(FindingKind::DisconnectedAssertion),
+            "package pkg\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/assert\"\n)\nfunc TestAssertLocalConst(t *testing.T) {\n\tval := \"ok\"\n\tassert.Equal(t, \"ok\", val)\n}",
+        ),
+        case(
+            "DEV-D33",
+            Language::Go,
+            "pkg/dev_d33_test.go",
+            Some(FindingKind::DisconnectedAssertion),
+            "package pkg\nimport \"testing\"\nfunc TestFmtLocal(t *testing.T) {\n\tout := 10 * 2\n\tif out != 20 {\n\t\tt.Errorf(\"got %d\", out)\n\t}\n}",
+        ),
+        case(
+            "DEV-D34",
+            Language::Go,
+            "pkg/dev_d34_test.go",
+            Some(FindingKind::IgnoredProductionReturn),
+            "package pkg\nimport \"testing\"\nfunc TestIgnoredGoCall(t *testing.T) {\n\tVerifyToken(\"expired\")\n\tif 2+2 != 4 {\n\t\tt.Fatal(\"bad\")\n\t}\n}",
+        ),
+        case(
+            "DEV-D35",
+            Language::Go,
+            "pkg/dev_d35_test.go",
+            Some(FindingKind::IgnoredProductionReturn),
+            "package pkg\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/assert\"\n)\nfunc TestUnderscoreDiscard(t *testing.T) {\n\t_ = billing.Charge(100)\n\tassert.Equal(t, 4, 2+2)\n}",
+        ),
+        case(
+            "DEV-D36",
+            Language::Java,
+            "src/test/java/DevD36Test.java",
+            Some(FindingKind::DisconnectedAssertion),
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass DevD36Test {\n  @Test void localMath() {\n    int sum = 2 + 2;\n    assertEquals(4, sum);\n  }\n}",
+        ),
+        case(
+            "DEV-D37",
+            Language::Java,
+            "src/test/java/DevD37Test.java",
+            Some(FindingKind::DisconnectedAssertion),
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass DevD37Test {\n  @Test void localStringLen() {\n    String s = \"abc\";\n    assertEquals(3, s.length());\n  }\n}",
+        ),
+        case(
+            "DEV-D38",
+            Language::Java,
+            "src/test/java/DevD38Test.java",
+            Some(FindingKind::DisconnectedAssertion),
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nclass DevD38Test {\n  @Test void localList() {\n    var list = new ArrayList<String>();\n    assertTrue(list.isEmpty());\n  }\n}",
+        ),
+        case(
+            "DEV-D39",
+            Language::Java,
+            "src/test/java/DevD39Test.java",
+            Some(FindingKind::IgnoredProductionReturn),
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass DevD39Test {\n  @Test void ignoredCall() {\n    AuthService.verify(\"expired\");\n    assertEquals(4, 2 + 2);\n  }\n}",
+        ),
+        case(
+            "DEV-D40",
+            Language::Java,
+            "src/test/java/DevD40Test.java",
+            Some(FindingKind::IgnoredProductionReturn),
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nclass DevD40Test {\n  @Test void ignoredReturnTrue() {\n    Billing.charge(100);\n    int x = 1 + 1;\n    assertTrue(x == 2);\n  }\n}",
+        ),
+        // === 10 ADDITIONAL CLEAN v0.7 DEV CONTROLS (Go & Java behavioral tests) ===
+        case(
+            "DEV-C31",
+            Language::Go,
+            "pkg/dev_c31_test.go",
+            None,
+            "package pkg\nimport \"testing\"\nfunc TestVerifyReal(t *testing.T) {\n\tif got := VerifyToken(\"expired\"); got != \"EXPIRED\" {\n\t\tt.Fatalf(\"want EXPIRED got %s\", got)\n\t}\n}",
+        ),
+        case(
+            "DEV-C32",
+            Language::Go,
+            "pkg/dev_c32_test.go",
+            None,
+            "package pkg\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/assert\"\n)\nfunc TestAssertService(t *testing.T) {\n\tres, err := svc.Process(42)\n\tassert.NoError(t, err)\n\tassert.Equal(t, 84, res)\n}",
+        ),
+        case(
+            "DEV-C33",
+            Language::Go,
+            "pkg/dev_c33_test.go",
+            None,
+            "package pkg\nimport \"testing\"\nfunc TestDirectCompare(t *testing.T) {\n\tif CalculateTax(100) != 20 {\n\t\tt.Error(\"wrong tax\")\n\t}\n}",
+        ),
+        case(
+            "DEV-C34",
+            Language::Go,
+            "pkg/dev_c34_test.go",
+            None,
+            "package pkg\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/require\"\n)\nfunc TestRequireStructField(t *testing.T) {\n\tuser := auth.Decode(\"tok\")\n\trequire.True(t, user.Valid)\n}",
+        ),
+        case(
+            "DEV-C35",
+            Language::Go,
+            "pkg/dev_c35_test.go",
+            None,
+            "package pkg\nimport \"testing\"\nfunc TestSideEffectSetupAndCheck(t *testing.T) {\n\trec := new(Buffer)\n\tWriteAudit(rec, \"login\")\n\tif rec.Len() == 0 {\n\t\tt.Fatal(\"missing\")\n\t}\n}",
+        ),
+        case(
+            "DEV-C36",
+            Language::Java,
+            "src/test/java/DevC36Test.java",
+            None,
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertFalse;\nclass DevC36Test {\n  @Test void rejectsExpired() {\n    var res = AuthService.verify(\"expired\");\n    assertFalse(res.isValid());\n  }\n}",
+        ),
+        case(
+            "DEV-C37",
+            Language::Java,
+            "src/test/java/DevC37Test.java",
+            None,
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass DevC37Test {\n  @Test void constructsAndChecks() {\n    var svc = new BillingService();\n    assertEquals(200, svc.quote(100));\n  }\n}",
+        ),
+        case(
+            "DEV-C38",
+            Language::Java,
+            "src/test/java/DevC38Test.java",
+            None,
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertThrows;\nclass DevC38Test {\n  @Test void throwsOnInvalidInput() {\n    var svc = new AuthService();\n    assertThrows(IllegalArgumentException.class, () -> svc.decode(\"\"));\n  }\n}",
+        ),
+        case(
+            "DEV-C39",
+            Language::Java,
+            "src/test/java/DevC39Test.java",
+            None,
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertNotNull;\nclass DevC39Test {\n  @Test void returnsToken() {\n    String tok = issuer.mint(\"alice\");\n    assertNotNull(tok);\n  }\n}",
+        ),
+        case(
+            "DEV-C40",
+            Language::Java,
+            "src/test/java/DevC40Test.java",
+            None,
+            "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass DevC40Test {\n  @Test void helperInvocationAllowedWhenChecked() {\n    assertEquals(42, DomainCalc.answer());\n  }\n}",
+        ),
+    ]
+}

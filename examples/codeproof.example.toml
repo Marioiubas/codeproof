@@ -1,0 +1,73 @@
+[project]
+name = "acme-service"
+test_command = "npm test"
+# Optional automated coverage command used by `codeproof verify --collect-coverage`:
+# coverage_command = "npx vitest run --coverage"
+# coverage_path = "coverage/coverage-final.json"
+# Optional container image for `codeproof verify --exec-mode isolated`:
+# container_image = "node:24-alpine"
+exclude = [
+    "target/**",
+    "node_modules/**",
+    ".git/**",
+    ".codeproof/**",
+    "dist/**",
+    "build/**",
+]
+
+[thresholds]
+min_mutation_score = 75.0
+max_placeholders = 0
+max_skipped_tests = 0
+max_weak_tests = 0
+max_secrets = 0
+require_all_requirements = true
+
+# Map business/security claims to production files, tests (`// @req(AUTH-01)`), and evidence gates.
+[[requirements]]
+id = "AUTH-01"
+title = "Expired authentication tokens are rejected with 401"
+criticality = "critical"
+files = ["src/auth/"]
+tests = ["AUTH-01"]
+min_assertions = 2
+
+[requirements.evidence]
+runtime_required = true
+min_line_coverage = 80.0
+min_branch_coverage = 70.0
+min_mutation_score = 75.0
+min_conclusive_rate = 80.0
+min_evaluated_mutants = 3
+require_contracts = true
+
+[contract_config]
+base_url = "http://127.0.0.1:8080"
+allow_remote = false
+default_timeout_ms = 5000
+
+[[contracts]]
+name = "rejects-expired-jwt"
+requirement_id = "AUTH-01"
+kind = "http"
+method = "POST"
+path = "/api/v1/verify"
+body = '{"token":"expired"}'
+expected_status = 401
+expect_json_fields = { valid = false, error = "TOKEN_EXPIRED" }
+
+[[contracts]]
+name = "cli-help-healthy"
+requirement_id = "AUTH-01"
+kind = "cli"
+command = "node dist/cli.js --health"
+expected_exit_code = 0
+expect_stdout_contains = "ok"
+
+[[contracts]]
+name = "migrations-table-present"
+requirement_id = "AUTH-01"
+kind = "sqlite"
+db_path = "data/app.db"
+query = "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions';"
+expect_row_count = 1

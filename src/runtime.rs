@@ -1,0 +1,1274 @@
+use crate::config::{CodeProofConfig, RequirementSpec};
+use crate::exec::ExecutionPolicy;
+use crate::language::Language;
+use crate::model::{
+    CoverageAttribution, ExecutionEdge, ExecutionGraph, FileCoverage, RequirementCoverageEvidence,
+    RuntimeEvidenceSummary, TestCase,
+};
+use crate::runner::run_command_with_policy;
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+/// Loaded runtime coverage bundle, including optional explicit per-test execution edges.
+#[derive(Debug, Clone)]
+pub struct LoadedRuntimeCoverage {
+    pub summary: RuntimeEvidenceSummary,
+    pub per_test_edges: Vec<ExecutionEdge>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PerTestCoverageFileInput {
+    file: String,
+    #[serde(default)]
+    lines_instrumented: Option<usize>,
+    #[serde(default)]
+    executed_lines: Vec<usize>,
+    #[serde(default)]
+    missed_lines: Vec<usize>,
+    #[serde(default)]
+    branches_instrumented: usize,
+    #[serde(default)]
+    branches_executed: usize,
+    #[serde(default)]
+    missed_branch_lines: Vec<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PerTestCoverageEntry {
+    #[serde(default)]
+    requirement_id: Option<String>,
+    test_name: String,
+    #[serde(default)]
+    test_file: String,
+    #[serde(default)]
+    files: Vec<PerTestCoverageFileInput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PerTestCoverageDocument {
+    attribution: String,
+    tests: Vec<PerTestCoverageEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IstanbulLocPos {
+    line: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct IstanbulLoc {
+    start: IstanbulLocPos,
+}
+
+#[derive(Debug, Deserialize)]
+struct IstanbulBranchEntry {
+    #[serde(default)]
+    line: Option<usize>,
+    #[serde(default)]
+    loc: Option<IstanbulLoc>,
+    #[serde(default)]
+    locations: Vec<IstanbulLoc>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IstanbulStatementEntry {
+    start: IstanbulLocPos,
+}
+
+#[derive(Debug, Deserialize)]
+struct IstanbulFileEntry {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default, rename = "statementMap")]
+    statement_map: BTreeMap<String, IstanbulStatementEntry>,
+    #[serde(default)]
+    s: BTreeMap<String, u64>,
+    #[serde(default, rename = "branchMap")]
+    branch_map: BTreeMap<String, IstanbulBranchEntry>,
+    #[serde(default)]
+    b: BTreeMap<String, Vec<u64>>,
+    #[serde(default)]
+    l: BTreeMap<String, u64>,
+}
+
+/// Normalizes a reported coverage path against `root` into a POSIX-style relative path.
+pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
+    let trimmed_raw = raw.trim();
+    let candidate = if Path::new(trimmed_raw).is_absolute()
+        && let Ok(canon_raw) = fs::canonicalize(trimmed_raw)
+    {
+        canon_raw.to_string_lossy().replace('\\', "/")
+    } else {
+        trimmed_raw.replace('\\', "/")
+    };
+
+    let mut normalized = candidate;
+    let root_norm = root.to_string_lossy().replace('\\', "/");
+    let root_trimmed = root_norm.trim_end_matches('/');
+    if !root_trimmed.is_empty() && normalized.starts_with(root_trimmed) {
+        normalized = normalized[root_trimmed.len()..]
+            .trim_start_matches('/')
+            .to_string();
+    }
+    if let Ok(canon) = fs::canonicalize(root) {
+        let canon_norm = canon.to_string_lossy().replace('\\', "/");
+        let canon_trimmed = canon_norm.trim_end_matches('/');
+        if !canon_trimmed.is_empty() && normalized.starts_with(canon_trimmed) {
+            normalized = normalized[canon_trimmed.len()..]
+                .trim_start_matches('/')
+                .to_string();
+        } else if let Some(no_private) = canon_trimmed.strip_prefix("/private")
+            && !no_private.is_empty()
+            && normalized.starts_with(no_private)
+        {
+            normalized = normalized[no_private.len()..]
+                .trim_start_matches('/')
+                .to_string();
+        }
+    }
+    while let Some(stripped) = normalized.strip_prefix("./") {
+        normalized = stripped.to_string();
+    }
+    normalized
+}
+
+/// Automatically collects runtime coverage via `[project].coverage_command` or native
+/// per-test Node.js `NODE_V8_COVERAGE` traces.
+pub fn collect_runtime_coverage(
+    root: &Path,
+    config: &CodeProofConfig,
+    tests: &[TestCase],
+    policy: &ExecutionPolicy,
+) -> Result<LoadedRuntimeCoverage> {
+    policy.ensure_can_execute()?;
+
+    if let Some(ref cov_cmd) = config.project.coverage_command {
+        let exec = run_command_with_policy(cov_cmd, root, policy, None, &[])?;
+        if exec.timed_out {
+            anyhow::bail!("Coverage command timed out: `{cov_cmd}`");
+        }
+        if !exec.passed {
+            let err_tail = exec
+                .stderr
+                .lines()
+                .rev()
+                .take(12)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            anyhow::bail!(
+                "Coverage command `{cov_cmd}` failed (exit {}): {err_tail}",
+                exec.exit_code
+            );
+        }
+
+        let cov_rel = if let Some(ref configured) = config.project.coverage_path {
+            Path::new(configured).to_path_buf()
+        } else {
+            const CANDIDATES: &[&str] = &[
+                "coverage/lcov.info",
+                "coverage/coverage-final.json",
+                "lcov.info",
+                "coverage",
+            ];
+            CANDIDATES
+                .iter()
+                .map(Path::new)
+                .find(|rel| root.join(rel).exists())
+                .map(Path::to_path_buf)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Coverage command `{cov_cmd}` succeeded but no coverage output found (configure `[project].coverage_path`)"
+                    )
+                })?
+        };
+        return load_runtime_coverage(root, &cov_rel);
+    }
+
+    collect_node_per_test_v8_coverage(root, tests, policy)
+}
+
+fn collect_node_per_test_v8_coverage(
+    root: &Path,
+    tests: &[TestCase],
+    policy: &ExecutionPolicy,
+) -> Result<LoadedRuntimeCoverage> {
+    const MAX_PER_TEST_RUNS: usize = 150;
+    let node_tests: Vec<&TestCase> = tests
+        .iter()
+        .filter(|t| {
+            !t.skipped
+                && matches!(
+                    Path::new(&t.file).extension().and_then(|e| e.to_str()),
+                    Some("js" | "mjs" | "cjs" | "ts" | "mts")
+                )
+        })
+        .take(MAX_PER_TEST_RUNS)
+        .collect();
+
+    if node_tests.is_empty() {
+        anyhow::bail!(
+            "Cannot auto-collect runtime coverage: no `[project].coverage_command` configured and no Node.js JS/TS test files found; pass `--coverage <PATH>` or configure `[project].coverage_command` + `[project].coverage_path`."
+        );
+    }
+
+    let mut all_v8_docs: Vec<String> = Vec::new();
+    let mut edges: Vec<ExecutionEdge> = Vec::new();
+
+    for tc in node_tests {
+        let cov_dir = tempfile::tempdir().context("Failed to create temp NODE_V8_COVERAGE dir")?;
+        let pattern = format!("^{}$", escape_regex_literal(&tc.name));
+        let cmd = format!(
+            "node --test --test-name-pattern={} {}",
+            posix_shell_quote(&pattern),
+            posix_shell_quote(&tc.file)
+        );
+        let exec = run_command_with_policy(
+            &cmd,
+            root,
+            policy,
+            None,
+            &[("NODE_V8_COVERAGE", cov_dir.path())],
+        )?;
+        if exec.timed_out {
+            anyhow::bail!(
+                "Per-test coverage run timed out for `{}` ({})",
+                tc.name,
+                tc.file
+            );
+        }
+        if !exec.passed {
+            let err_tail = exec
+                .stderr
+                .lines()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            anyhow::bail!(
+                "Per-test Node coverage run failed for `{}` ({}): exit {} {}",
+                tc.name,
+                tc.file,
+                exec.exit_code,
+                err_tail
+            );
+        }
+
+        let mut test_docs = Vec::new();
+        let mut entries: Vec<_> = fs::read_dir(cov_dir.path())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
+        entries.sort();
+        for p in entries {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                test_docs.push(raw);
+            }
+        }
+        if test_docs.is_empty() {
+            continue;
+        }
+
+        let refs: Vec<&str> = test_docs.iter().map(|s| s.as_str()).collect();
+        let per_test_summary = parse_v8_coverage_json(root, cov_dir.path(), &refs)?;
+        let req_ids: Vec<String> = if tc.requirement_ids.is_empty() {
+            vec![String::new()]
+        } else {
+            tc.requirement_ids.clone()
+        };
+
+        for fc in &per_test_summary.files {
+            if Language::is_test_file(Path::new(&fc.file)) || fc.lines_executed == 0 {
+                continue;
+            }
+            for req_id in &req_ids {
+                edges.push(ExecutionEdge {
+                    requirement_id: req_id.clone(),
+                    test_name: tc.name.clone(),
+                    test_file: tc.file.clone(),
+                    target_file: fc.file.clone(),
+                    edge_kind: "runtime_per_test".to_string(),
+                    attribution: CoverageAttribution::PerTest,
+                    lines_executed: Some(fc.lines_executed),
+                });
+            }
+        }
+        all_v8_docs.extend(test_docs);
+    }
+
+    if all_v8_docs.is_empty() {
+        anyhow::bail!(
+            "No V8 coverage artifacts were emitted by `node --test` across discovered JS/TS tests"
+        );
+    }
+
+    let doc_refs: Vec<&str> = all_v8_docs.iter().map(|s| s.as_str()).collect();
+    let mut summary = parse_v8_coverage_json(root, Path::new("auto:node_v8_per_test"), &doc_refs)?;
+    summary.source_format = "node_v8_per_test".to_string();
+    summary.report_path = "auto:node_v8_per_test".to_string();
+    summary.attribution = CoverageAttribution::PerTest;
+    summary.limitations.clear();
+
+    Ok(LoadedRuntimeCoverage {
+        summary,
+        per_test_edges: edges,
+    })
+}
+
+fn escape_regex_literal(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(
+            ch,
+            '\\' | '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn posix_shell_quote(input: &str) -> String {
+    let escaped = input.replace('\'', "'\\''");
+    format!("'{escaped}'")
+}
+
+/// Loads runtime coverage from a directory (`NODE_V8_COVERAGE`), LCOV (`*.info`), Istanbul/Vitest JSON (`coverage-final.json`), or per-test JSON.
+pub fn load_runtime_coverage(root: &Path, path: &Path) -> Result<LoadedRuntimeCoverage> {
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    if resolved.is_dir() {
+        let mut json_docs = Vec::new();
+        let mut entries: Vec<_> = fs::read_dir(&resolved)
+            .with_context(|| format!("Failed to read coverage directory {}", resolved.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
+        entries.sort();
+        for entry in entries {
+            if let Ok(raw) = fs::read_to_string(&entry) {
+                json_docs.push(raw);
+            }
+        }
+        let doc_refs: Vec<&str> = json_docs.iter().map(|s| s.as_str()).collect();
+        let summary = parse_v8_coverage_json(root, &resolved, &doc_refs)?;
+        return Ok(LoadedRuntimeCoverage {
+            summary,
+            per_test_edges: Vec::new(),
+        });
+    }
+
+    let content = fs::read_to_string(&resolved)
+        .with_context(|| format!("Failed to read coverage report {}", resolved.display()))?;
+    let trimmed = content.trim_start();
+    if trimmed.starts_with('{') {
+        if let Ok(per_test_doc) = serde_json::from_str::<PerTestCoverageDocument>(trimmed)
+            && per_test_doc.attribution == "per_test"
+        {
+            return parse_per_test_json(root, &resolved, per_test_doc);
+        }
+        if serde_json::from_str::<V8CoverageDocument>(trimmed)
+            .is_ok_and(|doc| !doc.result.is_empty() || trimmed.contains("\"result\""))
+        {
+            return parse_v8_coverage_json(root, &resolved, &[trimmed]).map(|summary| {
+                LoadedRuntimeCoverage {
+                    summary,
+                    per_test_edges: Vec::new(),
+                }
+            });
+        }
+        return parse_istanbul_json(root, &resolved, trimmed).map(|summary| {
+            LoadedRuntimeCoverage {
+                summary,
+                per_test_edges: Vec::new(),
+            }
+        });
+    }
+    parse_lcov(root, &resolved, &content).map(|summary| LoadedRuntimeCoverage {
+        summary,
+        per_test_edges: Vec::new(),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct V8CoverageRange {
+    #[serde(rename = "startOffset")]
+    start_offset: usize,
+    #[serde(rename = "endOffset")]
+    end_offset: usize,
+    count: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct V8FunctionCoverage {
+    #[serde(default)]
+    ranges: Vec<V8CoverageRange>,
+}
+
+#[derive(Debug, Deserialize)]
+struct V8ScriptCoverage {
+    url: String,
+    #[serde(default)]
+    functions: Vec<V8FunctionCoverage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct V8CoverageDocument {
+    #[serde(default)]
+    result: Vec<V8ScriptCoverage>,
+}
+
+/// Parses one or more Node.js `NODE_V8_COVERAGE` JSON documents into `RuntimeEvidenceSummary`.
+pub fn parse_v8_coverage_json(
+    root: &Path,
+    report_path: &Path,
+    docs: &[&str],
+) -> Result<RuntimeEvidenceSummary> {
+    #[derive(Default)]
+    struct V8FileAgg {
+        executed_lines: BTreeSet<usize>,
+        missed_lines: BTreeSet<usize>,
+        branches_instrumented: usize,
+        branches_executed: usize,
+        missed_branch_lines: BTreeSet<usize>,
+    }
+
+    let mut per_file: BTreeMap<String, V8FileAgg> = BTreeMap::new();
+
+    for raw in docs {
+        let doc: V8CoverageDocument = serde_json::from_str(raw).with_context(|| {
+            format!(
+                "Failed to parse Node V8 coverage JSON from {}",
+                report_path.display()
+            )
+        })?;
+        for script in doc.result {
+            let Some(file_url_rest) = script.url.strip_prefix("file://") else {
+                continue;
+            };
+            let decoded = percent_decode_path(file_url_rest);
+            let rel = normalize_coverage_path(root, &decoded);
+            if rel.starts_with('/') || rel.contains("node_modules/") {
+                continue;
+            }
+            let abs_file = root.join(&rel);
+            let Ok(source) = fs::read_to_string(&abs_file) else {
+                continue;
+            };
+
+            let line_starts = compute_line_starts(&source);
+            let mut byte_cov: Vec<Option<bool>> = vec![None; source.len()];
+            let entry = per_file.entry(rel).or_default();
+
+            let mut all_ranges: Vec<(usize, usize, u64)> = Vec::new();
+            for func in script.functions {
+                if func.ranges.is_empty() {
+                    continue;
+                }
+                let fn_executed = func.ranges[0].count > 0;
+                for (r_idx, range) in func.ranges.iter().enumerate() {
+                    if fn_executed && (func.ranges.len() > 1 || r_idx > 0) {
+                        let start_ln = offset_to_line(&line_starts, range.start_offset);
+                        entry.branches_instrumented += 1;
+                        if range.count > 0 {
+                            entry.branches_executed += 1;
+                        } else {
+                            entry.missed_branch_lines.insert(start_ln);
+                        }
+                    }
+                    all_ranges.push((range.start_offset, range.end_offset, range.count));
+                }
+            }
+
+            // Paint outer spans before inner spans so uncovered inner blocks (`count == 0`) override parent ranges.
+            all_ranges.sort_by_key(|(s, e, _)| std::cmp::Reverse(e.saturating_sub(*s)));
+            for (s, e, count) in all_ranges {
+                let start = s.min(byte_cov.len());
+                let end = e.min(byte_cov.len());
+                let is_exec = count > 0;
+                for slot in &mut byte_cov[start..end] {
+                    *slot = Some(is_exec);
+                }
+            }
+
+            let bytes = source.as_bytes();
+            for (idx, start_off) in line_starts.iter().enumerate() {
+                let line_no = idx + 1;
+                let end_off = line_starts.get(idx + 1).copied().unwrap_or(bytes.len());
+                let mut any_inst = false;
+                let mut any_exec = false;
+                for off in *start_off..end_off {
+                    if bytes.get(off).is_none_or(|b| b.is_ascii_whitespace()) {
+                        continue;
+                    }
+                    if let Some(exec) = byte_cov.get(off).copied().flatten() {
+                        any_inst = true;
+                        if exec {
+                            any_exec = true;
+                        }
+                    }
+                }
+                if any_inst {
+                    if any_exec {
+                        entry.executed_lines.insert(line_no);
+                        entry.missed_lines.remove(&line_no);
+                    } else if !entry.executed_lines.contains(&line_no) {
+                        entry.missed_lines.insert(line_no);
+                    }
+                }
+            }
+        }
+    }
+
+    let files = per_file
+        .into_iter()
+        .map(|(file, agg)| {
+            let executed_lines: Vec<usize> = agg.executed_lines.into_iter().collect();
+            let missed_lines: Vec<usize> = agg.missed_lines.into_iter().collect();
+            let lines_executed = executed_lines.len();
+            let lines_instrumented = lines_executed + missed_lines.len();
+            FileCoverage {
+                file,
+                lines_instrumented,
+                lines_executed,
+                executed_lines,
+                missed_lines,
+                branches_instrumented: agg.branches_instrumented,
+                branches_executed: agg.branches_executed,
+                missed_branch_lines: agg.missed_branch_lines.into_iter().collect(),
+            }
+        })
+        .collect();
+
+    Ok(finalize_runtime_summary(
+        "v8_json",
+        report_path,
+        CoverageAttribution::AggregateOnly,
+        files,
+        vec![
+            "Node V8 coverage is aggregate script-level execution data; individual test-to-line attribution is not claimed."
+                .to_string(),
+        ],
+    ))
+}
+
+fn compute_line_starts(source: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (idx, b) in source.as_bytes().iter().enumerate() {
+        if *b == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
+}
+
+fn offset_to_line(line_starts: &[usize], offset: usize) -> usize {
+    line_starts.partition_point(|&s| s <= offset).max(1)
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_per_test_json(
+    root: &Path,
+    report_path: &Path,
+    doc: PerTestCoverageDocument,
+) -> Result<LoadedRuntimeCoverage> {
+    #[derive(Default)]
+    struct FileAgg {
+        exec: BTreeSet<usize>,
+        missed: BTreeSet<usize>,
+        instrumented_override: Option<usize>,
+        branches_instrumented: usize,
+        branches_executed: usize,
+        missed_branch_lines: BTreeSet<usize>,
+    }
+
+    let mut per_file: BTreeMap<String, FileAgg> = BTreeMap::new();
+    let mut edges = Vec::new();
+
+    for test in doc.tests {
+        let req_id = test.requirement_id.unwrap_or_default();
+        let test_file = normalize_coverage_path(root, &test.test_file);
+        for f in test.files {
+            let rel = normalize_coverage_path(root, &f.file);
+            edges.push(ExecutionEdge {
+                requirement_id: req_id.clone(),
+                test_name: test.test_name.clone(),
+                test_file: test_file.clone(),
+                target_file: rel.clone(),
+                edge_kind: "runtime_per_test".to_string(),
+                attribution: CoverageAttribution::PerTest,
+                lines_executed: Some(f.executed_lines.len()),
+            });
+            let entry = per_file.entry(rel).or_default();
+            for line in f.executed_lines {
+                entry.exec.insert(line);
+                entry.missed.remove(&line);
+            }
+            for line in f.missed_lines {
+                if !entry.exec.contains(&line) {
+                    entry.missed.insert(line);
+                }
+            }
+            if let Some(inst) = f.lines_instrumented {
+                let cur = entry.instrumented_override.unwrap_or(0);
+                entry.instrumented_override = Some(cur.max(inst));
+            }
+            entry.branches_instrumented = entry.branches_instrumented.max(f.branches_instrumented);
+            entry.branches_executed = entry.branches_executed.max(f.branches_executed);
+            for line in f.missed_branch_lines {
+                entry.missed_branch_lines.insert(line);
+            }
+        }
+    }
+
+    let files = per_file
+        .into_iter()
+        .map(|(file, agg)| {
+            let executed_lines: Vec<usize> = agg.exec.into_iter().collect();
+            let missed_lines: Vec<usize> = agg.missed.into_iter().collect();
+            let lines_executed = executed_lines.len();
+            let lines_instrumented = agg
+                .instrumented_override
+                .unwrap_or(lines_executed + missed_lines.len())
+                .max(lines_executed);
+            FileCoverage {
+                file,
+                lines_instrumented,
+                lines_executed,
+                executed_lines,
+                missed_lines,
+                branches_instrumented: agg.branches_instrumented,
+                branches_executed: agg.branches_executed.min(agg.branches_instrumented),
+                missed_branch_lines: agg.missed_branch_lines.into_iter().collect(),
+            }
+        })
+        .collect();
+
+    Ok(LoadedRuntimeCoverage {
+        summary: finalize_runtime_summary(
+            "per_test_json",
+            report_path,
+            CoverageAttribution::PerTest,
+            files,
+            Vec::new(),
+        ),
+        per_test_edges: edges,
+    })
+}
+
+/// Parses an LCOV (`SF:`, `DA:`, `BRDA:`, `end_of_record`) coverage report into `RuntimeEvidenceSummary`.
+pub fn parse_lcov(
+    root: &Path,
+    report_path: &Path,
+    content: &str,
+) -> Result<RuntimeEvidenceSummary> {
+    #[derive(Default)]
+    struct Record {
+        source_file: Option<String>,
+        da: BTreeMap<usize, u64>,
+        lf: Option<usize>,
+        lh: Option<usize>,
+        brda: Vec<(usize, u64)>,
+        brf: Option<usize>,
+        brh: Option<usize>,
+    }
+
+    let mut records = Vec::new();
+    let mut cur = Record::default();
+    let mut saw_lcov_directive = false;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "end_of_record" {
+            saw_lcov_directive = true;
+            if cur.source_file.is_some() {
+                records.push(std::mem::take(&mut cur));
+            } else {
+                cur = Record::default();
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("SF:") {
+            saw_lcov_directive = true;
+            cur.source_file = Some(normalize_coverage_path(root, rest));
+        } else if let Some(rest) = line.strip_prefix("DA:") {
+            saw_lcov_directive = true;
+            let mut parts = rest.split(',');
+            if let (Some(line_str), Some(hits_str)) = (parts.next(), parts.next())
+                && let (Ok(ln), Ok(hits)) = (
+                    line_str.trim().parse::<usize>(),
+                    hits_str.trim().parse::<u64>(),
+                )
+            {
+                let entry = cur.da.entry(ln).or_insert(0);
+                *entry = (*entry).max(hits);
+            }
+        } else if let Some(rest) = line.strip_prefix("LF:") {
+            cur.lf = rest.trim().parse::<usize>().ok();
+        } else if let Some(rest) = line.strip_prefix("LH:") {
+            cur.lh = rest.trim().parse::<usize>().ok();
+        } else if let Some(rest) = line.strip_prefix("BRDA:") {
+            saw_lcov_directive = true;
+            let parts: Vec<&str> = rest.split(',').collect();
+            if parts.len() >= 4
+                && let Ok(ln) = parts[0].trim().parse::<usize>()
+            {
+                let hits = if parts[3].trim() == "-" {
+                    0
+                } else {
+                    parts[3].trim().parse::<u64>().unwrap_or(0)
+                };
+                cur.brda.push((ln, hits));
+            }
+        } else if let Some(rest) = line.strip_prefix("BRF:") {
+            cur.brf = rest.trim().parse::<usize>().ok();
+        } else if let Some(rest) = line.strip_prefix("BRH:") {
+            cur.brh = rest.trim().parse::<usize>().ok();
+        }
+    }
+    if cur.source_file.is_some() {
+        records.push(cur);
+    }
+
+    if !saw_lcov_directive {
+        anyhow::bail!(
+            "Coverage file {} is neither valid JSON nor recognizable LCOV (missing SF:/DA:/end_of_record)",
+            report_path.display()
+        );
+    }
+
+    #[derive(Default)]
+    struct MergedFile {
+        da: BTreeMap<usize, u64>,
+        lf_sum: Option<usize>,
+        lh_sum: Option<usize>,
+        brda: Vec<(usize, u64)>,
+        brf_sum: usize,
+        brh_sum: usize,
+    }
+
+    let mut merged: BTreeMap<String, MergedFile> = BTreeMap::new();
+    for rec in records {
+        let Some(file) = rec.source_file else {
+            continue;
+        };
+        let entry = merged.entry(file).or_default();
+        for (ln, hits) in rec.da {
+            let e = entry.da.entry(ln).or_insert(0);
+            *e = (*e).max(hits);
+        }
+        if let Some(lf) = rec.lf {
+            entry.lf_sum = Some(entry.lf_sum.unwrap_or(0).max(lf));
+        }
+        if let Some(lh) = rec.lh {
+            entry.lh_sum = Some(entry.lh_sum.unwrap_or(0).max(lh));
+        }
+        entry.brda.extend(rec.brda);
+        entry.brf_sum = entry.brf_sum.max(rec.brf.unwrap_or(0));
+        entry.brh_sum = entry.brh_sum.max(rec.brh.unwrap_or(0));
+    }
+
+    let files = merged
+        .into_iter()
+        .map(|(file, m)| {
+            let mut executed_lines = Vec::new();
+            let mut missed_lines = Vec::new();
+            for (ln, hits) in &m.da {
+                if *hits > 0 {
+                    executed_lines.push(*ln);
+                } else {
+                    missed_lines.push(*ln);
+                }
+            }
+            let lines_instrumented = if !m.da.is_empty() {
+                m.da.len()
+            } else {
+                m.lf_sum.unwrap_or(0)
+            };
+            let lines_executed = if !m.da.is_empty() {
+                executed_lines.len()
+            } else {
+                m.lh_sum.unwrap_or(0)
+            };
+
+            let (branches_instrumented, branches_executed, missed_branch_lines) =
+                if !m.brda.is_empty() {
+                    let inst = m.brda.len();
+                    let mut exec = 0usize;
+                    let mut missed = BTreeSet::new();
+                    for (ln, hits) in &m.brda {
+                        if *hits > 0 {
+                            exec += 1;
+                        } else {
+                            missed.insert(*ln);
+                        }
+                    }
+                    (inst, exec, missed.into_iter().collect())
+                } else {
+                    (m.brf_sum, m.brh_sum.min(m.brf_sum), Vec::new())
+                };
+
+            FileCoverage {
+                file,
+                lines_instrumented,
+                lines_executed,
+                executed_lines,
+                missed_lines,
+                branches_instrumented,
+                branches_executed,
+                missed_branch_lines,
+            }
+        })
+        .collect();
+
+    Ok(finalize_runtime_summary(
+        "lcov",
+        report_path,
+        CoverageAttribution::AggregateOnly,
+        files,
+        vec!["LCOV coverage is aggregate file-level data; individual test-to-line attribution is not claimed.".to_string()],
+    ))
+}
+
+/// Parses an Istanbul / Vitest `coverage-final.json` file into `RuntimeEvidenceSummary`.
+pub fn parse_istanbul_json(
+    root: &Path,
+    report_path: &Path,
+    content: &str,
+) -> Result<RuntimeEvidenceSummary> {
+    let map: BTreeMap<String, IstanbulFileEntry> = serde_json::from_str(content)
+        .with_context(|| format!("Failed to parse Istanbul JSON in {}", report_path.display()))?;
+
+    let mut files = Vec::with_capacity(map.len());
+    for (key, entry) in map {
+        let raw_path = entry.path.as_deref().unwrap_or(&key);
+        let file = normalize_coverage_path(root, raw_path);
+
+        let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
+        if !entry.l.is_empty() {
+            for (ln_str, hits) in &entry.l {
+                if let Ok(ln) = ln_str.parse::<usize>() {
+                    let prev = line_hits.entry(ln).or_insert(0);
+                    *prev = (*prev).max(*hits);
+                }
+            }
+        } else {
+            for (stmt_id, loc) in &entry.statement_map {
+                let hits = entry.s.get(stmt_id).copied().unwrap_or(0);
+                let prev = line_hits.entry(loc.start.line).or_insert(0);
+                *prev = (*prev).max(hits);
+            }
+        }
+
+        let mut executed_lines = Vec::new();
+        let mut missed_lines = Vec::new();
+        for (ln, hits) in &line_hits {
+            if *hits > 0 {
+                executed_lines.push(*ln);
+            } else {
+                missed_lines.push(*ln);
+            }
+        }
+
+        let mut branches_instrumented = 0usize;
+        let mut branches_executed = 0usize;
+        let mut missed_branch_lines = BTreeSet::new();
+        for (branch_id, counts) in &entry.b {
+            let line = entry
+                .branch_map
+                .get(branch_id)
+                .and_then(|bm| {
+                    bm.line
+                        .or_else(|| bm.loc.as_ref().map(|l| l.start.line))
+                        .or_else(|| bm.locations.first().map(|l| l.start.line))
+                })
+                .unwrap_or(0);
+            for &count in counts {
+                branches_instrumented += 1;
+                if count > 0 {
+                    branches_executed += 1;
+                } else if line > 0 {
+                    missed_branch_lines.insert(line);
+                }
+            }
+        }
+
+        files.push(FileCoverage {
+            file,
+            lines_instrumented: line_hits.len(),
+            lines_executed: executed_lines.len(),
+            executed_lines,
+            missed_lines,
+            branches_instrumented,
+            branches_executed,
+            missed_branch_lines: missed_branch_lines.into_iter().collect(),
+        });
+    }
+
+    Ok(finalize_runtime_summary(
+        "istanbul_json",
+        report_path,
+        CoverageAttribution::AggregateOnly,
+        files,
+        vec!["Istanbul coverage-final.json is aggregate suite data; individual test-to-line attribution is not claimed.".to_string()],
+    ))
+}
+
+fn finalize_runtime_summary(
+    source_format: &str,
+    report_path: &Path,
+    attribution: CoverageAttribution,
+    mut files: Vec<FileCoverage>,
+    limitations: Vec<String>,
+) -> RuntimeEvidenceSummary {
+    files.sort_by(|a, b| a.file.cmp(&b.file));
+    let total_lines_instrumented: usize = files.iter().map(|f| f.lines_instrumented).sum();
+    let total_lines_executed: usize = files.iter().map(|f| f.lines_executed).sum();
+    let line_coverage_pct = if total_lines_instrumented > 0 {
+        Some((total_lines_executed as f64 / total_lines_instrumented as f64) * 100.0)
+    } else {
+        None
+    };
+
+    let total_branches_instrumented: usize = files.iter().map(|f| f.branches_instrumented).sum();
+    let total_branches_executed: usize = files.iter().map(|f| f.branches_executed).sum();
+    let branch_coverage_pct = if total_branches_instrumented > 0 {
+        Some((total_branches_executed as f64 / total_branches_instrumented as f64) * 100.0)
+    } else {
+        None
+    };
+
+    RuntimeEvidenceSummary {
+        source_format: source_format.to_string(),
+        report_path: report_path.display().to_string(),
+        attribution,
+        files_covered: files.len(),
+        total_lines_instrumented,
+        total_lines_executed,
+        line_coverage_pct,
+        total_branches_instrumented,
+        total_branches_executed,
+        branch_coverage_pct,
+        files,
+        limitations,
+    }
+}
+
+/// Computes line/branch coverage for one requirement across its matched production files.
+pub fn summarize_requirement_coverage(
+    req: &RequirementSpec,
+    matched_prod_files: &[String],
+    runtime: &RuntimeEvidenceSummary,
+) -> RequirementCoverageEvidence {
+    let coverage_by_file: BTreeMap<&str, &FileCoverage> =
+        runtime.files.iter().map(|f| (f.file.as_str(), f)).collect();
+
+    let mut matched_entries: BTreeMap<String, &FileCoverage> = BTreeMap::new();
+    for cov in &runtime.files {
+        if path_matches_patterns(&cov.file, &req.files) {
+            matched_entries.insert(cov.file.clone(), cov);
+        }
+    }
+
+    let mut unexecuted_files = Vec::new();
+    for prod_file in matched_prod_files {
+        match coverage_by_file.get(prod_file.as_str()) {
+            Some(cov) => {
+                if cov.lines_executed == 0 {
+                    unexecuted_files.push(prod_file.clone());
+                }
+            }
+            None => {
+                // Omitted files in coverage tools like Vitest/Istanbul with `all: false` had 0 executed lines.
+                unexecuted_files.push(prod_file.clone());
+            }
+        }
+    }
+    unexecuted_files.sort();
+    unexecuted_files.dedup();
+
+    let mut lines_instrumented = 0usize;
+    let mut lines_executed = 0usize;
+    let mut branches_instrumented = 0usize;
+    let mut branches_executed = 0usize;
+    let mut missed_branch_lines = Vec::new();
+
+    for (file, cov) in &matched_entries {
+        lines_instrumented += cov.lines_instrumented;
+        lines_executed += cov.lines_executed;
+        branches_instrumented += cov.branches_instrumented;
+        branches_executed += cov.branches_executed;
+        for &ln in &cov.missed_branch_lines {
+            missed_branch_lines.push((file.clone(), ln));
+        }
+    }
+
+    let line_coverage_pct = if lines_instrumented > 0 {
+        Some((lines_executed as f64 / lines_instrumented as f64) * 100.0)
+    } else if !unexecuted_files.is_empty() {
+        Some(0.0)
+    } else {
+        None
+    };
+
+    let branch_coverage_pct = if branches_instrumented > 0 {
+        Some((branches_executed as f64 / branches_instrumented as f64) * 100.0)
+    } else {
+        None
+    };
+
+    RequirementCoverageEvidence {
+        attribution: runtime.attribution,
+        matched_files: matched_entries.len().max(matched_prod_files.len()),
+        lines_instrumented,
+        lines_executed,
+        line_coverage_pct,
+        branches_instrumented,
+        branches_executed,
+        branch_coverage_pct,
+        unexecuted_files,
+        missed_branch_lines,
+    }
+}
+
+/// Builds the test-to-code execution dependency graph without fabricating per-test attribution.
+pub fn build_execution_graph(
+    requirements: &[RequirementSpec],
+    tests: &[TestCase],
+    prod_files: &[String],
+    runtime: Option<&RuntimeEvidenceSummary>,
+    per_test_edges: &[ExecutionEdge],
+) -> ExecutionGraph {
+    if !per_test_edges.is_empty() {
+        return ExecutionGraph {
+            attribution: CoverageAttribution::PerTest,
+            edges: per_test_edges.to_vec(),
+            limitations: Vec::new(),
+        };
+    }
+
+    let coverage_by_file: BTreeMap<&str, usize> = runtime
+        .map(|rt| {
+            rt.files
+                .iter()
+                .map(|f| (f.file.as_str(), f.lines_executed))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut edges = Vec::new();
+    for req in requirements {
+        let req_tests: Vec<&TestCase> = tests
+            .iter()
+            .filter(|t| test_matches_patterns(t, req))
+            .collect();
+        let req_files: Vec<&String> = prod_files
+            .iter()
+            .filter(|f| path_matches_patterns(f, &req.files))
+            .collect();
+
+        for test in &req_tests {
+            for target_file in &req_files {
+                let edge_kind = if runtime.is_some() {
+                    "runtime_aggregate"
+                } else {
+                    "static_mapping"
+                };
+                edges.push(ExecutionEdge {
+                    requirement_id: req.id.clone(),
+                    test_name: test.name.clone(),
+                    test_file: test.file.clone(),
+                    target_file: (*target_file).clone(),
+                    edge_kind: edge_kind.to_string(),
+                    attribution: CoverageAttribution::AggregateOnly,
+                    lines_executed: coverage_by_file.get(target_file.as_str()).copied(),
+                });
+            }
+        }
+    }
+
+    let limitation = if runtime.is_some() {
+        "Runtime coverage is suite-aggregate only; edges map requirement tests to matched files using aggregate executed line counts.".to_string()
+    } else {
+        "No runtime coverage report supplied; graph reflects static requirement-to-file traceability only.".to_string()
+    };
+
+    ExecutionGraph {
+        attribution: CoverageAttribution::AggregateOnly,
+        edges,
+        limitations: vec![limitation],
+    }
+}
+
+pub fn path_matches_patterns(rel_path: &str, patterns: &[String]) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let norm = rel_path.replace('\\', "/");
+    for pat in patterns {
+        let p = pat.trim_start_matches("./").replace('\\', "/");
+        if p.ends_with('/') {
+            if norm.starts_with(&p) {
+                return true;
+            }
+        } else if norm == p || norm.contains(&p) {
+            return true;
+        }
+    }
+    false
+}
+
+fn test_matches_patterns(tc: &TestCase, req: &RequirementSpec) -> bool {
+    if tc
+        .requirement_ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(&req.id))
+    {
+        return true;
+    }
+    for pat in &req.tests {
+        let p_lower = pat.to_ascii_lowercase();
+        if tc.name.to_ascii_lowercase().contains(&p_lower)
+            || tc.file.to_ascii_lowercase().contains(&p_lower)
+            || tc
+                .requirement_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(pat))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_lcov_with_lines_and_branches_as_aggregate_only() {
+        let root = PathBuf::from("/repo");
+        let lcov = "\
+TN:
+SF:/repo/src/auth.ts
+DA:1,2
+DA:2,2
+DA:3,0
+BRDA:2,0,0,1
+BRDA:2,0,1,0
+LF:3
+LH:2
+BRF:2
+BRH:1
+end_of_record
+";
+        let summary = parse_lcov(&root, Path::new("coverage/lcov.info"), lcov).unwrap();
+        assert_eq!(summary.attribution, CoverageAttribution::AggregateOnly);
+        assert_eq!(summary.files_covered, 1);
+        assert_eq!(summary.total_lines_instrumented, 3);
+        assert_eq!(summary.total_lines_executed, 2);
+        assert_eq!(summary.total_branches_instrumented, 2);
+        assert_eq!(summary.total_branches_executed, 1);
+        assert_eq!(summary.files[0].file, "src/auth.ts");
+        assert_eq!(summary.files[0].missed_lines, vec![3]);
+        assert_eq!(summary.files[0].missed_branch_lines, vec![2]);
+    }
+
+    #[test]
+    fn parses_istanbul_json_and_tracks_missed_branches() {
+        let root = PathBuf::from("/app");
+        let json = r#"{
+          "/app/src/expiry.ts": {
+            "path": "/app/src/expiry.ts",
+            "statementMap": {
+              "0": { "start": { "line": 4 } },
+              "1": { "start": { "line": 5 } }
+            },
+            "s": { "0": 3, "1": 0 },
+            "branchMap": {
+              "0": { "line": 5, "locations": [] }
+            },
+            "b": { "0": [3, 0] }
+          }
+        }"#;
+        let summary = parse_istanbul_json(&root, Path::new("coverage-final.json"), json).unwrap();
+        assert_eq!(summary.attribution, CoverageAttribution::AggregateOnly);
+        assert_eq!(summary.total_lines_instrumented, 2);
+        assert_eq!(summary.total_lines_executed, 1);
+        assert_eq!(summary.total_branches_instrumented, 2);
+        assert_eq!(summary.total_branches_executed, 1);
+        assert_eq!(summary.files[0].missed_branch_lines, vec![5]);
+    }
+
+    #[test]
+    fn per_test_json_preserves_per_test_attribution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cov_path = tmp.path().join("per-test.json");
+        fs::write(
+            &cov_path,
+            r#"{
+              "attribution": "per_test",
+              "tests": [
+                {
+                  "requirement_id": "AUTH-01",
+                  "test_name": "rejects expired tokens",
+                  "test_file": "tests/auth.test.ts",
+                  "files": [
+                    {
+                      "file": "src/auth.ts",
+                      "lines_instrumented": 4,
+                      "executed_lines": [1, 2, 3, 4],
+                      "missed_lines": [],
+                      "branches_instrumented": 2,
+                      "branches_executed": 2,
+                      "missed_branch_lines": []
+                    }
+                  ]
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_runtime_coverage(tmp.path(), &cov_path).unwrap();
+        assert_eq!(loaded.summary.attribution, CoverageAttribution::PerTest);
+        assert_eq!(loaded.per_test_edges.len(), 1);
+        assert_eq!(loaded.per_test_edges[0].target_file, "src/auth.ts");
+    }
+}

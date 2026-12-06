@@ -1,0 +1,50 @@
+[project]
+name = "demo-auth"
+test_command = "cargo test"
+
+[thresholds]
+min_mutation_score = 80.0
+max_placeholders = 0
+max_skipped_tests = 0
+max_weak_tests = 0
+require_all_requirements = true
+
+[[requirements]]
+id = "AUTH-01"
+title = "User registration"
+criticality = "critical"
+files = ["src/auth.rs"]
+tests = ["AUTH-01"]
+min_assertions = 2
+
+[[requirements]]
+id = "AUTH-02"
+title = "Password validation"
+criticality = "high"
+files = ["src/password.rs"]
+tests = ["AUTH-02"]
+min_assertions = 2
+
+[[requirements]]
+id = "AUTH-03"
+title = "Expired session rejection"
+criticality = "critical"
+files = ["src/session.rs"]
+tests = ["AUTH-03"]
+min_assertions = 1
+
+[[requirements]]
+id = "AUTH-04"
+title = "Cross-tenant data isolation"
+criticality = "critical"
+files = ["src/tenant.rs"]
+tests = ["AUTH-04"]
+min_assertions = 1
+
+[[requirements]]
+id = "BOOK-01"
+title = "Concurrent booking prevention"
+criticality = "high"
+files = ["src/booking.rs"]
+tests = ["BOOK-01"]
+min_assertions = 1

@@ -1,0 +1,216 @@
+use crate::exec::{ExecutionPolicy, probe_container_runtime, redact_secrets, sanitized_env};
+use crate::model::{ExecutionMode, TestRunSummary};
+use anyhow::{Context, Result};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use wait_timeout::ChildExt;
+
+/// Output of executing a shell test command under an `ExecutionPolicy`.
+#[derive(Debug, Clone)]
+pub struct CommandExecution {
+    pub exit_code: i32,
+    pub passed: bool,
+    pub timed_out: bool,
+    pub zero_tests_detected: bool,
+    pub output_truncated: bool,
+    pub duration_ms: u64,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandExecution {
+    pub fn into_summary(self, command: &str) -> TestRunSummary {
+        TestRunSummary {
+            command: command.to_string(),
+            passed: self.passed,
+            exit_code: self.exit_code,
+            duration_ms: self.duration_ms,
+            timed_out: self.timed_out,
+            zero_tests_detected: self.zero_tests_detected,
+            output_truncated: self.output_truncated,
+            stdout_tail: redact_secrets(&tail_lines(&self.stdout, 40)),
+            stderr_tail: redact_secrets(&tail_lines(&self.stderr, 40)),
+        }
+    }
+}
+
+/// Runs `command` in `working_dir` via `sh -c` under `policy`, using hardened container
+/// isolation (for `ExecutionMode::Isolated`) or sanitized host env with process-group kill
+/// and bounded pipe buffers (for `ExecutionMode::TrustedLocal`).
+pub fn run_command_with_policy(
+    command: &str,
+    working_dir: &Path,
+    policy: &ExecutionPolicy,
+    timeout_override: Option<Duration>,
+    extra_env: &[(&str, &Path)],
+) -> Result<CommandExecution> {
+    policy.ensure_can_execute()?;
+
+    let timeout = timeout_override.unwrap_or(policy.timeout);
+    let max_bytes = policy.max_output_bytes.max(1024);
+    let start = Instant::now();
+
+    let mut container_cleanup: Option<(&'static str, String)> = None;
+    let mut cmd = if policy.mode == ExecutionMode::Isolated {
+        let cfg = policy
+            .isolation
+            .as_ref()
+            .context("ExecutionMode::Isolated missing ContainerIsolationConfig")?;
+        let rt = probe_container_runtime(cfg.runtime)?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let container_name = format!("codeproof-{}-{nanos}", std::process::id());
+        let args = cfg.build_run_args(
+            &container_name,
+            command,
+            working_dir,
+            extra_env,
+            &policy.allow_env_passthrough,
+        )?;
+        container_cleanup = Some((rt.binary(), container_name));
+        let mut c = Command::new(rt.binary());
+        c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.arg("-c")
+            .arg(command)
+            .current_dir(working_dir)
+            .env_clear()
+            .envs(sanitized_env(extra_env, &policy.allow_env_passthrough))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("Failed to spawn test command: {command}"))?;
+
+    let child_pid = child.id();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || read_bounded(stdout_pipe, max_bytes));
+    let stderr_handle = std::thread::spawn(move || read_bounded(stderr_pipe, max_bytes));
+
+    let wait_res = child
+        .wait_timeout(timeout)
+        .with_context(|| format!("Failed waiting on test command: {command}"))?;
+
+    let (timed_out, exit_code) = match wait_res {
+        Some(status) => (false, status.code().unwrap_or(1)),
+        None => {
+            #[cfg(unix)]
+            {
+                // Kill the entire process group so background/descendant processes cannot leak.
+                unsafe {
+                    libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some((bin, name)) = container_cleanup {
+                let _ = Command::new(bin).args(["rm", "-f", &name]).output();
+            }
+            (true, -1)
+        }
+    };
+    let _ = child_pid;
+
+    let (stdout, out_trunc) = stdout_handle.join().unwrap_or_default();
+    let (stderr, err_trunc) = stderr_handle.join().unwrap_or_default();
+    let duration_ms = start.elapsed().as_millis() as u64;
+    let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
+
+    Ok(CommandExecution {
+        exit_code,
+        passed: !timed_out && exit_code == 0,
+        timed_out,
+        zero_tests_detected,
+        output_truncated: out_trunc || err_trunc,
+        duration_ms,
+        stdout,
+        stderr,
+    })
+}
+
+fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (String, bool) {
+    let Some(mut reader) = pipe else {
+        return (String::new(), false);
+    };
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if kept.len() < max_bytes {
+                    let take = n.min(max_bytes - kept.len());
+                    kept.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+    }
+
+    (String::from_utf8_lossy(&kept).into_owned(), truncated)
+}
+
+/// Detects test runner outputs where zero tests actually executed despite exit code 0.
+pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}");
+
+    // Cargo test: check all `test result:` summary lines; if at least one exists and all report 0 passed/failed
+    let mut saw_cargo_summary = false;
+    let mut cargo_executed_any = false;
+    for line in combined.lines() {
+        let trimmed = line.trim();
+        if let Some(after) = trimmed.strip_prefix("test result:")
+            && let Some((_, rest)) = after.split_once('.')
+        {
+            saw_cargo_summary = true;
+            for part in rest.split(';') {
+                let words: Vec<&str> = part.split_whitespace().collect();
+                if words.len() >= 2
+                    && matches!(words[1], "passed" | "failed")
+                    && words[0].parse::<usize>().is_ok_and(|n| n > 0)
+                {
+                    cargo_executed_any = true;
+                }
+            }
+        }
+    }
+    if saw_cargo_summary && !cargo_executed_any {
+        return true;
+    }
+
+    combined.contains("collected 0 items")
+        || combined.contains("no tests ran")
+        || combined.contains("[no test files]")
+}
+
+fn tail_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max_lines {
+        text.trim().to_string()
+    } else {
+        lines[lines.len() - max_lines..].join("\n")
+    }
+}

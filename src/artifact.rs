@@ -1,0 +1,492 @@
+use crate::analyzer::{ScannedFile, collect_source_files};
+use crate::config::CodeProofConfig;
+use crate::model::{
+    ArtifactManifest, ArtifactSignature, EnvironmentManifest, ExecutionMode, Verdict,
+    VerificationReport,
+};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tempfile::NamedTempFile;
+
+pub const AUTHENTICITY_UNSIGNED: &str = "unsigned_sha256_integrity_only";
+pub const AUTHENTICITY_ED25519_SIGNED: &str = "ed25519_signed_sha256";
+
+/// Result of verifying a saved `.codeproof/report.json` integrity digest, freshness, and optional Ed25519 signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofCheckResult {
+    pub project_name: String,
+    pub report_verdict: Verdict,
+    pub proof_hash_valid: bool,
+    pub source_tree_fresh: bool,
+    pub config_fresh: bool,
+    pub dependencies_fresh: bool,
+    #[serde(default)]
+    pub signature_present: bool,
+    #[serde(default)]
+    pub signature_valid: Option<bool>,
+    pub expected_proof_hash: String,
+    pub actual_proof_hash: String,
+    pub recorded_source_hash: String,
+    pub live_source_hash: String,
+    pub authenticity_note: String,
+}
+
+/// Computes a deterministic SHA-256 digest over all scanned source files (`rel_path\0bytes`).
+pub fn compute_source_tree_hash(files: &[ScannedFile]) -> String {
+    let mut sorted: Vec<&ScannedFile> = files.iter().collect();
+    sorted.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+
+    let mut hasher = Sha256::new();
+    for file in sorted {
+        hasher.update(file.rel_path.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(file.source.as_bytes());
+        hasher.update([0u8]);
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Computes a SHA-256 digest over the active `codeproof.toml` configuration (or `"default"`).
+pub fn compute_config_digest(config_path: Option<&Path>) -> String {
+    let mut hasher = Sha256::new();
+    if let Some(p) = config_path
+        && let Ok(bytes) = fs::read(p)
+    {
+        hasher.update(&bytes);
+        return hex::encode(hasher.finalize());
+    }
+    hasher.update(b"default");
+    hex::encode(hasher.finalize())
+}
+
+/// Computes a deterministic SHA-256 digest over dependency manifests and lockfiles present in `root`.
+pub fn compute_dependency_digest(root: &Path) -> String {
+    const DEP_FILES: &[&str] = &[
+        "Cargo.lock",
+        "Cargo.toml",
+        "build.gradle",
+        "build.gradle.kts",
+        "go.mod",
+        "go.sum",
+        "package-lock.json",
+        "package.json",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "pom.xml",
+        "pyproject.toml",
+        "requirements.txt",
+        "yarn.lock",
+    ];
+    let mut hasher = Sha256::new();
+    for rel in DEP_FILES {
+        let p = root.join(rel);
+        if let Ok(bytes) = fs::read(&p) {
+            hasher.update(rel.as_bytes());
+            hasher.update([0u8]);
+            hasher.update(&bytes);
+            hasher.update([0u8]);
+        }
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Best-effort lookup of the full 40-character git HEAD commit hash.
+pub fn current_git_commit(root: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Best-effort check for uncommitted working tree changes.
+pub fn is_git_dirty(root: &Path) -> Option<bool> {
+    let output = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(root)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(!output.stdout.is_empty())
+}
+
+/// Captures host toolchain and execution mode metadata into a deterministic fingerprint.
+pub fn build_environment_manifest(execution_mode: ExecutionMode) -> EnvironmentManifest {
+    build_environment_manifest_with_isolation(execution_mode, None, None)
+}
+
+/// Captures host toolchain, execution mode, and optional container isolation metadata into a fingerprint.
+pub fn build_environment_manifest_with_isolation(
+    execution_mode: ExecutionMode,
+    container_runtime: Option<&str>,
+    container_image: Option<&str>,
+) -> EnvironmentManifest {
+    let os = std::env::consts::OS.to_string();
+    let arch = std::env::consts::ARCH.to_string();
+    let tool_version = env!("CARGO_PKG_VERSION").to_string();
+    let rustc_version = Command::new("rustc")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+
+    let mut hasher = Sha256::new();
+    for part in [
+        os.as_str(),
+        arch.as_str(),
+        tool_version.as_str(),
+        rustc_version.as_deref().unwrap_or("none"),
+        execution_mode.label(),
+        container_runtime.unwrap_or("none"),
+        container_image.unwrap_or("none"),
+    ] {
+        hasher.update(part.as_bytes());
+        hasher.update([0u8]);
+    }
+    let fingerprint = hex::encode(hasher.finalize());
+
+    EnvironmentManifest {
+        os,
+        arch,
+        tool_version,
+        rustc_version,
+        execution_mode,
+        container_runtime: container_runtime.map(str::to_string),
+        container_image: container_image.map(str::to_string),
+        fingerprint,
+    }
+}
+
+/// Builds the full reproducible `ArtifactManifest` for `root`.
+pub fn build_artifact_manifest(
+    root: &Path,
+    config_path: Option<&Path>,
+    source_tree_hash: &str,
+    execution_mode: ExecutionMode,
+) -> ArtifactManifest {
+    build_artifact_manifest_with_isolation(
+        root,
+        config_path,
+        source_tree_hash,
+        execution_mode,
+        None,
+        None,
+    )
+}
+
+/// Builds the full reproducible `ArtifactManifest` for `root` including optional container metadata.
+pub fn build_artifact_manifest_with_isolation(
+    root: &Path,
+    config_path: Option<&Path>,
+    source_tree_hash: &str,
+    execution_mode: ExecutionMode,
+    container_runtime: Option<&str>,
+    container_image: Option<&str>,
+) -> ArtifactManifest {
+    ArtifactManifest {
+        source_tree_hash: source_tree_hash.to_string(),
+        config_digest: compute_config_digest(config_path),
+        dependency_digest: compute_dependency_digest(root),
+        git_commit: current_git_commit(root),
+        git_dirty: is_git_dirty(root),
+        authenticity: AUTHENTICITY_UNSIGNED.to_string(),
+        environment: build_environment_manifest_with_isolation(
+            execution_mode,
+            container_runtime,
+            container_image,
+        ),
+    }
+}
+
+/// Computes the canonical SHA-256 integrity digest of `report` without mutating it.
+pub fn compute_canonical_proof_hash(report: &VerificationReport) -> Result<String> {
+    let mut cloned = report.clone();
+    cloned.proof_hash.clear();
+    cloned.signature = None;
+    let canonical =
+        serde_json::to_vec(&cloned).context("Failed to serialize report for hashing")?;
+    let mut hasher = Sha256::new();
+    hasher.update(&canonical);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Computes a deterministic 16-hex-char identifier from a PEM-encoded public key.
+pub fn compute_public_key_id(pem_bytes: &[u8]) -> String {
+    let norm = String::from_utf8_lossy(pem_bytes).trim().to_string();
+    let mut hasher = Sha256::new();
+    hasher.update(norm.as_bytes());
+    let full = hex::encode(hasher.finalize());
+    full[..16].to_string()
+}
+
+/// Generates an Ed25519 private/public PEM keypair using OpenSSL inside `out_dir`.
+pub fn generate_ed25519_keypair(out_dir: &Path) -> Result<(PathBuf, PathBuf)> {
+    fs::create_dir_all(out_dir).with_context(|| {
+        format!(
+            "Failed to create key output directory {}",
+            out_dir.display()
+        )
+    })?;
+    let priv_path = out_dir.join("codeproof-ed25519.pem");
+    let pub_path = out_dir.join("codeproof-ed25519.pub.pem");
+
+    let gen_out = Command::new("openssl")
+        .args(["genpkey", "-algorithm", "ED25519", "-out"])
+        .arg(&priv_path)
+        .output()
+        .context("Failed to invoke `openssl genpkey` for Ed25519 key generation")?;
+    if !gen_out.status.success() {
+        anyhow::bail!(
+            "`openssl genpkey` failed: {}",
+            String::from_utf8_lossy(&gen_out.stderr).trim()
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600));
+    }
+
+    let pub_out = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(&priv_path)
+        .args(["-pubout", "-out"])
+        .arg(&pub_path)
+        .output()
+        .context("Failed to invoke `openssl pkey -pubout`")?;
+    if !pub_out.status.success() {
+        anyhow::bail!(
+            "`openssl pkey -pubout` failed: {}",
+            String::from_utf8_lossy(&pub_out.stderr).trim()
+        );
+    }
+
+    Ok((priv_path, pub_path))
+}
+
+/// Seals `report.proof_hash` and signs it with an Ed25519 private key PEM via OpenSSL.
+pub fn sign_report_ed25519(report: &mut VerificationReport, private_key_path: &Path) -> Result<()> {
+    if !private_key_path.exists() {
+        anyhow::bail!(
+            "Signing private key not found: {}",
+            private_key_path.display()
+        );
+    }
+    let pub_out = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(private_key_path)
+        .arg("-pubout")
+        .output()
+        .context("Failed to derive Ed25519 public key via `openssl pkey`")?;
+    if !pub_out.status.success() {
+        anyhow::bail!(
+            "Failed to read Ed25519 private key {}: {}",
+            private_key_path.display(),
+            String::from_utf8_lossy(&pub_out.stderr).trim()
+        );
+    }
+    let key_id = compute_public_key_id(&pub_out.stdout);
+
+    report.manifest.authenticity = AUTHENTICITY_ED25519_SIGNED.to_string();
+    report.signature = None;
+    seal_report(report)?;
+
+    let mut msg_file = NamedTempFile::new()?;
+    msg_file.write_all(report.proof_hash.as_bytes())?;
+    msg_file.flush()?;
+    let sig_file = NamedTempFile::new()?;
+
+    let sign_out = Command::new("openssl")
+        .args(["pkeyutl", "-sign", "-inkey"])
+        .arg(private_key_path)
+        .args(["-rawin", "-in"])
+        .arg(msg_file.path())
+        .arg("-out")
+        .arg(sig_file.path())
+        .output()
+        .context("Failed to sign proof artifact with `openssl pkeyutl`")?;
+    if !sign_out.status.success() {
+        anyhow::bail!(
+            "Ed25519 signing failed: {}",
+            String::from_utf8_lossy(&sign_out.stderr).trim()
+        );
+    }
+
+    let sig_bytes = fs::read(sig_file.path())?;
+    report.signature = Some(ArtifactSignature {
+        algorithm: "ed25519".to_string(),
+        key_id,
+        signature_hex: hex::encode(&sig_bytes),
+    });
+    Ok(())
+}
+
+/// Computes and sets `report.proof_hash` over the canonical report payload.
+pub fn seal_report(report: &mut VerificationReport) -> Result<()> {
+    report.proof_hash = compute_canonical_proof_hash(report)?;
+    Ok(())
+}
+
+/// Atomically writes `.codeproof/report.json` inside `root` and returns the written file path.
+pub fn write_report_artifact(root: &Path, report: &VerificationReport) -> Result<PathBuf> {
+    let dir = root.join(".codeproof");
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create artifact directory {}", dir.display()))?;
+    let path = dir.join("report.json");
+    let json = serde_json::to_string_pretty(report)?;
+    let mut tmp = NamedTempFile::new_in(&dir)
+        .with_context(|| format!("Failed to create temp artifact in {}", dir.display()))?;
+    tmp.write_all(json.as_bytes())?;
+    tmp.flush()?;
+    tmp.persist(&path).map_err(|e| {
+        anyhow::anyhow!("Failed to persist artifact {}: {}", path.display(), e.error)
+    })?;
+    Ok(path)
+}
+
+/// Verifies integrity digest (`proof_hash`), input freshness, and optional Ed25519 signature.
+pub fn verify_proof_artifact(
+    artifact_path: &Path,
+    repo_root: &Path,
+    config_path: Option<&Path>,
+) -> Result<ProofCheckResult> {
+    verify_proof_artifact_with_key(artifact_path, repo_root, config_path, None)
+}
+
+/// Verifies integrity digest, input freshness, and (when `verify_key` is provided) Ed25519 authenticity.
+pub fn verify_proof_artifact_with_key(
+    artifact_path: &Path,
+    repo_root: &Path,
+    config_path: Option<&Path>,
+    verify_key: Option<&Path>,
+) -> Result<ProofCheckResult> {
+    let raw = fs::read_to_string(artifact_path)
+        .with_context(|| format!("Failed to read proof artifact {}", artifact_path.display()))?;
+    let report: VerificationReport = serde_json::from_str(&raw)
+        .with_context(|| format!("Invalid proof JSON in {}", artifact_path.display()))?;
+
+    let actual_proof_hash = compute_canonical_proof_hash(&report)?;
+    let proof_hash_valid = actual_proof_hash == report.proof_hash;
+
+    let root = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_path_buf());
+    let (config, resolved_cfg_path) = CodeProofConfig::load(&root, config_path)?;
+    let files = collect_source_files(&root, &config)?;
+    let live_source_hash = compute_source_tree_hash(&files);
+    let source_tree_fresh = live_source_hash == report.source_tree_hash;
+
+    let live_config_digest = compute_config_digest(resolved_cfg_path.as_deref());
+    let config_fresh = live_config_digest == report.manifest.config_digest;
+
+    let live_dep_digest = compute_dependency_digest(&root);
+    let dependencies_fresh = live_dep_digest == report.manifest.dependency_digest;
+
+    let signature_present = report.signature.is_some();
+    let signature_valid = match verify_key {
+        None => None,
+        Some(pub_key_path) => Some(verify_ed25519_signature(
+            &report,
+            proof_hash_valid,
+            pub_key_path,
+        )?),
+    };
+
+    let authenticity_note = match (signature_present, signature_valid) {
+        (_, Some(true)) => format!(
+            "Ed25519 signature verified against {} (key_id: {}).",
+            verify_key.map(|p| p.display().to_string()).unwrap_or_default(),
+            report
+                .signature
+                .as_ref()
+                .map(|s| s.key_id.as_str())
+                .unwrap_or("")
+        ),
+        (true, Some(false)) => "Ed25519 signature verification FAILED (tampered or mismatched key).".to_string(),
+        (false, Some(false)) => "Artifact is unsigned; --verify-key requires a signed artifact.".to_string(),
+        (true, None) => "Artifact contains an Ed25519 signature (pass --verify-key <PUB.pem> to verify cryptographically).".to_string(),
+        (false, None) => "Unsigned SHA-256 digest verifies content integrity only, not cryptographic authenticity.".to_string(),
+    };
+
+    Ok(ProofCheckResult {
+        project_name: report.project_name,
+        report_verdict: report.verdict,
+        proof_hash_valid,
+        source_tree_fresh,
+        config_fresh,
+        dependencies_fresh,
+        signature_present,
+        signature_valid,
+        expected_proof_hash: report.proof_hash,
+        actual_proof_hash,
+        recorded_source_hash: report.source_tree_hash,
+        live_source_hash,
+        authenticity_note,
+    })
+}
+
+fn verify_ed25519_signature(
+    report: &VerificationReport,
+    proof_hash_valid: bool,
+    pub_key_path: &Path,
+) -> Result<bool> {
+    if !pub_key_path.exists() {
+        anyhow::bail!(
+            "Verification public key not found: {}",
+            pub_key_path.display()
+        );
+    }
+    if !proof_hash_valid {
+        return Ok(false);
+    }
+    let Some(ref sig) = report.signature else {
+        return Ok(false);
+    };
+    if sig.algorithm != "ed25519" {
+        return Ok(false);
+    }
+    let pub_pem = fs::read(pub_key_path)
+        .with_context(|| format!("Failed to read public key {}", pub_key_path.display()))?;
+    if compute_public_key_id(&pub_pem) != sig.key_id {
+        return Ok(false);
+    }
+    let Ok(sig_bytes) = hex::decode(&sig.signature_hex) else {
+        return Ok(false);
+    };
+
+    let mut msg_file = NamedTempFile::new()?;
+    msg_file.write_all(report.proof_hash.as_bytes())?;
+    msg_file.flush()?;
+    let mut sig_file = NamedTempFile::new()?;
+    sig_file.write_all(&sig_bytes)?;
+    sig_file.flush()?;
+
+    let verify_out = Command::new("openssl")
+        .args(["pkeyutl", "-verify", "-pubin", "-inkey"])
+        .arg(pub_key_path)
+        .args(["-rawin", "-in"])
+        .arg(msg_file.path())
+        .arg("-sigfile")
+        .arg(sig_file.path())
+        .output()
+        .context("Failed to run `openssl pkeyutl -verify`")?;
+    Ok(verify_out.status.success())
+}

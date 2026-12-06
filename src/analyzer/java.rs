@@ -1,0 +1,308 @@
+use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use tree_sitter::Node;
+
+pub fn analyze(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    out: &mut FileAnalysis,
+) {
+    walk(root, source, file, is_test_file, false, out);
+}
+
+fn walk(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    in_interface: bool,
+    out: &mut FileAnalysis,
+) {
+    match node.kind() {
+        "interface_declaration" => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                walk(child, source, file, is_test_file, true, out);
+            }
+            return;
+        }
+        "method_declaration" => {
+            let method_name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).to_string())
+                .unwrap_or_else(|| "<anonymous>".to_string());
+
+            let annotations = collect_java_annotations(node, source);
+            let is_test_method = annotations.iter().any(|a| a.starts_with("@Test"));
+            let is_skipped = annotations
+                .iter()
+                .any(|a| a.starts_with("@Disabled") || a.starts_with("@Ignore"));
+
+            if is_test_method {
+                let mut req_ids = extract_requirement_ids(&method_name);
+                for comment in collect_preceding_comments(node, source) {
+                    for id in extract_requirement_ids(&comment) {
+                        if !req_ids.contains(&id) {
+                            req_ids.push(id);
+                        }
+                    }
+                }
+                if let Some(body) = node.child_by_field_name("body") {
+                    for id in extract_requirement_ids(node_text(body, source)) {
+                        if !req_ids.contains(&id) {
+                            req_ids.push(id);
+                        }
+                    }
+                }
+
+                if is_skipped {
+                    out.findings.push(make_finding(
+                        FindingKind::SkippedTest,
+                        Severity::High,
+                        file,
+                        node,
+                        &method_name,
+                        format!("JUnit test `{method_name}` is skipped via @Disabled/@Ignore"),
+                        source,
+                    ));
+                }
+
+                let assertions = if let Some(body) = node.child_by_field_name("body") {
+                    count_java_assertions(body, source, file, &method_name, out)
+                } else {
+                    0
+                };
+
+                if !is_skipped && assertions == 0 {
+                    out.findings.push(make_finding(
+                        FindingKind::AssertionlessTest,
+                        Severity::High,
+                        file,
+                        node,
+                        &method_name,
+                        format!("JUnit test `{method_name}` has no non-tautological assertions"),
+                        source,
+                    ));
+                }
+
+                out.tests.push(TestCase {
+                    name: method_name,
+                    file: file.to_string(),
+                    line: node.start_position().row + 1,
+                    end_line: node.end_position().row + 1,
+                    assertions,
+                    skipped: is_skipped,
+                    requirement_ids: req_ids,
+                });
+                return;
+            }
+
+            if !is_test_file && !in_interface {
+                let lower = method_name.to_ascii_lowercase();
+                if lower.starts_with("mock")
+                    || lower.starts_with("fake")
+                    || lower.starts_with("stub")
+                {
+                    out.findings.push(make_finding(
+                        FindingKind::MockedProduction,
+                        Severity::High,
+                        file,
+                        node,
+                        &method_name,
+                        format!(
+                            "Production Java method `{method_name}` appears to be a mock or stub"
+                        ),
+                        source,
+                    ));
+                }
+
+                if let Some(body) = node.child_by_field_name("body") {
+                    if is_empty_java_block(body)
+                        && !node_text(body, source)
+                            .to_ascii_lowercase()
+                            .contains("intentionally empty")
+                    {
+                        out.findings.push(make_finding(
+                            FindingKind::PlaceholderImpl,
+                            Severity::Critical,
+                            file,
+                            node,
+                            &method_name,
+                            format!("Java method `{method_name}` has an empty body"),
+                            source,
+                        ));
+                    } else {
+                        walk_prod_body(body, source, file, &method_name, out);
+                    }
+                }
+                return;
+            }
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk(child, source, file, is_test_file, in_interface, out);
+    }
+}
+
+fn walk_prod_body(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    method_name: &str,
+    out: &mut FileAnalysis,
+) {
+    match node.kind() {
+        "throw_statement" => {
+            let txt = node_text(node, source);
+            if txt.contains("UnsupportedOperationException") || contains_placeholder_phrase(txt) {
+                out.findings.push(make_finding(
+                    FindingKind::PlaceholderImpl,
+                    Severity::Critical,
+                    file,
+                    node,
+                    method_name,
+                    format!("Placeholder throw statement found in `{method_name}`"),
+                    source,
+                ));
+            }
+        }
+        "catch_clause" => {
+            if let Some(body) = node.child_by_field_name("body")
+                && is_empty_java_block(body)
+            {
+                out.findings.push(make_finding(
+                    FindingKind::SwallowedError,
+                    Severity::Medium,
+                    file,
+                    node,
+                    method_name,
+                    format!("Empty catch block in `{method_name}` silently swallows exceptions"),
+                    source,
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_prod_body(child, source, file, method_name, out);
+    }
+}
+
+fn count_java_assertions(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    method_name: &str,
+    out: &mut FileAnalysis,
+) -> usize {
+    let mut count = 0;
+
+    if node.kind() == "method_invocation"
+        && let Some(name_node) = node.child_by_field_name("name")
+    {
+        let call_name = node_text(name_node, source).trim();
+        let is_assert = matches!(
+            call_name,
+            "assertEquals"
+                | "assertNotEquals"
+                | "assertTrue"
+                | "assertFalse"
+                | "assertNotNull"
+                | "assertNull"
+                | "assertThrows"
+                | "assertDoesNotThrow"
+                | "assertArrayEquals"
+                | "assertThat"
+        );
+        if is_assert {
+            let full = node_text(node, source);
+            if is_tautological_java_assert(call_name, full) {
+                out.findings.push(make_finding(
+                    FindingKind::TautologicalAssertion,
+                    Severity::High,
+                    file,
+                    node,
+                    method_name,
+                    format!("Tautological assertion `{full}` in `{method_name}`"),
+                    source,
+                ));
+            } else {
+                count += 1;
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        count += count_java_assertions(child, source, file, method_name, out);
+    }
+    count
+}
+
+fn is_tautological_java_assert(call_name: &str, full: &str) -> bool {
+    let compact: String = full.chars().filter(|c| !c.is_whitespace()).collect();
+    if call_name == "assertTrue" && compact.ends_with("assertTrue(true)") {
+        return true;
+    }
+    if call_name == "assertEquals"
+        && let Some(start) = compact.find('(')
+        && let Some(end) = compact.rfind(')')
+    {
+        let args: Vec<&str> = compact[start + 1..end].split(',').collect();
+        if args.len() == 2 && !args[0].is_empty() && args[0] == args[1] {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_java_annotations(method_node: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cursor = method_node.walk();
+    for child in method_node.children(&mut cursor) {
+        if child.kind() == "modifiers" {
+            let mut m_cursor = child.walk();
+            for m_child in child.children(&mut m_cursor) {
+                if m_child.kind() == "marker_annotation" || m_child.kind() == "annotation" {
+                    out.push(node_text(m_child, source).trim().to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_empty_java_block(block: Node<'_>) -> bool {
+    if block.kind() != "block" {
+        return false;
+    }
+    let mut cursor = block.walk();
+    for child in block.children(&mut cursor) {
+        let kind = child.kind();
+        if kind != "{" && kind != "}" && kind != "line_comment" && kind != "block_comment" {
+            return false;
+        }
+    }
+    true
+}
+
+fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
+    let mut comments = Vec::new();
+    let mut cur = node.prev_sibling();
+    while let Some(prev) = cur {
+        if prev.kind() == "line_comment" || prev.kind() == "block_comment" {
+            comments.push(node_text(prev, source).to_string());
+            cur = prev.prev_sibling();
+        } else {
+            break;
+        }
+    }
+    comments
+}

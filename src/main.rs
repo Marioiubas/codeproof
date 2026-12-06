@@ -1,0 +1,857 @@
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use codeproof::analyzer::collect_source_files;
+use codeproof::artifact::{
+    build_environment_manifest_with_isolation, compute_config_digest, compute_dependency_digest,
+    compute_source_tree_hash, generate_ed25519_keypair, verify_proof_artifact_with_key,
+};
+use codeproof::bench::{
+    BenchSuite, render_bench_markdown, render_bench_terminal, run_benchmark_suite,
+};
+use codeproof::compare::{compare_reports, render_diff_markdown, render_diff_terminal};
+use codeproof::config::{CodeProofConfig, generate_starter_config};
+use codeproof::discover::{
+    discover_requirements, render_discovered_terminal, render_discovered_toml,
+};
+use codeproof::doctor::{render_doctor_terminal, render_rule_explanation, run_doctor};
+use codeproof::git_diff::compute_diff_scope;
+use codeproof::html::render_html;
+use codeproof::mcp::{self, McpConfig};
+use codeproof::model::{ExecutionMode, Severity, Verdict, VerificationReport};
+use codeproof::mutation::{MutationOptions, run_mutation_testing};
+use codeproof::report::{
+    render_findings_terminal, render_markdown, render_mutation_terminal, render_terminal,
+};
+use codeproof::sarif::render_sarif;
+use codeproof::verifier::{VerifyOptions, resolve_execution_policy, scan_only, verify_project};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "codeproof",
+    version,
+    about = "Evidence-based verification engine for software claims"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Terminal,
+    Json,
+    Markdown,
+    Sarif,
+    Html,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DiscoverFormat {
+    Terminal,
+    Toml,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ExecModeArg {
+    StaticOnly,
+    TrustedLocal,
+    Isolated,
+}
+
+impl From<ExecModeArg> for ExecutionMode {
+    fn from(arg: ExecModeArg) -> Self {
+        match arg {
+            ExecModeArg::StaticOnly => ExecutionMode::StaticOnly,
+            ExecModeArg::TrustedLocal => ExecutionMode::TrustedLocal,
+            ExecModeArg::Isolated => ExecutionMode::Isolated,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum BenchSuiteArg {
+    Regression,
+    Dev,
+    Heldout,
+    All,
+}
+
+impl From<BenchSuiteArg> for BenchSuite {
+    fn from(arg: BenchSuiteArg) -> Self {
+        match arg {
+            BenchSuiteArg::Regression => BenchSuite::Regression,
+            BenchSuiteArg::Dev => BenchSuite::Dev,
+            BenchSuiteArg::Heldout => BenchSuite::Heldout,
+            BenchSuiteArg::All => BenchSuite::All,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Run verification: AST integrity scan, tests, requirements traceability, and optional mutation testing
+    Verify {
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Optional path to codeproof.toml
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+        /// Optional file path to write the rendered output to instead of stdout
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Run AST-guided mutation testing in isolated workspace copies
+        #[arg(long)]
+        mutate: bool,
+        /// Maximum number of mutants to test
+        #[arg(long, default_value_t = 25)]
+        max_mutants: usize,
+        /// Only mutate files matching this substring
+        #[arg(long)]
+        filter: Option<String>,
+        /// Scope mutation testing to lines changed relative to this git ref (e.g. HEAD, main)
+        #[arg(long)]
+        diff: Option<String>,
+        /// Parallel mutation worker count (0 = auto)
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+        /// Execution mode (`static-only`, `trusted-local`, `isolated`)
+        #[arg(long, value_enum, default_value_t = ExecModeArg::TrustedLocal)]
+        exec_mode: ExecModeArg,
+        /// Skip executing the baseline test suite
+        #[arg(long)]
+        skip_tests: bool,
+        /// Disable content-addressed mutant caching
+        #[arg(long)]
+        no_cache: bool,
+        /// Do not write `.codeproof/report.json`
+        #[arg(long)]
+        no_artifact: bool,
+        /// Path to runtime LCOV or Istanbul/Vitest coverage report
+        #[arg(long)]
+        coverage: Option<PathBuf>,
+        /// Execute configured behavioral contracts from codeproof.toml
+        #[arg(long)]
+        run_contracts: bool,
+        /// Override base URL for HTTP behavioral contracts
+        #[arg(long)]
+        contract_base_url: Option<String>,
+        /// Allow non-loopback hosts when running behavioral contracts
+        #[arg(long)]
+        allow_remote_contracts: bool,
+        /// Optional Ed25519 private key PEM path to sign `.codeproof/report.json`
+        #[arg(long)]
+        sign_key: Option<PathBuf>,
+        /// Always run the full test suite for each mutant instead of two-stage fast-fail
+        #[arg(long)]
+        full_suite: bool,
+        /// Container image for `--exec-mode isolated` (Docker/Podman)
+        #[arg(long)]
+        container_image: Option<String>,
+        /// Preferred container runtime (`docker` or `podman`) for `--exec-mode isolated`
+        #[arg(long)]
+        container_runtime: Option<String>,
+        /// Automatically collect runtime coverage (via `[project].coverage_command` or native Node.js V8 per-test runner)
+        #[arg(long)]
+        collect_coverage: bool,
+        /// Baseline `.codeproof/report.json` path for diff invalidation context (`CP014`)
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+    },
+    /// Fast tree-sitter AST scan for placeholders, secrets, skipped tests, tautologies, and swallowed errors
+    Scan {
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Optional path to codeproof.toml
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+        /// Optional file path to write the rendered output to
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Run AST-guided mutation testing in isolated workspace copies
+    Mutate {
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Optional path to codeproof.toml
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Maximum number of mutants to test
+        #[arg(long, default_value_t = 25)]
+        max_mutants: usize,
+        /// Only mutate files matching this substring
+        #[arg(long)]
+        filter: Option<String>,
+        /// Scope mutation testing to lines changed relative to this git ref
+        #[arg(long)]
+        diff: Option<String>,
+        /// Parallel mutation worker count (0 = auto)
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+        /// Execution mode (`static-only`, `trusted-local`, `isolated`)
+        #[arg(long, value_enum, default_value_t = ExecModeArg::TrustedLocal)]
+        exec_mode: ExecModeArg,
+        /// Container image for `--exec-mode isolated` (Docker/Podman)
+        #[arg(long)]
+        container_image: Option<String>,
+        /// Preferred container runtime (`docker` or `podman`) for `--exec-mode isolated`
+        #[arg(long)]
+        container_runtime: Option<String>,
+        /// Disable content-addressed mutant caching
+        #[arg(long)]
+        no_cache: bool,
+        /// Always run the full test suite for each mutant instead of fast-fail filtering
+        #[arg(long)]
+        full_suite: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+        /// Optional file path to write the rendered output to
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Initialize a starter `codeproof.toml` in the target repository
+    Init {
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Overwrite existing codeproof.toml
+        #[arg(long)]
+        force: bool,
+    },
+    /// Generate an Ed25519 PEM keypair for signing verification reports
+    Keygen {
+        /// Output directory for `codeproof-ed25519.pem` and `codeproof-ed25519.pub.pem`
+        #[arg(long, default_value = ".")]
+        out_dir: PathBuf,
+    },
+    /// Verify SHA-256 integrity digest, freshness, and optional Ed25519 signature of `.codeproof/report.json`
+    CheckProof {
+        /// Path to the report JSON artifact (defaults to `<path>/.codeproof/report.json`)
+        #[arg(long)]
+        artifact: Option<PathBuf>,
+        /// Optional path to codeproof.toml
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Optional Ed25519 public key PEM path to cryptographically verify `report.signature`
+        #[arg(long)]
+        verify_key: Option<PathBuf>,
+        /// Output format (`terminal` or `json`)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
+    /// Compare a baseline report JSON against a current report JSON and flag regressions
+    Compare {
+        /// Baseline VerificationReport JSON path
+        baseline: PathBuf,
+        /// Current VerificationReport JSON path
+        current: PathBuf,
+        /// Output format (`terminal`, `json`, or `markdown`)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+        /// Optional file path to write comparison output
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Auto-discover candidate requirements from public symbols and tests
+    Discover {
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Optional path to existing codeproof.toml
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Output format (`terminal`, `toml`, or `json`)
+        #[arg(long, value_enum, default_value_t = DiscoverFormat::Terminal)]
+        format: DiscoverFormat,
+        /// Write discovered configuration directly to `<path>/codeproof.toml`
+        #[arg(long)]
+        write: bool,
+        /// Overwrite existing codeproof.toml when `--write` is passed
+        #[arg(long)]
+        force: bool,
+    },
+    /// Watch repository files and re-run verification automatically on edits
+    Watch {
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Optional path to codeproof.toml
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Polling interval in milliseconds
+        #[arg(long, default_value_t = 1000)]
+        interval: u64,
+        /// Run AST-guided mutation testing on each change
+        #[arg(long)]
+        mutate: bool,
+        /// Maximum mutants when `--mutate` is enabled
+        #[arg(long, default_value_t = 25)]
+        max_mutants: usize,
+        /// Stop after N verification cycles (0 = run continuously until interrupted)
+        #[arg(long, default_value_t = 0)]
+        max_cycles: usize,
+    },
+    /// Explain a CodeProof rule (`CP001`..`CP014`, `CP101`, or `all`)
+    Explain {
+        /// Rule ID, slug, or `all`
+        rule: String,
+    },
+    /// Diagnose local toolchain, git, config, and grammar readiness
+    Doctor {
+        /// Repository root path
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Output format (`terminal` or `json`)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+    },
+    /// Run the CodeProof Bench accuracy harness and report Precision, Recall, F1, and 95% CIs
+    Bench {
+        /// Benchmark suite to evaluate (`regression`, `dev`, `heldout`, `all`)
+        #[arg(long, value_enum, default_value_t = BenchSuiteArg::Regression)]
+        suite: BenchSuiteArg,
+        /// Path to an external JSON corpus file (required for `--suite heldout`)
+        #[arg(long)]
+        corpus: Option<PathBuf>,
+        /// Output format (`terminal`, `json`, or `markdown`)
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+        /// Optional file path to write benchmark output
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Start the Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
+    Mcp {
+        /// Restrict all MCP tool file access to this workspace root (defaults to current working directory)
+        #[arg(long)]
+        allow_root: Option<PathBuf>,
+        /// Forbid executing repository test commands or mutations via MCP
+        #[arg(long)]
+        read_only: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("codeproof error: {err:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn emit_output(content: String, output_path: Option<&Path>) -> Result<()> {
+    match output_path {
+        Some(path) => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, content)
+                .with_context(|| format!("Failed to write output file {}", path.display()))?;
+        }
+        None => print!("{content}"),
+    }
+    Ok(())
+}
+
+fn verdict_exit_code(verdict: Verdict) -> ExitCode {
+    match verdict {
+        Verdict::Pass => ExitCode::SUCCESS,
+        Verdict::Fail => ExitCode::from(1),
+        Verdict::Inconclusive => ExitCode::from(3),
+    }
+}
+
+fn run() -> Result<ExitCode> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Verify {
+            path,
+            config,
+            format,
+            output,
+            mutate,
+            max_mutants,
+            filter,
+            diff,
+            jobs,
+            exec_mode,
+            skip_tests,
+            no_cache,
+            no_artifact,
+            coverage,
+            run_contracts,
+            contract_base_url,
+            allow_remote_contracts,
+            sign_key,
+            full_suite,
+            container_image,
+            container_runtime,
+            collect_coverage,
+            baseline,
+        } => {
+            let execution_mode: ExecutionMode = exec_mode.into();
+            let opts = VerifyOptions {
+                root: path,
+                config_path: config,
+                run_tests: !skip_tests && execution_mode != ExecutionMode::StaticOnly,
+                run_mutation: mutate,
+                max_mutants,
+                mutation_filter: filter,
+                diff_ref: diff,
+                jobs,
+                use_cache: !no_cache,
+                cache_path: None,
+                write_artifact: !no_artifact,
+                execution_mode,
+                coverage_path: coverage,
+                run_contracts,
+                contract_base_url,
+                allow_remote_contracts,
+                sign_key,
+                full_suite_mutation: full_suite,
+                container_image,
+                container_runtime,
+                collect_coverage,
+                baseline_report: baseline,
+            };
+            let report = verify_project(&opts)?;
+            let rendered = match format {
+                OutputFormat::Terminal => render_terminal(&report),
+                OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
+                OutputFormat::Markdown => render_markdown(&report),
+                OutputFormat::Sarif => format!("{}\n", render_sarif(&report)?),
+                OutputFormat::Html => render_html(&report),
+            };
+            emit_output(rendered, output.as_deref())?;
+            Ok(verdict_exit_code(report.verdict))
+        }
+        Commands::Scan {
+            path,
+            config,
+            format,
+            output,
+        } => {
+            let scan = scan_only(&path, config.as_deref())?;
+            let rendered = match format {
+                OutputFormat::Terminal => format!(
+                    "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n\n{}",
+                    scan.files.len(),
+                    scan.tests.len(),
+                    scan.suppressed_findings,
+                    render_findings_terminal(&scan.findings)
+                ),
+                OutputFormat::Json | OutputFormat::Sarif | OutputFormat::Html => format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "files_scanned": scan.files.len(),
+                        "test_cases_found": scan.tests.len(),
+                        "suppressed_findings": scan.suppressed_findings,
+                        "findings": scan.findings
+                    }))?
+                ),
+                OutputFormat::Markdown => {
+                    let mut md = format!(
+                        "### CodeProof Static Scan\n\n- **Files Scanned:** {}\n- **Tests Discovered:** {}\n- **Suppressed:** {}\n- **Findings:** {}\n\n",
+                        scan.files.len(),
+                        scan.tests.len(),
+                        scan.suppressed_findings,
+                        scan.findings.len()
+                    );
+                    for f in &scan.findings {
+                        md.push_str(&format!(
+                            "- **{}** `{}:{}` — {}\n",
+                            f.severity.label(),
+                            f.file,
+                            f.line,
+                            f.message
+                        ));
+                    }
+                    md
+                }
+            };
+            emit_output(rendered, output.as_deref())?;
+            let has_blocker = scan
+                .findings
+                .iter()
+                .any(|f| matches!(f.severity, Severity::Critical | Severity::High));
+            Ok(if has_blocker {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        Commands::Mutate {
+            path,
+            config,
+            max_mutants,
+            filter,
+            diff,
+            jobs,
+            exec_mode,
+            container_image,
+            container_runtime,
+            no_cache,
+            full_suite,
+            format,
+            output,
+        } => {
+            let root = path.canonicalize().unwrap_or(path);
+            let (cfg, resolved_cfg) = CodeProofConfig::load(&root, config.as_deref())?;
+            let scan = scan_only(&root, config.as_deref())?;
+            let diff_scope = match diff {
+                Some(ref base) => Some(compute_diff_scope(&root, base)?),
+                None => None,
+            };
+            let mode: ExecutionMode = exec_mode.into();
+            let eff_img = container_image
+                .as_deref()
+                .or(cfg.project.container_image.as_deref());
+            let policy = resolve_execution_policy(mode, eff_img, container_runtime.as_deref())?;
+            let source_tree_hash = compute_source_tree_hash(&scan.files);
+            let cfg_digest = compute_config_digest(resolved_cfg.as_deref());
+            let dep_digest = compute_dependency_digest(&root);
+            let env_fp = build_environment_manifest_with_isolation(
+                mode,
+                container_runtime.as_deref(),
+                eff_img,
+            )
+            .fingerprint;
+            let cache_path = (!no_cache).then(|| root.join(".codeproof/cache.json"));
+
+            let mut_opts = MutationOptions {
+                filter: filter.as_deref(),
+                max_mutants,
+                jobs,
+                diff_scope: diff_scope.as_ref(),
+                cache_path,
+                source_tree_hash: Some(&source_tree_hash),
+                config_digest: &cfg_digest,
+                dependency_digest: &dep_digest,
+                env_fingerprint: &env_fp,
+                policy,
+                runtime_coverage: None,
+                execution_graph: None,
+                full_suite,
+            };
+            let summary = run_mutation_testing(&root, &cfg, &scan.files, &mut_opts)?;
+            let rendered = match format {
+                OutputFormat::Terminal | OutputFormat::Html => render_mutation_terminal(&summary),
+                OutputFormat::Json | OutputFormat::Sarif => {
+                    format!("{}\n", serde_json::to_string_pretty(&summary)?)
+                }
+                OutputFormat::Markdown => {
+                    let score = summary
+                        .conclusive_score_pct
+                        .map(|s| format!("{s:.1}%"))
+                        .unwrap_or_else(|| "INCONCLUSIVE".to_string());
+                    format!(
+                        "### Mutation Summary: `{score}`\n\n- Eligible: {}\n- Tested: {}\n- Killed: {}\n- Survived: {}\n- Timeouts: {}\n- Compile Errors: {}\n- Infra Errors: {}\n",
+                        summary.eligible_candidates,
+                        summary.tested,
+                        summary.killed,
+                        summary.survived,
+                        summary.timeouts,
+                        summary.compile_errors,
+                        summary.infra_errors
+                    )
+                }
+            };
+            emit_output(rendered, output.as_deref())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Init { path, force } => {
+            let target = path.join("codeproof.toml");
+            if target.exists() && !force {
+                anyhow::bail!(
+                    "{} already exists (pass --force to overwrite)",
+                    target.display()
+                );
+            }
+            let starter = generate_starter_config(&path);
+            fs::write(&target, starter)
+                .with_context(|| format!("Failed to write {}", target.display()))?;
+            println!("Created {}", target.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Keygen { out_dir } => {
+            let (priv_path, pub_path) = generate_ed25519_keypair(&out_dir)?;
+            println!("Private key : {}", priv_path.display());
+            println!("Public key  : {}", pub_path.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::CheckProof {
+            artifact,
+            config,
+            verify_key,
+            format,
+            path,
+        } => {
+            let artifact_path = artifact.unwrap_or_else(|| path.join(".codeproof/report.json"));
+            let check = verify_proof_artifact_with_key(
+                &artifact_path,
+                &path,
+                config.as_deref(),
+                verify_key.as_deref(),
+            )?;
+            match format {
+                OutputFormat::Json => {
+                    println!("{}", serde_json::to_string_pretty(&check)?);
+                }
+                _ => {
+                    println!(
+                        "Project: {}  |  Recorded Verdict: {}",
+                        check.project_name,
+                        check.report_verdict.label()
+                    );
+                    println!(
+                        "Artifact Digest Valid : {} ({})",
+                        if check.proof_hash_valid { "YES" } else { "NO" },
+                        &check.actual_proof_hash[..check.actual_proof_hash.len().min(16)]
+                    );
+                    println!(
+                        "Source Tree Fresh     : {} ({})",
+                        if check.source_tree_fresh {
+                            "YES"
+                        } else {
+                            "NO (modified since report)"
+                        },
+                        &check.live_source_hash[..check.live_source_hash.len().min(16)]
+                    );
+                    println!(
+                        "Config Fresh          : {}",
+                        if check.config_fresh { "YES" } else { "NO" }
+                    );
+                    println!(
+                        "Dependencies Fresh    : {}",
+                        if check.dependencies_fresh {
+                            "YES"
+                        } else {
+                            "NO"
+                        }
+                    );
+                    if check.signature_present || check.signature_valid.is_some() {
+                        let sig_label = match check.signature_valid {
+                            Some(true) => "YES (verified)",
+                            Some(false) => "NO (INVALID)",
+                            None => "PRESENT (pass --verify-key to verify)",
+                        };
+                        println!("Ed25519 Signature     : {sig_label}");
+                    }
+                    println!("Note                  : {}", check.authenticity_note);
+                }
+            }
+            let sig_ok = check.signature_valid != Some(false);
+            Ok(
+                if check.proof_hash_valid
+                    && check.source_tree_fresh
+                    && check.config_fresh
+                    && check.dependencies_fresh
+                    && sig_ok
+                {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                },
+            )
+        }
+        Commands::Compare {
+            baseline,
+            current,
+            format,
+            output,
+        } => {
+            let base_raw = fs::read_to_string(&baseline)
+                .with_context(|| format!("Failed to read baseline {}", baseline.display()))?;
+            let curr_raw = fs::read_to_string(&current)
+                .with_context(|| format!("Failed to read current {}", current.display()))?;
+            let base_rep: VerificationReport = serde_json::from_str(&base_raw)?;
+            let curr_rep: VerificationReport = serde_json::from_str(&curr_raw)?;
+            let diff = compare_reports(&base_rep, &curr_rep);
+
+            let rendered = match format {
+                OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&diff)?),
+                OutputFormat::Markdown => render_diff_markdown(&diff),
+                _ => render_diff_terminal(&diff),
+            };
+            emit_output(rendered, output.as_deref())?;
+            Ok(if diff.has_regressions {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        Commands::Discover {
+            path,
+            config,
+            format,
+            write,
+            force,
+        } => {
+            let root = path.canonicalize().unwrap_or(path);
+            let (cfg, _) = CodeProofConfig::load(&root, config.as_deref())?;
+            let items = discover_requirements(&root, &cfg)?;
+            let toml_out = render_discovered_toml(
+                &cfg.project.name,
+                cfg.project.test_command.as_deref(),
+                &items,
+            );
+            if write {
+                let target = root.join("codeproof.toml");
+                if target.exists() && !force {
+                    anyhow::bail!(
+                        "{} already exists (pass --force to overwrite)",
+                        target.display()
+                    );
+                }
+                fs::write(&target, &toml_out)
+                    .with_context(|| format!("Failed to write {}", target.display()))?;
+                println!(
+                    "Wrote {} ({} requirement(s))",
+                    target.display(),
+                    items.len()
+                );
+            } else {
+                match format {
+                    DiscoverFormat::Terminal => print!("{}", render_discovered_terminal(&items)),
+                    DiscoverFormat::Toml => print!("{toml_out}"),
+                    DiscoverFormat::Json => {
+                        println!("{}", serde_json::to_string_pretty(&items)?);
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Watch {
+            path,
+            config,
+            interval,
+            mutate,
+            max_mutants,
+            max_cycles,
+        } => {
+            let root = path.canonicalize().unwrap_or(path);
+            let mut last_hash = String::new();
+            let mut cycle = 0usize;
+            let mut last_verdict;
+            let sleep_dur = Duration::from_millis(interval.max(100));
+
+            loop {
+                let (cfg, _) = CodeProofConfig::load(&root, config.as_deref())?;
+                let files = collect_source_files(&root, &cfg)?;
+                let current_hash = compute_source_tree_hash(&files);
+
+                if current_hash != last_hash {
+                    cycle += 1;
+                    last_hash = current_hash;
+                    println!(
+                        "=== CodeProof Watch Cycle #{cycle} ({}) ===",
+                        cfg.project.name
+                    );
+                    let opts = VerifyOptions {
+                        root: root.clone(),
+                        config_path: config.clone(),
+                        run_tests: true,
+                        run_mutation: mutate,
+                        max_mutants,
+                        mutation_filter: None,
+                        diff_ref: None,
+                        jobs: 0,
+                        use_cache: true,
+                        cache_path: None,
+                        write_artifact: false,
+                        execution_mode: ExecutionMode::TrustedLocal,
+                        coverage_path: None,
+                        run_contracts: false,
+                        contract_base_url: None,
+                        allow_remote_contracts: false,
+                        sign_key: None,
+                        full_suite_mutation: false,
+                        container_image: None,
+                        container_runtime: None,
+                        collect_coverage: false,
+                        baseline_report: None,
+                    };
+                    let report = verify_project(&opts)?;
+                    last_verdict = report.verdict;
+                    print!("{}", render_terminal(&report));
+
+                    if max_cycles > 0 && cycle >= max_cycles {
+                        break;
+                    }
+                }
+
+                std::thread::sleep(sleep_dur);
+            }
+
+            Ok(verdict_exit_code(last_verdict))
+        }
+        Commands::Explain { rule } => {
+            print!("{}", render_rule_explanation(&rule)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Doctor { path, format } => {
+            let root = path.canonicalize().unwrap_or(path);
+            let report = run_doctor(&root);
+            match format {
+                OutputFormat::Json => {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+                _ => print!("{}", render_doctor_terminal(&report)),
+            }
+            Ok(if report.healthy {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
+        Commands::Bench {
+            suite,
+            corpus,
+            format,
+            output,
+        } => {
+            let report = run_benchmark_suite(suite.into(), corpus.as_deref())?;
+            let rendered = match format {
+                OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
+                OutputFormat::Markdown => render_bench_markdown(&report),
+                _ => render_bench_terminal(&report),
+            };
+            emit_output(rendered, output.as_deref())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Mcp {
+            allow_root,
+            read_only,
+        } => {
+            let cfg = McpConfig {
+                allow_root: allow_root.unwrap_or_else(|| {
+                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                }),
+                read_only,
+            };
+            mcp::serve_stdio_with_config(&cfg)?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}

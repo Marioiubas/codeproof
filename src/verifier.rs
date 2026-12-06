@@ -1,0 +1,1438 @@
+use crate::analyzer::{ScannedFile, analyze_repo};
+use crate::artifact::{
+    AUTHENTICITY_ED25519_SIGNED, build_artifact_manifest_with_isolation, compute_source_tree_hash,
+    seal_report, sign_report_ed25519, write_report_artifact,
+};
+use crate::config::{CodeProofConfig, RequirementSpec};
+use crate::contracts::{ContractRunConfig, run_requirement_contracts};
+use crate::exec::{ContainerIsolationConfig, ContainerRuntime, ExecutionPolicy, redact_secrets};
+use crate::git_diff::{DiffScope, compute_diff_scope};
+use crate::language::Language;
+use crate::metrics::compute_quality_metrics;
+use crate::model::{
+    ArtifactManifest, ContractOutcome, ContractResult, EvidenceStatus, ExecutionMode, Finding,
+    FindingKind, MutantStatus, MutationSummary, RemediationItem, RequirementCoverageEvidence,
+    RequirementMutationEvidence, RequirementResult, RuntimeEvidenceStatus, RuntimeEvidenceSummary,
+    Severity, TestCase, TestRunSummary, Verdict, VerificationReport,
+};
+use crate::mutation::{MutationOptions, run_mutation_testing};
+use crate::runner::run_command_with_policy;
+use crate::runtime::{
+    build_execution_graph, collect_runtime_coverage, load_runtime_coverage,
+    summarize_requirement_coverage,
+};
+use anyhow::Result;
+use chrono::Utc;
+use globset::Glob;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// Options controlling a full `codeproof verify` run.
+#[derive(Debug, Clone)]
+pub struct VerifyOptions {
+    pub root: PathBuf,
+    pub config_path: Option<PathBuf>,
+    pub run_tests: bool,
+    pub run_mutation: bool,
+    pub max_mutants: usize,
+    pub mutation_filter: Option<String>,
+    pub diff_ref: Option<String>,
+    pub jobs: usize,
+    pub use_cache: bool,
+    pub cache_path: Option<PathBuf>,
+    pub write_artifact: bool,
+    pub execution_mode: ExecutionMode,
+    pub coverage_path: Option<PathBuf>,
+    pub run_contracts: bool,
+    pub contract_base_url: Option<String>,
+    pub allow_remote_contracts: bool,
+    pub sign_key: Option<PathBuf>,
+    pub full_suite_mutation: bool,
+    pub container_image: Option<String>,
+    pub container_runtime: Option<String>,
+    pub collect_coverage: bool,
+    pub baseline_report: Option<PathBuf>,
+}
+
+impl VerifyOptions {
+    pub fn for_path(root: PathBuf) -> Self {
+        Self {
+            root,
+            config_path: None,
+            run_tests: true,
+            run_mutation: false,
+            max_mutants: 25,
+            mutation_filter: None,
+            diff_ref: None,
+            jobs: 0,
+            use_cache: true,
+            cache_path: None,
+            write_artifact: true,
+            execution_mode: ExecutionMode::TrustedLocal,
+            coverage_path: None,
+            run_contracts: false,
+            contract_base_url: None,
+            allow_remote_contracts: false,
+            sign_key: None,
+            full_suite_mutation: false,
+            container_image: None,
+            container_runtime: None,
+            collect_coverage: false,
+            baseline_report: None,
+        }
+    }
+}
+
+/// Builds an `ExecutionPolicy` honoring container isolation flags when `mode == ExecutionMode::Isolated`.
+pub fn resolve_execution_policy(
+    mode: ExecutionMode,
+    container_image: Option<&str>,
+    container_runtime: Option<&str>,
+) -> Result<ExecutionPolicy> {
+    match mode {
+        ExecutionMode::StaticOnly => Ok(ExecutionPolicy::static_only()),
+        ExecutionMode::TrustedLocal => Ok(ExecutionPolicy::trusted_local()),
+        ExecutionMode::Isolated => match container_image {
+            Some(img) => {
+                let mut cfg = ContainerIsolationConfig::for_image(img);
+                if let Some(rt) = container_runtime {
+                    cfg.runtime = Some(ContainerRuntime::parse(rt)?);
+                }
+                Ok(ExecutionPolicy::isolated_with_container(cfg))
+            }
+            None => Ok(ExecutionPolicy::isolated()),
+        },
+    }
+}
+
+/// Executes the end-to-end CodeProof verification pipeline with strict evidence semantics.
+pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
+    let root = opts
+        .root
+        .canonicalize()
+        .unwrap_or_else(|_| opts.root.clone());
+    let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
+    let (scanned_files, analyses) = analyze_repo(&root, &config)?;
+
+    let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
+    let mut findings: Vec<Finding> = analyses
+        .iter()
+        .flat_map(|a| a.findings.clone())
+        .map(sanitize_finding)
+        .collect();
+    findings.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+
+    let tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
+    let prod_files: Vec<String> = scanned_files
+        .iter()
+        .filter(|f| !Language::is_test_file(Path::new(&f.rel_path)))
+        .map(|f| f.rel_path.clone())
+        .collect();
+
+    let diff_scope = match opts.diff_ref {
+        Some(ref base) => Some(compute_diff_scope(&root, base)?),
+        None => None,
+    };
+
+    let effective_mode =
+        if !opts.run_tests && !opts.run_mutation && !opts.run_contracts && !opts.collect_coverage {
+            ExecutionMode::StaticOnly
+        } else {
+            opts.execution_mode
+        };
+    let effective_image = opts
+        .container_image
+        .as_deref()
+        .or(config.project.container_image.as_deref());
+    let policy = resolve_execution_policy(
+        effective_mode,
+        effective_image,
+        opts.container_runtime.as_deref(),
+    )?;
+
+    let test_run = if opts.run_tests {
+        run_baseline_tests(&root, &config, &policy)?
+    } else {
+        None
+    };
+
+    let runtime_status = classify_runtime_status(test_run.as_ref());
+    let source_tree_hash = compute_source_tree_hash(&scanned_files);
+    let container_rt_label = policy
+        .isolation
+        .as_ref()
+        .and_then(|c| c.runtime.map(|r| r.label().to_string()))
+        .or_else(|| opts.container_runtime.clone());
+    let container_img_label = policy.isolation.as_ref().map(|c| c.image.clone());
+    let manifest = build_artifact_manifest_with_isolation(
+        &root,
+        resolved_config_path.as_deref(),
+        &source_tree_hash,
+        effective_mode,
+        container_rt_label.as_deref(),
+        container_img_label.as_deref(),
+    );
+
+    let loaded_coverage = if let Some(ref p) = opts.coverage_path {
+        Some(load_runtime_coverage(&root, p)?)
+    } else if opts.collect_coverage {
+        Some(collect_runtime_coverage(&root, &config, &tests, &policy)?)
+    } else {
+        None
+    };
+    let runtime_evidence = loaded_coverage.as_ref().map(|lc| lc.summary.clone());
+    let per_test_edges = loaded_coverage
+        .as_ref()
+        .map(|lc| lc.per_test_edges.as_slice())
+        .unwrap_or(&[]);
+
+    if let Some(ref rt) = runtime_evidence {
+        collect_runtime_coverage_findings(&config.requirements, &prod_files, rt, &mut findings);
+    }
+
+    let baseline_report: Option<VerificationReport> = match opts.baseline_report {
+        Some(ref path) => {
+            let raw = std::fs::read_to_string(path).map_err(|e| {
+                anyhow::anyhow!("Failed to read baseline report {}: {e}", path.display())
+            })?;
+            let parsed: VerificationReport = serde_json::from_str(&raw).map_err(|e| {
+                anyhow::anyhow!("Invalid baseline report JSON {}: {e}", path.display())
+            })?;
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    if let Some(ref diff) = diff_scope {
+        collect_diff_invalidation_findings(
+            &config.requirements,
+            &prod_files,
+            diff,
+            runtime_status,
+            runtime_evidence.as_ref(),
+            baseline_report.as_ref(),
+            &source_tree_hash,
+            &mut findings,
+        );
+    }
+
+    findings.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+
+    let execution_graph = Some(build_execution_graph(
+        &config.requirements,
+        &tests,
+        &prod_files,
+        runtime_evidence.as_ref(),
+        per_test_edges,
+    ));
+
+    let mutation = if opts.run_mutation
+        && runtime_status == RuntimeEvidenceStatus::Passed
+        && config.project.test_command.is_some()
+    {
+        let resolved_cache = if opts.use_cache {
+            opts.cache_path.clone().or_else(|| {
+                opts.write_artifact
+                    .then(|| root.join(".codeproof/cache.json"))
+            })
+        } else {
+            None
+        };
+        let mut_opts = MutationOptions {
+            filter: opts.mutation_filter.as_deref(),
+            max_mutants: opts.max_mutants,
+            jobs: opts.jobs,
+            diff_scope: diff_scope.as_ref(),
+            cache_path: resolved_cache,
+            source_tree_hash: Some(&source_tree_hash),
+            config_digest: &manifest.config_digest,
+            dependency_digest: &manifest.dependency_digest,
+            env_fingerprint: &manifest.environment.fingerprint,
+            policy: policy.clone(),
+            runtime_coverage: runtime_evidence.as_ref(),
+            execution_graph: execution_graph.as_ref(),
+            full_suite: opts.full_suite_mutation,
+        };
+        Some(run_mutation_testing(
+            &root,
+            &config,
+            &scanned_files,
+            &mut_opts,
+        )?)
+    } else {
+        None
+    };
+
+    let quality_metrics = Some(compute_quality_metrics(&scanned_files, &tests, 10));
+
+    let contract_cfg = ContractRunConfig {
+        enabled: opts.run_contracts,
+        root: root.clone(),
+        policy: policy.clone(),
+        base_url: opts
+            .contract_base_url
+            .clone()
+            .or_else(|| config.contract_config.base_url.clone()),
+        allow_remote: opts.allow_remote_contracts || config.contract_config.allow_remote,
+        default_timeout_ms: config.contract_config.default_timeout_ms,
+    };
+    let contract_results = run_requirement_contracts(&config.contracts, &policy, &contract_cfg);
+
+    let requirements = evaluate_requirements(
+        &config.requirements,
+        &tests,
+        &prod_files,
+        &findings,
+        mutation.as_ref(),
+        runtime_evidence.as_ref(),
+        &contract_results,
+        runtime_status,
+    );
+
+    let (threshold_failures, inconclusive_gates) = evaluate_thresholds(
+        &config,
+        &findings,
+        &requirements,
+        runtime_status,
+        test_run.as_ref(),
+        mutation.as_ref(),
+        &contract_results,
+    );
+
+    let verdict = if !threshold_failures.is_empty() {
+        Verdict::Fail
+    } else if !inconclusive_gates.is_empty() {
+        Verdict::Inconclusive
+    } else {
+        Verdict::Pass
+    };
+
+    let trust_score =
+        compute_trust_score(&findings, &requirements, runtime_status, mutation.as_ref());
+
+    let limitations = build_report_limitations(
+        &manifest,
+        runtime_status,
+        mutation.as_ref(),
+        runtime_evidence.as_ref(),
+    );
+    let git_commit = manifest.git_commit.clone();
+
+    let mut report = VerificationReport {
+        schema_version: "0.7.0".to_string(),
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        generated_at: Utc::now(),
+        project_name: config.project.name.clone(),
+        root_path: root.display().to_string(),
+        git_commit,
+        diff_base: opts.diff_ref.clone(),
+        source_tree_hash,
+        proof_hash: String::new(),
+        signature: None,
+        verdict,
+        trust_score,
+        files_scanned: scanned_files.len(),
+        test_cases_found: tests.len(),
+        suppressed_findings,
+        manifest,
+        test_run,
+        findings,
+        requirements,
+        mutation,
+        quality_metrics,
+        runtime_evidence,
+        execution_graph,
+        contract_results,
+        threshold_failures,
+        inconclusive_gates,
+        limitations,
+    };
+
+    if let Some(ref key_path) = opts.sign_key {
+        sign_report_ed25519(&mut report, key_path)?;
+    } else {
+        seal_report(&mut report)?;
+    }
+    if opts.write_artifact {
+        let _ = write_report_artifact(&root, &report)?;
+    }
+
+    Ok(report)
+}
+
+fn sanitize_finding(mut finding: Finding) -> Finding {
+    finding.snippet = redact_secrets(&finding.snippet);
+    finding.message = redact_secrets(&finding.message);
+    finding
+}
+
+fn classify_runtime_status(test_run: Option<&TestRunSummary>) -> RuntimeEvidenceStatus {
+    match test_run {
+        None => RuntimeEvidenceStatus::NotExecuted,
+        Some(tr) if tr.timed_out => RuntimeEvidenceStatus::TimedOut,
+        Some(tr) if !tr.passed => RuntimeEvidenceStatus::Failed,
+        Some(tr) if tr.zero_tests_detected => RuntimeEvidenceStatus::ZeroTests,
+        Some(_) => RuntimeEvidenceStatus::Passed,
+    }
+}
+
+/// Output of an AST-only static integrity and test-quality scan.
+#[derive(Debug, Clone)]
+pub struct ScanResult {
+    pub config: CodeProofConfig,
+    pub files: Vec<ScannedFile>,
+    pub findings: Vec<Finding>,
+    pub tests: Vec<TestCase>,
+    pub suppressed_findings: usize,
+}
+
+/// Runs AST-only static integrity & test-quality scanning without executing repository commands.
+pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let (config, _) = CodeProofConfig::load(&root, config_path)?;
+    let (files, analyses) = analyze_repo(&root, &config)?;
+    let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
+    let mut findings: Vec<Finding> = analyses
+        .iter()
+        .flat_map(|a| a.findings.clone())
+        .map(sanitize_finding)
+        .collect();
+    findings.sort_by(|a, b| {
+        a.severity
+            .cmp(&b.severity)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    let tests: Vec<TestCase> = analyses.into_iter().flat_map(|a| a.tests).collect();
+    Ok(ScanResult {
+        config,
+        files,
+        findings,
+        tests,
+        suppressed_findings,
+    })
+}
+
+/// Generates prioritized, machine-actionable remediation items from a `VerificationReport`.
+pub fn suggest_remediations(report: &VerificationReport) -> Vec<RemediationItem> {
+    let mut items = Vec::new();
+
+    if let Some(ref tr) = report.test_run {
+        if !tr.passed {
+            items.push(RemediationItem {
+                priority: 1,
+                category: "baseline_tests".to_string(),
+                file: None,
+                line: None,
+                requirement_id: None,
+                title: format!("Fix failing baseline test suite `{}`", tr.command),
+                action: "Resolve failing unit/integration tests before running verification gates."
+                    .to_string(),
+            });
+        } else if tr.zero_tests_detected {
+            items.push(RemediationItem {
+                priority: 1,
+                category: "zero_tests".to_string(),
+                file: None,
+                line: None,
+                requirement_id: None,
+                title: "Test suite executed 0 tests".to_string(),
+                action: "Ensure the configured test command actually runs tests instead of exiting 0 with no tests."
+                    .to_string(),
+            });
+        }
+    }
+
+    for f in &report.findings {
+        let priority = match f.severity {
+            Severity::Critical => 1,
+            Severity::High => 2,
+            Severity::Medium => 3,
+            Severity::Low => 4,
+        };
+        items.push(RemediationItem {
+            priority,
+            category: f.kind.slug().to_string(),
+            file: Some(f.file.clone()),
+            line: Some(f.line),
+            requirement_id: None,
+            title: format!("{}: {}", f.kind.label(), f.symbol),
+            action: format!("{} (at {}:{})", f.kind.remediation(), f.file, f.line),
+        });
+    }
+
+    for req in &report.requirements {
+        if matches!(
+            req.status,
+            EvidenceStatus::NotTested | EvidenceStatus::Inconclusive
+        ) {
+            items.push(RemediationItem {
+                priority: 2,
+                category: "missing_evidence".to_string(),
+                file: None,
+                line: None,
+                requirement_id: Some(req.id.clone()),
+                title: format!(
+                    "Collect runtime verification evidence for {} ({})",
+                    req.id, req.title
+                ),
+                action: req.reasons.join("; "),
+            });
+        }
+    }
+
+    if let Some(ref mut_summary) = report.mutation {
+        for r in mut_summary
+            .results
+            .iter()
+            .filter(|r| r.status == MutantStatus::Survived)
+        {
+            items.push(RemediationItem {
+                priority: 3,
+                category: "surviving_mutant".to_string(),
+                file: Some(r.mutant.file.clone()),
+                line: Some(r.mutant.line),
+                requirement_id: None,
+                title: format!(
+                    "Kill surviving mutant `{}` -> `{}`",
+                    r.mutant.original, r.mutant.replacement
+                ),
+                action: format!(
+                    "Add a boundary/behavioral test covering `{}` at {}:{} ({}).",
+                    r.mutant.operator, r.mutant.file, r.mutant.line, r.mutant.description
+                ),
+            });
+        }
+    }
+
+    items.sort_by_key(|item| item.priority);
+    items
+}
+
+fn run_baseline_tests(
+    root: &Path,
+    config: &CodeProofConfig,
+    policy: &ExecutionPolicy,
+) -> Result<Option<TestRunSummary>> {
+    let Some(ref cmd) = config.project.test_command else {
+        return Ok(None);
+    };
+    policy.ensure_can_execute()?;
+    let exec = run_command_with_policy(cmd, root, policy, None, &[])?;
+    Ok(Some(exec.into_summary(cmd)))
+}
+
+fn path_matches_spec(file_path: &str, pattern: &str) -> bool {
+    let norm_file = file_path.trim_start_matches("./");
+    let norm_pat = pattern.trim_start_matches("./");
+    if norm_pat.contains('*') || norm_pat.contains('?') {
+        return Glob::new(norm_pat)
+            .ok()
+            .is_some_and(|g| g.compile_matcher().is_match(norm_file));
+    }
+    if norm_pat.ends_with('/') {
+        return norm_file.starts_with(norm_pat);
+    }
+    norm_file == norm_pat || norm_file.starts_with(&format!("{norm_pat}/"))
+}
+
+fn test_matches_spec(tc: &TestCase, spec: &RequirementSpec) -> bool {
+    if tc
+        .requirement_ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(&spec.id))
+    {
+        return true;
+    }
+    spec.tests.iter().any(|pat| {
+        if pat.contains('*') || pat.contains('?') {
+            Glob::new(pat).ok().is_some_and(|g| {
+                let m = g.compile_matcher();
+                m.is_match(&tc.name) || m.is_match(&tc.file)
+            })
+        } else if pat.contains('/') || pat.contains('.') {
+            path_matches_spec(&tc.file, pat)
+        } else {
+            tc.name == *pat
+        }
+    })
+}
+
+fn collect_runtime_coverage_findings(
+    specs: &[RequirementSpec],
+    prod_files: &[String],
+    runtime: &RuntimeEvidenceSummary,
+    findings: &mut Vec<Finding>,
+) {
+    let mut emitted_unexec = BTreeSet::new();
+    let mut emitted_branch = BTreeSet::new();
+
+    for spec in specs {
+        let matched_prod: Vec<String> = prod_files
+            .iter()
+            .filter(|f| spec.files.iter().any(|pat| path_matches_spec(f, pat)))
+            .cloned()
+            .collect();
+        if matched_prod.is_empty() {
+            continue;
+        }
+        let cov = summarize_requirement_coverage(spec, &matched_prod, runtime);
+        for unexec in &cov.unexecuted_files {
+            if emitted_unexec.insert((spec.id.clone(), unexec.clone())) {
+                findings.push(Finding {
+                    kind: FindingKind::RequirementCodeNeverExecuted,
+                    severity: Severity::High,
+                    confidence: crate::model::Confidence::High,
+                    file: unexec.clone(),
+                    line: 1,
+                    column: 1,
+                    symbol: spec.id.clone(),
+                    message: format!(
+                        "Requirement {} mapped production file `{}` had 0 executed lines in runtime coverage",
+                        spec.id, unexec
+                    ),
+                    snippet: format!("0 lines executed at runtime for requirement {}", spec.id),
+                });
+            }
+        }
+
+        if let Some(min_branch) = spec.evidence.min_branch_coverage
+            && cov.branch_coverage_pct.is_some_and(|pct| pct < min_branch)
+        {
+            for (file, line) in &cov.missed_branch_lines {
+                if emitted_branch.insert((spec.id.clone(), file.clone())) {
+                    findings.push(Finding {
+                        kind: FindingKind::CriticalBranchNotExercised,
+                        severity: Severity::Medium,
+                        confidence: crate::model::Confidence::High,
+                        file: file.clone(),
+                        line: (*line).max(1),
+                        column: 1,
+                        symbol: spec.id.clone(),
+                        message: format!(
+                            "Requirement {} branch coverage ({:.1}%) is below minimum {:.1}% (uncovered branch at {}:{})",
+                            spec.id,
+                            cov.branch_coverage_pct.unwrap_or(0.0),
+                            min_branch,
+                            file,
+                            line
+                        ),
+                        snippet: format!("Uncovered runtime branch in {} at line {}", file, line),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_diff_invalidation_findings(
+    specs: &[RequirementSpec],
+    prod_files: &[String],
+    diff: &DiffScope,
+    runtime_status: RuntimeEvidenceStatus,
+    runtime_evidence: Option<&RuntimeEvidenceSummary>,
+    baseline_report: Option<&VerificationReport>,
+    live_source_hash: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let mut emitted: BTreeSet<(String, String)> = BTreeSet::new();
+
+    for spec in specs {
+        let changed_mapped: Vec<&String> = prod_files
+            .iter()
+            .filter(|f| {
+                spec.files.iter().any(|pat| path_matches_spec(f, pat)) && diff.touches_file(f)
+            })
+            .collect();
+        if changed_mapped.is_empty() {
+            continue;
+        }
+
+        let baseline_note = baseline_report
+            .filter(|base| base.source_tree_hash != live_source_hash)
+            .and_then(|base| {
+                base.requirements
+                    .iter()
+                    .find(|r| r.id == spec.id && r.status == EvidenceStatus::Verified)
+            })
+            .map(|_| "; baseline Verified claim is now stale")
+            .unwrap_or("");
+
+        if runtime_status != RuntimeEvidenceStatus::Passed {
+            let file = changed_mapped[0];
+            let anchor_line = diff
+                .changed_lines
+                .get(file.as_str())
+                .and_then(|r| r.first().map(|(s, _)| *s))
+                .unwrap_or(1)
+                .max(1);
+            if emitted.insert((spec.id.clone(), file.clone())) {
+                findings.push(Finding {
+                    kind: FindingKind::StaleRequirementEvidence,
+                    severity: Severity::High,
+                    confidence: crate::model::Confidence::High,
+                    file: file.clone(),
+                    line: anchor_line,
+                    column: 1,
+                    symbol: spec.id.clone(),
+                    message: format!(
+                        "Requirement {} mapped production file `{}` changed relative to `{}` while runtime test execution status is {}{}",
+                        spec.id,
+                        file,
+                        diff.base_ref,
+                        runtime_status.label(),
+                        baseline_note
+                    ),
+                    snippet: format!(
+                        "Changed relative to {} without passing test execution ({})",
+                        diff.base_ref,
+                        runtime_status.label()
+                    ),
+                });
+            }
+            continue;
+        }
+
+        if let Some(rt) = runtime_evidence {
+            for file in changed_mapped {
+                let first_changed_line = diff
+                    .changed_lines
+                    .get(file.as_str())
+                    .and_then(|r| r.first().map(|(s, _)| *s))
+                    .unwrap_or(1)
+                    .max(1);
+
+                match rt.files.iter().find(|fc| fc.file == *file) {
+                    None => {
+                        if emitted.insert((spec.id.clone(), file.clone())) {
+                            findings.push(Finding {
+                                kind: FindingKind::StaleRequirementEvidence,
+                                severity: Severity::High,
+                                confidence: crate::model::Confidence::High,
+                                file: file.clone(),
+                                line: first_changed_line,
+                                column: 1,
+                                symbol: spec.id.clone(),
+                                message: format!(
+                                    "Requirement {} mapped production file `{}` changed relative to `{}` and has no runtime coverage record{}",
+                                    spec.id, file, diff.base_ref, baseline_note
+                                ),
+                                snippet: format!("Changed file {} omitted from runtime coverage", file),
+                            });
+                        }
+                    }
+                    Some(fc) => {
+                        let any_changed_exec = fc
+                            .executed_lines
+                            .iter()
+                            .any(|&ln| diff.touches_line(file, ln));
+                        let first_uncovered_changed = fc
+                            .missed_lines
+                            .iter()
+                            .copied()
+                            .find(|&ln| diff.touches_line(file, ln));
+                        if fc.lines_executed == 0
+                            || (first_uncovered_changed.is_some() && !any_changed_exec)
+                        {
+                            let line = first_uncovered_changed.unwrap_or(first_changed_line).max(1);
+                            if emitted.insert((spec.id.clone(), file.clone())) {
+                                findings.push(Finding {
+                                    kind: FindingKind::StaleRequirementEvidence,
+                                    severity: Severity::High,
+                                    confidence: crate::model::Confidence::High,
+                                    file: file.clone(),
+                                    line,
+                                    column: 1,
+                                    symbol: spec.id.clone(),
+                                    message: format!(
+                                        "Requirement {} changed line {} in `{}` (relative to `{}`) was not executed in runtime coverage{}",
+                                        spec.id, line, file, diff.base_ref, baseline_note
+                                    ),
+                                    snippet: format!("Changed line {line} missed in runtime coverage"),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_requirements(
+    specs: &[RequirementSpec],
+    tests: &[TestCase],
+    prod_files: &[String],
+    findings: &[Finding],
+    mutation: Option<&MutationSummary>,
+    runtime_cov: Option<&RuntimeEvidenceSummary>,
+    contract_results: &[ContractResult],
+    runtime_status: RuntimeEvidenceStatus,
+) -> Vec<RequirementResult> {
+    specs
+        .iter()
+        .map(|spec| {
+            evaluate_single_requirement(
+                spec,
+                tests,
+                prod_files,
+                findings,
+                mutation,
+                runtime_cov,
+                contract_results,
+                runtime_status,
+            )
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_single_requirement(
+    spec: &RequirementSpec,
+    tests: &[TestCase],
+    prod_files: &[String],
+    findings: &[Finding],
+    mutation: Option<&MutationSummary>,
+    runtime_cov: Option<&RuntimeEvidenceSummary>,
+    contract_results: &[ContractResult],
+    runtime_status: RuntimeEvidenceStatus,
+) -> RequirementResult {
+    let matched: Vec<&TestCase> = tests
+        .iter()
+        .filter(|tc| test_matches_spec(tc, spec))
+        .collect();
+
+    let matched_names: Vec<String> = matched.iter().map(|t| t.name.clone()).collect();
+    let active_tests: Vec<&&TestCase> = matched.iter().filter(|t| !t.skipped).collect();
+    let total_assertions: usize = active_tests.iter().map(|t| t.assertions).sum();
+
+    let related_findings: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| {
+            let in_req_file = spec.files.iter().any(|pat| path_matches_spec(&f.file, pat));
+            let in_matched_test = matched.iter().any(|t| {
+                let end = if t.end_line >= t.line {
+                    t.end_line
+                } else {
+                    t.line
+                };
+                t.file == f.file && (f.symbol == t.name || (f.line >= t.line && f.line <= end))
+            });
+            in_req_file || in_matched_test
+        })
+        .collect();
+
+    let mapped_mutants: Vec<_> = mutation
+        .map(|m| {
+            m.results
+                .iter()
+                .filter(|r| {
+                    spec.files.is_empty()
+                        || spec
+                            .files
+                            .iter()
+                            .any(|pat| path_matches_spec(&r.mutant.file, pat))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let killed_mutants = mapped_mutants
+        .iter()
+        .filter(|r| r.status == MutantStatus::Killed)
+        .count();
+    let surviving_mutants = mapped_mutants
+        .iter()
+        .filter(|r| r.status == MutantStatus::Survived)
+        .count();
+    let timeout_mutants = mapped_mutants
+        .iter()
+        .filter(|r| r.status == MutantStatus::Timeout)
+        .count();
+    let compile_error_mutants = mapped_mutants
+        .iter()
+        .filter(|r| r.status == MutantStatus::CompileError)
+        .count();
+    let infra_error_mutants = mapped_mutants
+        .iter()
+        .filter(|r| r.status == MutantStatus::InfraError)
+        .count();
+    let conclusive_mutants = killed_mutants + surviving_mutants;
+    let inconclusive_mutants = timeout_mutants + compile_error_mutants + infra_error_mutants;
+
+    let mutation_evidence = mutation.map(|_| {
+        let tested = mapped_mutants.len();
+        RequirementMutationEvidence {
+            candidates: tested,
+            tested,
+            killed: killed_mutants,
+            survived: surviving_mutants,
+            timeouts: timeout_mutants,
+            compile_errors: compile_error_mutants,
+            infra_errors: infra_error_mutants,
+            conclusive_score_pct: if conclusive_mutants > 0 {
+                Some((killed_mutants as f64 / conclusive_mutants as f64) * 100.0)
+            } else {
+                None
+            },
+            conclusive_rate_pct: if tested > 0 {
+                Some((conclusive_mutants as f64 / tested as f64) * 100.0)
+            } else {
+                None
+            },
+        }
+    });
+
+    let matched_prod_files: Vec<String> = prod_files
+        .iter()
+        .filter(|f| spec.files.iter().any(|pat| path_matches_spec(f, pat)))
+        .cloned()
+        .collect();
+    let coverage_evidence: Option<RequirementCoverageEvidence> =
+        runtime_cov.map(|rt| summarize_requirement_coverage(spec, &matched_prod_files, rt));
+
+    let req_contracts: Vec<ContractResult> = contract_results
+        .iter()
+        .filter(|c| c.requirement_id.eq_ignore_ascii_case(&spec.id))
+        .cloned()
+        .collect();
+
+    let mut reasons = Vec::new();
+    let mut limitations = Vec::new();
+    if coverage_evidence.is_none() {
+        limitations.push(
+            "Traceability links tests via @req tags and pattern matching; it does not prove semantic coverage without runtime instrumentation."
+                .to_string(),
+        );
+    } else if let Some(rt) = runtime_cov {
+        limitations.extend(rt.limitations.clone());
+    }
+
+    let mut hard_failed = false;
+    let mut force_inconclusive = false;
+    let mut force_not_tested = false;
+    let mut force_weak = false;
+
+    if related_findings.iter().any(|f| {
+        matches!(
+            f.kind,
+            FindingKind::PlaceholderImpl | FindingKind::HardcodedSecret
+        )
+    }) {
+        reasons.push("Mapped source files contain blocker integrity findings".to_string());
+        hard_failed = true;
+    } else if related_findings
+        .iter()
+        .any(|f| f.kind == FindingKind::StaleRequirementEvidence)
+    {
+        reasons.push(
+            "Requirement evidence invalidated by changed production code (CP014)".to_string(),
+        );
+        hard_failed = true;
+    } else if matched.is_empty() {
+        reasons.push("No tests matched this requirement".to_string());
+        force_not_tested = true;
+    } else if active_tests.is_empty() {
+        reasons.push("All mapped tests are skipped".to_string());
+        hard_failed = true;
+    } else if total_assertions < spec.min_assertions {
+        reasons.push(format!(
+            "Only {total_assertions} non-tautological assertion(s) found (required >= {})",
+            spec.min_assertions
+        ));
+        hard_failed = true;
+    } else if runtime_status == RuntimeEvidenceStatus::Failed {
+        reasons.push("Test suite failed during verification".to_string());
+        hard_failed = true;
+    } else if runtime_status == RuntimeEvidenceStatus::NotExecuted {
+        reasons
+            .push("Runtime tests were not executed (--skip-tests or no test_command)".to_string());
+        force_not_tested = true;
+    } else if matches!(
+        runtime_status,
+        RuntimeEvidenceStatus::TimedOut | RuntimeEvidenceStatus::ZeroTests
+    ) {
+        reasons.push(format!(
+            "Runtime test execution was inconclusive ({})",
+            runtime_status.label()
+        ));
+        force_inconclusive = true;
+    }
+
+    // Check configured behavioral contracts linked to this requirement
+    if req_contracts
+        .iter()
+        .any(|c| matches!(c.outcome, ContractOutcome::Failed | ContractOutcome::Error))
+    {
+        reasons.push("One or more behavioral contract checks failed or errored".to_string());
+        hard_failed = true;
+    } else if spec.evidence.require_contracts {
+        if req_contracts.is_empty() {
+            reasons
+                .push("Requirement policy requires contracts, but none are configured".to_string());
+            force_inconclusive = true;
+        } else if req_contracts
+            .iter()
+            .any(|c| c.outcome == ContractOutcome::Skipped)
+        {
+            reasons.push(
+                "Required behavioral contracts were skipped (pass --run-contracts)".to_string(),
+            );
+            force_inconclusive = true;
+        }
+    }
+
+    // Check requirement-specific runtime & mutation evidence policies (`[requirements.evidence]`)
+    if spec.evidence.runtime_required
+        || spec.evidence.min_line_coverage.is_some()
+        || spec.evidence.min_branch_coverage.is_some()
+    {
+        match &coverage_evidence {
+            None => {
+                reasons.push(
+                    "Requirement evidence policy requires runtime coverage (--coverage)"
+                        .to_string(),
+                );
+                force_inconclusive = true;
+            }
+            Some(cov) => {
+                if spec.evidence.runtime_required && !cov.unexecuted_files.is_empty() {
+                    reasons.push(format!(
+                        "Mapped production file(s) had 0 executed lines at runtime: {}",
+                        cov.unexecuted_files.join(", ")
+                    ));
+                    hard_failed = true;
+                }
+                if let Some(min_line) = spec.evidence.min_line_coverage {
+                    match cov.line_coverage_pct {
+                        Some(pct) if pct < min_line => {
+                            reasons.push(format!(
+                                "Line coverage {pct:.1}% is below required {min_line:.1}%"
+                            ));
+                            hard_failed = true;
+                        }
+                        None => {
+                            reasons.push("No instrumented lines in runtime coverage".to_string());
+                            force_inconclusive = true;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(min_br) = spec.evidence.min_branch_coverage {
+                    match cov.branch_coverage_pct {
+                        Some(pct) if pct < min_br => {
+                            reasons.push(format!(
+                                "Branch coverage {pct:.1}% is below required {min_br:.1}%"
+                            ));
+                            hard_failed = true;
+                        }
+                        None => {
+                            reasons
+                                .push("No instrumented branches in runtime coverage".to_string());
+                            force_inconclusive = true;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    if spec.evidence.min_evaluated_mutants.is_some()
+        || spec.evidence.min_conclusive_rate.is_some()
+        || spec.evidence.min_mutation_score.is_some()
+    {
+        match &mutation_evidence {
+            None => {
+                reasons.push(
+                    "Requirement evidence policy requires mutation testing (--mutate)".to_string(),
+                );
+                force_inconclusive = true;
+            }
+            Some(me) => {
+                if let Some(min_eval) = spec.evidence.min_evaluated_mutants
+                    && (killed_mutants + surviving_mutants) < min_eval
+                {
+                    reasons.push(format!(
+                        "Only {} conclusive mutant(s) evaluated (required >= {min_eval})",
+                        killed_mutants + surviving_mutants
+                    ));
+                    force_inconclusive = true;
+                }
+                if let Some(min_rate) = spec.evidence.min_conclusive_rate {
+                    match me.conclusive_rate_pct {
+                        Some(rate) if rate < min_rate => {
+                            reasons.push(format!(
+                                "Mutation conclusive rate {rate:.1}% is below required {min_rate:.1}%"
+                            ));
+                            force_inconclusive = true;
+                        }
+                        None => {
+                            reasons.push("No mutants tested for requirement".to_string());
+                            force_inconclusive = true;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(min_score) = spec.evidence.min_mutation_score {
+                    match me.conclusive_score_pct {
+                        Some(score) if score < min_score => {
+                            reasons.push(format!(
+                                "Requirement mutation score {score:.1}% is below required {min_score:.1}%"
+                            ));
+                            hard_failed = true;
+                        }
+                        None => {
+                            reasons.push(
+                                "Zero conclusive mutants completed for requirement".to_string(),
+                            );
+                            force_inconclusive = true;
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    if !hard_failed && !force_not_tested && !force_inconclusive {
+        if surviving_mutants > 0 || !related_findings.is_empty() {
+            if surviving_mutants > 0 {
+                reasons.push(format!(
+                    "{surviving_mutants} surviving mutant(s) in mapped files"
+                ));
+            }
+            if !related_findings.is_empty() {
+                reasons.push(format!(
+                    "{} integrity/behavioral finding(s) in mapped code/tests",
+                    related_findings.len()
+                ));
+            }
+            force_weak = true;
+        } else if mutation.is_some() && conclusive_mutants == 0 && inconclusive_mutants > 0 {
+            reasons.push(format!(
+                "All {inconclusive_mutants} mapped mutant(s) were inconclusive (timeout/compile/infra)"
+            ));
+            force_inconclusive = true;
+        }
+    }
+
+    let status = if hard_failed {
+        EvidenceStatus::Failed
+    } else if force_not_tested {
+        EvidenceStatus::NotTested
+    } else if force_inconclusive {
+        EvidenceStatus::Inconclusive
+    } else if force_weak {
+        EvidenceStatus::Weak
+    } else {
+        EvidenceStatus::Verified
+    };
+
+    if inconclusive_mutants > 0 {
+        limitations.push(format!(
+            "{inconclusive_mutants} mapped mutant(s) had inconclusive execution (timeout, compile error, or infra error)."
+        ));
+    }
+
+    RequirementResult {
+        id: spec.id.clone(),
+        title: spec.title.clone(),
+        criticality: spec.criticality,
+        status,
+        runtime_evidence: runtime_status,
+        matched_tests: matched_names,
+        total_assertions,
+        surviving_mutants,
+        related_findings: related_findings.len(),
+        reasons,
+        limitations,
+        mutation_evidence,
+        coverage_evidence,
+        contract_results: req_contracts,
+    }
+}
+
+fn evaluate_thresholds(
+    config: &CodeProofConfig,
+    findings: &[Finding],
+    requirements: &[RequirementResult],
+    runtime_status: RuntimeEvidenceStatus,
+    test_run: Option<&TestRunSummary>,
+    mutation: Option<&MutationSummary>,
+    contract_results: &[ContractResult],
+) -> (Vec<String>, Vec<String>) {
+    let mut hard_failures = Vec::new();
+    let mut inconclusive = Vec::new();
+
+    match runtime_status {
+        RuntimeEvidenceStatus::Failed => {
+            if let Some(tr) = test_run {
+                hard_failures.push(format!(
+                    "Baseline test command `{}` failed with exit code {}",
+                    tr.command, tr.exit_code
+                ));
+            }
+        }
+        RuntimeEvidenceStatus::TimedOut => {
+            inconclusive.push("Baseline test command timed out".to_string());
+        }
+        RuntimeEvidenceStatus::ZeroTests => {
+            inconclusive.push("Baseline test command exited 0 but executed 0 tests".to_string());
+        }
+        RuntimeEvidenceStatus::NotExecuted => {
+            if !config.requirements.is_empty() {
+                inconclusive.push(
+                    "Runtime tests were not executed (--skip-tests or missing test_command)"
+                        .to_string(),
+                );
+            }
+        }
+        RuntimeEvidenceStatus::Passed => {}
+    }
+
+    let placeholders = findings
+        .iter()
+        .filter(|f| {
+            f.kind == FindingKind::PlaceholderImpl || f.kind == FindingKind::MockedProduction
+        })
+        .count();
+    if placeholders > config.thresholds.max_placeholders {
+        hard_failures.push(format!(
+            "Found {placeholders} placeholder/mocked implementation(s) (max allowed: {})",
+            config.thresholds.max_placeholders
+        ));
+    }
+
+    let secrets = findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::HardcodedSecret)
+        .count();
+    if secrets > config.thresholds.max_secrets {
+        hard_failures.push(format!(
+            "Found {secrets} hardcoded secret(s) (max allowed: {})",
+            config.thresholds.max_secrets
+        ));
+    }
+
+    let skipped = findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::SkippedTest)
+        .count();
+    if skipped > config.thresholds.max_skipped_tests {
+        hard_failures.push(format!(
+            "Found {skipped} skipped test(s) (max allowed: {})",
+            config.thresholds.max_skipped_tests
+        ));
+    }
+
+    let weak_tests = findings
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FindingKind::AssertionlessTest
+                    | FindingKind::TautologicalAssertion
+                    | FindingKind::DisconnectedAssertion
+                    | FindingKind::IgnoredProductionReturn
+                    | FindingKind::CriticalBehaviorHiddenBehindMocks
+            )
+        })
+        .count();
+    if weak_tests > config.thresholds.max_weak_tests {
+        hard_failures.push(format!(
+            "Found {weak_tests} weak/disconnected test finding(s) (max allowed: {})",
+            config.thresholds.max_weak_tests
+        ));
+    }
+
+    for cr in contract_results {
+        if matches!(cr.outcome, ContractOutcome::Failed | ContractOutcome::Error) {
+            hard_failures.push(format!(
+                "Behavioral contract `{}` ({}) {}: {}",
+                cr.name,
+                cr.requirement_id,
+                cr.outcome.label(),
+                cr.message
+            ));
+        }
+    }
+
+    if let Some(min_score) = config.thresholds.min_mutation_score {
+        match mutation {
+            None => inconclusive.push(format!(
+                "Configured min_mutation_score ({min_score:.1}%) could not be verified because mutation testing was not executed"
+            )),
+            Some(m) => match m.conclusive_score_pct {
+                None => inconclusive.push(format!(
+                    "Configured min_mutation_score ({min_score:.1}%) could not be verified because 0 conclusive mutants completed"
+                )),
+                Some(score) if score < min_score => hard_failures.push(format!(
+                    "Conclusive mutation score {score:.1}% is below minimum threshold {min_score:.1}%"
+                )),
+                Some(_) => {}
+            },
+        }
+    }
+
+    if config.thresholds.require_all_requirements {
+        for req in requirements {
+            match req.status {
+                EvidenceStatus::Failed | EvidenceStatus::Weak => {
+                    hard_failures.push(format!(
+                        "Requirement {} ({}) is {}",
+                        req.id,
+                        req.title,
+                        req.status.label()
+                    ));
+                }
+                EvidenceStatus::NotTested | EvidenceStatus::Inconclusive => {
+                    inconclusive.push(format!(
+                        "Requirement {} ({}) is {}",
+                        req.id,
+                        req.title,
+                        req.status.label()
+                    ));
+                }
+                EvidenceStatus::Verified | EvidenceStatus::NotApplicable => {}
+            }
+        }
+    }
+
+    (hard_failures, inconclusive)
+}
+
+fn compute_trust_score(
+    findings: &[Finding],
+    requirements: &[RequirementResult],
+    runtime_status: RuntimeEvidenceStatus,
+    mutation: Option<&MutationSummary>,
+) -> u8 {
+    let mut score: f64 = 100.0;
+
+    match runtime_status {
+        RuntimeEvidenceStatus::Failed => score -= 40.0,
+        RuntimeEvidenceStatus::TimedOut | RuntimeEvidenceStatus::ZeroTests => score -= 30.0,
+        RuntimeEvidenceStatus::NotExecuted => score -= 25.0,
+        RuntimeEvidenceStatus::Passed => {}
+    }
+
+    for f in findings {
+        let penalty = match f.kind {
+            FindingKind::HardcodedSecret => 25.0,
+            FindingKind::PlaceholderImpl => 18.0,
+            FindingKind::MockedProduction => 15.0,
+            FindingKind::RequirementCodeNeverExecuted => 14.0,
+            FindingKind::CriticalBehaviorHiddenBehindMocks => 14.0,
+            FindingKind::StaleRequirementEvidence => 14.0,
+            FindingKind::SkippedTest => 12.0,
+            FindingKind::TautologicalAssertion => 12.0,
+            FindingKind::DisconnectedAssertion => 12.0,
+            FindingKind::AssertionlessTest => 10.0,
+            FindingKind::IgnoredProductionReturn => 10.0,
+            FindingKind::CriticalBranchNotExercised => 8.0,
+            FindingKind::SwallowedError => 6.0,
+            FindingKind::ExcessiveMocking => 6.0,
+        };
+        score -= penalty;
+    }
+
+    if !requirements.is_empty() {
+        let non_verified = requirements
+            .iter()
+            .filter(|r| {
+                !matches!(
+                    r.status,
+                    EvidenceStatus::Verified | EvidenceStatus::NotApplicable
+                )
+            })
+            .count();
+        let req_penalty = (non_verified as f64 / requirements.len() as f64) * 35.0;
+        score -= req_penalty;
+    }
+
+    if let Some(m) = mutation {
+        match m.conclusive_score_pct {
+            Some(s) => {
+                let mut_penalty = ((100.0 - s).max(0.0) / 100.0) * 25.0;
+                score -= mut_penalty;
+            }
+            None if m.tested > 0 => score -= 15.0,
+            None => {}
+        }
+    }
+
+    score.clamp(0.0, 100.0).round() as u8
+}
+
+fn build_report_limitations(
+    manifest: &ArtifactManifest,
+    runtime_status: RuntimeEvidenceStatus,
+    mutation: Option<&MutationSummary>,
+    runtime_cov: Option<&RuntimeEvidenceSummary>,
+) -> Vec<String> {
+    let digest_note = if manifest.authenticity == AUTHENTICITY_ED25519_SIGNED {
+        "Report proof_hash is signed with Ed25519 (`signature` field); verify with `codeproof check-proof --verify-key <PUB.pem>`.".to_string()
+    } else {
+        format!(
+            "Integrity digest (`proof_hash`) uses `{}`; it detects accidental edits but is not a cryptographic signature.",
+            manifest.authenticity
+        )
+    };
+    let mut notes = vec![
+        digest_note,
+        "Heuristic trust_score (0-100) is a weighted summary indicator, not a calibrated probability of software correctness.".to_string(),
+        "AST-guided mutation testing cannot automatically distinguish semantically equivalent mutants from real test blind spots.".to_string(),
+    ];
+
+    if manifest.environment.execution_mode == ExecutionMode::Isolated {
+        notes.push(format!(
+            "ExecutionMode::Isolated ran commands inside hardened container image `{}` (runtime `{}`, --network none, --read-only rootfs, --cap-drop ALL, no-new-privileges:true, --pids-limit 256).",
+            manifest
+                .environment
+                .container_image
+                .as_deref()
+                .unwrap_or("unspecified"),
+            manifest
+                .environment
+                .container_runtime
+                .as_deref()
+                .unwrap_or("auto"),
+        ));
+    }
+
+    if runtime_status != RuntimeEvidenceStatus::Passed {
+        notes.push(format!(
+            "Runtime test evidence state: {}.",
+            runtime_status.label()
+        ));
+    }
+    if let Some(rt) = runtime_cov {
+        notes.extend(rt.limitations.clone());
+    }
+    if let Some(m) = mutation
+        && m.timeouts + m.compile_errors + m.infra_errors > 0
+    {
+        notes.push(format!(
+            "Mutation run had {} inconclusive outcome(s) ({} timeout, {} compile error, {} infra error).",
+            m.timeouts + m.compile_errors + m.infra_errors,
+            m.timeouts,
+            m.compile_errors,
+            m.infra_errors
+        ));
+    }
+
+    notes
+}

@@ -1,0 +1,198 @@
+# CodeProof
+
+[![CI](https://github.com/Marioiubas/codeproof/actions/workflows/ci.yml/badge.svg)](https://github.com/Marioiubas/codeproof/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)
+![Rules CP001-CP014](https://img.shields.io/badge/rules-CP001--CP014-brightgreen.svg)
+
+**Evidence-based verification engine for software claims.**
+
+Your coding agent says: *"I implemented authentication, added tests, and everything passes."*  
+`cargo test` exits `0`. Coverage looks green. **Is there verifiable evidence that the claimed behavior was actually implemented and tested?**
+
+CodeProof independently evaluates implementation and test evidence using **7-language tree-sitter AST analysis (`CP001`–`CP008`)**, **TS/JS, Rust, Python, Go, and Java assertion data-flow (`CP009`, `CP012`, `CP013`) with cross-file TS/JS helper provenance**, **automated `--collect-coverage` per-test `NODE_V8_COVERAGE` & LCOV/Istanbul ingestion (`CP010`, `CP011`)**, **diff-based stale evidence detection (`CP014`)**, **hardened `ExecutionMode::Isolated` Docker/Podman sandboxing**, **coverage-guided fast-fail AST mutation testing**, **HTTP, CLI & SQLite behavioral contracts**, **Ed25519 cryptographic proof signing**, and a **contained MCP server (9 tools)**.
+
+> **Honest Scope:** CodeProof does **not** mathematically prove software bug-free. Static data-flow (`CP009`/`CP012`/`CP013`) is conservative intraprocedural (plus cross-file TS/JS test-helper export summaries); pre-generated LCOV, Istanbul, and `NODE_V8_COVERAGE` reports default to `AggregateOnly` attribution (whereas `--collect-coverage` on `node --test` captures real `PerTest` V8 traces); `ExecutionMode::Isolated` runs commands via hardened Docker/Podman (`--network none`, `--read-only`, `--cap-drop ALL`) and fails closed when unavailable; and unsigned reports use `unsigned_sha256_integrity_only` unless signed with `--sign-key`. Absence of required evidence yields `INCONCLUSIVE` / `NotTested` — never `PASS` or `Verified`.
+
+---
+
+## Installation
+
+### From crates.io
+
+```bash
+cargo install codeproof
+```
+
+### From GitHub (main)
+
+```bash
+cargo install --git https://github.com/Marioiubas/codeproof
+```
+
+### Prebuilt Release Binaries
+
+Download prebuilt archives (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`) with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Marioiubas/codeproof/releases).
+
+### From Source
+
+```bash
+git clone https://github.com/Marioiubas/codeproof.git
+cd codeproof
+cargo build --release
+```
+
+---
+
+## 30-Second Demo
+
+Inside [`fixtures/demo-auth`](fixtures/demo-auth), `cargo test` passes (`4 passed; 0 failed; 1 ignored`, exit code `0`). Run CodeProof with parallel mutation testing:
+
+```bash
+cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
+```
+
+```text
+╔══════════════════════════════════════════════════════════════════╗
+║ CodeProof Verification Report  ·  demo-auth  ·  Verdict: FAIL  ·  Heuristic Score: 0/100
+║ Digest (unsigned): 48e897f25bb7  |  Files: 6  |  Tests discovered: 5
+║ Exec Mode: trusted_local  |  Scope: full repo  |  Suppressed: 0
+╚══════════════════════════════════════════════════════════════════╝
+
+  Test Suite       : PASS (53 ms)
+  Mutation Score   : 50.0% (3 killed / 3 survived / 0 timeout / 0 compile_err / 0 infra_err / 6 eligible, 0 cached)
+  Requirements     : 1/5
+  Integrity Alerts : 6
+  Quality Metrics  : 1.75 assertions/test  ·  avg complexity 1.80 (max 4)
+```
+
+---
+
+## Core Capabilities (`v0.7.0`)
+
+- **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP014`)**:
+  - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
+  - `CP009` **Disconnected Assertion** & `CP012` **Ignored Production Return** across **TypeScript/JS, Rust, Python, Go, and Java**, plus **cross-file TS/JS test-helper export summaries**.
+  - `CP010` & `CP011`: Automated `--collect-coverage` (native per-test `NODE_V8_COVERAGE` or `[project].coverage_command`) and LCOV/Istanbul/V8 `--coverage` ingestion.
+  - `CP013` **Critical Behavior Hidden Behind Mocks**: Flags TS/JS and Python tests that mock/patch target modules and assert only mocked return values.
+  - `CP014` **Stale Requirement Evidence**: Flags modified requirement-mapped files under `--diff <REF>` when tests did not execute/pass or changed lines have zero runtime coverage hits, surfacing `invalidated_requirements` in `codeproof compare`.
+- **Hardened `ExecutionMode::Isolated` Container Backend**:
+  - `--exec-mode isolated --container-image <IMAGE>` executes tests and mutations inside Docker/Podman (`--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges:true`, `--pids-limit 256`, stripped host secrets/paths, timeout cleanup, fail-closed daemon check).
+- **Coverage-Guided & Two-Stage Fast-Fail Mutation Testing**:
+  - Prioritizes mutants on runtime-executed lines before `max_mutants` truncation, runs Stage 1 per-test fast-fail kills when `PerTest` edges exist (`--full-suite` to bypass), and separates kills from infra errors.
+- **6-State Evidence, 3-State Verdict & Behavioral Contracts (`http`, `cli`, `sqlite`)**:
+  - `[requirements.evidence]` gates plus loopback-only HTTP/1.1, CLI, and read-only workspace-confined SQLite contracts (`--run-contracts`).
+- **Cryptographic Proof Signing (`Ed25519`)**:
+  - `codeproof keygen`, `codeproof verify . --sign-key <PRIV.pem>`, and `codeproof check-proof . --verify-key <PUB.pem>`.
+- **Three-Tier CodeProof Bench (`codeproof bench`)**:
+  - `--suite regression` (60 locked cases), `--suite dev` (80 v0.5–v0.7 behavioral, Go/Java data-flow & abstention cases), `--suite heldout --corpus <FILE.json>`, and `--suite all`, with 95% Wilson CIs.
+
+---
+
+## Rules Reference
+
+| Rule | Slug | Severity | Category | What It Detects |
+| --- | --- | --- | --- | --- |
+| `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies |
+| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `@Disabled` |
+| `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions |
+| `CP004` | `tautological_assertion` | High | AST | Self-comparing or literal truth assertions (`assert!(true)`, `expect(1).toBe(1)`) |
+| `CP005` | `swallowed_error` | Medium | AST | Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}` |
+| `CP006` | `mocked_production` | High | AST | Production symbols prefixed with `mock`/`fake`/`stub` outside test paths |
+| `CP007` | `hardcoded_secret` | Critical | Secret | Embedded private keys, cloud keys, and token literals in production files |
+| `CP008` | `excessive_mocking` | Medium | AST | Heavy mock setup within a single test case |
+| `CP009` | `disconnected_assertion` | High | Data-Flow | Assertions depending solely on local constants, literals, or pure fixture helpers |
+| `CP010` | `requirement_code_never_executed` | High | Runtime | Requirement-mapped production file with 0 executed lines in runtime coverage |
+| `CP011` | `critical_branch_not_exercised` | Medium | Runtime | Requirement branch coverage below `[requirements.evidence].min_branch_coverage` |
+| `CP012` | `ignored_production_return` | Medium | Data-Flow | Production call whose return value is discarded without asserting derived state |
+| `CP013` | `critical_behavior_hidden_behind_mocks` | High | Data-Flow | Test mocks/patches the module under test and asserts only mocked results |
+| `CP014` | `stale_requirement_evidence` | High | Diff / Coverage | Mapped production file changed under `--diff` without passing tests or covered lines |
+| `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
+
+Run `codeproof explain <RULE|all>` for remediation guidance and examples.
+
+---
+
+## CLI Reference
+
+| Command | Purpose |
+| --- | --- |
+| `codeproof verify [PATH]` | Full pipeline: AST scan, baseline tests, coverage, contracts, mutation, signed proof |
+| `codeproof scan [PATH]` | Static-only AST, data-flow & secret scan (never runs repo commands) |
+| `codeproof mutate [PATH]` | AST-guided mutation testing in isolated temp workspaces (`--diff`, `--filter`, `--full-suite`) |
+| `codeproof check-proof [PATH]` | Verify `.codeproof/report.json` SHA-256 digest, freshness, and `--verify-key` Ed25519 signature |
+| `codeproof compare <BASE> <CUR>` | Compare two reports (`terminal`, `json`, `markdown`), flagging regressions & `invalidated_requirements` |
+| `codeproof discover [PATH]` | Auto-discover candidate `[[requirements]]` from public symbols and tests (`--write`) |
+| `codeproof init [PATH]` | Generate starter `codeproof.toml` (see also [examples/codeproof.example.toml](examples/codeproof.example.toml)) |
+| `codeproof keygen` | Generate OpenSSL Ed25519 keypair (`0600` private key + public key PEM) |
+| `codeproof doctor [PATH]` | Check `codeproof.toml`, `git`, stack test tools, and active tree-sitter grammars |
+| `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
+| `codeproof bench` | Evaluate `regression` (60), `dev` (80), `heldout` JSON, or `all` with 95% Wilson CIs |
+| `codeproof watch [PATH]` | Re-run verification automatically when source files change |
+| `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server (`--allow-root`, `--read-only`) |
+
+---
+
+## Quickstart & Common Recipes
+
+```bash
+# 1. Check local toolchain & run benchmarks
+codeproof doctor .
+codeproof bench --suite all
+
+# 2. Static-only audit (safe for untrusted repos; never executes code)
+codeproof scan .
+
+# 3. PR diff-scoped verification with auto-collected per-test Node coverage & mutation
+codeproof verify . --collect-coverage --diff origin/main --mutate --jobs 4
+
+# 4. Isolated Docker/Podman execution (no network, read-only rootfs, dropped caps)
+codeproof verify . --exec-mode isolated --container-image node:24-alpine
+
+# 5. Cryptographic Ed25519 attestation
+codeproof keygen --out-dir ./keys
+codeproof verify . --sign-key ./keys/codeproof-ed25519.pem
+codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
+```
+
+See [examples/github-action.yml](examples/github-action.yml) for a ready-to-use GitHub Actions SARIF + PR summary workflow.
+
+---
+
+## Contained MCP Server
+
+Expose CodeProof to coding agents (Claude Code, Codex, Cursor, Antigravity) with explicit workspace containment and read-only guardrails:
+
+```json
+{
+  "mcpServers": {
+    "codeproof": {
+      "command": "codeproof",
+      "args": ["mcp", "--allow-root", "/path/to/repo", "--read-only"]
+    }
+  }
+}
+```
+
+Exposed MCP tools (9): `verify_project`, `scan_integrity`, `check_requirements`, `run_mutations`, `verify_proof`, `suggest_fixes`, `discover_requirements`, `check_dataflow`, `run_contracts`.
+
+---
+
+## Documentation
+
+- [docs/V0.7_AUDIT.md](docs/V0.7_AUDIT.md) — Honest v0.7.0 engineering audit and known limitations.
+- [docs/V0.7_TEST_REPORT.md](docs/V0.7_TEST_REPORT.md) — Directly observed v0.7.0 test, benchmark (`60/60` regression & `80/80` dev), self-verification, and mutation results.
+- [docs/ISOLATED_EXECUTION.md](docs/ISOLATED_EXECUTION.md) — Hardened Docker/Podman `ExecutionMode::Isolated` container sandbox controls.
+- [docs/DATA_FLOW_ANALYSIS.md](docs/DATA_FLOW_ANALYSIS.md) — Conservative TS/JS, Rust, Python, Go, and Java assertion data-flow (`CP009`, `CP012`, `CP013`) and cross-file helper resolution.
+- [docs/RUNTIME_EVIDENCE.md](docs/RUNTIME_EVIDENCE.md) — Automated `--collect-coverage`, LCOV/Istanbul/`NODE_V8_COVERAGE` ingestion, `ExecutionGraph`, and `CP010`/`CP011`/`CP014`.
+- [docs/CRYPTOGRAPHIC_ATTESTATION.md](docs/CRYPTOGRAPHIC_ATTESTATION.md) — Ed25519 keygen, signing, and tamper-and-rehash verification.
+- [docs/CONTRACT_SPEC.md](docs/CONTRACT_SPEC.md) — Declarative `http`, `cli`, and `sqlite` `[[contracts]]` schemas and safety boundaries.
+- [docs/BENCHMARK_METHODOLOGY.md](docs/BENCHMARK_METHODOLOGY.md) — Three-tier benchmark architecture and 95% Wilson CIs.
+- [ROADMAP.md](ROADMAP.md) — Planned v0.8+ work (Rust/Vitest per-test instrumentation, OIDC/Sigstore attestation, full cross-module call graphs).
+- [docs/EVIDENCE_MODEL.md](docs/EVIDENCE_MODEL.md) · [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) · [docs/ARTIFACT_SPEC.md](docs/ARTIFACT_SPEC.md) · [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
+- [docs/V0.6_AUDIT.md](docs/V0.6_AUDIT.md) · [docs/V0.5_AUDIT.md](docs/V0.5_AUDIT.md) · [docs/V0.4_AUDIT.md](docs/V0.4_AUDIT.md)
+- [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [CHANGELOG.md](CHANGELOG.md)
+
+## License
+
+MIT — see [LICENSE](LICENSE).

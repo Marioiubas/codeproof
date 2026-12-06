@@ -1,0 +1,232 @@
+use crate::analyzer::ScannedFile;
+use crate::language::Language;
+use crate::model::{FunctionComplexity, QualityMetrics, TestCase};
+use std::path::Path;
+use tree_sitter::{Node, Parser};
+
+/// Computes cyclomatic complexity hotspots and test assertion density across the repository.
+pub fn compute_quality_metrics(
+    files: &[ScannedFile],
+    tests: &[TestCase],
+    complexity_threshold: usize,
+) -> QualityMetrics {
+    let active_tests: Vec<&TestCase> = tests.iter().filter(|t| !t.skipped).collect();
+    let avg_assertions_per_test = if active_tests.is_empty() {
+        0.0
+    } else {
+        let total: usize = active_tests.iter().map(|t| t.assertions).sum();
+        ((total as f64 / active_tests.len() as f64) * 100.0).round() / 100.0
+    };
+
+    let mut all_functions = Vec::new();
+    for file in files {
+        if Language::is_test_file(Path::new(&file.rel_path)) {
+            continue;
+        }
+        let mut parser = Parser::new();
+        if parser.set_language(&file.language.ts_language()).is_err() {
+            continue;
+        }
+        let Some(tree) = parser.parse(&file.source, None) else {
+            continue;
+        };
+        collect_function_complexities(
+            tree.root_node(),
+            file.language,
+            &file.rel_path,
+            &file.source,
+            &mut all_functions,
+        );
+    }
+
+    let max_function_complexity = all_functions
+        .iter()
+        .map(|f| f.complexity)
+        .max()
+        .unwrap_or(0);
+    let avg_function_complexity = if all_functions.is_empty() {
+        0.0
+    } else {
+        let sum: usize = all_functions.iter().map(|f| f.complexity).sum();
+        ((sum as f64 / all_functions.len() as f64) * 100.0).round() / 100.0
+    };
+
+    let mut high_complexity_functions: Vec<FunctionComplexity> = all_functions
+        .into_iter()
+        .filter(|f| f.complexity >= complexity_threshold)
+        .collect();
+    high_complexity_functions.sort_by(|a, b| {
+        b.complexity
+            .cmp(&a.complexity)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    high_complexity_functions.truncate(10);
+
+    QualityMetrics {
+        avg_assertions_per_test,
+        max_function_complexity,
+        avg_function_complexity,
+        high_complexity_functions,
+    }
+}
+
+fn collect_function_complexities(
+    node: Node<'_>,
+    lang: Language,
+    file: &str,
+    source: &str,
+    out: &mut Vec<FunctionComplexity>,
+) {
+    // Skip #[cfg(test)] modules and #[test] functions in Rust
+    if lang == Language::Rust && (node.kind() == "mod_item" || node.kind() == "function_item") {
+        let mut prev = node.prev_sibling();
+        while let Some(p) = prev {
+            if p.kind() == "attribute_item" {
+                let txt = p.utf8_text(source.as_bytes()).unwrap_or("");
+                if (txt.contains("cfg") && txt.contains("test")) || txt.contains("test]") {
+                    return;
+                }
+            } else if p.kind() != "line_comment" && p.kind() != "block_comment" {
+                break;
+            }
+            prev = p.prev_sibling();
+        }
+    }
+
+    let is_fn = matches!(
+        (lang, node.kind()),
+        (Language::Rust, "function_item")
+            | (
+                Language::TypeScript | Language::Tsx | Language::JavaScript,
+                "function_declaration" | "method_definition"
+            )
+            | (Language::Python, "function_definition")
+            | (Language::Go, "function_declaration" | "method_declaration")
+            | (
+                Language::Java,
+                "method_declaration" | "constructor_declaration"
+            )
+    );
+
+    if is_fn {
+        let name = node
+            .child_by_field_name("name")
+            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+            .unwrap_or("<anonymous>")
+            .to_string();
+        if let Some(body) = node.child_by_field_name("body") {
+            let complexity = 1 + count_decision_points(body, source);
+            out.push(FunctionComplexity {
+                file: file.to_string(),
+                name,
+                line: node.start_position().row + 1,
+                complexity,
+            });
+        }
+        return;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_function_complexities(child, lang, file, source, out);
+    }
+}
+
+fn count_decision_points(node: Node<'_>, source: &str) -> usize {
+    let mut count = match node.kind() {
+        "if_expression"
+        | "if_statement"
+        | "elif_clause"
+        | "match_arm"
+        | "switch_case"
+        | "expression_case"
+        | "communication_case"
+        | "for_expression"
+        | "for_statement"
+        | "enhanced_for_statement"
+        | "for_in_statement"
+        | "while_expression"
+        | "while_statement"
+        | "loop_expression"
+        | "do_statement"
+        | "conditional_expression"
+        | "ternary_expression"
+        | "catch_clause"
+        | "except_clause" => 1,
+        "binary_expression" | "boolean_operator" => node
+            .child_by_field_name("operator")
+            .and_then(|op| op.utf8_text(source.as_bytes()).ok())
+            .map(|txt| usize::from(matches!(txt, "&&" | "||" | "and" | "or")))
+            .unwrap_or(0),
+        _ => 0,
+    };
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        count += count_decision_points(child, source);
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_cyclomatic_complexity_and_assertion_density() {
+        let files = vec![
+            ScannedFile {
+                abs_path: "src/logic.rs".into(),
+                rel_path: "src/logic.rs".to_string(),
+                language: Language::Rust,
+                source: r#"
+pub fn classify(x: i32, flag: bool) -> &'static str {
+    if x > 10 && flag {
+        "high"
+    } else if x > 0 || !flag {
+        "mid"
+    } else {
+        "low"
+    }
+}
+"#
+                .to_string(),
+            },
+            ScannedFile {
+                abs_path: "src/py_logic.py".into(),
+                rel_path: "src/py_logic.py".to_string(),
+                language: Language::Python,
+                source: "def decide(a, b):\n    if a and b:\n        return 1\n    return 0\n"
+                    .to_string(),
+            },
+        ];
+        let tests = vec![
+            TestCase {
+                name: "t1".into(),
+                file: "src/logic.rs".into(),
+                line: 1,
+                end_line: 1,
+                assertions: 3,
+                skipped: false,
+                requirement_ids: vec![],
+            },
+            TestCase {
+                name: "t2".into(),
+                file: "src/logic.rs".into(),
+                line: 2,
+                end_line: 2,
+                assertions: 1,
+                skipped: false,
+                requirement_ids: vec![],
+            },
+        ];
+
+        let metrics = compute_quality_metrics(&files, &tests, 3);
+        assert_eq!(metrics.avg_assertions_per_test, 2.0);
+        // classify: 1 + if + && + else if + || = 5
+        assert_eq!(metrics.max_function_complexity, 5);
+        assert_eq!(metrics.high_complexity_functions.len(), 2);
+        assert_eq!(metrics.high_complexity_functions[0].name, "classify");
+    }
+}

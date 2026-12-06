@@ -1,0 +1,43 @@
+name: CodeProof Verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  codeproof:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      pull-requests: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install CodeProof
+        run: cargo install codeproof
+
+      - name: Run diff-scoped CodeProof verification (mutation + SARIF + PR Markdown)
+        id: verify
+        continue-on-error: true
+        run: |
+          codeproof verify . --mutate --diff origin/main --format sarif --output codeproof.sarif
+          codeproof verify . --skip-tests --diff origin/main --no-artifact --format markdown --output codeproof-pr.md
+
+      - name: Verify SHA-256 proof artifact integrity
+        run: codeproof check-proof .
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: codeproof.sarif
+
+      - name: Fail job if verification did not pass
+        if: steps.verify.outcome == 'failure'
+        run: exit 1

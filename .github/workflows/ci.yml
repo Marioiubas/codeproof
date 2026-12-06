@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Ensure sqlite3 CLI on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test
+
+      - name: Run CodeProof Bench (regression & dev)
+        run: |
+          cargo run -- bench --suite regression
+          cargo run -- bench --suite dev
+
+      - name: Self-verify CodeProof with CodeProof
+        run: cargo run -- verify .
+
+      - name: Verify SHA-256 proof artifact
+        run: cargo run -- check-proof .
+
+      - name: Generate SARIF report
+        run: cargo run -- verify . --no-artifact --format sarif --output codeproof.sarif
+
+      - name: Verify crates.io package archive
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo package --allow-dirty

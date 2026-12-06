@@ -1,0 +1,13 @@
+/target
+/.codeproof
+/.cargo/config.toml
+/fixtures/demo-auth/target
+/fixtures/demo-auth/.codeproof
+*.pem
+*.key
+.DS_Store
+coverage/
+codeproof.sarif
+codeproof-report.html
+.env
+.env.*

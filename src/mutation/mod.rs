@@ -1,0 +1,702 @@
+pub mod operators;
+
+use crate::analyzer::{ScannedFile, build_exclude_globset};
+use crate::cache::{MutantCache, compute_mutant_cache_key, should_cache_status};
+use crate::config::CodeProofConfig;
+use crate::exec::ExecutionPolicy;
+use crate::git_diff::DiffScope;
+use crate::model::{
+    CoverageAttribution, ExecutionGraph, Mutant, MutantResult, MutantStatus, MutationSummary,
+    RuntimeEvidenceSummary,
+};
+use crate::runner::run_command_with_policy;
+use anyhow::{Context, Result};
+use ignore::WalkBuilder;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tempfile::TempDir;
+
+/// Options controlling AST-guided mutation testing.
+#[derive(Debug, Clone)]
+pub struct MutationOptions<'a> {
+    pub filter: Option<&'a str>,
+    pub max_mutants: usize,
+    pub jobs: usize,
+    pub diff_scope: Option<&'a DiffScope>,
+    pub cache_path: Option<PathBuf>,
+    pub source_tree_hash: Option<&'a str>,
+    pub config_digest: &'a str,
+    pub dependency_digest: &'a str,
+    pub env_fingerprint: &'a str,
+    pub policy: ExecutionPolicy,
+    pub runtime_coverage: Option<&'a RuntimeEvidenceSummary>,
+    pub execution_graph: Option<&'a ExecutionGraph>,
+    pub full_suite: bool,
+}
+
+impl Default for MutationOptions<'_> {
+    fn default() -> Self {
+        Self {
+            filter: None,
+            max_mutants: 25,
+            jobs: 0,
+            diff_scope: None,
+            cache_path: None,
+            source_tree_hash: None,
+            config_digest: "",
+            dependency_digest: "",
+            env_fingerprint: "",
+            policy: ExecutionPolicy::trusted_local(),
+            runtime_coverage: None,
+            execution_graph: None,
+            full_suite: false,
+        }
+    }
+}
+
+/// Resolves `jobs == 0` into a sensible automatic worker count (capped at 4).
+pub fn resolve_worker_jobs(requested: usize) -> usize {
+    if requested > 0 {
+        return requested.min(8);
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 4))
+        .unwrap_or(2)
+}
+
+/// Runs AST-guided mutation testing across isolated temporary workspace copies (in parallel when `jobs > 1`).
+///
+/// Honest scoring:
+/// - `conclusive_score_pct`: `Some(killed / (killed + survived) * 100.0)` when `killed + survived > 0`, else `None`.
+/// - `conclusive_rate_pct`: `Some((killed + survived) / tested * 100.0)` when `tested > 0`, else `None`.
+/// - Timeouts, compile errors, and infrastructure errors never count as killed mutants.
+pub fn run_mutation_testing(
+    root: &Path,
+    config: &CodeProofConfig,
+    scanned_files: &[ScannedFile],
+    opts: &MutationOptions<'_>,
+) -> Result<MutationSummary> {
+    opts.policy.ensure_can_execute()?;
+
+    let test_command = config
+        .project
+        .test_command
+        .as_deref()
+        .context("No test_command configured or detected; cannot run mutation testing")?;
+
+    let gen_limit = if opts.runtime_coverage.is_some() {
+        usize::MAX
+    } else {
+        opts.max_mutants
+    };
+    let generated =
+        operators::generate_mutants(scanned_files, opts.filter, gen_limit, opts.diff_scope);
+    let eligible_candidates = generated.eligible_candidates;
+    let mut mutants = generated.selected;
+    let mut coverage_guided = false;
+    let mut prioritized_covered_candidates = 0usize;
+
+    if let Some(rt) = opts.runtime_coverage {
+        coverage_guided = true;
+        let cov_map: BTreeMap<&str, BTreeSet<usize>> = rt
+            .files
+            .iter()
+            .map(|f| (f.file.as_str(), f.executed_lines.iter().copied().collect()))
+            .collect();
+        let (mut covered, uncovered): (Vec<Mutant>, Vec<Mutant>) =
+            mutants.into_iter().partition(|m| {
+                cov_map
+                    .get(m.file.as_str())
+                    .is_some_and(|lines| lines.contains(&m.line))
+            });
+        let covered_selected = covered.len().min(opts.max_mutants);
+        prioritized_covered_candidates = covered_selected;
+        covered.extend(uncovered);
+        covered.truncate(opts.max_mutants);
+        mutants = covered;
+    }
+
+    let selected_candidates = mutants.len();
+
+    if mutants.is_empty() {
+        return Ok(MutationSummary {
+            eligible_candidates,
+            selected_candidates: 0,
+            tested: 0,
+            cached_hits: 0,
+            killed: 0,
+            survived: 0,
+            timeouts: 0,
+            compile_errors: 0,
+            infra_errors: 0,
+            conclusive_score_pct: None,
+            conclusive_rate_pct: None,
+            coverage_guided,
+            prioritized_covered_candidates: 0,
+            fast_fail_kills: 0,
+            results: Vec::new(),
+        });
+    }
+
+    let mut cache = opts
+        .cache_path
+        .as_deref()
+        .map(MutantCache::load)
+        .unwrap_or_default();
+
+    let mut cached_results = Vec::new();
+    let mut uncached_mutants = Vec::new();
+
+    if let (Some(_), Some(tree_hash)) = (&opts.cache_path, opts.source_tree_hash) {
+        for m in mutants {
+            let key = compute_mutant_cache_key(
+                &m,
+                tree_hash,
+                opts.config_digest,
+                opts.dependency_digest,
+                opts.env_fingerprint,
+                test_command,
+            );
+            if let Some(entry) = cache.get(&key)
+                && should_cache_status(entry.status)
+            {
+                cached_results.push(MutantResult {
+                    mutant: m,
+                    status: entry.status,
+                    duration_ms: entry.duration_ms,
+                });
+            } else {
+                uncached_mutants.push(m);
+            }
+        }
+    } else {
+        uncached_mutants = mutants;
+    }
+
+    let cached_hits = cached_results.len();
+    let mut results = cached_results;
+
+    let per_file_tests =
+        build_per_file_test_map(opts.execution_graph, opts.full_suite, test_command);
+    let mut fast_fail_kills = 0usize;
+
+    if !uncached_mutants.is_empty() {
+        let (fresh_results, ff_kills) = execute_uncached_mutants(
+            root,
+            config,
+            test_command,
+            opts.jobs,
+            &opts.policy,
+            &per_file_tests,
+            uncached_mutants,
+        )?;
+        fast_fail_kills = ff_kills;
+        if let (Some(cache_file), Some(tree_hash)) = (&opts.cache_path, opts.source_tree_hash) {
+            for r in &fresh_results {
+                if should_cache_status(r.status) {
+                    let key = compute_mutant_cache_key(
+                        &r.mutant,
+                        tree_hash,
+                        opts.config_digest,
+                        opts.dependency_digest,
+                        opts.env_fingerprint,
+                        test_command,
+                    );
+                    cache.insert(key, r.status, r.duration_ms);
+                }
+            }
+            let _ = cache.save(cache_file);
+        }
+        results.extend(fresh_results);
+    }
+
+    results.sort_by(|a, b| {
+        a.mutant
+            .file
+            .cmp(&b.mutant.file)
+            .then_with(|| a.mutant.line.cmp(&b.mutant.line))
+            .then_with(|| a.mutant.column.cmp(&b.mutant.column))
+            .then_with(|| a.mutant.operator.cmp(&b.mutant.operator))
+    });
+
+    let mut summary = summarize_results(
+        eligible_candidates,
+        selected_candidates,
+        cached_hits,
+        results,
+    );
+    summary.coverage_guided = coverage_guided;
+    summary.prioritized_covered_candidates = prioritized_covered_candidates;
+    summary.fast_fail_kills = fast_fail_kills;
+    Ok(summary)
+}
+
+/// Computes `MutationSummary` from raw `MutantResult`s with honest conclusive vs inconclusive metrics.
+pub fn summarize_results(
+    eligible_candidates: usize,
+    selected_candidates: usize,
+    cached_hits: usize,
+    results: Vec<MutantResult>,
+) -> MutationSummary {
+    let mut killed = 0usize;
+    let mut survived = 0usize;
+    let mut timeouts = 0usize;
+    let mut compile_errors = 0usize;
+    let mut infra_errors = 0usize;
+
+    for r in &results {
+        match r.status {
+            MutantStatus::Killed => killed += 1,
+            MutantStatus::Survived => survived += 1,
+            MutantStatus::Timeout => timeouts += 1,
+            MutantStatus::CompileError => compile_errors += 1,
+            MutantStatus::InfraError => infra_errors += 1,
+        }
+    }
+
+    let tested = results.len();
+    let conclusive_total = killed + survived;
+    let conclusive_score_pct = if conclusive_total == 0 {
+        None
+    } else {
+        Some(((killed as f64 / conclusive_total as f64) * 1000.0).round() / 10.0)
+    };
+    let conclusive_rate_pct = if tested == 0 {
+        None
+    } else {
+        Some(((conclusive_total as f64 / tested as f64) * 1000.0).round() / 10.0)
+    };
+
+    MutationSummary {
+        eligible_candidates,
+        selected_candidates,
+        tested,
+        cached_hits,
+        killed,
+        survived,
+        timeouts,
+        compile_errors,
+        infra_errors,
+        conclusive_score_pct,
+        conclusive_rate_pct,
+        coverage_guided: false,
+        prioritized_covered_candidates: 0,
+        fast_fail_kills: 0,
+        results,
+    }
+}
+
+fn build_per_file_test_map(
+    graph: Option<&ExecutionGraph>,
+    full_suite: bool,
+    test_command: &str,
+) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let Some(eg) = graph else {
+        return map;
+    };
+    if full_suite
+        || eg.attribution != CoverageAttribution::PerTest
+        || test_command.trim() != "cargo test"
+    {
+        return map;
+    }
+    for edge in &eg.edges {
+        if edge.attribution == CoverageAttribution::PerTest
+            && !edge.test_name.is_empty()
+            && edge
+                .test_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+        {
+            let entry = map.entry(edge.target_file.clone()).or_default();
+            if !entry.contains(&edge.test_name) {
+                entry.push(edge.test_name.clone());
+            }
+        }
+    }
+    map
+}
+
+fn execute_uncached_mutants(
+    root: &Path,
+    config: &CodeProofConfig,
+    test_command: &str,
+    requested_jobs: usize,
+    policy: &ExecutionPolicy,
+    per_file_tests: &BTreeMap<String, Vec<String>>,
+    mutants: Vec<Mutant>,
+) -> Result<(Vec<MutantResult>, usize)> {
+    let workspace = TempDir::new().context("Failed to create temporary mutation workspace")?;
+    let worker_count = resolve_worker_jobs(requested_jobs)
+        .min(mutants.len())
+        .max(1);
+
+    let mut buckets: Vec<Vec<Mutant>> = vec![Vec::new(); worker_count];
+    for (idx, mutant) in mutants.into_iter().enumerate() {
+        buckets[idx % worker_count].push(mutant);
+    }
+
+    let mut worker_sandboxes: Vec<(PathBuf, Option<PathBuf>, HashSet<PathBuf>)> =
+        Vec::with_capacity(worker_count);
+
+    for worker_idx in 0..worker_count {
+        let sb = workspace.path().join(format!("repo-{worker_idx}"));
+        fs::create_dir_all(&sb)?;
+        let initial_entries = copy_project_to_workspace(root, &sb, config)?;
+        let tgt = if sb.join("Cargo.toml").exists() {
+            let t = workspace.path().join(format!("cargo-target-{worker_idx}"));
+            fs::create_dir_all(&t)?;
+            Some(t)
+        } else {
+            None
+        };
+        worker_sandboxes.push((sb, tgt, initial_entries));
+    }
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for (bucket, (sb_dir, tgt_dir, initial_entries)) in
+            buckets.into_iter().zip(worker_sandboxes)
+        {
+            handles.push(scope.spawn(move || -> Result<(Vec<MutantResult>, usize)> {
+                run_worker_bucket(
+                    bucket,
+                    &sb_dir,
+                    tgt_dir.as_deref(),
+                    &initial_entries,
+                    test_command,
+                    policy,
+                    per_file_tests,
+                )
+            }));
+        }
+
+        let mut all = Vec::new();
+        let mut total_ff = 0usize;
+        for handle in handles {
+            let (worker_res, worker_ff) = handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("Mutation worker thread panicked"))??;
+            all.extend(worker_res);
+            total_ff += worker_ff;
+        }
+        Ok((all, total_ff))
+    })
+}
+
+fn run_worker_bucket(
+    mutants: Vec<Mutant>,
+    workspace_root: &Path,
+    target_dir: Option<&Path>,
+    initial_entries: &HashSet<PathBuf>,
+    test_command: &str,
+    policy: &ExecutionPolicy,
+    per_file_tests: &BTreeMap<String, Vec<String>>,
+) -> Result<(Vec<MutantResult>, usize)> {
+    let extra_env: Vec<(&str, &Path)> = match target_dir {
+        Some(t) => vec![("CARGO_TARGET_DIR", t)],
+        None => Vec::new(),
+    };
+
+    // Validate baseline execution inside EVERY worker workspace before mutating code.
+    let baseline = run_command_with_policy(
+        test_command,
+        workspace_root,
+        policy,
+        Some(Duration::from_secs(120).min(policy.timeout)),
+        &extra_env,
+    )?;
+    if !baseline.passed || baseline.zero_tests_detected {
+        let out_tail: String = baseline
+            .stdout
+            .lines()
+            .rev()
+            .take(12)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n");
+        anyhow::bail!(
+            "Baseline test suite failed or ran 0 tests inside mutation workspace (exit {}, zero_tests={}): {}\n{}",
+            baseline.exit_code,
+            baseline.zero_tests_detected,
+            baseline.stderr,
+            out_tail
+        );
+    }
+    cleanup_workspace_contaminants(workspace_root, initial_entries);
+
+    let mutant_timeout = Duration::from_millis(
+        (baseline.duration_ms.saturating_mul(4))
+            .max(15_000)
+            .min(policy.timeout.as_millis() as u64),
+    );
+
+    let mut out = Vec::with_capacity(mutants.len());
+    let mut fast_fail_kills = 0usize;
+    for mutant in mutants {
+        let target_file = workspace_root.join(&mutant.file);
+        let original_bytes = fs::read(&target_file)
+            .with_context(|| format!("Missing mutant target file {}", target_file.display()))?;
+
+        let mutated_bytes = apply_mutant(&original_bytes, &mutant)?;
+        fs::write(&target_file, &mutated_bytes)?;
+
+        // Stage 1: fast-fail against covering per-test targets when known; fallback to Stage 2 full suite.
+        let mut final_status = None;
+        let mut total_ms = 0u64;
+        if let Some(tests_for_file) = per_file_tests.get(&mutant.file) {
+            for t_name in tests_for_file.iter().take(3) {
+                let stage1_cmd = format!("cargo test {t_name}");
+                let exec1 = run_command_with_policy(
+                    &stage1_cmd,
+                    workspace_root,
+                    policy,
+                    Some(mutant_timeout),
+                    &extra_env,
+                )?;
+                total_ms += exec1.duration_ms;
+                let s1 = classify_execution(
+                    exec1.timed_out,
+                    exec1.passed,
+                    exec1.zero_tests_detected,
+                    exec1.exit_code,
+                    &exec1.stdout,
+                    &exec1.stderr,
+                );
+                if s1 == MutantStatus::Killed {
+                    fast_fail_kills += 1;
+                    final_status = Some(MutantStatus::Killed);
+                    break;
+                }
+            }
+        }
+
+        let (status, duration_ms) = match final_status {
+            Some(s) => (s, total_ms),
+            None => {
+                let exec = run_command_with_policy(
+                    test_command,
+                    workspace_root,
+                    policy,
+                    Some(mutant_timeout),
+                    &extra_env,
+                )?;
+                total_ms += exec.duration_ms;
+                let s = classify_execution(
+                    exec.timed_out,
+                    exec.passed,
+                    exec.zero_tests_detected,
+                    exec.exit_code,
+                    &exec.stdout,
+                    &exec.stderr,
+                );
+                (s, total_ms)
+            }
+        };
+
+        // Restore mutated file and remove any untracked side-effect files created during test run.
+        fs::write(&target_file, &original_bytes)?;
+        cleanup_workspace_contaminants(workspace_root, initial_entries);
+
+        out.push(MutantResult {
+            mutant,
+            status,
+            duration_ms,
+        });
+    }
+    Ok((out, fast_fail_kills))
+}
+
+/// Classifies a single mutant run outcome without inflating kills with timeouts or infra errors.
+pub fn classify_execution(
+    timed_out: bool,
+    passed: bool,
+    zero_tests_detected: bool,
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> MutantStatus {
+    if timed_out {
+        MutantStatus::Timeout
+    } else if zero_tests_detected {
+        MutantStatus::InfraError
+    } else if passed {
+        MutantStatus::Survived
+    } else if looks_like_compile_error(stdout, stderr) {
+        MutantStatus::CompileError
+    } else if looks_like_infra_error(exit_code, stdout, stderr) {
+        MutantStatus::InfraError
+    } else {
+        MutantStatus::Killed
+    }
+}
+
+fn apply_mutant(original: &[u8], mutant: &Mutant) -> Result<Vec<u8>> {
+    if mutant.end_byte > original.len() || mutant.start_byte > mutant.end_byte {
+        anyhow::bail!("Mutant byte range out of bounds for {}", mutant.file);
+    }
+    let mut out = Vec::with_capacity(original.len() + mutant.replacement.len());
+    out.extend_from_slice(&original[..mutant.start_byte]);
+    out.extend_from_slice(mutant.replacement.as_bytes());
+    out.extend_from_slice(&original[mutant.end_byte..]);
+    Ok(out)
+}
+
+fn looks_like_compile_error(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}");
+    combined.contains("error[E")
+        || combined.contains("could not compile")
+        || combined.contains("error TS")
+        || combined.contains("SyntaxError:")
+        || combined.contains("undefined:")
+        || combined.contains("cannot use ")
+        || combined.contains("cannot find symbol")
+        || combined.contains("[ERROR] COMPILATION ERROR")
+}
+
+fn has_test_failure_signal(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout}\n{stderr}");
+    combined.contains("test result: FAILED.")
+        || combined.contains("panicked at")
+        || combined.contains("assertion failed")
+        || combined.contains("assertion `")
+        || combined.contains("--- FAIL:")
+        || combined.contains("AssertionError")
+        || combined.contains("FAIL ")
+        || combined.contains("FAILED (")
+        || combined.contains("Failures:")
+}
+
+fn looks_like_infra_error(exit_code: i32, stdout: &str, stderr: &str) -> bool {
+    if exit_code == 126 || exit_code == 127 {
+        return true;
+    }
+    if has_test_failure_signal(stdout, stderr) {
+        return false;
+    }
+    let lower_err = stderr.to_ascii_lowercase();
+    lower_err.contains("command not found")
+        || lower_err.contains("no such file or directory")
+        || lower_err.contains("permission denied")
+        || lower_err.contains("failed to lock")
+}
+
+fn copy_project_to_workspace(
+    src: &Path,
+    dst: &Path,
+    _config: &CodeProofConfig,
+) -> Result<HashSet<PathBuf>> {
+    // Only skip heavy VCS/build directories in mutation sandboxes so runtime test fixtures
+    // (e.g. `fixtures/` ignored by static scanning) remain available during test execution.
+    let excludes = build_exclude_globset(&crate::config::default_excludes())?;
+    let mut initial = HashSet::new();
+    let walker = WalkBuilder::new(src)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .build();
+
+    for entry in walker {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        if path == src {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(src)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        if rel.starts_with(".git/") || rel == ".git" || excludes.is_match(&rel) {
+            continue;
+        }
+
+        let target = dst.join(&rel);
+        if path.is_dir() {
+            fs::create_dir_all(&target)?;
+            initial.insert(PathBuf::from(&rel));
+        } else if path.is_file() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(path, &target)?;
+            initial.insert(PathBuf::from(&rel));
+        }
+    }
+    Ok(initial)
+}
+
+fn cleanup_workspace_contaminants(workspace_root: &Path, initial: &HashSet<PathBuf>) {
+    let walker = WalkBuilder::new(workspace_root)
+        .hidden(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .build();
+
+    let mut extra_files = Vec::new();
+    let mut extra_dirs = Vec::new();
+
+    for entry in walker.flatten() {
+        let path = entry.path();
+        if path == workspace_root {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(workspace_root) else {
+            continue;
+        };
+        if !initial.contains(rel) {
+            if path.is_dir() {
+                extra_dirs.push(path.to_path_buf());
+            } else {
+                extra_files.push(path.to_path_buf());
+            }
+        }
+    }
+
+    for f in extra_files {
+        let _ = fs::remove_file(f);
+    }
+    extra_dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in extra_dirs {
+        let _ = fs::remove_dir(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_execution_treats_failing_test_with_enoent_text_as_killed() {
+        let status = classify_execution(
+            false,
+            false,
+            false,
+            101,
+            "test cache::tests::corrupt_fallback ... FAILED\n\nfailures:\n---- cache::tests::corrupt_fallback stdout ----\nassertion failed: No such file or directory\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n",
+            "error: test failed, to rerun pass `--lib`\n",
+        );
+        assert_eq!(status, MutantStatus::Killed);
+
+        let infra = classify_execution(
+            false,
+            false,
+            false,
+            127,
+            "",
+            "sh: cargo: command not found\n",
+        );
+        assert_eq!(infra, MutantStatus::InfraError);
+    }
+}

@@ -1,0 +1,325 @@
+use crate::model::Criticality;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Top-level `codeproof.toml` configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CodeProofConfig {
+    #[serde(default)]
+    pub project: ProjectConfig,
+    #[serde(default)]
+    pub thresholds: ThresholdConfig,
+    #[serde(default)]
+    pub requirements: Vec<RequirementSpec>,
+    #[serde(default, alias = "contracts_config")]
+    pub contract_config: ContractGlobalConfig,
+    #[serde(default)]
+    pub contracts: Vec<ContractSpec>,
+}
+
+/// Project metadata, test command, and exclusion globs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectConfig {
+    #[serde(default = "default_project_name")]
+    pub name: String,
+    #[serde(default)]
+    pub test_command: Option<String>,
+    #[serde(default)]
+    pub coverage_command: Option<String>,
+    #[serde(default)]
+    pub coverage_path: Option<String>,
+    #[serde(default)]
+    pub container_image: Option<String>,
+    #[serde(default = "default_excludes")]
+    pub exclude: Vec<String>,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            name: default_project_name(),
+            test_command: None,
+            coverage_command: None,
+            coverage_path: None,
+            container_image: None,
+            exclude: default_excludes(),
+        }
+    }
+}
+
+fn default_project_name() -> String {
+    "unnamed-project".to_string()
+}
+
+pub fn default_excludes() -> Vec<String> {
+    vec![
+        "target/**".to_string(),
+        "node_modules/**".to_string(),
+        ".git/**".to_string(),
+        ".codeproof/**".to_string(),
+        "dist/**".to_string(),
+        "build/**".to_string(),
+        ".venv/**".to_string(),
+        "__pycache__/**".to_string(),
+    ]
+}
+
+/// Verification pass/fail gate thresholds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThresholdConfig {
+    #[serde(default)]
+    pub min_mutation_score: Option<f64>,
+    #[serde(default)]
+    pub max_placeholders: usize,
+    #[serde(default)]
+    pub max_skipped_tests: usize,
+    #[serde(default)]
+    pub max_weak_tests: usize,
+    #[serde(default)]
+    pub max_secrets: usize,
+    #[serde(default = "default_true")]
+    pub require_all_requirements: bool,
+}
+
+impl Default for ThresholdConfig {
+    fn default() -> Self {
+        Self {
+            min_mutation_score: None,
+            max_placeholders: 0,
+            max_skipped_tests: 0,
+            max_weak_tests: 0,
+            max_secrets: 0,
+            require_all_requirements: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_min_assertions() -> usize {
+    1
+}
+
+fn default_contract_kind() -> String {
+    "http".to_string()
+}
+
+fn default_http_method() -> String {
+    "GET".to_string()
+}
+
+fn default_expected_status() -> u16 {
+    200
+}
+
+fn default_contract_timeout_ms() -> u64 {
+    5000
+}
+
+/// Requirement-specific evidence thresholds overriding or augmenting global gates.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RequirementEvidencePolicy {
+    #[serde(default)]
+    pub runtime_required: bool,
+    #[serde(default)]
+    pub min_line_coverage: Option<f64>,
+    #[serde(default)]
+    pub min_branch_coverage: Option<f64>,
+    #[serde(default)]
+    pub min_mutation_score: Option<f64>,
+    #[serde(default)]
+    pub min_conclusive_rate: Option<f64>,
+    #[serde(default)]
+    pub min_evaluated_mutants: Option<usize>,
+    #[serde(default)]
+    pub require_contracts: bool,
+}
+
+/// Global settings for optional behavioral contract verification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractGlobalConfig {
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub allow_remote: bool,
+    #[serde(default = "default_contract_timeout_ms")]
+    pub default_timeout_ms: u64,
+}
+
+impl Default for ContractGlobalConfig {
+    fn default() -> Self {
+        Self {
+            base_url: None,
+            allow_remote: false,
+            default_timeout_ms: default_contract_timeout_ms(),
+        }
+    }
+}
+
+/// Declarative behavioral contract check linked to a requirement ID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractSpec {
+    pub name: String,
+    pub requirement_id: String,
+    #[serde(default = "default_contract_kind")]
+    pub kind: String,
+    #[serde(default = "default_http_method")]
+    pub method: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default = "default_expected_status")]
+    pub expected_status: u16,
+    #[serde(default)]
+    pub expect_body_contains: Option<String>,
+    #[serde(default)]
+    pub expect_json_fields: BTreeMap<String, serde_json::Value>,
+    #[serde(default = "default_contract_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub expected_exit_code: Option<i32>,
+    #[serde(default)]
+    pub expect_stdout_contains: Option<String>,
+    #[serde(default)]
+    pub expect_stderr_contains: Option<String>,
+    #[serde(default)]
+    pub db_path: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub expect_row_count: Option<usize>,
+}
+
+/// A requirement declared in `codeproof.toml` and mapped to code & tests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequirementSpec {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub criticality: Criticality,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub tests: Vec<String>,
+    #[serde(default = "default_min_assertions")]
+    pub min_assertions: usize,
+    #[serde(default)]
+    pub evidence: RequirementEvidencePolicy,
+}
+
+impl CodeProofConfig {
+    /// Loads `codeproof.toml` from `config_path`, or falls back to `<root>/codeproof.toml`
+    /// if present, otherwise returns a default configuration inferred from the directory.
+    pub fn load(root: &Path, config_path: Option<&Path>) -> Result<(Self, Option<PathBuf>)> {
+        let candidate = match config_path {
+            Some(p) => {
+                if !p.exists() {
+                    anyhow::bail!("Configuration file not found: {}", p.display());
+                }
+                Some(p.to_path_buf())
+            }
+            None => {
+                let default_path = root.join("codeproof.toml");
+                if default_path.exists() {
+                    Some(default_path)
+                } else {
+                    None
+                }
+            }
+        };
+
+        let mut cfg = if let Some(ref path) = candidate {
+            let raw = fs::read_to_string(path)
+                .with_context(|| format!("Failed to read config file {}", path.display()))?;
+            toml::from_str::<CodeProofConfig>(&raw)
+                .with_context(|| format!("Failed to parse TOML in {}", path.display()))?
+        } else {
+            CodeProofConfig::default()
+        };
+
+        if cfg.project.name == default_project_name()
+            && let Some(dir_name) = root.file_name().and_then(|s| s.to_str())
+        {
+            cfg.project.name = dir_name.to_string();
+        }
+
+        if cfg.project.test_command.is_none() {
+            cfg.project.test_command = detect_test_command(root);
+        }
+
+        Ok((cfg, candidate))
+    }
+}
+
+/// Auto-detects the most likely test runner command for a repository root.
+pub fn detect_test_command(root: &Path) -> Option<String> {
+    if root.join("Cargo.toml").exists() {
+        return Some("cargo test".to_string());
+    }
+    if root.join("package.json").exists() {
+        return Some("npm test".to_string());
+    }
+    if root.join("pyproject.toml").exists() || root.join("pytest.ini").exists() {
+        return Some("pytest".to_string());
+    }
+    if root.join("go.mod").exists() {
+        return Some("go test ./...".to_string());
+    }
+    if root.join("pom.xml").exists() {
+        return Some("mvn test".to_string());
+    }
+    if root.join("build.gradle").exists() || root.join("build.gradle.kts").exists() {
+        return Some("./gradlew test".to_string());
+    }
+    None
+}
+
+/// Generates a starter `codeproof.toml` tailored to the target directory.
+pub fn generate_starter_config(root: &Path) -> String {
+    let project_name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("my-project");
+    let test_cmd = detect_test_command(root).unwrap_or_else(|| "cargo test".to_string());
+
+    format!(
+        r#"[project]
+name = "{project_name}"
+test_command = "{test_cmd}"
+exclude = [
+    "target/**",
+    "node_modules/**",
+    ".git/**",
+    ".codeproof/**",
+    "dist/**",
+    "build/**",
+]
+
+[thresholds]
+min_mutation_score = 70.0
+max_placeholders = 0
+max_skipped_tests = 0
+max_weak_tests = 0
+require_all_requirements = true
+
+# Tag tests with `@req(REQ-01)` in comments/docstrings or list test patterns below.
+[[requirements]]
+id = "REQ-01"
+title = "Core domain behavior is implemented and verified"
+criticality = "high"
+files = ["src/"]
+tests = ["REQ-01"]
+min_assertions = 1
+"#
+    )
+}

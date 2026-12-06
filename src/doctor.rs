@@ -1,0 +1,191 @@
+use crate::config::CodeProofConfig;
+use crate::model::FindingKind;
+use anyhow::Result;
+use owo_colors::OwoColorize;
+use serde::Serialize;
+use std::path::Path;
+use std::process::Command;
+
+/// Single environment or configuration diagnostic check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// Aggregated environment diagnostic summary for `codeproof doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorReport {
+    pub checks: Vec<DoctorCheck>,
+    pub healthy: bool,
+}
+
+/// Runs toolchain, config, and grammar diagnostics in `root`.
+pub fn run_doctor(root: &Path) -> DoctorReport {
+    let mut checks = Vec::new();
+
+    // 1. Config check
+    let cfg_path = root.join("codeproof.toml");
+    let config_opt = if cfg_path.exists() {
+        match CodeProofConfig::load(root, Some(&cfg_path)) {
+            Ok((cfg, _)) => {
+                checks.push(DoctorCheck {
+                    name: "codeproof.toml".to_string(),
+                    ok: true,
+                    detail: format!(
+                        "Valid configuration ({} requirement(s))",
+                        cfg.requirements.len()
+                    ),
+                });
+                Some(cfg)
+            }
+            Err(err) => {
+                checks.push(DoctorCheck {
+                    name: "codeproof.toml".to_string(),
+                    ok: false,
+                    detail: format!("Parse error: {err}"),
+                });
+                None
+            }
+        }
+    } else {
+        checks.push(DoctorCheck {
+            name: "codeproof.toml".to_string(),
+            ok: true,
+            detail: "Not present (run `codeproof discover --write` or `codeproof init` to create)"
+                .to_string(),
+        });
+        CodeProofConfig::load(root, None).ok().map(|(c, _)| c)
+    };
+
+    // 2. Git check
+    checks.push(check_binary("git", &["--version"]));
+
+    // 3. Stack-specific test runner check
+    if root.join("Cargo.toml").exists() {
+        checks.push(check_binary("cargo", &["--version"]));
+    }
+    if root.join("package.json").exists() {
+        checks.push(check_binary("npm", &["--version"]));
+    }
+    if root.join("pyproject.toml").exists() || root.join("pytest.ini").exists() {
+        checks.push(check_binary("pytest", &["--version"]));
+    }
+    if root.join("go.mod").exists() {
+        checks.push(check_binary("go", &["version"]));
+    }
+    if root.join("pom.xml").exists() {
+        checks.push(check_binary("mvn", &["--version"]));
+    }
+    if let Some(cfg) = config_opt
+        && let Some(cmd) = cfg.project.test_command
+    {
+        checks.push(DoctorCheck {
+            name: "test_command".to_string(),
+            ok: true,
+            detail: format!("Configured/detected: `{cmd}`"),
+        });
+    }
+
+    // 4. Tree-sitter grammars
+    checks.push(DoctorCheck {
+        name: "tree-sitter grammars".to_string(),
+        ok: true,
+        detail: "7/7 active (Rust, TypeScript, TSX, JavaScript, Python, Go, Java)".to_string(),
+    });
+
+    let healthy = checks.iter().all(|c| c.ok);
+    DoctorReport { checks, healthy }
+}
+
+fn check_binary(bin: &str, args: &[&str]) -> DoctorCheck {
+    match Command::new(bin).args(args).output() {
+        Ok(out) if out.status.success() => {
+            let line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("available")
+                .trim()
+                .to_string();
+            DoctorCheck {
+                name: bin.to_string(),
+                ok: true,
+                detail: line,
+            }
+        }
+        Ok(out) => DoctorCheck {
+            name: bin.to_string(),
+            ok: false,
+            detail: format!("exited with status {:?}", out.status.code()),
+        },
+        Err(err) => DoctorCheck {
+            name: bin.to_string(),
+            ok: false,
+            detail: format!("not found ({err})"),
+        },
+    }
+}
+
+/// Renders `DoctorReport` for terminal display.
+pub fn render_doctor_terminal(report: &DoctorReport) -> String {
+    let mut out = format!("{}\n\n", "CodeProof Environment Doctor".bold());
+    for c in &report.checks {
+        let icon = if c.ok {
+            "✓".green().bold().to_string()
+        } else {
+            "✗".red().bold().to_string()
+        };
+        out.push_str(&format!("  {icon} {:<22} {}\n", c.name.bold(), c.detail));
+    }
+    out.push('\n');
+    out
+}
+
+/// Renders detailed documentation and examples for a rule ID (`CP001`..`CP014`, `CP101`) or `all`.
+pub fn render_rule_explanation(rule: &str) -> Result<String> {
+    let key = rule.trim().to_ascii_lowercase();
+    if key == "all" {
+        let mut out = format!("{}\n\n", "CodeProof Rules Reference".bold());
+        for kind in FindingKind::all() {
+            out.push_str(&format_single_rule(*kind));
+            out.push('\n');
+        }
+        out.push_str(&format_mutant_rule());
+        return Ok(out);
+    }
+
+    if key == "cp101" || key == "surviving_mutant" {
+        return Ok(format_mutant_rule());
+    }
+
+    for kind in FindingKind::all() {
+        if key == kind.rule_id().to_ascii_lowercase() || key == kind.slug() {
+            return Ok(format_single_rule(*kind));
+        }
+    }
+
+    anyhow::bail!("Unknown rule `{rule}`. Try `CP001`..`CP014`, `CP101`, or `all`.")
+}
+
+fn format_single_rule(kind: FindingKind) -> String {
+    format!(
+        "{} {}  [{}]\n  Slug       : {}\n  Suppress   : // codeproof:ignore[{}]\n  Fix        : {}\n\n  Bad:\n    {}\n\n  Good:\n    {}\n",
+        kind.rule_id().cyan().bold(),
+        kind.label().bold(),
+        kind.default_severity().label(),
+        kind.slug(),
+        kind.slug(),
+        kind.remediation(),
+        kind.example_bad().replace('\n', "\n    "),
+        kind.example_good().replace('\n', "\n    "),
+    )
+}
+
+fn format_mutant_rule() -> String {
+    format!(
+        "{} {}  [WARNING]\n  Meaning    : An AST-guided mutation in production code was not killed by any test.\n  Fix        : Add a boundary or behavioral test asserting the exact condition or branch.\n\n  Example:\n    `password.len() >= 8` mutated to `password.len() > 8` survives if no test passes an 8-char password.\n",
+        "CP101".cyan().bold(),
+        "Surviving Mutant".bold()
+    )
+}

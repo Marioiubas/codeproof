@@ -1,0 +1,256 @@
+[project]
+name = "codeproof"
+test_command = "cargo test"
+exclude = [
+    "fixtures/**",
+    "target/**",
+    ".codeproof/**",
+    ".git/**",
+]
+
+[thresholds]
+max_placeholders = 0
+max_skipped_tests = 0
+max_weak_tests = 0
+max_secrets = 0
+require_all_requirements = true
+
+[[requirements]]
+id = "CP-01"
+title = "Polyglot AST integrity, suppressions, and secret scanning"
+criticality = "critical"
+files = ["src/analyzer/"]
+tests = ["CP-01"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-02"
+title = "Requirements traceability and cryptographic proof verification"
+criticality = "critical"
+files = ["src/verifier.rs", "src/artifact.rs"]
+tests = ["CP-02"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-03"
+title = "Parallel AST-guided mutation testing engine"
+criticality = "high"
+files = ["src/mutation/"]
+tests = ["CP-03"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-04"
+title = "MCP JSON-RPC 2.0 server protocol and remediation tools"
+criticality = "high"
+files = ["src/mcp.rs"]
+tests = ["CP-04"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-05"
+title = "Git-diff unified diff parsing and scoped mutations"
+criticality = "high"
+files = ["src/git_diff.rs"]
+tests = ["CP-05"]
+min_assertions = 3
+
+[[requirements]]
+id = "CP-06"
+title = "SARIF 2.1.0 and self-contained HTML reporting"
+criticality = "medium"
+files = ["src/sarif.rs", "src/html.rs"]
+tests = ["CP-06"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-07"
+title = "Baseline vs current report comparison and regression detection"
+criticality = "high"
+files = ["src/compare.rs"]
+tests = ["CP-07"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-08"
+title = "End-to-end CLI subcommands and artifact workflows"
+criticality = "high"
+files = ["src/main.rs"]
+tests = ["CP-08"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-09"
+title = "Content-addressed mutant execution cache"
+criticality = "high"
+files = ["src/cache.rs", "src/mutation/mod.rs"]
+tests = ["CP-09"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-10"
+title = "Requirement auto-discovery and AST complexity metrics"
+criticality = "medium"
+files = ["src/discover.rs", "src/metrics.rs"]
+tests = ["CP-10"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-11"
+title = "Developer DX subcommands (doctor, explain, discover, watch)"
+criticality = "medium"
+files = ["src/doctor.rs"]
+tests = ["CP-11"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-12"
+title = "Strict 6-state evidence semantics and non-bypassable policy gates"
+criticality = "critical"
+files = ["src/verifier.rs", "src/model.rs"]
+tests = ["CP-12"]
+min_assertions = 5
+
+[[requirements]]
+id = "CP-13"
+title = "Conclusive mutation scoring, timeout separation, and dependency cache"
+criticality = "critical"
+files = ["src/mutation/mod.rs", "src/cache.rs"]
+tests = ["CP-13"]
+min_assertions = 6
+
+[[requirements]]
+id = "CP-14"
+title = "Execution security policy, process-group kill, bounded IO, and MCP containment"
+criticality = "critical"
+files = ["src/exec.rs", "src/runner.rs", "src/mcp.rs"]
+tests = ["CP-14"]
+min_assertions = 6
+
+[[requirements]]
+id = "CP-15"
+title = "Reproducible artifact manifest and 60-case CodeProof Bench"
+criticality = "high"
+files = ["src/artifact.rs", "src/bench.rs"]
+tests = ["CP-15"]
+min_assertions = 6
+
+[[requirements]]
+id = "CP-16"
+title = "Runtime coverage ingestion (LCOV/Istanbul) and honest execution graph"
+criticality = "critical"
+files = ["src/runtime.rs"]
+tests = ["CP-16"]
+min_assertions = 6
+
+[[requirements]]
+id = "CP-17"
+title = "Conservative TypeScript/JS assertion data-flow analysis (CP009/CP012)"
+criticality = "critical"
+files = ["src/dataflow.rs", "src/analyzer/mod.rs"]
+tests = ["CP-17"]
+min_assertions = 5
+
+[[requirements]]
+id = "CP-18"
+title = "Requirement-specific evidence policies and scoped mutation/coverage evidence"
+criticality = "high"
+files = ["src/config.rs", "src/verifier.rs"]
+tests = ["CP-18"]
+min_assertions = 4
+
+[[requirements]]
+id = "CP-19"
+title = "Loopback-safe HTTP behavioral contract verification and policy gating"
+criticality = "high"
+files = ["src/contracts/mod.rs", "src/contracts/http.rs"]
+tests = ["CP-19"]
+min_assertions = 6
+
+[[requirements]]
+id = "CP-20"
+title = "Three-tier benchmark suite with held-out JSON loader and Wilson 95% CIs"
+criticality = "high"
+files = ["src/bench.rs"]
+tests = ["CP-20"]
+min_assertions = 8
+
+[[requirements]]
+id = "CP-21"
+title = "Polyglot assertion data-flow (Rust/Python/TS) and mock-hiding rule CP013"
+criticality = "critical"
+files = ["src/dataflow.rs", "src/analyzer/mod.rs"]
+tests = ["CP-21"]
+min_assertions = 5
+
+[[requirements]]
+id = "CP-22"
+title = "Native Node.js V8 runtime coverage directory and range parser"
+criticality = "high"
+files = ["src/runtime.rs"]
+tests = ["CP-22"]
+min_assertions = 5
+
+[[requirements]]
+id = "CP-23"
+title = "Coverage-guided fast-fail mutation testing and infra-error classification fix"
+criticality = "critical"
+files = ["src/mutation/mod.rs"]
+tests = ["CP-23"]
+min_assertions = 7
+
+[[requirements]]
+id = "CP-24"
+title = "CLI and workspace-confined read-only SQLite behavioral contract adapters"
+criticality = "high"
+files = ["src/contracts/cli.rs", "src/contracts/sqlite.rs", "src/contracts/mod.rs"]
+tests = ["CP-24"]
+min_assertions = 8
+
+[[requirements]]
+id = "CP-25"
+title = "Ed25519 key generation, report signing, and tamper-and-rehash verification"
+criticality = "critical"
+files = ["src/artifact.rs"]
+tests = ["CP-25"]
+min_assertions = 9
+
+[[requirements]]
+id = "CP-26"
+title = "Hardened ExecutionMode::Isolated container runner, arg validation, and fail-closed probing"
+criticality = "critical"
+files = ["src/exec.rs", "src/runner.rs"]
+tests = ["CP-26"]
+min_assertions = 8
+
+[[requirements]]
+id = "CP-27"
+title = "Automated live Node.js per-test V8 coverage collection with PerTest execution graphs"
+criticality = "high"
+files = ["src/runtime.rs", "src/verifier.rs"]
+tests = ["CP-27"]
+min_assertions = 8
+
+[[requirements]]
+id = "CP-28"
+title = "Go and Java intraprocedural assertion data-flow analysis (CP009 and CP012)"
+criticality = "high"
+files = ["src/dataflow.rs", "src/analyzer/mod.rs"]
+tests = ["CP-28"]
+min_assertions = 8
+
+[[requirements]]
+id = "CP-29"
+title = "Cross-file TypeScript and JS test-helper provenance resolution"
+criticality = "high"
+files = ["src/dataflow.rs", "src/analyzer/mod.rs"]
+tests = ["CP-29"]
+min_assertions = 6
+
+[[requirements]]
+id = "CP-30"
+title = "Rule CP014 diff-based requirement invalidation, baseline compare, and SARIF/explain integration"
+criticality = "high"
+files = ["src/verifier.rs", "src/compare.rs", "src/sarif.rs"]
+tests = ["CP-30"]
+min_assertions = 9

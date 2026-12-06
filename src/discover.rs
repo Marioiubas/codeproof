@@ -1,0 +1,335 @@
+use crate::analyzer::analyze_repo;
+use crate::config::CodeProofConfig;
+use crate::language::Language;
+use crate::model::{DiscoveredRequirement, TestCase};
+use anyhow::Result;
+use owo_colors::OwoColorize;
+use std::collections::HashMap;
+use std::path::Path;
+use tree_sitter::{Node, Parser};
+
+/// Infers candidate `[[requirements]]` entries from production source modules,
+/// their public/exported symbols, and matching test cases.
+pub fn discover_requirements(
+    root: &Path,
+    config: &CodeProofConfig,
+) -> Result<Vec<DiscoveredRequirement>> {
+    let (files, analyses) = analyze_repo(root, config)?;
+    let all_tests: Vec<TestCase> = analyses.into_iter().flat_map(|a| a.tests).collect();
+
+    let mut id_counts: HashMap<String, usize> = HashMap::new();
+    let mut discovered = Vec::new();
+
+    for file in &files {
+        if Language::is_test_file(Path::new(&file.rel_path)) {
+            continue;
+        }
+        let stem = Path::new(&file.rel_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("module");
+
+        if matches!(stem, "lib" | "main" | "mod" | "index" | "__init__") {
+            continue;
+        }
+
+        let public_symbols = extract_public_symbols(file.language, &file.source);
+        if public_symbols.is_empty() {
+            continue;
+        }
+
+        let prefix = module_id_prefix(stem);
+        let next_num = id_counts
+            .entry(prefix.clone())
+            .and_modify(|n| *n += 1)
+            .or_insert(1);
+        let id = format!("{prefix}-{next_num:02}");
+
+        let matched_tests = match_tests_to_file(&file.rel_path, stem, &public_symbols, &all_tests);
+        let covered = !matched_tests.is_empty();
+        let title = format!("{} module behavior", humanize_stem(stem));
+
+        discovered.push(DiscoveredRequirement {
+            id,
+            title,
+            files: vec![file.rel_path.clone()],
+            suggested_tests: matched_tests,
+            public_symbols,
+            covered,
+        });
+    }
+
+    Ok(discovered)
+}
+
+fn module_id_prefix(stem: &str) -> String {
+    let cleaned: String = stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if cleaned.is_empty() {
+        "REQ".to_string()
+    } else if cleaned.len() > 8 {
+        cleaned[..8].to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn humanize_stem(stem: &str) -> String {
+    let mut out = String::new();
+    let mut cap_next = true;
+    for ch in stem.chars() {
+        if ch == '_' || ch == '-' {
+            out.push(' ');
+            cap_next = true;
+        } else if cap_next {
+            out.push(ch.to_ascii_uppercase());
+            cap_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn match_tests_to_file(
+    rel_path: &str,
+    stem: &str,
+    public_symbols: &[String],
+    tests: &[TestCase],
+) -> Vec<String> {
+    let lower_stem = stem.to_ascii_lowercase();
+    let mut matched = Vec::new();
+
+    for tc in tests {
+        let tc_file_stem = Path::new(&tc.file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let tc_name_lower = tc.name.to_ascii_lowercase();
+
+        let same_file = tc.file == rel_path;
+        let matching_test_filename = tc_file_stem == format!("{lower_stem}_test")
+            || tc_file_stem == format!("test_{lower_stem}")
+            || tc_file_stem == format!("{lower_stem}.test")
+            || tc_file_stem == format!("{lower_stem}.spec")
+            || tc_file_stem == format!("{lower_stem}test")
+            || tc_file_stem == format!("{lower_stem}tests");
+        let name_mentions_stem = tc_name_lower.contains(&lower_stem);
+        let name_mentions_symbol = public_symbols.iter().any(|sym| {
+            let s = sym.to_ascii_lowercase();
+            s.len() >= 4 && tc_name_lower.contains(&s)
+        });
+
+        if (same_file || matching_test_filename || name_mentions_stem || name_mentions_symbol)
+            && !matched.contains(&tc.name)
+        {
+            matched.push(tc.name.clone());
+        }
+    }
+    matched
+}
+
+fn extract_public_symbols(lang: Language, source: &str) -> Vec<String> {
+    let mut parser = Parser::new();
+    if parser.set_language(&lang.ts_language()).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return Vec::new();
+    };
+    let mut symbols = Vec::new();
+    walk_public_symbols(tree.root_node(), lang, source, &mut symbols);
+    symbols
+}
+
+fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut Vec<String>) {
+    match lang {
+        Language::Rust => {
+            if node.kind() == "mod_item" {
+                let is_cfg_test = {
+                    let mut prev = node.prev_sibling();
+                    let mut found = false;
+                    while let Some(p) = prev {
+                        if p.kind() == "attribute_item" {
+                            let txt = p.utf8_text(source.as_bytes()).unwrap_or("");
+                            if txt.contains("cfg") && txt.contains("test") {
+                                found = true;
+                                break;
+                            }
+                        } else if p.kind() != "line_comment" && p.kind() != "block_comment" {
+                            break;
+                        }
+                        prev = p.prev_sibling();
+                    }
+                    found
+                };
+                if is_cfg_test {
+                    return;
+                }
+            }
+            if node.kind() == "function_item" {
+                let text = node.utf8_text(source.as_bytes()).unwrap_or("");
+                if text.trim_start().starts_with("pub ")
+                    && let Some(name) = node.child_by_field_name("name")
+                {
+                    push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
+                }
+                return;
+            }
+        }
+        Language::TypeScript | Language::Tsx | Language::JavaScript => {
+            if node.kind() == "function_declaration"
+                && node
+                    .parent()
+                    .is_some_and(|p| p.kind() == "export_statement")
+                && let Some(name) = node.child_by_field_name("name")
+            {
+                push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
+                return;
+            }
+        }
+        Language::Python => {
+            if node.kind() == "function_definition"
+                && node.parent().is_some_and(|p| p.kind() == "module")
+                && let Some(name) = node.child_by_field_name("name")
+            {
+                let sym = name.utf8_text(source.as_bytes()).unwrap_or("");
+                if !sym.starts_with('_') && !sym.starts_with("test_") {
+                    push_unique(out, sym);
+                }
+                return;
+            }
+        }
+        Language::Go => {
+            if (node.kind() == "function_declaration" || node.kind() == "method_declaration")
+                && let Some(name) = node.child_by_field_name("name")
+            {
+                let sym = name.utf8_text(source.as_bytes()).unwrap_or("");
+                if sym.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && !sym.starts_with("Test")
+                {
+                    push_unique(out, sym);
+                }
+                return;
+            }
+        }
+        Language::Java => {
+            if node.kind() == "method_declaration" {
+                let text = node.utf8_text(source.as_bytes()).unwrap_or("");
+                if text.contains("public ")
+                    && let Some(name) = node.child_by_field_name("name")
+                {
+                    push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
+                }
+                return;
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_public_symbols(child, lang, source, out);
+    }
+}
+
+fn push_unique(out: &mut Vec<String>, sym: &str) {
+    if !sym.is_empty() && !out.iter().any(|s| s == sym) {
+        out.push(sym.to_string());
+    }
+}
+
+/// Renders discovered requirements as a complete, valid `codeproof.toml` document.
+pub fn render_discovered_toml(
+    project_name: &str,
+    test_command: Option<&str>,
+    items: &[DiscoveredRequirement],
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("[project]\nname = \"{project_name}\"\n"));
+    if let Some(cmd) = test_command {
+        out.push_str(&format!("test_command = \"{cmd}\"\n"));
+    }
+    out.push_str(
+        "exclude = [\n    \"target/**\",\n    \"node_modules/**\",\n    \".git/**\",\n    \".codeproof/**\",\n]\n\n",
+    );
+    out.push_str(
+        "[thresholds]\nmax_placeholders = 0\nmax_skipped_tests = 0\nmax_weak_tests = 0\nmax_secrets = 0\nrequire_all_requirements = true\n\n",
+    );
+
+    for item in items {
+        out.push_str("[[requirements]]\n");
+        out.push_str(&format!("id = \"{}\"\n", item.id));
+        out.push_str(&format!("title = \"{}\"\n", item.title));
+        out.push_str("criticality = \"high\"\n");
+        let files_list: Vec<String> = item.files.iter().map(|f| format!("\"{f}\"")).collect();
+        out.push_str(&format!("files = [{}]\n", files_list.join(", ")));
+        let mut patterns = vec![format!("\"{}\"", item.id)];
+        for t in &item.suggested_tests {
+            patterns.push(format!("\"{t}\""));
+        }
+        out.push_str(&format!("tests = [{}]\n", patterns.join(", ")));
+        out.push_str("min_assertions = 1\n\n");
+    }
+
+    out
+}
+
+/// Renders discovered requirements for terminal display.
+pub fn render_discovered_terminal(items: &[DiscoveredRequirement]) -> String {
+    if items.is_empty() {
+        return "No public module requirements discovered.\n".to_string();
+    }
+    let mut out = format!(
+        "{} ({} module(s))\n\n",
+        "Discovered Requirement Candidates".bold(),
+        items.len()
+    );
+    for item in items {
+        let badge = if item.covered {
+            "MAPPED".green().bold().to_string()
+        } else {
+            "NO TESTS".yellow().bold().to_string()
+        };
+        out.push_str(&format!(
+            "  {:<10} [{}]  {}  ({})\n",
+            item.id.bold(),
+            badge,
+            item.title,
+            item.files.join(", ").dimmed()
+        ));
+        if !item.public_symbols.is_empty() {
+            out.push_str(&format!(
+                "             symbols: {}\n",
+                item.public_symbols.join(", ").dimmed()
+            ));
+        }
+        if !item.suggested_tests.is_empty() {
+            out.push_str(&format!(
+                "             tests  : {}\n",
+                item.suggested_tests.join(", ")
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn discovered_toml_roundtrips_into_valid_config() {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/demo-auth");
+        let (cfg, _) = CodeProofConfig::load(&demo, None).unwrap();
+        let items = discover_requirements(&demo, &cfg).unwrap();
+        assert_eq!(items.len(), 5);
+        let toml_text = render_discovered_toml("demo-auth", Some("cargo test"), &items);
+        let reparsed: CodeProofConfig = toml::from_str(&toml_text).expect("valid TOML");
+        assert_eq!(reparsed.requirements.len(), 5);
+    }
+}
