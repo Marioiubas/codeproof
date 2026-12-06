@@ -34,7 +34,7 @@ Release archives are published for:
 | --- | --- |
 | `x86_64-unknown-linux-musl` | static, runs on any x86_64 Linux distro |
 | `aarch64-unknown-linux-musl` | static, runs on any arm64 Linux distro |
-| `x86_64-unknown-linux-gnu` | built on Ubuntu 22.04 (glibc ≥ 2.35) |
+| `x86_64-unknown-linux-gnu` | dynamically linked, needs glibc ≥ 2.34 |
 | `aarch64-apple-darwin` | Apple Silicon |
 | `x86_64-apple-darwin` | Intel Macs |
 
