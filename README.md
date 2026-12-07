@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Marioiubas/codeproof/actions/workflows/ci.yml/badge.svg)](https://github.com/Marioiubas/codeproof/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![crates.io](https://img.shields.io/crates/v/codeproof.svg)](https://crates.io/crates/codeproof)
 ![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-orange.svg)
 ![Rules CP001-CP014](https://img.shields.io/badge/rules-CP001--CP014-brightgreen.svg)
 
@@ -46,7 +47,13 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 gh attestation verify codeproof-v0.7.1-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
-### From source (Rust 1.90+)
+### From crates.io (Rust 1.90+)
+
+```bash
+cargo install --locked codeproof
+```
+
+### From source
 
 ```bash
 cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.7.1
@@ -59,8 +66,6 @@ git clone https://github.com/Marioiubas/codeproof.git
 cd codeproof
 cargo build --release --locked
 ```
-
-> crates.io: the `codeproof` crate is not yet published; `cargo install codeproof` will work once it is.
 
 ---
 
