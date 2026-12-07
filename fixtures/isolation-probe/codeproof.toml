@@ -1,0 +1,6 @@
+# Hostile "test suite" used by scripts/isolation-smoke.sh to prove that
+# `--exec-mode isolated` actually confines repository commands. Every probe
+# attempts an escape; the suite fails if any escape succeeds.
+[project]
+name = "isolation-probe"
+test_command = "sh /workspace/probe.sh"

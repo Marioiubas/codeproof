@@ -1,0 +1,19 @@
+# Gitleaks configuration for CodeProof.
+#
+# CodeProof is itself a secret detector, so its tests, benchmark corpus and
+# fixtures deliberately contain *fake* credentials (e.g. `sk-testsecretvalue…`,
+# runtime-assembled `ghp_benchtoken…`). Those paths are allowlisted; everything
+# else, including all of src/ outside the benchmark corpus, is scanned with the
+# full default ruleset.
+title = "codeproof gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Intentional fake secrets used to test CodeProof's own detectors"
+paths = [
+  '''^tests/''',
+  '''^fixtures/''',
+  '''^src/bench\.rs$''',
+]

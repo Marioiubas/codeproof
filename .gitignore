@@ -11,3 +11,4 @@ codeproof.sarif
 codeproof-report.html
 .env
 .env.*
+/fixtures/isolation-probe/probe-results.txt

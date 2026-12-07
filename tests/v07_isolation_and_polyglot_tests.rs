@@ -39,6 +39,33 @@ fn test_isolated_container_config_hardening_validation_and_fail_closed_probing()
     bad.workdir_mount = "relative/path".to_string();
     assert!(bad.validate().is_err());
 
+    // 3b. Repository-controlled values must never be parsed as `docker run` flags
+    for injected in ["--privileged", "-v/:/host", "--volume=/:/host"] {
+        let cfg = ContainerIsolationConfig::for_image(injected);
+        assert!(
+            cfg.validate().is_err(),
+            "option-like image `{injected}` must be rejected"
+        );
+    }
+    let mut net = ContainerIsolationConfig::for_image("alpine:3.20");
+    net.network = "--network=host".to_string();
+    assert!(net.validate().is_err());
+    let mut mount = ContainerIsolationConfig::for_image("alpine:3.20");
+    mount.workdir_mount = "/workspace:rw,z".to_string();
+    assert!(mount.validate().is_err());
+    let mut user = ContainerIsolationConfig::for_image("alpine:3.20");
+    user.run_as_user = Some("root".to_string());
+    assert!(user.validate().is_err());
+    assert!(
+        codeproof::verifier::resolve_execution_policy(
+            codeproof::model::ExecutionMode::Isolated,
+            Some("--privileged"),
+            Some("docker"),
+        )
+        .is_err(),
+        "policy resolution must reject injected images before any execution"
+    );
+
     // 4. Hardened argument generation enforces --network none, --read-only, --cap-drop ALL,
     //    no-new-privileges, pids/mem/cpu limits, and strips secrets + host PATH vars
     unsafe {
@@ -72,6 +99,20 @@ fn test_isolated_container_config_hardening_validation_and_fail_closed_probing()
     assert!(args.iter().any(|a| a == "NODE_V8_COVERAGE=/workspace/.cov"));
     assert!(!args.iter().any(|a| a.contains("OPENAI_API_KEY")));
     assert!(!args.iter().any(|a| a.starts_with("PATH=")));
+    // `--` terminates option parsing immediately before the image reference
+    let image_pos = args.iter().position(|a| a == "node:24-alpine").unwrap();
+    assert_eq!(args[image_pos - 1], "--");
+    #[cfg(unix)]
+    {
+        let expected = format!("{}:{}", unsafe { libc::getuid() }, unsafe {
+            libc::getgid()
+        });
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--user" && w[1] == expected)
+        );
+        assert!(args.iter().any(|a| a == "HOME=/tmp"));
+    }
 
     // 5. Environment manifest fingerprint changes when container image changes
     let fp1 = build_environment_manifest_with_isolation(

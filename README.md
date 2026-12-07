@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Marioiubas/codeproof/actions/workflows/ci.yml/badge.svg)](https://github.com/Marioiubas/codeproof/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)
+![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-orange.svg)
 ![Rules CP001-CP014](https://img.shields.io/badge/rules-CP001--CP014-brightgreen.svg)
 
 **Evidence-based verification engine for software claims.**
@@ -18,29 +18,49 @@ CodeProof independently evaluates implementation and test evidence using **7-lan
 
 ## Installation
 
-### From crates.io
+### Prebuilt binaries (recommended)
 
 ```bash
-cargo install codeproof
+curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/install.sh | sh
 ```
 
-### From GitHub (main)
+The installer picks the archive for your platform, verifies it against the release's
+`SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.7.1`.
+
+Release archives are published for:
+
+| Target | Notes |
+| --- | --- |
+| `x86_64-unknown-linux-musl` | static, runs on any x86_64 Linux distro |
+| `aarch64-unknown-linux-musl` | static, runs on any arm64 Linux distro |
+| `x86_64-unknown-linux-gnu` | dynamically linked, needs glibc ≥ 2.34 |
+| `aarch64-apple-darwin` | Apple Silicon |
+| `x86_64-apple-darwin` | Intel Macs |
+
+Every archive carries a [GitHub build provenance attestation](https://docs.github.com/actions/security-guides/using-artifact-attestations).
+To verify one by hand:
 
 ```bash
-cargo install --git https://github.com/Marioiubas/codeproof
+sha256sum --check --ignore-missing SHA256SUMS.txt
+gh attestation verify codeproof-v0.7.1-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
-### Prebuilt Release Binaries
+### From source (Rust 1.90+)
 
-Download prebuilt archives (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`) with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Marioiubas/codeproof/releases).
+```bash
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.7.1
+```
 
-### From Source
+or from a checkout:
 
 ```bash
 git clone https://github.com/Marioiubas/codeproof.git
 cd codeproof
-cargo build --release
+cargo build --release --locked
 ```
+
+> crates.io: the `codeproof` crate is not yet published; `cargo install codeproof` will work once it is.
 
 ---
 

@@ -2,8 +2,18 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   verify:
@@ -31,25 +41,84 @@ jobs:
         run: cargo fmt --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run unit and integration tests
-        run: cargo test
+        run: cargo test --locked --no-fail-fast
 
       - name: Run CodeProof Bench (regression & dev)
         run: |
-          cargo run -- bench --suite regression
-          cargo run -- bench --suite dev
+          cargo run --locked -- bench --suite regression
+          cargo run --locked -- bench --suite dev
 
       - name: Self-verify CodeProof with CodeProof
-        run: cargo run -- verify .
+        run: cargo run --locked -- verify .
 
       - name: Verify SHA-256 proof artifact
-        run: cargo run -- check-proof .
+        run: cargo run --locked -- check-proof .
 
       - name: Generate SARIF report
-        run: cargo run -- verify . --no-artifact --format sarif --output codeproof.sarif
+        run: cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
 
       - name: Verify crates.io package archive
         if: matrix.os == 'ubuntu-latest'
-        run: cargo package --allow-dirty
+        run: cargo package --locked --allow-dirty
+
+  isolation:
+    name: live container isolation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Pre-pull probe image
+        run: docker pull mirror.gcr.io/library/alpine:3.20
+
+      - name: Hostile probe suite, injection refusal, fail-closed, cleanup
+        run: scripts/isolation-smoke.sh target/debug/codeproof mirror.gcr.io/library/alpine:3.20
+
+  msrv:
+    name: MSRV (rust-version in Cargo.toml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read rust-version
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+
+      - name: Check on declared MSRV
+        run: cargo check --locked --all-targets
+
+  hygiene:
+    name: secrets & scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan full git history for secrets
+        # The gitleaks action only scans the pushed commit range; run the pinned
+        # image directly so every commit on every push is scanned.
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            ghcr.io/gitleaks/gitleaks:v8.24.3 \
+            git /repo --config /repo/.gitleaks.toml --redact --verbose --exit-code 1
+
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh fixtures/isolation-probe/probe.sh
+
+      - name: Lint workflows
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color

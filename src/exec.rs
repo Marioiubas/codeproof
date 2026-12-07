@@ -48,6 +48,10 @@ pub struct ContainerIsolationConfig {
     pub cpus: String,
     pub pids_limit: u32,
     pub workdir_mount: String,
+    /// `uid:gid` passed to `--user`. Defaults to the invoking host user on Unix so the
+    /// container never runs as root unless CodeProof itself does, and files written to
+    /// the bind-mounted workspace keep host ownership.
+    pub run_as_user: Option<String>,
 }
 
 impl ContainerIsolationConfig {
@@ -63,6 +67,7 @@ impl ContainerIsolationConfig {
             cpus: "2".to_string(),
             pids_limit: 256,
             workdir_mount: "/workspace".to_string(),
+            run_as_user: default_container_user(),
         }
     }
 
@@ -79,8 +84,22 @@ impl ContainerIsolationConfig {
                 self.workdir_mount
             );
         }
+        if self.workdir_mount.contains([':', ',']) {
+            anyhow::bail!(
+                "Container workdir mount `{}` must not contain `:` or `,` (bind-mount option injection)",
+                self.workdir_mount
+            );
+        }
         if self.pids_limit == 0 {
             anyhow::bail!("Container pids_limit must be > 0");
+        }
+        if let Some(user) = &self.run_as_user {
+            let valid = user
+                .split_once(':')
+                .is_some_and(|(u, g)| is_all_digits(u) && is_all_digits(g));
+            if !valid {
+                anyhow::bail!("Container user `{user}` must be numeric `uid:gid`");
+            }
         }
         Ok(())
     }
@@ -128,6 +147,17 @@ impl ContainerIsolationConfig {
             "-w".to_string(),
             self.workdir_mount.clone(),
         ]);
+
+        if let Some(user) = &self.run_as_user {
+            // A non-root uid usually has no writable home in the image; point HOME at the
+            // ephemeral tmpfs so toolchains (cargo, npm, go, pip) can create caches.
+            args.extend([
+                "--user".to_string(),
+                user.clone(),
+                "-e".to_string(),
+                "HOME=/tmp".to_string(),
+            ]);
+        }
 
         const CONTAINER_SAFE_EXACT: &[&str] = &["NO_COLOR", "CLICOLOR", "LANG", "TERM"];
         const HOST_PATH_VARS: &[&str] = &[
@@ -183,6 +213,8 @@ impl ContainerIsolationConfig {
             args.push(format!("{k}={val}"));
         }
 
+        // `--` ends option parsing so nothing after it can be read as a `run` flag.
+        args.push("--".to_string());
         args.push(self.image.clone());
         args.push("sh".to_string());
         args.push("-c".to_string());
@@ -200,7 +232,28 @@ fn validate_safe_arg(label: &str, value: &str) -> Result<()> {
     if value.chars().any(|c| FORBIDDEN.contains(&c)) {
         anyhow::bail!("{label} `{value}` contains forbidden whitespace or shell metacharacters");
     }
+    // Values are passed as separate argv entries to `docker run`; a leading `-` would be
+    // parsed as a flag (e.g. a repository-supplied image of `--privileged`).
+    if value.starts_with('-') {
+        anyhow::bail!("{label} `{value}` must not start with `-` (option injection)");
+    }
     Ok(())
+}
+
+fn is_all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[cfg(unix)]
+fn default_container_user() -> Option<String> {
+    // SAFETY: getuid/getgid are always successful and have no preconditions.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    Some(format!("{uid}:{gid}"))
+}
+
+#[cfg(not(unix))]
+fn default_container_user() -> Option<String> {
+    None
 }
 
 /// Verifies a reachable Docker or Podman daemon, failing closed if none responds cleanly.
