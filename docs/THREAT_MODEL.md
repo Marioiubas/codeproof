@@ -18,7 +18,9 @@
 ## 3. Behavioral Contracts & Artifact Attestation
 
 - **HTTP Contracts**: Refuses non-loopback targets unless `--allow-remote-contracts` is explicitly passed; caps response reads at 1 MiB.
-- **SQLite Contracts**: Rejects paths escaping the canonical workspace root and invokes `sqlite3 -readonly -json` with argument vectors (no shell).
+- **SQLite Contracts**: Rejects paths escaping the canonical workspace root and invokes `sqlite3 -safe -readonly -batch -bail -init /dev/null -json` with argument vectors (no shell). Queries containing sqlite3 dot-commands (`.shell`, `.system`, `.output`, ...) are rejected; `-safe` additionally blocks `ATTACH`, `load_extension` and file I/O functions. Before v0.7.2, `-readonly` alone did **not** prevent `.shell`, so a repository-supplied query could run host commands.
+- **Host-side contracts in isolated mode**: SQLite and HTTP contracts run on the host, not in the container, so they are skipped in `isolated` mode. CLI contracts run through the container like tests.
+- **Remote HTTP targets**: allowed only when the operator passes `--allow-remote-contracts` **and** the repository sets `allow_remote = true`.
 - **Ed25519 Signing (`src/artifact.rs`)**: `codeproof keygen` writes private PEMs with `0600` permissions; `--verify-key` rejects modified or forged-rehash reports whose Ed25519 signature or `key_id` does not match.
 
 ## 4. MCP Server Containment (`codeproof mcp`)
@@ -30,3 +32,11 @@
 
 - `trusted_local` executes build/test code under the OS user's permissions. Never run `verify` (without `--skip-tests`) or `mutate` on untrusted PRs in `trusted_local` mode or privileged `pull_request_target` workflows.
 - `isolated` mode relies on host container daemon isolation (rootless Podman or Docker Engine); Ed25519 signing prevents post-hoc artifact tampering rather than defending against an already-compromised CI host during report generation.
+
+## 5. Untrusted Repository Metadata (since v0.7.2)
+
+- **Git**: every git call (`rev-parse`, `status`, `diff`) goes through `git::hardened_git`, which disables `core.fsmonitor`, hooks, external diff, textconv, pager and lazy fetch, and neutralises every configured clean/smudge/process filter driver. A repository's `.git/config` or `.gitattributes` cannot make CodeProof run commands on the host.
+- **Git refs**: `--diff` / MCP `diff_ref` values are resolved with `git rev-parse --verify --end-of-options` and refused if they could be read as an option.
+- **Mutant cache**: stored in the user's cache directory, outside the repository, so a repository cannot pre-seed fake mutation results.
+- **Mutation workspace copy**: symlinks are never dereferenced; links that resolve outside the project are dropped.
+- **Residual risk**: in `trusted_local` mode the repository's `test_command` still runs with your privileges. That is the mode's documented contract; use `isolated` for untrusted code.

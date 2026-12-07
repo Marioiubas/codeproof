@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.7.2] - 2026-12-07
+
+"Stop lying, stop leaking." Fixes found by an independent review of v0.7.1; the critical ones were reproduced before fixing.
+
+### Fixed — false PASS
+- **Orphan tests counted as evidence**: a requirement was Verified when its mapped test mentioned the ID and the suite exited 0, even if that test was never compiled (for example a Rust file missing its `mod` line). CodeProof now parses per-test outcomes from runner output (libtest, `pytest -v`/`-rA`, TAP). A mapped test never observed running makes the requirement **NotTested**; one reported failing hard-fails it. Formats that do not name tests are recorded as a limitation.
+- **PASS on an empty or missing path**: `verify` on an empty directory returned PASS (exit 0), and on a non-existent path it returned PASS and created the directory. A missing or non-directory path is now an error (exit 2) and is never created; a tree with no source files or no tests is **INCONCLUSIVE** (exit 3). `scan`, `discover`, `watch` and `doctor` refuse missing paths too.
+- **Crash on non-ASCII source**: a comment such as `// café req: X` panicked the analyzer (exit 101) by slicing inside a multi-byte character. Requirement-id extraction and snippet clipping are now UTF-8 safe, and any analyzer panic is contained to an error naming the file.
+- **Requirement matching disagreed between verdicts and coverage**: the runtime path used substring matching (`CP-1` matched `CP-10`, `src/auth.rs` matched `xsrc/auth.rs.bak`). One matcher (`src/matcher.rs`) now serves both.
+
+### Security
+- **Host command execution via repository git config**: `git status`/`git diff` on the verified repository honoured its `core.fsmonitor`, clean/smudge filters, textconv and external diff drivers. All git calls now go through a hardened helper that disables them.
+- **Option injection via `--diff` / MCP `diff_ref`**: a value like `--output=<path>` reached `git diff` as a flag and wrote an arbitrary file. Refs are now resolved with `rev-parse --verify --end-of-options` and option-like values are refused.
+- **SQLite `.shell` bypass**: `sqlite3 -readonly` still executes dot-commands, so a repository-supplied contract query could run host commands. Queries with dot-commands are rejected and sqlite3 runs with `-safe -batch -bail -init /dev/null`. SQLite and HTTP contracts (which run on the host) are skipped in isolated mode.
+- **Remote contract targets**: now require both `--allow-remote-contracts` and the repository's `allow_remote = true` (was either).
+- **MCP server is read-only by default**: running tests, mutations or contracts needs `codeproof mcp --allow-exec`. `--read-only` is accepted as a no-op.
+- **Mutant cache poisoning**: the cache moved from `.codeproof/cache.json` in the repository to the user cache directory, so a repository cannot pre-seed fake "killed" results.
+- **Symlinks in the mutation workspace**: links are no longer dereferenced when copying the project; links that resolve outside it are dropped.
+- **PEM redaction**: only the `BEGIN` line was replaced, leaving the key body in logs. Whole blocks (RSA, EC, OPENSSH, PKCS#8, encrypted) are now redacted.
+
+### Added
+- `check-proof --require-verdict pass|not-fail` and `--require-signature` (with `--verify-key`). Without them, `check-proof` checks integrity and freshness only, so an intact FAIL report exits 0.
+- README: exit-code table and per-test evidence notes.
+- Regression fixture `fixtures/regressions/orphan-test` and test suites `tests/v072_no_vacuous_pass_tests.rs`, `tests/v072_security_tests.rs` (hostile git repo, ref injection, sqlite dot-commands, PEM, cache location, MCP default).
+
+### Changed (behaviour)
+- Requirements whose tests run under a runner format CodeProof cannot read per-test still verify from the suite exit code, with a limitation noted. Requirements whose mapped tests are absent from readable runner output drop from Verified to NotTested.
+- MCP clients that relied on execution must start the server with `--allow-exec`.
+
 ## [0.7.1] - 2026-12-06
 
 ### Security
