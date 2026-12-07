@@ -97,12 +97,31 @@ pub fn analyze_repo(
     let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
     let mut analyses = Vec::with_capacity(files.len());
     for file in &files {
-        let analysis = analyze_source_with_helpers(
-            &file.rel_path,
-            file.language,
-            &file.source,
-            Some(&ts_helpers),
-        )?;
+        // Contain analyzer panics to the file that caused them, so one
+        // pathological input yields a clear error naming the file instead of
+        // aborting the whole process with exit 101.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            analyze_source_with_helpers(
+                &file.rel_path,
+                file.language,
+                &file.source,
+                Some(&ts_helpers),
+            )
+        }));
+        let analysis = match outcome {
+            Ok(result) => result?,
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_string());
+                anyhow::bail!(
+                    "internal analyzer error in {}: {msg}. This is a CodeProof bug; please report it.",
+                    file.rel_path
+                );
+            }
+        };
         analyses.push(analysis);
     }
     Ok((files, analyses))
@@ -313,11 +332,19 @@ fn has_prefixed_token(
 }
 
 fn clip_snippet(s: &str) -> String {
-    if s.len() > 100 {
-        format!("{}...", &s[..97])
-    } else {
-        s.to_string()
+    clip_chars(s, 100)
+}
+
+/// Truncates `s` to at most `max` characters (not bytes), appending `...` when clipped.
+/// Never splits a multi-byte UTF-8 character.
+pub fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
     }
+    let keep = max.saturating_sub(3);
+    let mut out: String = s.chars().take(keep).collect();
+    out.push_str("...");
+    out
 }
 
 /// Extracts `@req(ID)` and `req: ID` requirement identifiers from comments, titles, or names.
@@ -347,7 +374,9 @@ pub fn extract_requirement_ids(text: &str) -> Vec<String> {
     // Scan for `req: ID`
     let mut idx = 0;
     while idx + 4 <= bytes.len() {
-        if lower[idx..].starts_with("req:") {
+        // Compare bytes, not `&str` slices: `idx` may sit inside a multi-byte
+        // UTF-8 character, and slicing a `str` there panics.
+        if bytes.len() - idx >= 4 && bytes[idx..idx + 4].eq_ignore_ascii_case(b"req:") {
             let after = idx + 4;
             let rest = text[after..].trim_start();
             let token: String = rest

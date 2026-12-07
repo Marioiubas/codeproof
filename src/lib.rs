@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod model;
 pub mod mutation;
+pub mod observed;
 pub mod report;
 pub mod runner;
 pub mod runtime;

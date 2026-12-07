@@ -11,17 +11,19 @@ use crate::language::Language;
 use crate::metrics::compute_quality_metrics;
 use crate::model::{
     ArtifactManifest, ContractOutcome, ContractResult, EvidenceStatus, ExecutionMode, Finding,
-    FindingKind, MutantStatus, MutationSummary, RemediationItem, RequirementCoverageEvidence,
-    RequirementMutationEvidence, RequirementResult, RuntimeEvidenceStatus, RuntimeEvidenceSummary,
-    Severity, TestCase, TestRunSummary, Verdict, VerificationReport,
+    FindingKind, MutantStatus, MutationSummary, ObservedTests, RemediationItem,
+    RequirementCoverageEvidence, RequirementMutationEvidence, RequirementResult,
+    RuntimeEvidenceStatus, RuntimeEvidenceSummary, Severity, TestCase, TestRunSummary, Verdict,
+    VerificationReport,
 };
 use crate::mutation::{MutationOptions, run_mutation_testing};
+use crate::observed::Observation;
 use crate::runner::run_command_with_policy;
 use crate::runtime::{
     build_execution_graph, collect_runtime_coverage, load_runtime_coverage,
     summarize_requirement_coverage,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::Utc;
 use globset::Glob;
 use std::collections::BTreeSet;
@@ -107,12 +109,21 @@ pub fn resolve_execution_policy(
     }
 }
 
+/// Resolves a user-supplied project path, refusing paths that do not exist or
+/// are not directories. A typo in CI must be an error, never a vacuous PASS.
+pub fn resolve_project_root(path: &Path) -> Result<PathBuf> {
+    let root = path
+        .canonicalize()
+        .with_context(|| format!("Project path {} does not exist", path.display()))?;
+    if !root.is_dir() {
+        anyhow::bail!("Project path {} is not a directory", path.display());
+    }
+    Ok(root)
+}
+
 /// Executes the end-to-end CodeProof verification pipeline with strict evidence semantics.
 pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
-    let root = opts
-        .root
-        .canonicalize()
-        .unwrap_or_else(|_| opts.root.clone());
+    let root = resolve_project_root(&opts.root)?;
     let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
     let (scanned_files, analyses) = analyze_repo(&root, &config)?;
 
@@ -299,6 +310,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_evidence.as_ref(),
         &contract_results,
         runtime_status,
+        test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
     );
 
     let (threshold_failures, inconclusive_gates) = evaluate_thresholds(
@@ -310,6 +322,18 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         mutation.as_ref(),
         &contract_results,
     );
+
+    let mut inconclusive_gates = inconclusive_gates;
+    // No evidence is not a pass: an empty tree or a suite with nothing to map
+    // must surface as INCONCLUSIVE rather than green.
+    if scanned_files.is_empty() {
+        inconclusive_gates.push(
+            "No supported source files found under the project path; there is nothing to verify"
+                .to_string(),
+        );
+    } else if tests.is_empty() {
+        inconclusive_gates.push("No tests discovered; there is no evidence to verify".to_string());
+    }
 
     let verdict = if !threshold_failures.is_empty() {
         Verdict::Fail
@@ -400,7 +424,7 @@ pub struct ScanResult {
 
 /// Runs AST-only static integrity & test-quality scanning without executing repository commands.
 pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = resolve_project_root(root)?;
     let (config, _) = CodeProofConfig::load(&root, config_path)?;
     let (files, analyses) = analyze_repo(&root, &config)?;
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
@@ -782,6 +806,7 @@ fn evaluate_requirements(
     runtime_cov: Option<&RuntimeEvidenceSummary>,
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
+    observed: Option<&ObservedTests>,
 ) -> Vec<RequirementResult> {
     specs
         .iter()
@@ -795,6 +820,7 @@ fn evaluate_requirements(
                 runtime_cov,
                 contract_results,
                 runtime_status,
+                observed,
             )
         })
         .collect()
@@ -810,6 +836,7 @@ fn evaluate_single_requirement(
     runtime_cov: Option<&RuntimeEvidenceSummary>,
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
+    observed: Option<&ObservedTests>,
 ) -> RequirementResult {
     let matched: Vec<&TestCase> = tests
         .iter()
@@ -971,6 +998,54 @@ fn evaluate_single_requirement(
             runtime_status.label()
         ));
         force_inconclusive = true;
+    }
+
+    // A green suite only proves that *something* passed. Each mapped test must
+    // itself be observed running; a test that was never compiled or collected
+    // (e.g. a Rust file without its `mod` line) is not evidence.
+    if !hard_failed
+        && !force_not_tested
+        && !force_inconclusive
+        && runtime_status == RuntimeEvidenceStatus::Passed
+    {
+        match observed {
+            Some(obs) => {
+                let mut failed = Vec::new();
+                let mut missing = Vec::new();
+                for t in &active_tests {
+                    match obs.observe(&t.name) {
+                        Observation::Passed => {}
+                        Observation::Failed => failed.push(t.name.clone()),
+                        Observation::Ignored | Observation::NotObserved => {
+                            missing.push(t.name.clone())
+                        }
+                    }
+                }
+                if !failed.is_empty() {
+                    reasons.push(format!(
+                        "Mapped test(s) reported failing by the runner: {}",
+                        failed.join(", ")
+                    ));
+                    hard_failed = true;
+                } else if !missing.is_empty() && obs.complete {
+                    reasons.push(format!(
+                        "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
+                        missing.join(", ")
+                    ));
+                    force_not_tested = true;
+                } else if !missing.is_empty() {
+                    reasons.push(format!(
+                        "Runner output was truncated; could not confirm that these mapped test(s) ran: {}",
+                        missing.join(", ")
+                    ));
+                    force_inconclusive = true;
+                }
+            }
+            None => limitations.push(
+                "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) for per-test evidence."
+                    .to_string(),
+            ),
+        }
     }
 
     // Check configured behavioral contracts linked to this requirement

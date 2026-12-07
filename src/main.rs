@@ -516,7 +516,7 @@ fn run() -> Result<ExitCode> {
             format,
             output,
         } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let (cfg, resolved_cfg) = CodeProofConfig::load(&root, config.as_deref())?;
             let scan = scan_only(&root, config.as_deref())?;
             let diff_scope = match diff {
@@ -708,7 +708,7 @@ fn run() -> Result<ExitCode> {
             write,
             force,
         } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let (cfg, _) = CodeProofConfig::load(&root, config.as_deref())?;
             let items = discover_requirements(&root, &cfg)?;
             let toml_out = render_discovered_toml(
@@ -750,7 +750,7 @@ fn run() -> Result<ExitCode> {
             max_mutants,
             max_cycles,
         } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let mut last_hash = String::new();
             let mut cycle = 0usize;
             let mut last_verdict;
@@ -811,7 +811,7 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Doctor { path, format } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let report = run_doctor(&root);
             match format {
                 OutputFormat::Json => {

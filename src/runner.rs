@@ -32,6 +32,11 @@ impl CommandExecution {
             output_truncated: self.output_truncated,
             stdout_tail: redact_secrets(&tail_lines(&self.stdout, 40)),
             stderr_tail: redact_secrets(&tail_lines(&self.stderr, 40)),
+            observed_tests: crate::observed::parse_observed_tests(
+                &self.stdout,
+                &self.stderr,
+                !self.output_truncated,
+            ),
         }
     }
 }
