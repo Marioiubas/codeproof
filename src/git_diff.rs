@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 /// Represents changed line ranges per relative file path extracted from a unified git diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,9 +32,17 @@ impl DiffScope {
 
 /// Computes changed line ranges in `root` relative to `base_ref` using `git diff`.
 pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
-    let output = Command::new("git")
-        .args(["diff", "-U0", "--no-color", base_ref])
-        .current_dir(root)
+    let base_commit = crate::git::resolve_commit(root, base_ref)?;
+    let output = crate::git::hardened_git(root)
+        .args([
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            &base_commit,
+            "--",
+        ])
         .output()
         .with_context(|| format!("Failed to invoke `git diff {base_ref}`"))?;
 

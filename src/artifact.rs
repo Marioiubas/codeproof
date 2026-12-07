@@ -97,9 +97,8 @@ pub fn compute_dependency_digest(root: &Path) -> String {
 
 /// Best-effort lookup of the full 40-character git HEAD commit hash.
 pub fn current_git_commit(root: &Path) -> Option<String> {
-    let output = Command::new("git")
+    let output = crate::git::hardened_git(root)
         .args(["rev-parse", "HEAD"])
-        .current_dir(root)
         .output()
         .ok()?;
     if !output.status.success() {
@@ -115,9 +114,8 @@ pub fn current_git_commit(root: &Path) -> Option<String> {
 
 /// Best-effort check for uncommitted working tree changes.
 pub fn is_git_dirty(root: &Path) -> Option<bool> {
-    let output = Command::new("git")
+    let output = crate::git::hardened_git(root)
         .args(["status", "--porcelain"])
-        .current_dir(root)
         .output()
         .ok()?;
     if !output.status.success() {

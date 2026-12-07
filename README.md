@@ -154,7 +154,7 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
 | `codeproof bench` | Evaluate `regression` (60), `dev` (80), `heldout` JSON, or `all` with 95% Wilson CIs |
 | `codeproof watch [PATH]` | Re-run verification automatically when source files change |
-| `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server (`--allow-root`, `--read-only`) |
+| `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server; read-only by default (`--allow-root`, `--allow-exec`) |
 
 ---
 
@@ -193,7 +193,7 @@ Expose CodeProof to coding agents (Claude Code, Codex, Cursor, Antigravity) with
   "mcpServers": {
     "codeproof": {
       "command": "codeproof",
-      "args": ["mcp", "--allow-root", "/path/to/repo", "--read-only"]
+      "args": ["mcp", "--allow-root", "/path/to/repo"]
     }
   }
 }

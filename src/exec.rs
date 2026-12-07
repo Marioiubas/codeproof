@@ -449,14 +449,7 @@ fn is_sensitive_env_name(upper: &str) -> bool {
 
 /// Redacts high-confidence credential/key patterns from command output, logs, and responses.
 pub fn redact_secrets(input: &str) -> String {
-    let mut out = input.to_string();
-
-    let pem_private = concat!("-----BEGIN ", "PRIVATE KEY-----");
-    let pem_rsa = concat!("-----BEGIN RSA ", "PRIVATE KEY-----");
-    if out.contains(pem_private) || out.contains(pem_rsa) {
-        out = out.replace(pem_private, "[REDACTED_PRIVATE_KEY]");
-        out = out.replace(pem_rsa, "[REDACTED_RSA_PRIVATE_KEY]");
-    }
+    let mut out = redact_pem_private_keys(input);
 
     out = redact_prefixed(&out, concat!("sk", "-"), 20, |c| {
         c.is_ascii_alphanumeric() || c == '_' || c == '-'
@@ -465,6 +458,36 @@ pub fn redact_secrets(input: &str) -> String {
     out = redact_prefixed(&out, concat!("AK", "IA"), 16, |c| {
         c.is_ascii_uppercase() || c.is_ascii_digit()
     });
+    out
+}
+
+/// Replaces every PEM private-key block (RSA, EC, OPENSSH, ENCRYPTED, PKCS#8, ...)
+/// with a marker, including the base64 body. A block whose END line is missing
+/// (for example truncated output) is redacted through the end of the input.
+fn redact_pem_private_keys(input: &str) -> String {
+    const BEGIN: &str = "-----BEGIN ";
+    let key_marker = concat!("PRIVATE ", "KEY-----");
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(BEGIN) {
+        let after = &rest[pos + BEGIN.len()..];
+        let header_end = after.find('\n').unwrap_or(after.len());
+        let header = &after[..header_end];
+        let Some(label_end) = header.find(key_marker) else {
+            out.push_str(&rest[..pos + BEGIN.len()]);
+            rest = after;
+            continue;
+        };
+        let label = &header[..label_end];
+        out.push_str(&rest[..pos]);
+        out.push_str("[REDACTED_PRIVATE_KEY]");
+        let end_line = format!("-----END {label}{key_marker}");
+        rest = match after.find(&end_line) {
+            Some(e) => &after[e + end_line.len()..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
     out
 }
 

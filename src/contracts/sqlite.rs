@@ -40,6 +40,17 @@ impl ContractAdapter for SqliteContractAdapter {
             return error_result(spec, raw_db, start, "SQLite contract requires `query`");
         };
 
+        // Dot-commands (`.shell`, `.system`, `.output`, `.load`, ...) are sqlite3 CLI
+        // directives, not SQL. Contracts may only run SQL.
+        if query.lines().any(|l| l.trim_start().starts_with('.')) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                "SQLite contract queries must be SQL; sqlite3 dot-commands are not allowed",
+            );
+        }
+
         let db_path = match resolve_confined_db(&cfg.root, raw_db) {
             Ok(p) => p,
             Err(msg) => return error_result(spec, raw_db, start, &msg),
@@ -53,7 +64,14 @@ impl ContractAdapter for SqliteContractAdapter {
         .clamp(100, 60_000);
 
         let mut cmd = Command::new("sqlite3");
-        cmd.arg("-readonly")
+        // -safe disables .shell/.system, ATTACH, load_extension and file I/O functions;
+        // -init /dev/null and -batch keep sqlite3 from reading rc files or prompting.
+        cmd.arg("-safe")
+            .arg("-readonly")
+            .arg("-batch")
+            .arg("-bail")
+            .arg("-init")
+            .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
             .arg("-json")
             .arg(&db_path)
             .arg(query)

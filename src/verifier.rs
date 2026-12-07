@@ -25,7 +25,6 @@ use crate::runtime::{
 };
 use anyhow::{Context, Result};
 use chrono::Utc;
-use globset::Glob;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -256,7 +255,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         let resolved_cache = if opts.use_cache {
             opts.cache_path.clone().or_else(|| {
                 opts.write_artifact
-                    .then(|| root.join(".codeproof/cache.json"))
+                    .then(|| crate::cache::default_cache_path(&root))
             })
         } else {
             None
@@ -296,7 +295,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             .contract_base_url
             .clone()
             .or_else(|| config.contract_config.base_url.clone()),
-        allow_remote: opts.allow_remote_contracts || config.contract_config.allow_remote,
+        // Both the operator flag and the repository config must allow remote
+        // targets: a repository config alone can never widen network reach.
+        allow_remote: opts.allow_remote_contracts && config.contract_config.allow_remote,
         default_timeout_ms: config.contract_config.default_timeout_ms,
     };
     let contract_results = run_requirement_contracts(&config.contracts, &policy, &contract_cfg);
@@ -559,39 +560,11 @@ fn run_baseline_tests(
 }
 
 fn path_matches_spec(file_path: &str, pattern: &str) -> bool {
-    let norm_file = file_path.trim_start_matches("./");
-    let norm_pat = pattern.trim_start_matches("./");
-    if norm_pat.contains('*') || norm_pat.contains('?') {
-        return Glob::new(norm_pat)
-            .ok()
-            .is_some_and(|g| g.compile_matcher().is_match(norm_file));
-    }
-    if norm_pat.ends_with('/') {
-        return norm_file.starts_with(norm_pat);
-    }
-    norm_file == norm_pat || norm_file.starts_with(&format!("{norm_pat}/"))
+    crate::matcher::path_matches(file_path, pattern)
 }
 
 fn test_matches_spec(tc: &TestCase, spec: &RequirementSpec) -> bool {
-    if tc
-        .requirement_ids
-        .iter()
-        .any(|id| id.eq_ignore_ascii_case(&spec.id))
-    {
-        return true;
-    }
-    spec.tests.iter().any(|pat| {
-        if pat.contains('*') || pat.contains('?') {
-            Glob::new(pat).ok().is_some_and(|g| {
-                let m = g.compile_matcher();
-                m.is_match(&tc.name) || m.is_match(&tc.file)
-            })
-        } else if pat.contains('/') || pat.contains('.') {
-            path_matches_spec(&tc.file, pat)
-        } else {
-            tc.name == *pat
-        }
-    })
+    crate::matcher::test_matches(tc, spec)
 }
 
 fn collect_runtime_coverage_findings(

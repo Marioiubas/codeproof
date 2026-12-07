@@ -24,7 +24,7 @@
 ## 4. MCP Server Containment (`codeproof mcp`)
 
 - `--allow-root <DIR>` (defaults to CWD): `resolve_allowed_path` canonicalizes both `allow_root` and target paths, rejecting `..` traversal and symlink escapes.
-- `--read-only`: Blocks `run_mutations`, `run_contracts`, and mutating execution flags unless read-only/skip-tests applies.
+- Read-only by default (since v0.7.2): `run_mutations`, `run_contracts`, and any tool call that would execute the repository's test command are refused unless the server was started with `--allow-exec`.
 
 ## 5. Remaining Trust Boundaries
 
