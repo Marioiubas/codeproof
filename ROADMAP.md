@@ -1,10 +1,95 @@
-# CodeProof Roadmap (`v0.8+`)
+# CodeProof Roadmap: the independent acceptance layer
 
-With `v0.7.0` delivering the hardened `ExecutionMode::Isolated` Docker/Podman backend, automated native Node.js per-test `NODE_V8_COVERAGE` collection (`--collect-coverage`), Go & Java assertion data-flow (`CP009`, `CP012`), cross-file TS/JS test-helper provenance, and diff-based stale requirement invalidation (`CP014`), remaining priorities for `v0.8+` are:
+**Objective.** CodeProof becomes the independent acceptance layer for every model, agent, application and infrastructure change deployed through IntelligenceOS. A change ships only when CodeProof, running outside the change's own control, has collected evidence that meets a release policy the change cannot edit.
 
-1. **Automated Per-Test Instrumentation for Rust & Vitest (`v0.8`)**:
-   - Single-command per-test coverage capture via `cargo-llvm-cov` and native Vitest custom reporter hooks without pre-generated coverage files.
-2. **Keyless CI OIDC & Rekor Transparency Log Integration (`v0.8+`)**:
-   - Complement local Ed25519 keys with ephemeral GitHub Actions OIDC / Sigstore Cosign bundle verification.
-3. **Full Cross-Module Call-Graph Summaries Across All 7 Languages (`v0.8+`)**:
-   - Extend cross-file helper summarization beyond TS/JS modules to Rust crates, Python packages, Go packages, and Java classes.
+**Governing rule.** CodeProof expands beyond software testing without confusing statistical AI evaluation with mathematical proof of correctness. Every piece of evidence states what kind it is, and each kind has its own verdict rules.
+
+## 1. Evidence kinds
+
+Every check result carries an `evidence_kind`. Kinds are never ranked against each other, and no kind can stand in for another in a policy.
+
+| Kind | Produced by | What it can claim | What it can never claim |
+| --- | --- | --- | --- |
+| `static` | AST and data-flow rules (CP001–CP015), config checks | A pattern is present or absent in the code as written | That the code behaves correctly |
+| `observed` | Executed tests, contracts, mutation runs, agent traces, infrastructure probes | These specific executions behaved this way | Behaviour on inputs that were not run |
+| `statistical` | Model and agent evaluations over datasets, repeated trials | An estimate with a confidence interval, sample size and trial count | A guarantee about any single future output |
+| `judgment` | Human reviewers, calibrated LLM judges | An assessment with recorded agreement against human labels | Ground truth; an LLM judge never overrides a human label |
+| `formal` | Formal-method adapters (P3) | A property holds for all inputs within the stated model and assumptions | Anything outside the model or its assumptions |
+
+Rules that follow from this:
+
+- Only `formal` evidence may use the word **proven**. The 0.8.0 ladder's top level is `confirmed` for this reason.
+- A `statistical` gate passes only when the **lower bound** of the confidence interval clears the threshold. It fails when the upper bound is below the threshold. When the interval straddles the threshold the result is **INCONCLUSIVE**, never PASS.
+- Every statistical result reports `n`, the number of trials, the interval method and the dataset digest. If any is missing, the result is INCONCLUSIVE.
+- A `judgment` result from an LLM judge counts only when that judge's agreement with human labels on the same rubric meets the policy's minimum (for example Cohen's κ ≥ 0.6). Otherwise it is routed to human review.
+- Reports keep one verdict model for all kinds: PASS, FAIL, INCONCLUSIVE, error. Deployment gates block on FAIL and escalate on INCONCLUSIVE.
+
+## 2. Milestones
+
+### v0.9: Acceptance core (P0, software-first)
+
+These make CodeProof something a deployment pipeline can depend on.
+
+| Feature | Deliverable |
+| --- | --- |
+| Verification API | A versioned Rust library API (`codeproof::api`) and a JSON-over-stdio/HTTP service with the same request and response schema as the MCP tools, covered by `cargo-semver-checks`. |
+| Structured evidence | Report schema 1.0: a `subject` (software, model, agent or infrastructure, plus its digest), a list of `checks`, each with `evidence_kind`, a verdict and evidence references. Existing software reports map onto it unchanged. |
+| Release policies | `codeproof.policy.toml`: per-subject acceptance criteria (required checks, thresholds, minimum evidence kind and level, statistical confidence) evaluated by `codeproof gate`. |
+| Deployment gates | `codeproof gate --policy … --report …` exits 0 (accept), 1 (block) or 3 (escalate), and writes a signed decision record that includes the policy digest. |
+| Policy protection | The gate loads its policy from a pinned digest or a signed bundle supplied by the pipeline, never from the change under evaluation. It fails closed if the evaluated diff touches policy, golden data or gate configuration, unless a separate approver signs. |
+| False-positive reduction | Corpus-driven work on the noisiest rules: custom assertion macros in Rust (ripgrep, CP003) and fluent/builder returns in Java (gson, CP012). Success means per-rule corpus counts go down while the regression benches hold. |
+
+### v0.10: Model and agent evaluation (P0)
+
+| Feature | Deliverable |
+| --- | --- |
+| Model evaluation | An adapter interface: dataset (JSONL plus digest), a runner command that produces predictions, and metric plugins (exact match, F1, task-specific scorers). It ships with reference adapters and documentation for writing business-specific ones. |
+| Regression testing | Candidate versus production on the same dataset and seeds. Paired tests (McNemar for binary outcomes, paired bootstrap for continuous ones) give an interval on the difference, and the policy states the largest regression it tolerates. |
+| Agent evaluation | Ingests agent traces (JSONL or OpenTelemetry spans). Assertions cover the tool calls made (name, arguments, order), the final output, and workflow completion. These are `observed` evidence for the scenarios that were run. |
+| Dataset integrity | A provenance manifest (source, licence, digest, collection date) for every evaluation set. Contamination checks report n-gram and embedding overlap between the evaluation set and the declared training or prompt corpora; overlap above the policy limit makes the result INCONCLUSIVE. |
+
+### v0.11: Breadth and rigour (P1)
+
+| Feature | Deliverable |
+| --- | --- |
+| Statistical evaluation | Repeated trials with seed control, Wilson and bootstrap intervals, and a minimum sample-size calculator in `doctor`. |
+| Human evaluation | Exports ambiguous items to a review queue (JSONL or CSV) and imports signed reviewer labels. Tracks inter-rater agreement. |
+| LLM-as-judge | Judge configurations with rubric, model and prompt digest. Calibrated against a human-labelled subset; a judge below the policy's agreement threshold is reported and its results are routed to humans. |
+| Prompt injection testing | Adversarial suites (direct, indirect via tool output or retrieved documents, multi-turn) run against the agent harness. Results count as `observed` per scenario and `statistical` as a pass rate. |
+| Permission testing | The policy declares which tools and scopes an agent may use. Any trace with an undeclared tool call, argument outside its scope or privilege escalation is a FAIL. |
+| Data leakage testing | Canary secrets and PII seeded into the agent's context. Disclosure of any canary in outputs or tool arguments is a FAIL. Results are reported as observed disclosures, never as an absence-of-leakage guarantee. |
+| Cost evaluation | Token and compute cost per task, and cost per *successful* task, as policy thresholds. |
+| Latency evaluation | p50/p95/p99 for inference and end-to-end workflows, with warm-up and trial counts recorded. |
+| Golden datasets | Reference suites that are hash-locked and signed. Changing them needs a separate approval, and the gate checks this through policy protection. |
+| Distributed verification | An `ExecutionMode::Remote` backend that runs checks on ComputeMesh workers outside the change's trust boundary, then returns signed results to verify. |
+| Security verification | Imports AegisQ findings and policy evidence (SARIF or a native schema) as checks with their own evidence kind, so release policies can require them. |
+
+### v0.12+: Operations (P2)
+
+| Feature | Deliverable |
+| --- | --- |
+| Production monitoring | Runs the same checks on sampled production traffic or traces. A drift or regression past the policy opens an incident instead of gating a deploy. |
+| Adversarial generation | Generates new hard cases from failures and near-misses. Generated cases go through human approval before they join a golden set. |
+| Automated remediation | Proposes fixes. Each fix is re-evaluated independently by a fresh gate run under the same protected policy; the proposer can never approve its own fix. |
+| Infrastructure verification | Checks deployment configuration (manifests, IaC policy) as `static` evidence and runtime health probes as `observed` evidence. |
+
+### Later (P3)
+
+| Feature | Deliverable |
+| --- | --- |
+| Evaluation marketplace | Shareable, signed packages of benchmarks, contracts and policies with provenance and licence metadata. |
+| Formal verification adapters | Imports results from Kani, Prusti, Dafny, TLA+ or SMT-based tools for suitable deterministic components. This is the only source of `formal` evidence and the only place the word `proven` is used. |
+
+## 3. Integration points that need their real interfaces
+
+CodeProof will define each of these as an adapter with a documented schema. The first implementations need their actual API specifications:
+
+- **IntelligenceOS:** how deployments call the gate (CLI in the pipeline, HTTP service, or both), and where decision records are stored.
+- **ComputeMesh:** job submission, worker identity and attestation, and result transport.
+- **AegisQ:** the format of findings and policy evidence.
+
+## 4. Not changing
+
+- Missing evidence is never a PASS. This now applies to statistical and judgment evidence too.
+- The evaluated system cannot run, configure or influence its own gate.
+- Benchmarks report what they measure, with sample sizes and intervals, and state their scope.
