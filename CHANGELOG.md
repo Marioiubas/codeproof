@@ -14,6 +14,17 @@ Developer and agent experience.
 - `doctor` checks for a git repository and warns when the test command will not produce per-test evidence.
 - Requirement CP-34 and `tests/v080_dx_tests.rs`.
 
+### Security
+- `serde_json` 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659: stack overflow on deeply nested input, unvalidated `RawValue`, non-UTF-8 error text).
+- Replaced the unmaintained `chrono` (RUSTSEC-2026-0543) with `jiff`. `generated_at` keeps the same RFC 3339 format, and existing reports still load.
+
+### Build and release
+- `deny.toml` plus a `cargo-deny` CI job: advisories (including unmaintained and yanked crates), license allow-list, wildcard bans and registry sources.
+- Every third-party action in CI and release is pinned to a commit SHA, with a version comment.
+- `.github/dependabot.yml`: weekly grouped Cargo and GitHub Actions updates.
+- Rust build cache in CI. CodeProof's own SARIF is uploaded to code scanning.
+- `docs/REPOSITORY_SETTINGS.md`: branch protection, tag protection, release environment reviewers and crates.io Trusted Publishing.
+
 ### Changed
 - `init` writes a real config: detected test commands for Rust, Node (only when a real `test` script exists), Python, Go and Maven/Gradle, plus discovered requirements. All values are TOML-escaped.
 - The report banner no longer shows the heuristic score next to the verdict. It now has an **Evidence** line (per-test results, mutation, coverage, contracts). Markdown labels the score "advisory, not the verdict".

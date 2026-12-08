@@ -1,5 +1,5 @@
 use crate::language::Language;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Severity of an integrity or test-quality finding.
@@ -778,7 +778,7 @@ pub struct ArtifactSignature {
 pub struct VerificationReport {
     pub schema_version: String,
     pub tool_version: String,
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: Timestamp,
     pub project_name: String,
     pub root_path: String,
     pub git_commit: Option<String>,
