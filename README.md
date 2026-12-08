@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.8.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.9.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.8.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.9.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.8.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.9.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.8.0`)
+## Core Capabilities (`v0.9.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP014`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
@@ -111,6 +111,13 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - `codeproof keygen`, `codeproof verify . --sign-key <PRIV.pem>`, and `codeproof check-proof . --verify-key <PUB.pem>`.
 - **Three-Tier CodeProof Bench (`codeproof bench`)**:
   - `--suite regression` (60 locked cases), `--suite dev` (80 v0.5–v0.7 behavioral, Go/Java data-flow & abstention cases), `--suite heldout --corpus <FILE.json>`, and `--suite all`, with 95% Wilson CIs.
+
+- **Acceptance Layer (`evidence`, `gate`, `approve`, `check-decision`, `export intelos`, `api`)**:
+  - `codeproof evidence --from report.json` converts a verification report into a unified acceptance report (schema 1.0): a subject (software, model, agent, dataset, infrastructure) and checks, each with an evidence kind (`static`, `observed`, `statistical`, `judgment`, `formal`) and a verdict. Kinds are never ranked against each other, and only `formal` evidence may be called proven.
+  - `codeproof gate --policy release.toml --report … --policy-digest sha256:… --diff origin/main --sign-key …` evaluates a release policy and exits **0 accept**, **1 block** or **3 escalate**. Statistical rules use the confidence interval, not the point estimate: they pass only when the whole interval clears the threshold, fail when it is entirely below it, and are unresolved when it straddles. LLM-judge evidence needs a measured agreement (`min_agreement`).
+  - Policy protection: the gate blocks when the policy differs from the pinned digest, or when the change touches `[protect].paths` or the policy itself, unless a separate key signs an approval for exactly that change (`codeproof approve`). Decision records carry a digest and an optional Ed25519 signature (`codeproof check-decision`).
+  - `codeproof export intelos --from report.json | --decision decision.json --repo .` writes an Intelligence OS evidence envelope v1 for `intelos ingest envelope -`, bound to the git commit and the policy, report and extra `--bind` files. An ACCEPT whose policy digest was not pinned or whose changed paths were not checked is exported as `inconclusive`.
+  - `codeproof api` serves a versioned JSON Lines API (`version`, `scan`, `verify`, `evidence`, `gate`). Requests that would run tests or mutants are refused unless the server was started with `--allow-exec`.
 
 ---
 
@@ -216,7 +223,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.8.0
+- uses: Marioiubas/codeproof@v0.9.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

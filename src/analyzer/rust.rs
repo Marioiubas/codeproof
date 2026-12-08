@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use tree_sitter::Node;
 
@@ -9,7 +10,8 @@ pub fn analyze(
     is_test_file: bool,
     out: &mut FileAnalysis,
 ) {
-    walk(root, source, file, is_test_file, false, out);
+    let h = &crate::dataflow::helpers::rust_file_helpers(root, source);
+    walk(root, source, file, is_test_file, false, h, out);
 }
 
 fn walk(
@@ -18,6 +20,7 @@ fn walk(
     file: &str,
     in_test_context: bool,
     in_trait_item: bool,
+    h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
     match node.kind() {
@@ -26,14 +29,14 @@ fn walk(
             let next_test_ctx = in_test_context || is_cfg_test;
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                walk(child, source, file, next_test_ctx, false, out);
+                walk(child, source, file, next_test_ctx, false, h, out);
             }
             return;
         }
         "trait_item" => {
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                walk(child, source, file, in_test_context, true, out);
+                walk(child, source, file, in_test_context, true, h, out);
             }
             return;
         }
@@ -82,7 +85,7 @@ fn walk(
                 let mut assertions = if should_panic { 1 } else { 0 };
                 if let Some(body) = node.child_by_field_name("body") {
                     assertions +=
-                        count_test_assertions_and_tautologies(body, source, file, &fn_name, out);
+                        count_test_assertions_and_tautologies(body, source, file, &fn_name, h, out);
                 }
 
                 if !is_ignored && assertions == 0 {
@@ -152,7 +155,7 @@ fn walk(
 
             // Recurse into function body for macro placeholders / swallowed errors
             if let Some(body) = node.child_by_field_name("body") {
-                walk_body_for_prod_issues(body, source, file, in_test_context, &fn_name, out);
+                walk_body_for_prod_issues(body, source, file, in_test_context, &fn_name, h, out);
             }
             return;
         }
@@ -161,7 +164,7 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, source, file, in_test_context, in_trait_item, out);
+        walk(child, source, file, in_test_context, in_trait_item, h, out);
     }
 }
 
@@ -171,6 +174,7 @@ fn walk_body_for_prod_issues(
     file: &str,
     in_test_context: bool,
     fn_name: &str,
+    h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
     if !in_test_context {
@@ -234,9 +238,9 @@ fn walk_body_for_prod_issues(
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         if child.kind() == "mod_item" || child.kind() == "function_item" {
-            walk(child, source, file, in_test_context, false, out);
+            walk(child, source, file, in_test_context, false, h, out);
         } else {
-            walk_body_for_prod_issues(child, source, file, in_test_context, fn_name, out);
+            walk_body_for_prod_issues(child, source, file, in_test_context, fn_name, h, out);
         }
     }
 }
@@ -246,6 +250,7 @@ fn count_test_assertions_and_tautologies(
     source: &str,
     file: &str,
     fn_name: &str,
+    h: &FileHelpers,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -263,6 +268,9 @@ fn count_test_assertions_and_tautologies(
                 | "debug_assert_eq"
                 | "debug_assert_ne"
         );
+        if !is_assert && h.asserting_macros.contains(macro_name) {
+            count += 1;
+        }
         if is_assert {
             if is_tautological_rust_assert(macro_name, node, source) {
                 out.findings.push(make_finding(
@@ -280,9 +288,16 @@ fn count_test_assertions_and_tautologies(
         }
     }
 
+    if node.kind() == "call_expression"
+        && let Some(func) = node.child_by_field_name("function")
+        && h.is_asserting_call(node_text(func, source).trim())
+    {
+        count += 1;
+    }
+
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        count += count_test_assertions_and_tautologies(child, source, file, fn_name, out);
+        count += count_test_assertions_and_tautologies(child, source, file, fn_name, h, out);
     }
     count
 }

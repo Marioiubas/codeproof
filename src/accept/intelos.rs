@@ -1,0 +1,589 @@
+//! Export to the Intelligence OS evidence envelope v1 (integration mode A).
+//!
+//! Intelligence OS ingests one JSON envelope per record
+//! (`intelos ingest envelope -`). The envelope's top level is frozen at
+//! exactly `source`, `subject`, `kind`, `status`, `title` and `detail`; every
+//! other field lives in `detail`. Statuses follow its never-fake-a-pass rules:
+//!
+//! - a check verdict maps 1:1 (`pass`, `fail`, `inconclusive`, `info`);
+//! - a gate decision maps accept → `pass`, block → `fail`,
+//!   escalate → `inconclusive`;
+//! - an `accept` whose policy digest was not pinned, or whose changed paths
+//!   were not checked against the protected paths, is exported as
+//!   `inconclusive`: the integrity check was skipped, so it cannot be a pass.
+//!
+//! Digests are bare lowercase SHA-256 hex (no `sha256:` prefix), and
+//! `detail.binds` names the git commit and the files the verdict depended on,
+//! so Intelligence OS marks the record stale when any of them changes.
+
+use crate::accept::evidence::{AcceptanceReport, CheckVerdict, Subject, SubjectKind};
+use crate::accept::gate::{Decision, Outcome};
+use crate::accept::policy::RuleOutcome;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+
+/// The `detail.spec` value for the v1alpha1 evaluation kinds.
+pub const DETAIL_SPEC: &str = "intelligence.os/evidence/v1alpha1";
+/// The envelope `source` for everything CodeProof emits.
+pub const SOURCE: &str = "codeproof";
+
+/// One Intelligence OS evidence envelope, v1. Unknown fields are rejected on
+/// read, as Intelligence OS does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Envelope {
+    pub source: String,
+    pub subject: String,
+    pub kind: String,
+    pub status: String,
+    pub title: String,
+    #[serde(default)]
+    pub detail: Value,
+}
+
+impl Envelope {
+    /// Checks the envelope against the v1 schema's rules.
+    pub fn validate(&self) -> Result<()> {
+        let name_ok = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+                })
+        };
+        if !name_ok(&self.source) {
+            bail!(
+                "envelope source {:?} must match [a-z0-9_.-]{{1,64}}",
+                self.source
+            );
+        }
+        if !name_ok(&self.kind) {
+            bail!(
+                "envelope kind {:?} must match [a-z0-9_.-]{{1,64}}",
+                self.kind
+            );
+        }
+        if self.subject.trim().is_empty() {
+            bail!("envelope subject must not be empty");
+        }
+        if !matches!(
+            self.status.as_str(),
+            "pass" | "fail" | "inconclusive" | "info"
+        ) {
+            bail!(
+                "envelope status {:?} is not pass|fail|inconclusive|info",
+                self.status
+            );
+        }
+        if self.title.contains('\n') {
+            bail!("envelope title must be one line");
+        }
+        if !self.detail.is_object() {
+            bail!("envelope detail must be a JSON object");
+        }
+        if let Some(binds) = self.detail.get("binds") {
+            if let Some(commit) = binds.pointer("/git/commit").and_then(Value::as_str)
+                && !(is_lower_hex(commit) && (commit.len() == 40 || commit.len() == 64))
+            {
+                bail!("binds.git.commit {commit:?} is not a 40- or 64-char lowercase hex id");
+            }
+            if let Some(files) = binds.get("files").and_then(Value::as_object) {
+                for (path, digest) in files {
+                    let d = digest.as_str().unwrap_or_default();
+                    if !(d.len() == 64 && is_lower_hex(d)) {
+                        bail!("binds.files[{path}] is not a bare SHA-256 hex digest");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Result<String> {
+        self.validate()?;
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+}
+
+/// Options for an export.
+#[derive(Debug, Clone, Default)]
+pub struct ExportOptions {
+    /// Envelope subject; derived from the report's subject when absent.
+    pub subject: Option<String>,
+    /// Task name for a model subject (`<task>/<model>`).
+    pub task: Option<String>,
+    /// Repository to bind with `binds.git` (its current `HEAD`).
+    pub repo: Option<PathBuf>,
+    /// Extra files to bind (tests, contracts, eval sets).
+    pub bind_files: Vec<PathBuf>,
+}
+
+fn is_lower_hex(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `sha256:ABC…` / `abc…` → `abc…` when it is a SHA-256 digest; other
+/// algorithms are not accepted by Intelligence OS and yield `None`.
+pub fn bare_sha256(digest: &str) -> Option<String> {
+    let d = digest
+        .strip_prefix("sha256:")
+        .unwrap_or(digest)
+        .to_ascii_lowercase();
+    (d.len() == 64 && is_lower_hex(&d)).then_some(d)
+}
+
+/// The envelope subject for a CodeProof subject, by the Intelligence OS
+/// conventions (`<project>`, `<task>/<model>`, `agent:<name>`).
+pub fn subject_string(subject: &Subject, task: Option<&str>) -> Result<String> {
+    Ok(match subject.kind {
+        SubjectKind::Software => subject.name.clone(),
+        SubjectKind::Model => {
+            let Some(task) = task else {
+                bail!(
+                    "a model subject needs a task for the `<task>/<model>` subject: pass --task or --subject"
+                );
+            };
+            format!("{task}/{}", subject.name)
+        }
+        SubjectKind::Agent => format!("agent:{}", subject.name),
+        // No Intelligence OS convention yet; these follow the agent pattern.
+        SubjectKind::Dataset => format!("dataset:{}", subject.name),
+        SubjectKind::Infrastructure => format!("infra:{}", subject.name),
+    })
+}
+
+fn subject_detail(s: &Subject) -> Value {
+    let mut m = Map::new();
+    m.insert("kind".into(), json!(s.kind.label()));
+    m.insert("name".into(), json!(s.name));
+    if let Some(v) = &s.version {
+        m.insert("version".into(), json!(v));
+    }
+    if let Some(d) = s.digest.as_deref().and_then(bare_sha256) {
+        m.insert("sha256".into(), json!(d));
+    }
+    Value::Object(m)
+}
+
+struct Binds {
+    value: Map<String, Value>,
+    limitations: Vec<String>,
+}
+
+fn absolute(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok()
+}
+
+/// Builds `binds`: the repository commit and every file the verdict used.
+/// `recorded` are (path, digest-at-evaluation) pairs; extra files are hashed
+/// now.
+fn build_binds(opts: &ExportOptions, recorded: &[(String, String)]) -> Result<Binds> {
+    let mut value = Map::new();
+    let mut limitations = Vec::new();
+
+    match &opts.repo {
+        Some(repo) => {
+            let abs = absolute(repo)
+                .with_context(|| format!("repository {} not found", repo.display()))?;
+            // The repository is untrusted input: hooks, fsmonitor and filter
+            // drivers stay disabled (`git::hardened_git`).
+            let out = crate::git::hardened_git(&abs)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .context("running git rev-parse HEAD")?;
+            if !out.status.success() {
+                bail!("{} is not a git repository with a commit", abs.display());
+            }
+            let commit = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+            value.insert(
+                "git".into(),
+                json!({ "repo": abs.to_string_lossy(), "commit": commit }),
+            );
+            let dirty = crate::git::hardened_git(&abs)
+                .args(["status", "--porcelain"])
+                .output()
+                .map(|o| !o.stdout.is_empty())
+                .unwrap_or(true);
+            if dirty {
+                limitations.push(
+                    "the repository had uncommitted changes; binds.git names HEAD, not the working tree that was evaluated".into(),
+                );
+            }
+        }
+        None => limitations.push(
+            "not bound to a git commit (no --repo): Intelligence OS cannot mark this record stale when the code changes".into(),
+        ),
+    }
+
+    let mut files = Map::new();
+    for (path, digest) in recorded {
+        match (absolute(Path::new(path)), bare_sha256(digest)) {
+            (Some(abs), Some(d)) => {
+                files.insert(abs.to_string_lossy().into_owned(), json!(d));
+            }
+            _ => limitations.push(format!(
+                "{path} is not bound: not found from here or not a SHA-256 digest"
+            )),
+        }
+    }
+    for path in &opts.bind_files {
+        let abs = absolute(path).with_context(|| format!("{} not found", path.display()))?;
+        let d = crate::accept::evidence::sha256_file(&abs)?;
+        files.insert(
+            abs.to_string_lossy().into_owned(),
+            json!(bare_sha256(&d).unwrap_or(d)),
+        );
+    }
+    if !files.is_empty() {
+        value.insert("files".into(), Value::Object(files));
+    }
+    Ok(Binds { value, limitations })
+}
+
+fn verdict_status(v: CheckVerdict) -> &'static str {
+    match v {
+        CheckVerdict::Pass => "pass",
+        CheckVerdict::Fail => "fail",
+        CheckVerdict::Inconclusive => "inconclusive",
+        CheckVerdict::Info => "info",
+    }
+}
+
+/// One `verification` envelope rolling up every check of an acceptance
+/// report. Intelligence OS keeps only the newest record per (source,
+/// subject, kind), so checks go in `detail.checks`, not separate envelopes.
+pub fn from_acceptance_report(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envelope> {
+    let subject = match &opts.subject {
+        Some(s) => s.clone(),
+        None => subject_string(&report.subject, opts.task.as_deref())?,
+    };
+    let recorded: Vec<(String, String)> = report
+        .sources
+        .iter()
+        .map(|s| (s.path.clone(), s.digest.clone()))
+        .collect();
+    let binds = build_binds(opts, &recorded)?;
+
+    let mut counts = Map::new();
+    for v in ["pass", "fail", "inconclusive", "info"] {
+        counts.insert(v.into(), json!(0));
+    }
+    let checks: Vec<Value> = report
+        .checks
+        .iter()
+        .map(|c| {
+            let status = verdict_status(c.verdict);
+            if let Some(n) = counts.get_mut(status) {
+                *n = json!(n.as_u64().unwrap_or(0) + 1);
+            }
+            let mut m = Map::new();
+            m.insert("id".into(), json!(c.id));
+            m.insert("title".into(), json!(c.title));
+            m.insert("evidence_kind".into(), json!(c.kind.label()));
+            m.insert("status".into(), json!(status));
+            if !c.measurements.is_empty() {
+                m.insert("measurements".into(), json!(c.measurements));
+            }
+            if let Some(e) = &c.estimate {
+                m.insert(
+                    "estimate".into(),
+                    serde_json::to_value(e).unwrap_or(Value::Null),
+                );
+            }
+            if !c.reasons.is_empty() {
+                m.insert("reasons".into(), json!(c.reasons));
+            }
+            Value::Object(m)
+        })
+        .collect();
+
+    let status = verdict_status(report.verdict);
+    let n = report.checks.len();
+    let title = format!(
+        "CodeProof acceptance: {} ({} pass, {} fail, {} inconclusive of {n} checks)",
+        status.to_uppercase(),
+        counts["pass"],
+        counts["fail"],
+        counts["inconclusive"],
+    );
+    let mut limitations = report.limitations.clone();
+    limitations.extend(binds.limitations);
+    let run_id = run_id(&[
+        report.generated_at.to_string().as_bytes(),
+        subject.as_bytes(),
+        serde_json::to_string(&report.checks)?.as_bytes(),
+    ]);
+
+    let mut detail = Map::new();
+    detail.insert("spec".into(), json!(DETAIL_SPEC));
+    detail.insert("run_id".into(), json!(run_id));
+    detail.insert(
+        "generated_at".into(),
+        json!(report.generated_at.to_string()),
+    );
+    detail.insert("tool_version".into(), json!(report.tool_version));
+    detail.insert("schema_version".into(), json!(report.schema_version));
+    detail.insert("subject".into(), subject_detail(&report.subject));
+    detail.insert("check_counts".into(), Value::Object(counts));
+    detail.insert("checks".into(), Value::Array(checks));
+    if !binds.value.is_empty() {
+        detail.insert("binds".into(), Value::Object(binds.value));
+    }
+    detail.insert("limitations".into(), json!(limitations));
+
+    let env = Envelope {
+        source: SOURCE.into(),
+        subject,
+        kind: "verification".into(),
+        status: status.into(),
+        title,
+        detail: Value::Object(detail),
+    };
+    env.validate()?;
+    Ok(env)
+}
+
+/// A `release_policy` envelope for a gate decision. The decision's digest is
+/// recomputed first, and its signature verified when a key is given; a
+/// decision that fails either is refused, not exported.
+pub fn from_decision(
+    decision: &Decision,
+    verify_key: Option<&Path>,
+    opts: &ExportOptions,
+) -> Result<Envelope> {
+    if !decision.verify(None)? {
+        bail!("decision digest does not match its content; refusing to export an altered decision");
+    }
+    let signature_verified = match verify_key {
+        Some(k) => {
+            if !decision.verify(Some(k))? {
+                bail!("decision signature does not verify against {}", k.display());
+            }
+            true
+        }
+        None => false,
+    };
+
+    let subject = match &opts.subject {
+        Some(s) => s.clone(),
+        None => match decision.subjects.as_slice() {
+            [s] if s.version.is_some() => {
+                format!(
+                    "release:{}@{}",
+                    s.name,
+                    s.version.as_deref().unwrap_or_default()
+                )
+            }
+            _ => bail!(
+                "cannot derive a `release:<name>@<version>` subject from this decision: pass --subject"
+            ),
+        },
+    };
+
+    let mut recorded: Vec<(String, String)> =
+        vec![(decision.policy.path.clone(), decision.policy.digest.clone())];
+    recorded.extend(
+        decision
+            .sources
+            .iter()
+            .map(|s| (s.path.clone(), s.digest.clone())),
+    );
+    let binds = build_binds(opts, &recorded)?;
+
+    let protection = &decision.protection;
+    let integrity_skipped: Vec<&str> = [
+        (!protection.policy_digest_pinned).then_some("policy digest not pinned"),
+        (!protection.changed_paths_checked).then_some("changed paths not checked"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let mut status = match decision.outcome {
+        Outcome::Accept => "pass",
+        Outcome::Block => "fail",
+        Outcome::Escalate => "inconclusive",
+    };
+    let mut title = format!(
+        "CodeProof gate: {} under policy {} v{}",
+        decision.outcome.label().to_uppercase(),
+        decision.policy.name,
+        decision.policy.version
+    );
+    if status == "pass" && !integrity_skipped.is_empty() {
+        status = "inconclusive";
+        title.push_str(&format!(
+            " (exported as inconclusive: {})",
+            integrity_skipped.join(", ")
+        ));
+    }
+
+    let checks: Vec<Value> = decision
+        .rules
+        .iter()
+        .map(|r| {
+            json!({
+                "requirement": r.rule,
+                "status": match r.outcome {
+                    RuleOutcome::Satisfied => "pass",
+                    RuleOutcome::Violated => "fail",
+                    RuleOutcome::Unresolved => "inconclusive",
+                },
+                "evidence": r.matched_checks,
+                "reasons": r.reasons,
+            })
+        })
+        .collect();
+
+    let mut limitations: Vec<String> = decision.warnings.clone();
+    limitations.extend(binds.limitations);
+    if !signature_verified {
+        limitations.push(
+            "the decision signature was not verified at export (no --verify-key); Intelligence OS does not verify it".into(),
+        );
+    }
+
+    let mut detail = Map::new();
+    detail.insert("spec".into(), json!(DETAIL_SPEC));
+    let digest = bare_sha256(&decision.decision_digest).unwrap_or_default();
+    detail.insert("run_id".into(), json!(digest));
+    detail.insert(
+        "generated_at".into(),
+        json!(decision.decided_at.to_string()),
+    );
+    detail.insert("tool_version".into(), json!(decision.tool_version));
+    detail.insert("schema_version".into(), json!(decision.schema_version));
+    detail.insert("decision".into(), json!(decision.outcome.label()));
+    detail.insert(
+        "policy".into(),
+        json!({
+            "id": decision.policy.name,
+            "version": decision.policy.version,
+            "sha256": bare_sha256(&decision.policy.digest),
+        }),
+    );
+    detail.insert(
+        "subjects".into(),
+        Value::Array(decision.subjects.iter().map(subject_detail).collect()),
+    );
+    detail.insert("checks".into(), Value::Array(checks));
+    detail.insert(
+        "protection".into(),
+        serde_json::to_value(protection).context("serializing protection")?,
+    );
+    if !decision.reasons.is_empty() {
+        detail.insert("reasons".into(), json!(decision.reasons));
+    }
+    detail.insert("decision_sha256".into(), json!(digest));
+    if let Some(sig) = &decision.signature {
+        detail.insert(
+            "signature".into(),
+            json!({
+                "algorithm": sig.algorithm,
+                "key_id": sig.key_id,
+                "signature_hex": sig.signature_hex,
+                "verified_at_export": signature_verified,
+            }),
+        );
+    }
+    if !binds.value.is_empty() {
+        detail.insert("binds".into(), Value::Object(binds.value));
+    }
+    detail.insert("limitations".into(), json!(limitations));
+
+    let env = Envelope {
+        source: SOURCE.into(),
+        subject,
+        kind: "release_policy".into(),
+        status: status.into(),
+        title,
+        detail: Value::Object(detail),
+    };
+    env.validate()?;
+    Ok(env)
+}
+
+fn run_id(parts: &[&[u8]]) -> String {
+    let mut all = Vec::new();
+    for p in parts {
+        all.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        all.extend_from_slice(p);
+    }
+    crate::accept::evidence::sha256_hex(&all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> Envelope {
+        Envelope {
+            source: "codeproof".into(),
+            subject: "svc".into(),
+            kind: "verification".into(),
+            status: "pass".into(),
+            title: "ok".into(),
+            detail: json!({}),
+        }
+    }
+
+    #[test]
+    fn bare_digest_strips_prefix_and_lowercases() {
+        let hex = "AB".repeat(32);
+        assert_eq!(bare_sha256(&format!("sha256:{hex}")), Some("ab".repeat(32)));
+        assert_eq!(bare_sha256("sha512:abcd"), None);
+        assert_eq!(bare_sha256("xyz"), None);
+    }
+
+    #[test]
+    fn validate_rejects_bad_fields() {
+        assert!(env().validate().is_ok());
+        let mut e = env();
+        e.status = "passed".into();
+        assert!(e.validate().is_err());
+        let mut e = env();
+        e.kind = "Bad Kind".into();
+        assert!(e.validate().is_err());
+        let mut e = env();
+        e.subject = "  ".into();
+        assert!(e.validate().is_err());
+        let mut e = env();
+        e.detail = json!({"binds": {"files": {"/a": "sha256:00"}}});
+        assert!(e.validate().is_err());
+        let mut e = env();
+        e.detail = json!([]);
+        assert!(e.validate().is_err());
+    }
+
+    #[test]
+    fn unknown_top_level_fields_are_rejected() {
+        let raw = r#"{"source":"codeproof","subject":"s","kind":"k","status":"pass","title":"t","extra":1}"#;
+        assert!(serde_json::from_str::<Envelope>(raw).is_err());
+    }
+
+    #[test]
+    fn subjects_follow_conventions() {
+        let s = |kind| Subject {
+            kind,
+            name: "x".into(),
+            version: None,
+            digest: None,
+        };
+        assert_eq!(
+            subject_string(&s(SubjectKind::Software), None).unwrap(),
+            "x"
+        );
+        assert_eq!(
+            subject_string(&s(SubjectKind::Agent), None).unwrap(),
+            "agent:x"
+        );
+        assert_eq!(
+            subject_string(&s(SubjectKind::Model), Some("t")).unwrap(),
+            "t/x"
+        );
+        assert!(subject_string(&s(SubjectKind::Model), None).is_err());
+    }
+}

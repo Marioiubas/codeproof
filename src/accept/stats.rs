@@ -1,0 +1,280 @@
+//! Small, dependency-free statistics used by statistical and judgment
+//! evidence: confidence intervals, paired comparisons, agreement and
+//! percentiles.
+//!
+//! Every function is deterministic. Resampling methods take an explicit seed
+//! so the same inputs always give the same interval, which keeps decision
+//! records reproducible.
+
+/// Two-sided standard-normal quantile for a confidence level, e.g. 0.95 → 1.96.
+pub fn z_for_confidence(confidence: f64) -> f64 {
+    let c = confidence.clamp(0.5, 0.999_999);
+    inverse_normal_cdf(1.0 - (1.0 - c) / 2.0)
+}
+
+/// Inverse of the standard normal CDF (Acklam's rational approximation,
+/// relative error below 1.2e-9).
+pub fn inverse_normal_cdf(p: f64) -> f64 {
+    const A: [f64; 6] = [
+        -3.969_683_028_665_376e1,
+        2.209_460_984_245_205e2,
+        -2.759_285_104_469_687e2,
+        1.383_577_518_672_69e2,
+        -3.066_479_806_614_716e1,
+        2.506_628_277_459_239,
+    ];
+    const B: [f64; 5] = [
+        -5.447_609_879_822_406e1,
+        1.615_858_368_580_409e2,
+        -1.556_989_798_598_866e2,
+        6.680_131_188_771_972e1,
+        -1.328_068_155_288_572e1,
+    ];
+    const C: [f64; 6] = [
+        -7.784_894_002_430_293e-3,
+        -3.223_964_580_411_365e-1,
+        -2.400_758_277_161_838,
+        -2.549_732_539_343_734,
+        4.374_664_141_464_968,
+        2.938_163_982_698_783,
+    ];
+    const D: [f64; 4] = [
+        7.784_695_709_041_462e-3,
+        3.224_671_290_700_398e-1,
+        2.445_134_137_142_996,
+        3.754_408_661_907_416,
+    ];
+    let p = p.clamp(1e-300, 1.0 - 1e-16);
+    let p_low = 0.024_25;
+    if p < p_low {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p <= 1.0 - p_low {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    }
+}
+
+/// Wilson score interval for a binomial proportion. Returns `(lower, upper)`.
+/// With `n == 0` the interval is the whole range `[0, 1]`.
+pub fn wilson_interval(successes: usize, n: usize, confidence: f64) -> (f64, f64) {
+    if n == 0 {
+        return (0.0, 1.0);
+    }
+    let z = z_for_confidence(confidence);
+    let n_f = n as f64;
+    let p = successes as f64 / n_f;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n_f;
+    let centre = (p + z2 / (2.0 * n_f)) / denom;
+    let half = z * ((p * (1.0 - p) / n_f + z2 / (4.0 * n_f * n_f)).sqrt()) / denom;
+    ((centre - half).max(0.0), (centre + half).min(1.0))
+}
+
+/// Deterministic xorshift64* generator for resampling.
+#[derive(Debug, Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed.max(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+}
+
+pub fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+/// Percentile bootstrap interval for the mean. Returns `(lower, upper)`.
+pub fn bootstrap_mean_interval(
+    values: &[f64],
+    confidence: f64,
+    iterations: usize,
+    seed: u64,
+) -> (f64, f64) {
+    if values.is_empty() {
+        return (f64::NEG_INFINITY, f64::INFINITY);
+    }
+    let mut rng = Rng::new(seed);
+    let n = values.len();
+    let mut means: Vec<f64> = (0..iterations.max(1))
+        .map(|_| (0..n).map(|_| values[rng.below(n)]).sum::<f64>() / n as f64)
+        .collect();
+    means.sort_by(|a, b| a.total_cmp(b));
+    let alpha = (1.0 - confidence) / 2.0;
+    (
+        quantile_sorted(&means, alpha),
+        quantile_sorted(&means, 1.0 - alpha),
+    )
+}
+
+/// Interval for the mean paired difference `candidate - baseline`, by
+/// resampling pairs. Both slices must have the same length.
+pub fn paired_bootstrap_difference(
+    candidate: &[f64],
+    baseline: &[f64],
+    confidence: f64,
+    iterations: usize,
+    seed: u64,
+) -> (f64, f64, f64) {
+    let diffs: Vec<f64> = candidate.iter().zip(baseline).map(|(c, b)| c - b).collect();
+    let (lo, hi) = bootstrap_mean_interval(&diffs, confidence, iterations, seed);
+    (mean(&diffs), lo, hi)
+}
+
+/// Exact two-sided McNemar test on the discordant pair counts: `b` pairs the
+/// baseline got right and the candidate got wrong, `c` the reverse. Returns
+/// the p-value.
+pub fn mcnemar_exact_p(b: usize, c: usize) -> f64 {
+    let n = b + c;
+    if n == 0 {
+        return 1.0;
+    }
+    let k = b.min(c);
+    // P(X <= k) for X ~ Binomial(n, 0.5), computed in log space.
+    let ln_half_n = n as f64 * 0.5f64.ln();
+    let mut cdf = 0.0;
+    for i in 0..=k {
+        cdf += (ln_choose(n, i) + ln_half_n).exp();
+    }
+    (2.0 * cdf).min(1.0)
+}
+
+fn ln_choose(n: usize, k: usize) -> f64 {
+    ln_factorial(n) - ln_factorial(k) - ln_factorial(n - k)
+}
+
+fn ln_factorial(n: usize) -> f64 {
+    (2..=n).map(|i| (i as f64).ln()).sum()
+}
+
+/// Cohen's kappa between two raters over the same items. Labels are compared
+/// as strings. Returns `None` when there are no items.
+pub fn cohen_kappa(pairs: &[(String, String)]) -> Option<f64> {
+    if pairs.is_empty() {
+        return None;
+    }
+    use std::collections::BTreeMap;
+    let n = pairs.len() as f64;
+    let observed = pairs.iter().filter(|(a, b)| a == b).count() as f64 / n;
+    let mut ca: BTreeMap<&str, f64> = BTreeMap::new();
+    let mut cb: BTreeMap<&str, f64> = BTreeMap::new();
+    for (a, b) in pairs {
+        *ca.entry(a.as_str()).or_default() += 1.0;
+        *cb.entry(b.as_str()).or_default() += 1.0;
+    }
+    let expected: f64 = ca
+        .iter()
+        .map(|(label, count)| count / n * cb.get(label).copied().unwrap_or(0.0) / n)
+        .sum();
+    if (1.0 - expected).abs() < 1e-12 {
+        // Both raters used one identical label throughout: agreement is
+        // perfect but kappa is undefined; report 1.0 only if they agree.
+        return Some(if observed >= 1.0 { 1.0 } else { 0.0 });
+    }
+    Some((observed - expected) / (1.0 - expected))
+}
+
+/// Linear-interpolated quantile (`q` in `[0, 1]`) of an ascending-sorted slice.
+pub fn quantile_sorted(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let pos = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    let frac = pos - lo as f64;
+    sorted[lo] + (sorted[hi] - sorted[lo]) * frac
+}
+
+/// Quantile of unsorted values.
+pub fn quantile(values: &[f64], q: f64) -> f64 {
+    let mut v = values.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    quantile_sorted(&v, q)
+}
+
+/// Smallest sample size whose Wilson interval half-width at proportion `p`
+/// is at most `margin` (normal approximation `z² p(1-p) / margin²`).
+pub fn required_sample_size(p: f64, margin: f64, confidence: f64) -> usize {
+    if margin <= 0.0 {
+        return usize::MAX;
+    }
+    let z = z_for_confidence(confidence);
+    let p = p.clamp(0.0, 1.0);
+    ((z * z * p * (1.0 - p)) / (margin * margin))
+        .ceil()
+        .max(1.0) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn z_matches_known_values() {
+        assert!((z_for_confidence(0.95) - 1.959_964).abs() < 1e-4);
+        assert!((z_for_confidence(0.99) - 2.575_829).abs() < 1e-4);
+    }
+
+    #[test]
+    fn wilson_matches_reference() {
+        // 90/100 at 95%: reference interval [0.8256, 0.9448].
+        let (lo, hi) = wilson_interval(90, 100, 0.95);
+        assert!((lo - 0.8256).abs() < 1e-3, "{lo}");
+        assert!((hi - 0.9448).abs() < 1e-3, "{hi}");
+        assert_eq!(wilson_interval(0, 0, 0.95), (0.0, 1.0));
+    }
+
+    #[test]
+    fn mcnemar_exact_reference() {
+        // b=1, c=9: two-sided exact p = 0.02148.
+        assert!((mcnemar_exact_p(1, 9) - 0.021_484).abs() < 1e-4);
+        assert_eq!(mcnemar_exact_p(0, 0), 1.0);
+    }
+
+    #[test]
+    fn kappa_reference() {
+        let p = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let pairs = vec![p("y", "y"), p("y", "n"), p("n", "n"), p("n", "n")];
+        // po = 0.75, pe = 0.5*0.25 + 0.5*0.75 = 0.5 → kappa 0.5
+        assert!((cohen_kappa(&pairs).unwrap() - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bootstrap_is_deterministic_and_brackets_mean() {
+        let v: Vec<f64> = (0..50).map(|i| (i % 2) as f64).collect();
+        let a = bootstrap_mean_interval(&v, 0.95, 500, 7);
+        let b = bootstrap_mean_interval(&v, 0.95, 500, 7);
+        assert_eq!(a, b);
+        assert!(a.0 < 0.5 && a.1 > 0.5);
+    }
+
+    #[test]
+    fn quantiles() {
+        let v = [1.0, 2.0, 3.0, 4.0];
+        assert_eq!(quantile(&v, 0.5), 2.5);
+        assert_eq!(quantile(&v, 1.0), 4.0);
+    }
+}

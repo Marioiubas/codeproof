@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod accept_cli;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "codeproof",
@@ -403,6 +405,21 @@ enum Commands {
         /// Optional file path to write benchmark output
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Convert a verification report into a unified acceptance report (schema 1.0)
+    Evidence(accept_cli::EvidenceArgs),
+    /// Evaluate evidence against a release policy: accept (0), block (1) or escalate (3)
+    Gate(accept_cli::GateArgs),
+    /// Sign an approval for a change that modifies policy-protected paths
+    Approve(accept_cli::ApproveArgs),
+    /// Check the integrity (and optionally the signature) of a gate decision record
+    CheckDecision(accept_cli::CheckDecisionArgs),
+    /// Serve the versioned JSON verification API (one request per line on stdin)
+    Api(accept_cli::ApiArgs),
+    /// Export evidence or a gate decision to another system's format
+    Export {
+        #[command(subcommand)]
+        target: accept_cli::ExportTarget,
     },
     /// Start the Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
     Mcp {
@@ -1004,6 +1021,12 @@ fn run() -> Result<ExitCode> {
             emit_output(rendered, output.as_deref())?;
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Evidence(a) => accept_cli::run_evidence(a),
+        Commands::Export { target } => accept_cli::run_export(target),
+        Commands::Gate(a) => accept_cli::run_gate(a),
+        Commands::Approve(a) => accept_cli::run_approve(a),
+        Commands::CheckDecision(a) => accept_cli::run_check_decision(a),
+        Commands::Api(a) => accept_cli::run_api(a),
         Commands::Mcp {
             allow_root,
             allow_exec,

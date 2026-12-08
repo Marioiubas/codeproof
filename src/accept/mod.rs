@@ -1,0 +1,19 @@
+//! The acceptance layer: evidence of any kind (software, model, agent,
+//! dataset, infrastructure) in one report format, release policies over it,
+//! and deployment gates that accept, block or escalate.
+//!
+//! See `ROADMAP.md` §1 for the rules on evidence kinds: statistical
+//! evaluation is never presented as proof of correctness.
+
+pub mod evidence;
+pub mod gate;
+pub mod intelos;
+pub mod policy;
+pub mod stats;
+
+pub use evidence::{
+    ACCEPTANCE_SCHEMA_VERSION, AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind,
+    Subject, SubjectKind,
+};
+pub use gate::{Decision, GateOptions, Outcome, decide};
+pub use policy::{LoadedPolicy, Policy, RuleOutcome};

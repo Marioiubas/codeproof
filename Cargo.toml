@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -24,7 +24,7 @@ exclude = [
 [dependencies]
 anyhow = "1"
 jiff = { version = "0.2", features = ["serde"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 globset = "0.4"
 hex = "0.4"
 ignore = "0.4"

@@ -294,3 +294,11 @@ criticality = "critical"
 files = ["src/verifier.rs", "src/model.rs", "src/analyzer/mod.rs", "src/analyzer/python.rs", "src/bench.rs"]
 tests = ["CP-35"]
 min_assertions = 12
+
+[[requirements]]
+id = "CP-36"
+title = "Acceptance layer: unified evidence report, release policies with interval-based statistical rules, protected deployment gate with signed approvals and decisions, JSON API, Intelligence OS envelope export, same-file helper false-positive fixes"
+criticality = "critical"
+files = ["src/accept/evidence.rs", "src/accept/policy.rs", "src/accept/gate.rs", "src/accept/intelos.rs", "src/accept/stats.rs", "src/api.rs", "src/dataflow/helpers.rs"]
+tests = ["CP-36"]
+min_assertions = 20

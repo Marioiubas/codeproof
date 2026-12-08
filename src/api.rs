@@ -1,0 +1,251 @@
+//! Versioned verification API.
+//!
+//! `codeproof api` reads one JSON request per line on stdin and writes one
+//! JSON response per line on stdout. The same requests can be handled in
+//! process with [`handle`]. Requests and responses are stable within
+//! `API_VERSION`; new methods and optional fields may be added, nothing is
+//! removed or renamed without a version change.
+//!
+//! ```text
+//! {"id": 1, "method": "gate", "params": {"policy": "codeproof.policy.toml", "reports": [".codeproof/report.json"]}}
+//! {"id": 1, "api_version": "1", "ok": true, "result": { ...decision... }}
+//! ```
+//!
+//! Methods that would run repository commands (`verify` without
+//! `skip_tests`) are refused unless the server was started with
+//! `--allow-exec`.
+
+use crate::accept::evidence::{from_verification_report, load_any_report};
+use crate::accept::gate::{self, Approval, GateOptions};
+use crate::accept::policy::Policy;
+use crate::verifier::{VerifyOptions, scan_only, verify_project};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+pub const API_VERSION: &str = "1";
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApiRequest {
+    #[serde(default)]
+    pub id: Value,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiResponse {
+    pub id: Value,
+    pub api_version: &'static str,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiError>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiError {
+    /// `invalid_request`, `unknown_method`, `forbidden` or `failed`.
+    pub code: &'static str,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ApiConfig {
+    pub allow_exec: bool,
+}
+
+#[derive(Deserialize)]
+struct ScanParams {
+    path: PathBuf,
+    #[serde(default)]
+    config: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct VerifyParams {
+    path: PathBuf,
+    #[serde(default)]
+    config: Option<PathBuf>,
+    #[serde(default)]
+    skip_tests: bool,
+    #[serde(default)]
+    mutate: bool,
+    #[serde(default)]
+    max_mutants: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct EvidenceParams {
+    report: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct GateParams {
+    policy: PathBuf,
+    reports: Vec<PathBuf>,
+    #[serde(default)]
+    policy_digest: Option<String>,
+    #[serde(default)]
+    changed_paths: Option<Vec<String>>,
+    #[serde(default)]
+    policy_repo_path: Option<String>,
+    #[serde(default)]
+    approval: Option<PathBuf>,
+    #[serde(default)]
+    approver_key: Option<PathBuf>,
+}
+
+fn params<T: for<'de> Deserialize<'de>>(v: &Value) -> std::result::Result<T, ApiError> {
+    serde_json::from_value(v.clone()).map_err(|e| ApiError {
+        code: "invalid_request",
+        message: format!("invalid params: {e}"),
+    })
+}
+
+fn failed(e: anyhow::Error) -> ApiError {
+    ApiError {
+        code: "failed",
+        message: format!("{e:#}"),
+    }
+}
+
+/// Handles one request in process.
+pub fn handle(req: &ApiRequest, cfg: &ApiConfig) -> ApiResponse {
+    let result = dispatch(req, cfg);
+    match result {
+        Ok(v) => ApiResponse {
+            id: req.id.clone(),
+            api_version: API_VERSION,
+            ok: true,
+            result: Some(v),
+            error: None,
+        },
+        Err(e) => ApiResponse {
+            id: req.id.clone(),
+            api_version: API_VERSION,
+            ok: false,
+            result: None,
+            error: Some(e),
+        },
+    }
+}
+
+fn dispatch(req: &ApiRequest, cfg: &ApiConfig) -> std::result::Result<Value, ApiError> {
+    match req.method.as_str() {
+        "version" => Ok(json!({
+            "tool_version": env!("CARGO_PKG_VERSION"),
+            "api_version": API_VERSION,
+            "report_schema": crate::model::REPORT_SCHEMA_VERSION,
+            "acceptance_schema": crate::accept::ACCEPTANCE_SCHEMA_VERSION,
+            "decision_schema": gate::DECISION_SCHEMA_VERSION,
+            "methods": ["version", "scan", "verify", "evidence", "gate"],
+        })),
+        "scan" => {
+            let p: ScanParams = params(&req.params)?;
+            let r = scan_only(&p.path, p.config.as_deref()).map_err(failed)?;
+            Ok(json!({
+                "files_scanned": r.files.len(),
+                "tests_found": r.tests.len(),
+                "suppressed_findings": r.suppressed_findings,
+                "findings": r.findings,
+            }))
+        }
+        "verify" => {
+            let p: VerifyParams = params(&req.params)?;
+            if (!p.skip_tests || p.mutate) && !cfg.allow_exec {
+                return Err(ApiError {
+                    code: "forbidden",
+                    message: "verify runs repository commands; start `codeproof api --allow-exec` or pass skip_tests".into(),
+                });
+            }
+            let mut o = VerifyOptions::for_path(p.path);
+            o.config_path = p.config;
+            o.run_tests = !p.skip_tests;
+            o.run_mutation = p.mutate;
+            if let Some(m) = p.max_mutants {
+                o.max_mutants = m;
+            }
+            o.write_artifact = false;
+            let report = verify_project(&o).map_err(failed)?;
+            Ok(json!({
+                "report": report,
+                "acceptance": from_verification_report(&report),
+            }))
+        }
+        "evidence" => {
+            let p: EvidenceParams = params(&req.params)?;
+            let r = load_any_report(&p.report).map_err(failed)?;
+            serde_json::to_value(r).map_err(|e| failed(e.into()))
+        }
+        "gate" => {
+            let p: GateParams = params(&req.params)?;
+            let d = run_gate(p).map_err(failed)?;
+            serde_json::to_value(d).map_err(|e| failed(e.into()))
+        }
+        other => Err(ApiError {
+            code: "unknown_method",
+            message: format!("unknown method `{other}`"),
+        }),
+    }
+}
+
+fn run_gate(p: GateParams) -> Result<gate::Decision> {
+    let policy = Policy::load(&p.policy)?;
+    let reports = p
+        .reports
+        .iter()
+        .map(|r| load_any_report(r))
+        .collect::<Result<Vec<_>>>()?;
+    let approval = match &p.approval {
+        Some(a) => Some(read_approval(a)?),
+        None => None,
+    };
+    gate::decide(
+        &policy,
+        &reports,
+        &GateOptions {
+            expected_policy_digest: p.policy_digest,
+            changed_paths: p.changed_paths,
+            policy_repo_path: p.policy_repo_path,
+            approval,
+            approver_key: p.approver_key,
+        },
+    )
+}
+
+pub fn read_approval(path: &std::path::Path) -> Result<Approval> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read approval {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("Invalid approval {}", path.display()))
+}
+
+/// Serves JSON Lines requests until end of input.
+pub fn serve<R: BufRead, W: Write>(input: R, mut output: W, cfg: &ApiConfig) -> Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<ApiRequest>(&line) {
+            Ok(req) => handle(&req, cfg),
+            Err(e) => ApiResponse {
+                id: Value::Null,
+                api_version: API_VERSION,
+                ok: false,
+                result: None,
+                error: Some(ApiError {
+                    code: "invalid_request",
+                    message: format!("request is not valid JSON: {e}"),
+                }),
+            },
+        };
+        writeln!(output, "{}", serde_json::to_string(&resp)?)?;
+        output.flush()?;
+    }
+    Ok(())
+}

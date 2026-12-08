@@ -488,3 +488,82 @@ fn verify_ed25519_signature(
         .context("Failed to run `openssl pkeyutl -verify`")?;
     Ok(verify_out.status.success())
 }
+
+/// Signs arbitrary bytes with an Ed25519 private key PEM via OpenSSL.
+/// Returns `(key_id, signature_hex)`.
+pub fn sign_message_ed25519(message: &[u8], private_key_path: &Path) -> Result<(String, String)> {
+    if !private_key_path.exists() {
+        anyhow::bail!(
+            "Signing private key not found: {}",
+            private_key_path.display()
+        );
+    }
+    let pub_out = Command::new("openssl")
+        .args(["pkey", "-in"])
+        .arg(private_key_path)
+        .arg("-pubout")
+        .output()
+        .context("Failed to derive Ed25519 public key via `openssl pkey`")?;
+    if !pub_out.status.success() {
+        anyhow::bail!(
+            "Failed to read Ed25519 private key {}: {}",
+            private_key_path.display(),
+            String::from_utf8_lossy(&pub_out.stderr).trim()
+        );
+    }
+    let key_id = compute_public_key_id(&pub_out.stdout);
+    let mut msg_file = NamedTempFile::new()?;
+    msg_file.write_all(message)?;
+    msg_file.flush()?;
+    let sig_file = NamedTempFile::new()?;
+    let out = Command::new("openssl")
+        .args(["pkeyutl", "-sign", "-inkey"])
+        .arg(private_key_path)
+        .args(["-rawin", "-in"])
+        .arg(msg_file.path())
+        .arg("-out")
+        .arg(sig_file.path())
+        .output()
+        .context("Failed to run `openssl pkeyutl -sign`")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "Ed25519 signing failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok((key_id, hex::encode(fs::read(sig_file.path())?)))
+}
+
+/// Verifies an Ed25519 signature over `message` against a public key PEM.
+/// Returns false (not an error) when the key id or signature does not match.
+pub fn verify_message_ed25519(
+    message: &[u8],
+    key_id: &str,
+    signature_hex: &str,
+    public_key_path: &Path,
+) -> Result<bool> {
+    let pub_pem = fs::read(public_key_path)
+        .with_context(|| format!("Failed to read public key {}", public_key_path.display()))?;
+    if compute_public_key_id(&pub_pem) != key_id {
+        return Ok(false);
+    }
+    let Ok(sig_bytes) = hex::decode(signature_hex) else {
+        return Ok(false);
+    };
+    let mut msg_file = NamedTempFile::new()?;
+    msg_file.write_all(message)?;
+    msg_file.flush()?;
+    let mut sig_file = NamedTempFile::new()?;
+    sig_file.write_all(&sig_bytes)?;
+    sig_file.flush()?;
+    let out = Command::new("openssl")
+        .args(["pkeyutl", "-verify", "-pubin", "-inkey"])
+        .arg(public_key_path)
+        .args(["-rawin", "-in"])
+        .arg(msg_file.path())
+        .arg("-sigfile")
+        .arg(sig_file.path())
+        .output()
+        .context("Failed to run `openssl pkeyutl -verify`")?;
+    Ok(out.status.success())
+}
