@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.10.0] - 2026-12-08
+
+Model and agent evaluation. Each adapter reads recorded artifacts (a dataset, predictions, agent traces) and writes an acceptance report that lists its inputs with their digests, so a result can be reproduced and gated with `codeproof gate`.
+
+### Added
+- **`codeproof eval model`**: scores a model's predictions on a JSONL dataset with an `exact`, `normalized`, `contains`, `json` or `numeric` scorer. The result is a `statistical` check `model.<metric>` with a Wilson interval, `n`, successes and errors. With `--min-score` and `--min-samples` the verdict follows the Intelligence OS §7.1 rule: pass iff `n ≥ min_samples` and the lower bound is at least `min_score`; fail iff the upper bound is below it; otherwise inconclusive. Without a threshold the check is informational and the release policy decides. Missing or errored predictions count as failures and are reported separately; predictions for unknown ids are ignored and reported; duplicate dataset ids are rejected. `--runner CMD` runs a command that writes the predictions (`CODEPROOF_DATASET`, `CODEPROOF_PREDICTIONS`); a runner that exits non-zero makes the result inconclusive. Latency (p50/p95/p99) and cost (per request, per success) are recorded as `observed` checks when predictions carry `latency_ms` and `cost_usd`.
+- **`codeproof eval compare`**: candidate versus baseline on the same items. Reports both scores, the discordant pairs, an exact McNemar p-value and a paired-bootstrap interval on the score difference (seeded, so reproducible). With `--max-regression r` it passes when the interval's lower bound is at least −r, fails when its upper bound is below −r, and is otherwise inconclusive.
+- **`codeproof eval agent`**: checks recorded agent runs (JSONL) against contracts in TOML: `forbidden_tool_call`, `allowed_tools`, `argument_scope` (a `..` segment never stays inside a prefix), `tool_order`, `output_schema`, `completion` and `no_disclosure` (canary strings in the output or tool arguments). Each contract is an `observed` check with trials, violations, its tolerance and a 95% upper bound on the violation rate. A run that errored in the harness, or fewer runs than `min_trials`, makes the result inconclusive; the report states that zero observed violations is not zero risk.
+- **`codeproof eval dataset`**: checks a dataset's digest against its provenance manifest (name, source, licence, collection date, split, SHA-256), its well-formedness and ids, repeated items (which inflate `n`), and contamination: the share of items that share a word n-gram (default 8) with declared corpora such as training data or prompts. Overlap above `--max-overlap` makes the result inconclusive.
+- **Intelligence OS kinds**: `export intelos` writes a model evaluation with a threshold as a `model_evaluation` record (§7.1: `task`, `model`, `dataset`, `metric`, `result` with a Wilson `ci`, `threshold`, `cost`) under `<task>/<model>`, and an agent evaluation as an `agent_contract` record (§7.2: `agent` with the contracts file's digest as `config_sha256`, `trials`, `min_trials`, `contracts`) under `agent:<name>`. Anything else stays a `verification` record.
+- Requirement CP-37 and `tests/v100_evaluation_tests.rs`.
+
+### Known limitations
+- Agent traces are read as JSONL; OpenTelemetry span import is not included yet.
+- Contamination uses exact word n-gram overlap; paraphrase or embedding-similarity overlap is not detected.
+- The runner is a shell command run with the user's permissions, like the project test command; it is not sandboxed.
+
 ## [0.9.0] - 2026-12-08
 
 The acceptance core: one evidence format for software, model, agent, dataset and infrastructure checks; release policies over it; and a protected deployment gate. Statistical evaluation is kept separate from proof throughout: an evidence kind is recorded on every check, intervals decide statistical rules, and only `formal` evidence may be called proven.

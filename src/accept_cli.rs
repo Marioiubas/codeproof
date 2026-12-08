@@ -317,3 +317,269 @@ pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
     )?;
     Ok(ExitCode::SUCCESS)
 }
+
+// ---------------------------------------------------------------------------
+// eval
+// ---------------------------------------------------------------------------
+
+use codeproof::accept::eval::{agent, dataset, model};
+use codeproof::accept::evidence::{AcceptanceReport, CheckVerdict};
+
+#[derive(Debug, clap::Subcommand)]
+pub enum EvalCommand {
+    /// Score a model's predictions on a dataset (statistical evidence, Wilson interval)
+    Model(EvalModelArgs),
+    /// Compare a candidate model with a baseline on the same dataset (paired)
+    Compare(EvalCompareArgs),
+    /// Check recorded agent runs against contracts (observed evidence)
+    Agent(EvalAgentArgs),
+    /// Check a dataset's integrity, provenance and contamination
+    Dataset(EvalDatasetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ModelIdArgs {
+    /// Model name
+    #[arg(long)]
+    pub model: String,
+    /// Model version
+    #[arg(long)]
+    pub model_version: Option<String>,
+    /// File whose SHA-256 identifies the model (weights or a manifest naming them)
+    #[arg(long)]
+    pub model_file: Option<PathBuf>,
+    /// Model provider, e.g. local-llama
+    #[arg(long)]
+    pub provider: Option<String>,
+    /// Where the model runs: owned, confidential or external
+    #[arg(long)]
+    pub location: Option<String>,
+    /// Task name (the `<task>` in the `<task>/<model>` subject)
+    #[arg(long)]
+    pub task: String,
+    /// Dataset split label, e.g. heldout
+    #[arg(long)]
+    pub split: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct EvalModelArgs {
+    #[command(flatten)]
+    pub id: ModelIdArgs,
+    /// Dataset JSONL: {"id", "input", "expected"} per line
+    #[arg(long)]
+    pub dataset: PathBuf,
+    /// Predictions JSONL: {"id", "output", "error"?, "latency_ms"?, "cost_usd"?}
+    #[arg(long, required_unless_present = "runner")]
+    pub predictions: Option<PathBuf>,
+    /// Command that writes predictions: run with `sh -c`, with CODEPROOF_DATASET
+    /// and CODEPROOF_PREDICTIONS set
+    #[arg(long, conflicts_with = "predictions")]
+    pub runner: Option<String>,
+    #[arg(long, value_enum, default_value = "exact")]
+    pub scorer: model::Scorer,
+    /// Absolute tolerance for the numeric scorer
+    #[arg(long, default_value_t = 0.0)]
+    pub tolerance: f64,
+    #[arg(long, default_value_t = 0.95)]
+    pub confidence: f64,
+    /// Pass only when the interval's lower bound is at least this score
+    #[arg(long, requires = "min_samples")]
+    pub min_score: Option<f64>,
+    /// ...and at least this many items were scored
+    #[arg(long, requires = "min_score")]
+    pub min_samples: Option<usize>,
+    /// Write the acceptance report here instead of stdout
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct EvalCompareArgs {
+    #[command(flatten)]
+    pub id: ModelIdArgs,
+    #[arg(long)]
+    pub dataset: PathBuf,
+    /// Candidate predictions JSONL
+    #[arg(long)]
+    pub predictions: PathBuf,
+    /// Baseline (production) predictions JSONL on the same dataset
+    #[arg(long)]
+    pub baseline: PathBuf,
+    /// Baseline name, for the report
+    #[arg(long, default_value = "baseline")]
+    pub baseline_name: String,
+    #[arg(long, value_enum, default_value = "exact")]
+    pub scorer: model::Scorer,
+    #[arg(long, default_value_t = 0.0)]
+    pub tolerance: f64,
+    #[arg(long, default_value_t = 0.95)]
+    pub confidence: f64,
+    /// Largest tolerated drop in score, e.g. 0.02
+    #[arg(long)]
+    pub max_regression: Option<f64>,
+    /// Bootstrap seed (results are reproducible for a given seed)
+    #[arg(long, default_value_t = 0x000c_0de9_f00f)]
+    pub seed: u64,
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct EvalAgentArgs {
+    /// Agent contracts TOML
+    #[arg(long)]
+    pub contracts: PathBuf,
+    /// Recorded runs JSONL
+    #[arg(long)]
+    pub traces: PathBuf,
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct EvalDatasetArgs {
+    /// Dataset JSONL
+    #[arg(long)]
+    pub dataset: PathBuf,
+    /// Provenance manifest TOML (name, source, licence, collected, split, sha256)
+    #[arg(long)]
+    pub manifest: Option<PathBuf>,
+    /// Corpus the dataset must not overlap (training data, prompts); repeatable
+    #[arg(long = "against")]
+    pub against: Vec<PathBuf>,
+    /// Word n-gram length for the overlap check
+    #[arg(long, default_value_t = 8)]
+    pub ngram: usize,
+    /// Largest acceptable share of overlapping items
+    #[arg(long, default_value_t = 0.0)]
+    pub max_overlap: f64,
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+}
+
+fn model_info(id: &ModelIdArgs) -> Result<model::ModelInfo> {
+    let digest = match &id.model_file {
+        Some(f) => Some(codeproof::accept::evidence::sha256_file(f)?),
+        None => None,
+    };
+    Ok(model::ModelInfo {
+        name: id.model.clone(),
+        version: id.model_version.clone(),
+        digest,
+        provider: id.provider.clone(),
+        location: id.location.clone(),
+        task: id.task.clone(),
+        split: id.split.clone(),
+    })
+}
+
+fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> {
+    write_or_print(&format!("{}\n", report.to_json()?), output)?;
+    for c in &report.checks {
+        eprintln!(
+            "{:<13} {:<40} {}",
+            c.verdict.label(),
+            c.id,
+            c.reasons.first().map(String::as_str).unwrap_or("")
+        );
+    }
+    eprintln!("verdict: {}", report.verdict.label());
+    Ok(ExitCode::from(match report.verdict {
+        CheckVerdict::Pass => 0,
+        CheckVerdict::Fail => 1,
+        CheckVerdict::Inconclusive | CheckVerdict::Info => 3,
+    }))
+}
+
+pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
+    match cmd {
+        EvalCommand::Model(a) => {
+            let info = model_info(&a.id)?;
+            let ds = model::load_dataset(&a.dataset)?;
+            let (preds_path, runner_completed) = match (&a.predictions, &a.runner) {
+                (Some(p), _) => (p.clone(), true),
+                (None, Some(cmd)) => {
+                    let out = a
+                        .output
+                        .as_deref()
+                        .and_then(Path::parent)
+                        .unwrap_or(Path::new("."))
+                        .join(format!("{}.predictions.jsonl", a.id.model));
+                    let _ = fs::remove_file(&out);
+                    let ok = model::run_runner(cmd, &a.dataset, &out)?;
+                    if !out.exists() {
+                        anyhow::bail!("runner wrote no predictions to {}", out.display());
+                    }
+                    (out, ok)
+                }
+                (None, None) => unreachable!("clap requires --predictions or --runner"),
+            };
+            let preds = model::load_predictions(&preds_path)?;
+            let threshold = match (a.min_score, a.min_samples) {
+                (Some(min_score), Some(min_samples)) => Some(model::Threshold {
+                    min_score,
+                    min_samples,
+                }),
+                _ => None,
+            };
+            let report = model::evaluate_model(
+                &info,
+                &ds,
+                &preds,
+                &model::ModelEvalOptions {
+                    scorer: a.scorer,
+                    tolerance: a.tolerance,
+                    confidence: a.confidence,
+                    threshold,
+                    runner_completed,
+                },
+            );
+            finish(&report, a.output.as_deref())
+        }
+        EvalCommand::Compare(a) => {
+            let info = model_info(&a.id)?;
+            let ds = model::load_dataset(&a.dataset)?;
+            let cand = model::load_predictions(&a.predictions)?;
+            let base = model::load_predictions(&a.baseline)?;
+            let report = model::compare_models(
+                &info,
+                &ds,
+                &cand,
+                &base,
+                &a.baseline_name,
+                &model::CompareOptions {
+                    scorer: a.scorer,
+                    tolerance: a.tolerance,
+                    confidence: a.confidence,
+                    max_regression: a.max_regression,
+                    seed: a.seed,
+                    ..Default::default()
+                },
+            );
+            finish(&report, a.output.as_deref())
+        }
+        EvalCommand::Agent(a) => {
+            let contracts = agent::AgentContracts::load(&a.contracts)?;
+            let traces = agent::load_traces(&a.traces)?;
+            let report = agent::evaluate_agent(&contracts, &traces)?;
+            finish(&report, a.output.as_deref())
+        }
+        EvalCommand::Dataset(a) => {
+            let manifest = match &a.manifest {
+                Some(p) => Some((p.as_path(), dataset::load_manifest(p)?)),
+                None => None,
+            };
+            let report = dataset::check_dataset(
+                &a.dataset,
+                manifest.as_ref().map(|(p, m)| (*p, m)),
+                &dataset::DatasetCheckOptions {
+                    corpora: a.against,
+                    ngram: a.ngram,
+                    max_overlap: a.max_overlap,
+                },
+            )?;
+            finish(&report, a.output.as_deref())
+        }
+    }
+}

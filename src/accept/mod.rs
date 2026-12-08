@@ -5,6 +5,7 @@
 //! See `ROADMAP.md` §1 for the rules on evidence kinds: statistical
 //! evaluation is never presented as proof of correctness.
 
+pub mod eval;
 pub mod evidence;
 pub mod gate;
 pub mod intelos;

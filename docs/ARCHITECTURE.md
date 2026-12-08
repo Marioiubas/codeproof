@@ -92,6 +92,9 @@ verification report ──evidence──▶ acceptance report (subject + checks)
 - `gate`: protection, decision, digest and signature.
 - `intelos`: Intelligence OS envelope export (bare SHA-256 digests,
   `binds`, never-fake-a-pass status mapping).
+- `eval`: adapters that turn recorded artifacts into evidence: `model`
+  (scores, Wilson intervals, paired regression), `agent` (trace
+  contracts), `dataset` (provenance, integrity, contamination).
 - `stats`: interval and test primitives used by the evaluation adapters.
 
 ## Interfaces
