@@ -462,9 +462,14 @@ impl EvidenceStatus {
 /// * `traced`: mapped tests exist and the suite passed, but individual tests
 ///   were not observed (the runner's output names no tests).
 /// * `tested`: every mapped test was observed running and passing.
-/// * `proven`: tested, and an oracle check confirmed the tests can fail:
+/// * `confirmed`: tested, and an oracle check confirmed the tests can fail:
 ///   mutants in the mapped code were killed with none surviving, or the
 ///   requirement's behavioural contracts all passed.
+///
+/// Every level is empirical evidence from observed executions. None of them is
+/// a proof of correctness; the name `proven` is reserved for future formal
+/// verification adapters. `proven` in old configs and reports is read as
+/// `confirmed`.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
 )]
@@ -474,7 +479,8 @@ pub enum EvidenceLevel {
     None,
     Traced,
     Tested,
-    Proven,
+    #[serde(alias = "proven")]
+    Confirmed,
 }
 
 impl EvidenceLevel {
@@ -483,7 +489,7 @@ impl EvidenceLevel {
             Self::None => "none",
             Self::Traced => "traced",
             Self::Tested => "tested",
-            Self::Proven => "proven",
+            Self::Confirmed => "confirmed",
         }
     }
 }
@@ -827,7 +833,7 @@ pub struct ArtifactSignature {
 /// fields have serde defaults).
 pub const REPORT_SCHEMA_VERSION: &str = "0.8.0";
 
-/// Complete, reproducible verification report and artifact schema (v0.7.0).
+/// Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationReport {
     pub schema_version: String,

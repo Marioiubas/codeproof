@@ -550,7 +550,7 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
     let mut levels = [0usize; 3];
     for r in &report.requirements {
         match r.evidence_level {
-            crate::model::EvidenceLevel::Proven => levels[0] += 1,
+            crate::model::EvidenceLevel::Confirmed => levels[0] += 1,
             crate::model::EvidenceLevel::Tested => levels[1] += 1,
             crate::model::EvidenceLevel::Traced => levels[2] += 1,
             crate::model::EvidenceLevel::None => {}
@@ -558,7 +558,7 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
     }
     if levels.iter().sum::<usize>() > 0 {
         parts.push(format!(
-            "requirements: {} proven, {} tested, {} traced",
+            "requirements: {} confirmed, {} tested, {} traced",
             levels[0], levels[1], levels[2]
         ));
     }

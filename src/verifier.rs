@@ -1202,7 +1202,7 @@ fn evaluate_single_requirement(
                 .iter()
                 .all(|c| c.outcome == ContractOutcome::Passed);
         if mutants_killed_all || contracts_passed {
-            EvidenceLevel::Proven
+            EvidenceLevel::Confirmed
         } else {
             EvidenceLevel::Tested
         }
@@ -1223,7 +1223,7 @@ fn evaluate_single_requirement(
             evidence_level.label(),
             required.label(),
             match required {
-                EvidenceLevel::Proven => " (run with --mutate or add behavioural contracts)",
+                EvidenceLevel::Confirmed => " (run with --mutate or add behavioural contracts)",
                 EvidenceLevel::Tested => " (use a runner output that names each test)",
                 _ => "",
             }

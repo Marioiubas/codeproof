@@ -52,7 +52,7 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    user-level result cache (`cache`).
 9. **Decision** (`verifier`, matching through `matcher`): each requirement
    gets a status (`Verified`, `Weak`, `Failed`, `Inconclusive`, `NotTested`)
-   and an evidence level (`traced`, `tested`, `proven`). Project thresholds
+   and an evidence level (`traced`, `tested`, `confirmed`). Project thresholds
    then decide the verdict. Missing evidence is INCONCLUSIVE, never PASS.
 10. **Output**: `artifact` hashes and optionally signs the report.
     `report`, `sarif` and `html` render it, and `render` re-renders a saved
