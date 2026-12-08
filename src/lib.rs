@@ -23,4 +23,5 @@ pub mod report;
 pub mod runner;
 pub mod runtime;
 pub mod sarif;
+pub mod term;
 pub mod verifier;

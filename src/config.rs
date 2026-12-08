@@ -261,65 +261,54 @@ impl CodeProofConfig {
     }
 }
 
-/// Auto-detects the most likely test runner command for a repository root.
-pub fn detect_test_command(root: &Path) -> Option<String> {
+/// Detects the test runner of every stack present at `root`, in a stable order.
+///
+/// Each command is chosen so its output names every executed test, which is
+/// what per-test execution evidence needs (`pytest -rA`, `go test -v`).
+pub fn detect_test_commands(root: &Path) -> Vec<String> {
+    let mut cmds = Vec::new();
     if root.join("Cargo.toml").exists() {
-        return Some("cargo test".to_string());
+        cmds.push("cargo test".to_string());
     }
-    if root.join("package.json").exists() {
-        return Some("npm test".to_string());
+    if package_json_has_test_script(root) {
+        cmds.push("npm test".to_string());
     }
-    if root.join("pyproject.toml").exists() || root.join("pytest.ini").exists() {
-        return Some("pytest".to_string());
+    if ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"]
+        .iter()
+        .any(|f| root.join(f).exists())
+    {
+        cmds.push("python -m pytest -rA".to_string());
     }
     if root.join("go.mod").exists() {
-        return Some("go test ./...".to_string());
+        cmds.push("go test -v ./...".to_string());
     }
     if root.join("pom.xml").exists() {
-        return Some("mvn test".to_string());
+        cmds.push("mvn -q test".to_string());
+    } else if root.join("build.gradle").exists() || root.join("build.gradle.kts").exists() {
+        cmds.push("./gradlew test".to_string());
     }
-    if root.join("build.gradle").exists() || root.join("build.gradle.kts").exists() {
-        return Some("./gradlew test".to_string());
-    }
-    None
+    cmds
 }
 
-/// Generates a starter `codeproof.toml` tailored to the target directory.
-pub fn generate_starter_config(root: &Path) -> String {
-    let project_name = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("my-project");
-    let test_cmd = detect_test_command(root).unwrap_or_else(|| "cargo test".to_string());
+fn package_json_has_test_script(root: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(root.join("package.json")) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("scripts")?.get("test")?.as_str().map(str::to_owned))
+        // npm's placeholder script fails on purpose; it is not a test suite.
+        .is_some_and(|t| !t.contains("no test specified"))
+}
 
-    format!(
-        r#"[project]
-name = "{project_name}"
-test_command = "{test_cmd}"
-exclude = [
-    "target/**",
-    "node_modules/**",
-    ".git/**",
-    ".codeproof/**",
-    "dist/**",
-    "build/**",
-]
+/// Auto-detects the test command for a repository root, chaining every
+/// detected stack in polyglot repositories. `None` when no runner is found.
+pub fn detect_test_command(root: &Path) -> Option<String> {
+    let cmds = detect_test_commands(root);
+    (!cmds.is_empty()).then(|| cmds.join(" && "))
+}
 
-[thresholds]
-min_mutation_score = 70.0
-max_placeholders = 0
-max_skipped_tests = 0
-max_weak_tests = 0
-require_all_requirements = true
-
-# Tag tests with `@req(REQ-01)` in comments/docstrings or list test patterns below.
-[[requirements]]
-id = "REQ-01"
-title = "Core domain behavior is implemented and verified"
-criticality = "high"
-files = ["src/"]
-tests = ["REQ-01"]
-min_assertions = 1
-"#
-    )
+/// Quotes `s` as a TOML basic string, escaping quotes, backslashes and controls.
+pub fn toml_string(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
 }

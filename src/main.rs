@@ -9,7 +9,7 @@ use codeproof::bench::{
     BenchSuite, render_bench_markdown, render_bench_terminal, run_benchmark_suite,
 };
 use codeproof::compare::{compare_reports, render_diff_markdown, render_diff_terminal};
-use codeproof::config::{CodeProofConfig, generate_starter_config};
+use codeproof::config::CodeProofConfig;
 use codeproof::discover::{
     discover_requirements, render_discovered_terminal, render_discovered_toml,
 };
@@ -23,6 +23,7 @@ use codeproof::report::{
     render_findings_terminal, render_markdown, render_mutation_terminal, render_terminal,
 };
 use codeproof::sarif::render_sarif;
+use codeproof::term;
 use codeproof::verifier::{VerifyOptions, resolve_execution_policy, scan_only, verify_project};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,8 +37,18 @@ use std::time::Duration;
     about = "Evidence-based verification engine for software claims"
 )]
 struct Cli {
+    /// When to use colour: auto (only on an interactive terminal; honours NO_COLOR), always, or never
+    #[arg(long, value_enum, global = true, default_value_t = ColorArg::Auto)]
+    color: ColorArg,
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum ColorArg {
+    Auto,
+    Always,
+    Never,
 }
 
 /// Minimum recorded verdict accepted by `check-proof --require-verdict`.
@@ -56,6 +67,30 @@ enum OutputFormat {
     Markdown,
     Sarif,
     Html,
+}
+
+/// Formats `scan` can produce.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ScanFormat {
+    Terminal,
+    Json,
+    Markdown,
+    Sarif,
+}
+
+/// Formats for commands with terminal, JSON and Markdown renderers.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TextFormat {
+    Terminal,
+    Json,
+    Markdown,
+}
+
+/// Formats for commands with terminal and JSON renderers only.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum BasicFormat {
+    Terminal,
+    Json,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -184,8 +219,11 @@ enum Commands {
         #[arg(long)]
         config: Option<PathBuf>,
         /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
-        format: OutputFormat,
+        #[arg(long, value_enum, default_value_t = ScanFormat::Terminal)]
+        format: ScanFormat,
+        /// Only report findings in files changed since this git ref (e.g. the PR base SHA)
+        #[arg(long)]
+        diff: Option<String>,
         /// Optional file path to write the rendered output to
         #[arg(long)]
         output: Option<PathBuf>,
@@ -226,8 +264,8 @@ enum Commands {
         #[arg(long)]
         full_suite: bool,
         /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
-        format: OutputFormat,
+        #[arg(long, value_enum, default_value_t = TextFormat::Terminal)]
+        format: TextFormat,
         /// Optional file path to write the rendered output to
         #[arg(long)]
         output: Option<PathBuf>,
@@ -259,8 +297,8 @@ enum Commands {
         #[arg(long)]
         verify_key: Option<PathBuf>,
         /// Output format (`terminal` or `json`)
-        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
-        format: OutputFormat,
+        #[arg(long, value_enum, default_value_t = BasicFormat::Terminal)]
+        format: BasicFormat,
         /// Also fail (exit 1) unless the recorded verdict is PASS. Without this,
         /// check-proof only checks integrity and freshness, so a fresh, intact
         /// FAIL report exits 0.
@@ -273,6 +311,18 @@ enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
+    /// Re-render a saved report JSON in another format without re-running verification
+    Render {
+        /// VerificationReport JSON (for example `.codeproof/report.json`)
+        #[arg(long)]
+        from: PathBuf,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,
+        /// Optional file path to write the rendered output to
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Compare a baseline report JSON against a current report JSON and flag regressions
     Compare {
         /// Baseline VerificationReport JSON path
@@ -280,8 +330,8 @@ enum Commands {
         /// Current VerificationReport JSON path
         current: PathBuf,
         /// Output format (`terminal`, `json`, or `markdown`)
-        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
-        format: OutputFormat,
+        #[arg(long, value_enum, default_value_t = TextFormat::Terminal)]
+        format: TextFormat,
         /// Optional file path to write comparison output
         #[arg(long)]
         output: Option<PathBuf>,
@@ -336,8 +386,8 @@ enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Output format (`terminal` or `json`)
-        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
-        format: OutputFormat,
+        #[arg(long, value_enum, default_value_t = BasicFormat::Terminal)]
+        format: BasicFormat,
     },
     /// Run the CodeProof Bench accuracy harness and report Precision, Recall, F1, and 95% CIs
     Bench {
@@ -348,8 +398,8 @@ enum Commands {
         #[arg(long)]
         corpus: Option<PathBuf>,
         /// Output format (`terminal`, `json`, or `markdown`)
-        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
-        format: OutputFormat,
+        #[arg(long, value_enum, default_value_t = TextFormat::Terminal)]
+        format: TextFormat,
         /// Optional file path to write benchmark output
         #[arg(long)]
         output: Option<PathBuf>,
@@ -388,10 +438,16 @@ fn emit_output(content: String, output_path: Option<&Path>) -> Result<()> {
             {
                 fs::create_dir_all(parent)?;
             }
+            // Files never get escape codes unless colour was forced.
+            let content = if term::color_enabled() {
+                content
+            } else {
+                term::strip_ansi(&content)
+            };
             fs::write(path, content)
                 .with_context(|| format!("Failed to write output file {}", path.display()))?;
         }
-        None => print!("{content}"),
+        None => print!("{}", term::paint(&content)),
     }
     Ok(())
 }
@@ -406,6 +462,11 @@ fn verdict_exit_code(verdict: Verdict) -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
+    term::init(match cli.color {
+        ColorArg::Auto => term::ColorChoice::Auto,
+        ColorArg::Always => term::ColorChoice::Always,
+        ColorArg::Never => term::ColorChoice::Never,
+    });
     match cli.command {
         Commands::Verify {
             path,
@@ -472,18 +533,32 @@ fn run() -> Result<ExitCode> {
             path,
             config,
             format,
+            diff,
             output,
         } => {
-            let scan = scan_only(&path, config.as_deref())?;
+            let mut scan = scan_only(&path, config.as_deref())?;
+            if let Some(ref base) = diff {
+                let root = codeproof::verifier::resolve_project_root(&path)?;
+                let scope = codeproof::git_diff::compute_diff_scope(&root, base)?;
+                scan.findings.retain(|f| scope.touches_file(&f.file));
+            }
             let rendered = match format {
-                OutputFormat::Terminal => format!(
+                ScanFormat::Terminal => format!(
                     "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n\n{}",
                     scan.files.len(),
                     scan.tests.len(),
                     scan.suppressed_findings,
                     render_findings_terminal(&scan.findings)
                 ),
-                OutputFormat::Json | OutputFormat::Sarif | OutputFormat::Html => format!(
+                ScanFormat::Sarif => format!(
+                    "{}\n",
+                    codeproof::sarif::render_sarif_findings(
+                        &scan.findings,
+                        None,
+                        env!("CARGO_PKG_VERSION")
+                    )?
+                ),
+                ScanFormat::Json => format!(
                     "{}\n",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "files_scanned": scan.files.len(),
@@ -492,7 +567,7 @@ fn run() -> Result<ExitCode> {
                         "findings": scan.findings
                     }))?
                 ),
-                OutputFormat::Markdown => {
+                ScanFormat::Markdown => {
                     let mut md = format!(
                         "### CodeProof Static Scan\n\n- **Files Scanned:** {}\n- **Tests Discovered:** {}\n- **Suppressed:** {}\n- **Findings:** {}\n\n",
                         scan.files.len(),
@@ -578,11 +653,11 @@ fn run() -> Result<ExitCode> {
             };
             let summary = run_mutation_testing(&root, &cfg, &scan.files, &mut_opts)?;
             let rendered = match format {
-                OutputFormat::Terminal | OutputFormat::Html => render_mutation_terminal(&summary),
-                OutputFormat::Json | OutputFormat::Sarif => {
+                TextFormat::Terminal => render_mutation_terminal(&summary),
+                TextFormat::Json => {
                     format!("{}\n", serde_json::to_string_pretty(&summary)?)
                 }
-                OutputFormat::Markdown => {
+                TextFormat::Markdown => {
                     let score = summary
                         .conclusive_score_pct
                         .map(|s| format!("{s:.1}%"))
@@ -603,17 +678,40 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Init { path, force } => {
-            let target = path.join("codeproof.toml");
+            let root = codeproof::verifier::resolve_project_root(&path)?;
+            let target = root.join("codeproof.toml");
             if target.exists() && !force {
                 anyhow::bail!(
                     "{} already exists (pass --force to overwrite)",
                     target.display()
                 );
             }
-            let starter = generate_starter_config(&path);
+            // Discover against defaults so a broken existing config cannot block --force.
+            let mut cfg = CodeProofConfig::default();
+            cfg.project.name = root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("my-project")
+                .to_string();
+            cfg.project.test_command = codeproof::config::detect_test_command(&root);
+            let items = discover_requirements(&root, &cfg)?;
+            let starter = render_discovered_toml(
+                &cfg.project.name,
+                cfg.project.test_command.as_deref(),
+                &items,
+            );
             fs::write(&target, starter)
                 .with_context(|| format!("Failed to write {}", target.display()))?;
-            println!("Created {}", target.display());
+            println!(
+                "Created {} ({} requirement(s), test command: {})",
+                target.display(),
+                items.len(),
+                cfg.project
+                    .test_command
+                    .as_deref()
+                    .unwrap_or("none detected")
+            );
+            println!("Next: tag tests with `@req(ID)`, then run `codeproof verify`.");
             Ok(ExitCode::SUCCESS)
         }
         Commands::Keygen { out_dir } => {
@@ -639,7 +737,7 @@ fn run() -> Result<ExitCode> {
                 verify_key.as_deref(),
             )?;
             match format {
-                OutputFormat::Json => {
+                BasicFormat::Json => {
                     println!("{}", serde_json::to_string_pretty(&check)?);
                 }
                 _ => {
@@ -695,13 +793,13 @@ fn run() -> Result<ExitCode> {
                 Some(RequiredVerdict::Pass) => check.report_verdict == Verdict::Pass,
                 Some(RequiredVerdict::NotFail) => check.report_verdict != Verdict::Fail,
             };
-            if !verdict_ok && !matches!(format, OutputFormat::Json) {
+            if !verdict_ok && !matches!(format, BasicFormat::Json) {
                 eprintln!(
                     "codeproof: recorded verdict {} does not meet --require-verdict",
                     check.report_verdict.label()
                 );
             }
-            if require_signature && !sig_ok && !matches!(format, OutputFormat::Json) {
+            if require_signature && !sig_ok && !matches!(format, BasicFormat::Json) {
                 eprintln!("codeproof: --require-signature: no valid signature for the given key");
             }
             Ok(
@@ -733,9 +831,9 @@ fn run() -> Result<ExitCode> {
             let diff = compare_reports(&base_rep, &curr_rep);
 
             let rendered = match format {
-                OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&diff)?),
-                OutputFormat::Markdown => render_diff_markdown(&diff),
-                _ => render_diff_terminal(&diff),
+                TextFormat::Json => format!("{}\n", serde_json::to_string_pretty(&diff)?),
+                TextFormat::Markdown => render_diff_markdown(&diff),
+                TextFormat::Terminal => render_diff_terminal(&diff),
             };
             emit_output(rendered, output.as_deref())?;
             Ok(if diff.has_regressions {
@@ -776,7 +874,9 @@ fn run() -> Result<ExitCode> {
                 );
             } else {
                 match format {
-                    DiscoverFormat::Terminal => print!("{}", render_discovered_terminal(&items)),
+                    DiscoverFormat::Terminal => {
+                        print!("{}", term::paint(&render_discovered_terminal(&items)))
+                    }
                     DiscoverFormat::Toml => print!("{toml_out}"),
                     DiscoverFormat::Json => {
                         println!("{}", serde_json::to_string_pretty(&items)?);
@@ -837,7 +937,7 @@ fn run() -> Result<ExitCode> {
                     };
                     let report = verify_project(&opts)?;
                     last_verdict = report.verdict;
-                    print!("{}", render_terminal(&report));
+                    print!("{}", term::paint(&render_terminal(&report)));
 
                     if max_cycles > 0 && cycle >= max_cycles {
                         break;
@@ -849,18 +949,39 @@ fn run() -> Result<ExitCode> {
 
             Ok(verdict_exit_code(last_verdict))
         }
+        Commands::Render {
+            from,
+            format,
+            output,
+        } => {
+            let raw = fs::read_to_string(&from)
+                .with_context(|| format!("Failed to read report {}", from.display()))?;
+            let report: VerificationReport = serde_json::from_str(&raw)
+                .with_context(|| format!("{} is not a CodeProof report", from.display()))?;
+            let rendered = match format {
+                OutputFormat::Terminal => render_terminal(&report),
+                OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
+                OutputFormat::Markdown => render_markdown(&report),
+                OutputFormat::Sarif => format!("{}\n", render_sarif(&report)?),
+                OutputFormat::Html => render_html(&report),
+            };
+            emit_output(rendered, output.as_deref())?;
+            Ok(verdict_exit_code(report.verdict))
+        }
         Commands::Explain { rule } => {
-            print!("{}", render_rule_explanation(&rule)?);
+            print!("{}", term::paint(&render_rule_explanation(&rule)?));
             Ok(ExitCode::SUCCESS)
         }
         Commands::Doctor { path, format } => {
             let root = codeproof::verifier::resolve_project_root(&path)?;
             let report = run_doctor(&root);
             match format {
-                OutputFormat::Json => {
+                BasicFormat::Json => {
                     println!("{}", serde_json::to_string_pretty(&report)?);
                 }
-                _ => print!("{}", render_doctor_terminal(&report)),
+                BasicFormat::Terminal => {
+                    print!("{}", term::paint(&render_doctor_terminal(&report)))
+                }
             }
             Ok(if report.healthy {
                 ExitCode::SUCCESS
@@ -876,9 +997,9 @@ fn run() -> Result<ExitCode> {
         } => {
             let report = run_benchmark_suite(suite.into(), corpus.as_deref())?;
             let rendered = match format {
-                OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
-                OutputFormat::Markdown => render_bench_markdown(&report),
-                _ => render_bench_terminal(&report),
+                TextFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
+                TextFormat::Markdown => render_bench_markdown(&report),
+                TextFormat::Terminal => render_bench_terminal(&report),
             };
             emit_output(rendered, output.as_deref())?;
             Ok(ExitCode::SUCCESS)

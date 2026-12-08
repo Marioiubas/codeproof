@@ -1,9 +1,25 @@
-use crate::model::{FindingKind, MutantStatus, Severity, VerificationReport};
+use crate::model::{
+    Finding, FindingKind, MutantStatus, MutationSummary, Severity, VerificationReport,
+};
 use anyhow::Result;
 use serde_json::{Value, json};
 
 /// Renders a SARIF 2.1.0 document suitable for GitHub Code Scanning upload.
 pub fn render_sarif(report: &VerificationReport) -> Result<String> {
+    render_sarif_findings(
+        &report.findings,
+        report.mutation.as_ref(),
+        &report.tool_version,
+    )
+}
+
+/// Renders SARIF 2.1.0 for a set of findings (and optional mutation results),
+/// e.g. from a static `scan` that has no full verification report.
+pub fn render_sarif_findings(
+    findings: &[Finding],
+    mutation: Option<&MutationSummary>,
+    tool_version: &str,
+) -> Result<String> {
     let rules = vec![
         rule_def(FindingKind::PlaceholderImpl),
         rule_def(FindingKind::SkippedTest),
@@ -34,7 +50,7 @@ pub fn render_sarif(report: &VerificationReport) -> Result<String> {
     ];
 
     let mut results: Vec<Value> = Vec::new();
-    for f in &report.findings {
+    for f in findings {
         let level = match f.severity {
             Severity::Critical | Severity::High => "error",
             Severity::Medium => "warning",
@@ -56,7 +72,7 @@ pub fn render_sarif(report: &VerificationReport) -> Result<String> {
         }));
     }
 
-    if let Some(ref mutation) = report.mutation {
+    if let Some(mutation) = mutation {
         for mr in mutation
             .results
             .iter()
@@ -91,7 +107,7 @@ pub fn render_sarif(report: &VerificationReport) -> Result<String> {
             "tool": {
                 "driver": {
                     "name": "CodeProof",
-                    "version": report.tool_version,
+                    "version": tool_version,
                     "rules": rules
                 }
             },

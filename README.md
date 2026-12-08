@@ -143,18 +143,21 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | Command | Purpose |
 | --- | --- |
 | `codeproof verify [PATH]` | Full pipeline: AST scan, baseline tests, coverage, contracts, mutation, signed proof |
-| `codeproof scan [PATH]` | Static-only AST, data-flow & secret scan (never runs repo commands) |
+| `codeproof scan [PATH]` | Static-only AST, data-flow & secret scan (never runs repo commands); `--diff <REF>` limits findings to changed files, `--format sarif` for code scanning |
 | `codeproof mutate [PATH]` | AST-guided mutation testing in isolated temp workspaces (`--diff`, `--filter`, `--full-suite`) |
 | `codeproof check-proof [PATH]` | Verify `.codeproof/report.json` SHA-256 digest, freshness, and `--verify-key` Ed25519 signature (`--require-verdict pass`, `--require-signature` to gate on them) |
 | `codeproof compare <BASE> <CUR>` | Compare two reports (`terminal`, `json`, `markdown`), flagging regressions & `invalidated_requirements` |
 | `codeproof discover [PATH]` | Auto-discover candidate `[[requirements]]` from public symbols and tests (`--write`) |
-| `codeproof init [PATH]` | Generate starter `codeproof.toml` (see also [examples/codeproof.example.toml](examples/codeproof.example.toml)) |
+| `codeproof init [PATH]` | Write a `codeproof.toml` with detected test commands (cargo, npm, pytest, go, maven/gradle) and discovered requirements |
+| `codeproof render --from <JSON>` | Re-render a saved `verify --format json` report as terminal, markdown, SARIF or HTML; exits with the report's verdict code |
 | `codeproof keygen` | Generate OpenSSL Ed25519 keypair (`0600` private key + public key PEM) |
 | `codeproof doctor [PATH]` | Check `codeproof.toml`, `git`, stack test tools, and active tree-sitter grammars |
 | `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
 | `codeproof bench` | Evaluate `regression` (60), `dev` (80), `heldout` JSON, or `all` with 95% Wilson CIs |
 | `codeproof watch [PATH]` | Re-run verification automatically when source files change |
 | `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server; read-only by default (`--allow-root`, `--allow-exec`) |
+
+Global flag: `--color auto|always|never`. `auto` colours only a terminal and honours `NO_COLOR`, `CLICOLOR_FORCE` and `TERM=dumb`; piped and file output is plain text.
 
 ### Exit codes
 
@@ -169,7 +172,7 @@ Treat `3` as a failure in CI unless you deliberately accept partial evidence. `s
 
 ### Per-test evidence
 
-Since v0.7.2 a requirement is only **Verified** when each mapped test was observed running and passing in the test runner's output, not just when the suite exited 0. CodeProof reads per-test lines from `cargo test` (libtest), `pytest -v` / `pytest -rA`, and TAP (`node --test --test-reporter=tap`). A mapped test that never ran (for example a Rust file without its `mod` line) makes the requirement **NotTested**. Runner formats that do not name each test (plain `pytest`, Jest/Vitest default reporters) are reported as a limitation; use a verbose reporter to get per-test evidence.
+Since v0.7.2 a requirement is only **Verified** when each mapped test was observed running and passing in the test runner's output, not just when the suite exited 0. CodeProof reads per-test lines from `cargo test` (libtest), `pytest -v` / `pytest -rA`, `go test -v`, and TAP (`node --test --test-reporter=tap`). A mapped test that never ran (for example a Rust file without its `mod` line) makes the requirement **NotTested**. Runner formats that do not name each test (plain `pytest`, Jest/Vitest default reporters) are reported as a limitation; use a verbose reporter to get per-test evidence.
 
 ---
 
@@ -195,7 +198,20 @@ codeproof verify . --sign-key ./keys/codeproof-ed25519.pem
 codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ```
 
-See [examples/github-action.yml](examples/github-action.yml) for a ready-to-use GitHub Actions SARIF + PR summary workflow.
+### GitHub Action
+
+```yaml
+- uses: Marioiubas/codeproof@v0.8.0
+  with:
+    mode: scan          # or verify (runs the repository's tests; trusted PRs only)
+    fail-on: fail       # fail | inconclusive | never
+    sarif-file: codeproof.sarif
+- uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: codeproof.sarif
+```
+
+The action installs a release binary, writes the job summary, keeps one sticky PR comment updated (`comment: true`, needs `pull-requests: write`) and exposes `verdict` and `summary` outputs. In `scan` mode on a pull request only findings in changed files are reported. See [examples/github-action.yml](examples/github-action.yml) for a complete workflow.
 
 ---
 
@@ -215,6 +231,8 @@ Expose CodeProof to coding agents (Claude Code, Codex, Cursor, Antigravity) with
 ```
 
 Exposed MCP tools (9): `verify_project`, `scan_integrity`, `check_requirements`, `run_mutations`, `verify_proof`, `suggest_fixes`, `discover_requirements`, `check_dataflow`, `run_contracts`.
+
+The server negotiates protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`, marks each tool with `readOnlyHint`/`destructiveHint` annotations (all read-only unless `--allow-exec`), returns compact JSON plus `structuredContent`, and answers unknown tool names with JSON-RPC error `-32602`.
 
 ---
 

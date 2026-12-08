@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased] - 0.8.0
+
+Developer and agent experience.
+
+### Added
+- **GitHub Action** (`action.yml`): `uses: Marioiubas/codeproof@v0.8.0` installs a release binary and runs `scan` or `verify`. It writes SARIF and the job summary, keeps one sticky PR comment, exposes `verdict`/`summary` outputs and applies a `fail-on` policy (`fail`, `inconclusive`, `never`). CI exercises it against this commit's binary.
+- `codeproof render --from report.json --format terminal|markdown|sarif|html`: renders a saved report without re-running anything and exits with its verdict code.
+- `scan --format sarif` and `scan --diff <REF>` (findings limited to changed files).
+- Global `--color auto|always|never`. Colour is now off when stdout is not a terminal, and `NO_COLOR`, `CLICOLOR_FORCE` and `TERM=dumb` are honoured. Files written with `--output` are plain text.
+- `go test -v` per-test evidence (`--- PASS/FAIL/SKIP`, including subtests).
+- MCP: protocol-version negotiation (2025-06-18, 2025-03-26, 2024-11-05), tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `structuredContent` in tool results, and `-32602` for unknown tools.
+- `doctor` checks for a git repository and warns when the test command will not produce per-test evidence.
+- Requirement CP-34 and `tests/v080_dx_tests.rs`.
+
+### Changed
+- `init` writes a real config: detected test commands for Rust, Node (only when a real `test` script exists), Python, Go and Maven/Gradle, plus discovered requirements. All values are TOML-escaped.
+- The report banner no longer shows the heuristic score next to the verdict. It now has an **Evidence** line (per-test results, mutation, coverage, contracts). Markdown labels the score "advisory, not the verdict".
+- `scan`, `mutate`, `compare`, `bench`, `check-proof` and `doctor` reject output formats they cannot produce (clap error, exit 2) instead of silently falling back.
+- MCP tool results are compact JSON instead of pretty-printed.
+
 ## [0.7.2] - 2026-12-07
 
 "Stop lying, stop leaking." Fixes found by an independent review of v0.7.1; the critical ones were reproduced before fixing.

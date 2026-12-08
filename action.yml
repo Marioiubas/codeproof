@@ -1,0 +1,145 @@
+name: CodeProof
+description: Gate pull requests on test integrity and requirement evidence. Installs a checksum-verified CodeProof release, runs it once, and reports SARIF, a job summary and one PR comment.
+author: Marioiubas
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  version:
+    description: CodeProof release tag to install (v0.8.0 or later), or "latest". Use "none" to skip installing and use a `codeproof` already on PATH.
+    default: latest
+  path:
+    description: Project root to check, relative to the workspace.
+    default: "."
+  mode:
+    description: >-
+      "scan" runs static analysis on files changed in the PR (never executes
+      repository code). "verify" also runs the test suite and evaluates
+      requirements (executes the repository's test_command).
+    default: scan
+  base:
+    description: Git ref to diff against. Defaults to the pull request base SHA; on push events, or with "none", the whole repository is checked.
+    default: ""
+  fail-on:
+    description: >-
+      When to fail the job: "fail" (verdict FAIL or scan blockers),
+      "inconclusive" (also fail on INCONCLUSIVE), or "never".
+    default: fail
+  mutate:
+    description: In verify mode, also run mutation testing ("true"/"false").
+    default: "false"
+  comment:
+    description: "Post or update one sticky PR comment with the result (\"true\"/\"false\"). Needs `pull-requests: write`."
+    default: "true"
+  sarif-file:
+    description: Where to write the SARIF report (upload it with github/codeql-action/upload-sarif).
+    default: codeproof.sarif
+
+outputs:
+  verdict:
+    description: PASS, FAIL or INCONCLUSIVE (verify mode); PASS or FAIL (scan mode).
+    value: ${{ steps.run.outputs.verdict }}
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install CodeProof (checksum-verified)
+      if: inputs.version != 'none'
+      shell: bash
+      env:
+        CP_VERSION: ${{ inputs.version }}
+        CODEPROOF_INSTALL_DIR: ${{ runner.temp }}/codeproof-bin
+      run: |
+        set -euo pipefail
+        sh "$GITHUB_ACTION_PATH/scripts/install.sh" "$CP_VERSION"
+        echo "$CODEPROOF_INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Run CodeProof
+      id: run
+      shell: bash
+      env:
+        CP_PATH: ${{ inputs.path }}
+        CP_MODE: ${{ inputs.mode }}
+        CP_BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        CP_MUTATE: ${{ inputs.mutate }}
+        CP_SARIF: ${{ inputs.sarif-file }}
+        NO_COLOR: "1"
+      run: |
+        # GitHub runs `shell: bash` with -e; CodeProof exit codes carry the verdict.
+        set +e -uo pipefail
+        out="$RUNNER_TEMP/codeproof"
+        mkdir -p "$out"
+        diff_args=()
+        if [ "$CP_BASE" = none ]; then CP_BASE=""; fi
+        if [ -n "$CP_BASE" ]; then
+          # Make sure the base commit is present in shallow checkouts.
+          git -C "$CP_PATH" cat-file -e "$CP_BASE^{commit}" 2>/dev/null \
+            || git -C "$CP_PATH" fetch --no-tags --depth=1 origin "$CP_BASE" >/dev/null 2>&1 || true
+          diff_args=(--diff "$CP_BASE")
+        fi
+        case "$CP_MODE" in
+          scan)
+            codeproof scan "$CP_PATH" "${diff_args[@]}" --format sarif --output "$CP_SARIF"
+            code=$?
+            codeproof scan "$CP_PATH" "${diff_args[@]}" --format markdown --output "$out/summary.md" || true
+            if [ "$code" -eq 0 ]; then verdict=PASS; elif [ "$code" -eq 1 ]; then verdict=FAIL; else verdict=ERROR; fi
+            ;;
+          verify)
+            extra=()
+            [ "$CP_MUTATE" = "true" ] && extra+=(--mutate)
+            codeproof verify "$CP_PATH" "${diff_args[@]}" "${extra[@]}" --format json --output "$out/report.json"
+            code=$?
+            if [ -s "$out/report.json" ]; then
+              codeproof render --from "$out/report.json" --format sarif --output "$CP_SARIF" || true
+              codeproof render --from "$out/report.json" --format markdown --output "$out/summary.md" || true
+            fi
+            case "$code" in 0) verdict=PASS;; 1) verdict=FAIL;; 3) verdict=INCONCLUSIVE;; *) verdict=ERROR;; esac
+            ;;
+          *)
+            echo "::error::mode must be 'scan' or 'verify' (got '$CP_MODE')"; exit 2;;
+        esac
+        [ -s "$out/summary.md" ] || echo "CodeProof exited with code $code and produced no summary." > "$out/summary.md"
+        cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+        echo "summary=$out/summary.md" >> "$GITHUB_OUTPUT"
+
+    - name: Update PR comment
+      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        SUMMARY: ${{ steps.run.outputs.summary }}
+        VERDICT: ${{ steps.run.outputs.verdict }}
+      run: |
+        set -euo pipefail
+        marker='<!-- codeproof-report -->'
+        body="$marker"$'\n'"**CodeProof: $VERDICT**"$'\n\n'"$(head -c 60000 "$SUMMARY")"
+        existing=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
+          --jq "[.[] | select(.body | startswith(\"$marker\"))][0].id // empty" || true)
+        if [ -n "$existing" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$existing" -f body="$body" >/dev/null \
+            || echo "::warning::could not update the CodeProof PR comment (needs pull-requests: write)"
+        else
+          gh api "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null \
+            || echo "::warning::could not post the CodeProof PR comment (needs pull-requests: write)"
+        fi
+
+    - name: Apply fail-on policy
+      shell: bash
+      env:
+        VERDICT: ${{ steps.run.outputs.verdict }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        case "$FAIL_ON:$VERDICT" in
+          never:*) exit 0;;
+          *:ERROR) echo "::error::CodeProof could not complete"; exit 1;;
+          *:FAIL) echo "::error::CodeProof verdict: FAIL"; exit 1;;
+          inconclusive:INCONCLUSIVE) echo "::error::CodeProof verdict: INCONCLUSIVE (missing evidence)"; exit 1;;
+          *) echo "CodeProof verdict: $VERDICT";;
+        esac

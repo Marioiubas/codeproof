@@ -248,28 +248,40 @@ pub fn render_discovered_toml(
     test_command: Option<&str>,
     items: &[DiscoveredRequirement],
 ) -> String {
+    use crate::config::toml_string;
     let mut out = String::new();
-    out.push_str(&format!("[project]\nname = \"{project_name}\"\n"));
-    if let Some(cmd) = test_command {
-        out.push_str(&format!("test_command = \"{cmd}\"\n"));
+    out.push_str(&format!(
+        "[project]\nname = {}\n",
+        toml_string(project_name)
+    ));
+    match test_command {
+        Some(cmd) => out.push_str(&format!("test_command = {}\n", toml_string(cmd))),
+        None => out.push_str(
+            "# No test runner detected. Set the command that runs your tests, for example:\n# test_command = \"cargo test\"\n",
+        ),
     }
     out.push_str(
         "exclude = [\n    \"target/**\",\n    \"node_modules/**\",\n    \".git/**\",\n    \".codeproof/**\",\n]\n\n",
     );
     out.push_str(
-        "[thresholds]\nmax_placeholders = 0\nmax_skipped_tests = 0\nmax_weak_tests = 0\nmax_secrets = 0\nrequire_all_requirements = true\n\n",
+        "[thresholds]\nmax_placeholders = 0\nmax_skipped_tests = 0\nmax_weak_tests = 0\nmax_secrets = 0\nrequire_all_requirements = true\n# Uncomment to require mutation evidence (run `codeproof verify --mutate`):\n# min_mutation_score = 70.0\n\n",
     );
 
+    if items.is_empty() {
+        out.push_str(
+            "# No public modules were discovered. Declare requirements by hand and tag tests\n# with `@req(ID)` in a comment, for example:\n#\n# [[requirements]]\n# id = \"AUTH-01\"\n# title = \"Expired sessions are rejected\"\n# files = [\"src/session.rs\"]\n# tests = [\"AUTH-01\"]\n# min_assertions = 1\n",
+        );
+    }
     for item in items {
         out.push_str("[[requirements]]\n");
-        out.push_str(&format!("id = \"{}\"\n", item.id));
-        out.push_str(&format!("title = \"{}\"\n", item.title));
+        out.push_str(&format!("id = {}\n", toml_string(&item.id)));
+        out.push_str(&format!("title = {}\n", toml_string(&item.title)));
         out.push_str("criticality = \"high\"\n");
-        let files_list: Vec<String> = item.files.iter().map(|f| format!("\"{f}\"")).collect();
+        let files_list: Vec<String> = item.files.iter().map(|f| toml_string(f)).collect();
         out.push_str(&format!("files = [{}]\n", files_list.join(", ")));
-        let mut patterns = vec![format!("\"{}\"", item.id)];
+        let mut patterns = vec![toml_string(&item.id)];
         for t in &item.suggested_tests {
-            patterns.push(format!("\"{t}\""));
+            patterns.push(toml_string(t));
         }
         out.push_str(&format!("tests = [{}]\n", patterns.join(", ")));
         out.push_str("min_assertions = 1\n\n");

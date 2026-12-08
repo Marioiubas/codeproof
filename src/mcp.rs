@@ -155,7 +155,7 @@ fn handle_request_with_config(
 ) -> JsonRpcResponse {
     let result = match method {
         "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": negotiate_protocol_version(params),
             "capabilities": {
                 "tools": {}
             },
@@ -166,8 +166,9 @@ fn handle_request_with_config(
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({
-            "tools": tool_definitions()
+            "tools": annotate_tools(tool_definitions(), cfg)
         })),
+        "notifications/initialized" => Ok(json!({})),
         "tools/call" => handle_tool_call(params, cfg),
         other => Err((-32601, format!("Method not found: {other}"))),
     };
@@ -186,6 +187,61 @@ fn handle_request_with_config(
             error: Some(JsonRpcError { code, message }),
         },
     }
+}
+
+/// Protocol revisions this server implements, newest first.
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Echoes the client's requested protocol version when supported, otherwise
+/// offers the newest version this server implements (per the MCP lifecycle).
+fn negotiate_protocol_version(params: &Value) -> &'static str {
+    let requested = params.get("protocolVersion").and_then(|v| v.as_str());
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .find(|v| Some(**v) == requested)
+        .copied()
+        .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0])
+}
+
+/// Tools that can execute repository-supplied commands when the server runs with `--allow-exec`.
+const EXECUTING_TOOLS: &[&str] = &[
+    "verify_project",
+    "run_mutations",
+    "check_requirements",
+    "run_contracts",
+];
+const KNOWN_TOOLS: &[&str] = &[
+    "verify_project",
+    "scan_integrity",
+    "check_requirements",
+    "run_mutations",
+    "verify_proof",
+    "suggest_fixes",
+    "discover_requirements",
+    "check_dataflow",
+    "run_contracts",
+];
+
+/// Adds MCP tool annotations so clients can tell read-only tools from ones
+/// that run repository code. In read-only mode every tool is read-only.
+fn annotate_tools(mut tools: Value, cfg: &McpConfig) -> Value {
+    if let Some(list) = tools.as_array_mut() {
+        for tool in list {
+            let name = tool
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let executes = !cfg.read_only && EXECUTING_TOOLS.contains(&name.as_str());
+            tool["annotations"] = json!({
+                "readOnlyHint": !executes,
+                "destructiveHint": false,
+                "idempotentHint": !executes,
+                "openWorldHint": executes && name == "run_contracts",
+            });
+        }
+    }
+    tools
 }
 
 fn tool_definitions() -> Value {
@@ -319,6 +375,9 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
         .cloned()
         .unwrap_or_else(|| json!({}));
 
+    if !KNOWN_TOOLS.contains(&name) {
+        return Err((-32602, format!("Unknown tool: {name}")));
+    }
     let path_str = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
 
     let call_result: Result<Value> = (|| {
@@ -603,13 +662,23 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
 
     match call_result {
         Ok(payload) => {
-            let text =
-                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+            // Compact JSON keeps agent context small; structuredContent lets
+            // clients consume the result without re-parsing text.
+            let text = serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string());
+            let redacted = redact_secrets(&text);
+            let structured: Value =
+                serde_json::from_str(&redacted).unwrap_or_else(|_| json!({ "text": redacted }));
+            let structured = if structured.is_object() {
+                structured
+            } else {
+                json!({ "result": structured })
+            };
             Ok(json!({
                 "content": [{
                     "type": "text",
-                    "text": redact_secrets(&text)
+                    "text": redacted
                 }],
+                "structuredContent": structured,
                 "isError": false
             }))
         }

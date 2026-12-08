@@ -17,12 +17,12 @@ pub fn render_terminal(report: &VerificationReport) -> String {
     };
     let short_hash = &report.proof_hash[..report.proof_hash.len().min(12)];
     out.push_str(&format!(
-        "║ {}  ·  {}  ·  Verdict: {}  ·  Heuristic Score: {}/100\n",
+        "║ {}  ·  {}  ·  Verdict: {}\n",
         "CodeProof Verification Report".bold(),
         report.project_name.cyan(),
         verdict_badge,
-        report.trust_score
     ));
+    out.push_str(&format!("║ Evidence: {}\n", evidence_summary(report)));
     let digest_label = match &report.signature {
         Some(sig) => format!("Signed ({} {})", sig.algorithm, sig.key_id),
         None => format!("Digest (unsigned): {}", short_hash.dimmed()),
@@ -341,7 +341,8 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         ),
     };
     out.push_str(&format!(
-        "- **Heuristic Score:** `{}/100`\n- {}\n- **Source Tree Hash:** `{}`\n- **Execution Mode:** `{}`\n",
+        "- **Evidence:** {}\n- **Heuristic score (advisory, not the verdict):** `{}/100`\n- {}\n- **Source Tree Hash:** `{}`\n- **Execution Mode:** `{}`\n",
+        evidence_summary(report),
         report.trust_score,
         digest_md,
         &report.source_tree_hash[..report.source_tree_hash.len().min(16)],
@@ -506,4 +507,45 @@ fn truncate(s: &str, max_chars: usize) -> String {
         let clipped: String = s.chars().take(max_chars.saturating_sub(3)).collect();
         format!("{clipped}...")
     }
+}
+
+/// One line naming the evidence classes this report actually collected, so a
+/// PASS can never be read as stronger than what backs it.
+pub fn evidence_summary(report: &VerificationReport) -> String {
+    let mut parts = vec!["static analysis".to_string()];
+    match &report.test_run {
+        Some(tr) => match &tr.observed_tests {
+            Some(obs) => parts.push(format!(
+                "per-test results ({}, {} passed)",
+                obs.formats.join("+"),
+                obs.passed.len()
+            )),
+            None => parts.push("test suite exit code only".to_string()),
+        },
+        None => parts.push("tests: not run".to_string()),
+    }
+    parts.push(match &report.mutation {
+        Some(m) => match m.conclusive_score_pct {
+            Some(score) => format!(
+                "mutation {score:.0}% ({} conclusive)",
+                m.killed + m.survived
+            ),
+            None => "mutation: inconclusive".to_string(),
+        },
+        None => "mutation: not run".to_string(),
+    });
+    parts.push(if report.runtime_evidence.is_some() {
+        "coverage".to_string()
+    } else {
+        "coverage: not collected".to_string()
+    });
+    if !report.contract_results.is_empty() {
+        let ran = report
+            .contract_results
+            .iter()
+            .filter(|c| c.outcome != crate::model::ContractOutcome::Skipped)
+            .count();
+        parts.push(format!("contracts {ran}/{}", report.contract_results.len()));
+    }
+    parts.join(" · ")
 }

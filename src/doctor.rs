@@ -61,6 +61,20 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
 
     // 2. Git check
     checks.push(check_binary("git", &["--version"]));
+    let in_repo = crate::git::hardened_git(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    checks.push(DoctorCheck {
+        name: "git repository".to_string(),
+        ok: in_repo,
+        detail: if in_repo {
+            "Inside a git work tree (enables --diff, CP014 and commit-pinned reports)".to_string()
+        } else {
+            "Not a git work tree: --diff, CP014 invalidation and commit pinning are unavailable"
+                .to_string()
+        },
+    });
 
     // 3. Stack-specific test runner check
     if root.join("Cargo.toml").exists() {
@@ -70,7 +84,7 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
         checks.push(check_binary("npm", &["--version"]));
     }
     if root.join("pyproject.toml").exists() || root.join("pytest.ini").exists() {
-        checks.push(check_binary("pytest", &["--version"]));
+        checks.push(check_binary("python", &["-m", "pytest", "--version"]));
     }
     if root.join("go.mod").exists() {
         checks.push(check_binary("go", &["version"]));
@@ -78,14 +92,20 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
     if root.join("pom.xml").exists() {
         checks.push(check_binary("mvn", &["--version"]));
     }
-    if let Some(cfg) = config_opt
-        && let Some(cmd) = cfg.project.test_command
-    {
-        checks.push(DoctorCheck {
+    match config_opt.and_then(|cfg| cfg.project.test_command) {
+        Some(cmd) => {
+            checks.push(DoctorCheck {
+                name: "test_command".to_string(),
+                ok: true,
+                detail: format!("Configured/detected: `{cmd}`"),
+            });
+            checks.push(per_test_evidence_check(&cmd));
+        }
+        None => checks.push(DoctorCheck {
             name: "test_command".to_string(),
-            ok: true,
-            detail: format!("Configured/detected: `{cmd}`"),
-        });
+            ok: false,
+            detail: "No test command configured or detected: verify cannot collect runtime evidence (set [project].test_command)".to_string(),
+        }),
     }
 
     // 4. Tree-sitter grammars
@@ -97,6 +117,28 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
 
     let healthy = checks.iter().all(|c| c.ok);
     DoctorReport { checks, healthy }
+}
+
+/// Warns when the test command's output will not name individual tests, so
+/// requirements fall back to suite-level evidence.
+fn per_test_evidence_check(cmd: &str) -> DoctorCheck {
+    let names_tests = cmd.split("&&").all(|part| {
+        let p = part.trim();
+        p.starts_with("cargo test")
+            || p.starts_with("cargo nextest")
+            || (p.contains("pytest") && (p.contains("-rA") || p.contains(" -v")))
+            || (p.starts_with("go test") && p.contains(" -v"))
+            || p.contains("--test-reporter=tap")
+    });
+    DoctorCheck {
+        name: "per-test evidence".to_string(),
+        ok: names_tests,
+        detail: if names_tests {
+            "Runner output names each test, so mapped tests are checked individually".to_string()
+        } else {
+            "Runner output may not name each test; requirements will rely on the suite exit code. Use cargo test, pytest -rA, go test -v, or node --test --test-reporter=tap".to_string()
+        },
+    }
 }
 
 fn check_binary(bin: &str, args: &[&str]) -> DoctorCheck {
