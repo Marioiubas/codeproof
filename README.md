@@ -261,7 +261,7 @@ The server negotiates protocol versions `2025-06-18`, `2025-03-26` and `2024-11-
 - [docs/CRYPTOGRAPHIC_ATTESTATION.md](docs/CRYPTOGRAPHIC_ATTESTATION.md) — Ed25519 keygen, signing, and tamper-and-rehash verification.
 - [docs/CONTRACT_SPEC.md](docs/CONTRACT_SPEC.md) — Declarative `http`, `cli`, and `sqlite` `[[contracts]]` schemas and safety boundaries.
 - [docs/BENCHMARK_METHODOLOGY.md](docs/BENCHMARK_METHODOLOGY.md) — Three-tier benchmark architecture and 95% Wilson CIs.
-- [ROADMAP.md](ROADMAP.md) — Planned v0.8+ work (Rust/Vitest per-test instrumentation, OIDC/Sigstore attestation, full cross-module call graphs).
+- [ROADMAP.md](ROADMAP.md) — Plan for the independent acceptance layer: evidence kinds, release policies and gates, model and agent evaluation.
 - [docs/EVIDENCE_MODEL.md](docs/EVIDENCE_MODEL.md) · [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) · [docs/ARTIFACT_SPEC.md](docs/ARTIFACT_SPEC.md) · [docs/BENCHMARKS.md](docs/BENCHMARKS.md)
 - [docs/V0.6_AUDIT.md](docs/V0.6_AUDIT.md) · [docs/V0.5_AUDIT.md](docs/V0.5_AUDIT.md) · [docs/V0.4_AUDIT.md](docs/V0.4_AUDIT.md)
 - [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [CHANGELOG.md](CHANGELOG.md)
