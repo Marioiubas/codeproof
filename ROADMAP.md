@@ -39,7 +39,9 @@ These make CodeProof something a deployment pipeline can depend on. Shipped: the
 | Policy protection | The gate loads its policy from a pinned digest or a signed bundle supplied by the pipeline, never from the change under evaluation. It fails closed if the evaluated diff touches policy, golden data or gate configuration, unless a separate approver signs. |
 | False-positive reduction | Corpus-driven work on the noisiest rules: custom assertion macros in Rust (ripgrep, CP003) and fluent/builder returns in Java (gson, CP012). Success means per-rule corpus counts go down while the regression benches hold. |
 
-### v0.10: Model and agent evaluation (P0)
+### v0.10: Model and agent evaluation (P0) — shipped in 0.10.0
+
+Shipped: `codeproof eval model | compare | agent | dataset` and the Intelligence OS `model_evaluation` and `agent_contract` records. Still open: OpenTelemetry trace import, embedding-based contamination, and reference adapters for specific model servers.
 
 | Feature | Deliverable |
 | --- | --- |

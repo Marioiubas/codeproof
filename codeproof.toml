@@ -302,3 +302,11 @@ criticality = "critical"
 files = ["src/accept/evidence.rs", "src/accept/policy.rs", "src/accept/gate.rs", "src/accept/intelos.rs", "src/accept/stats.rs", "src/api.rs", "src/dataflow/helpers.rs"]
 tests = ["CP-36"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-37"
+title = "Evaluation adapters: model scoring with Wilson intervals and the Intelligence OS verdict rule, paired candidate-versus-baseline regression, agent trace contracts, dataset integrity and contamination, model_evaluation and agent_contract envelopes"
+criticality = "critical"
+files = ["src/accept/eval/model.rs", "src/accept/eval/agent.rs", "src/accept/eval/dataset.rs", "src/accept/intelos.rs"]
+tests = ["CP-37"]
+min_assertions = 20

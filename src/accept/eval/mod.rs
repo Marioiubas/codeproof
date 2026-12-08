@@ -1,0 +1,10 @@
+//! Evaluation adapters that produce acceptance evidence for models, agents
+//! and datasets.
+//!
+//! Each adapter reads recorded artifacts (predictions, traces, datasets),
+//! not live systems, so a result can be reproduced from its inputs: every
+//! report lists them with their digests in `sources`.
+
+pub mod agent;
+pub mod dataset;
+pub mod model;

@@ -1,0 +1,666 @@
+//! Model evaluation: score predictions against a dataset, and compare a
+//! candidate with a baseline on the same items.
+//!
+//! The result is `statistical` evidence. It says how often the model was
+//! right on *this* dataset, with a Wilson interval; it is not a statement
+//! about inputs outside the dataset.
+//!
+//! Dataset lines: `{"id": …, "input": …, "expected": …}`.
+//! Prediction lines: `{"id": …, "output": …, "error"?: "…",
+//! "latency_ms"?: n, "cost_usd"?: n}`. A missing or errored prediction
+//! counts as a failure and is also reported separately as an error.
+
+use crate::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
+    sha256_hex,
+};
+use crate::accept::stats::{
+    mcnemar_exact_p, paired_bootstrap_difference, quantile, wilson_interval,
+};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// How a prediction is compared with the expected value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Scorer {
+    /// JSON values equal (strings compared exactly)
+    Exact,
+    /// Strings equal after trimming, lowercasing and collapsing whitespace
+    Normalized,
+    /// The output string contains the expected string (normalized)
+    Contains,
+    /// Both parse as JSON (a string holding JSON is parsed) and are equal
+    Json,
+    /// Both are numbers within `tolerance`
+    Numeric,
+}
+
+impl Scorer {
+    pub fn metric_name(&self) -> &'static str {
+        match self {
+            Self::Exact => "exact_match",
+            Self::Normalized => "normalized_match",
+            Self::Contains => "contains",
+            Self::Json => "json_match",
+            Self::Numeric => "numeric_match",
+        }
+    }
+
+    pub fn score(&self, expected: &Value, output: &Value, tolerance: f64) -> bool {
+        match self {
+            Self::Exact => expected == output,
+            Self::Normalized => normalize(expected) == normalize(output),
+            Self::Contains => normalize(output).contains(&normalize(expected)),
+            Self::Json => as_json(expected) == as_json(output),
+            Self::Numeric => match (as_number(expected), as_number(output)) {
+                (Some(e), Some(o)) => (e - o).abs() <= tolerance,
+                _ => false,
+            },
+        }
+    }
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize(v: &Value) -> String {
+    text(v)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn as_json(v: &Value) -> Option<Value> {
+    match v {
+        Value::String(s) => serde_json::from_str(s.trim()).ok(),
+        other => Some(other.clone()),
+    }
+}
+
+fn as_number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn id_key(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// One dataset item.
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub id: String,
+    pub expected: Value,
+}
+
+/// A loaded dataset with its digest.
+#[derive(Debug, Clone)]
+pub struct Dataset {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub items: Vec<Item>,
+}
+
+/// Loads a JSONL dataset. Duplicate or missing ids are errors: an item that
+/// cannot be matched to its prediction cannot be scored.
+pub fn load_dataset(path: &Path) -> Result<Dataset> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let text = String::from_utf8(bytes.clone()).context("dataset is not UTF-8")?;
+    let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(line)
+            .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
+        let id = id_key(v.get("id")).with_context(|| {
+            format!(
+                "{}:{}: missing string or number `id`",
+                path.display(),
+                i + 1
+            )
+        })?;
+        let Some(expected) = v.get("expected") else {
+            bail!("{}:{}: missing `expected`", path.display(), i + 1);
+        };
+        if !seen.insert(id.clone()) {
+            bail!("{}:{}: duplicate id {id:?}", path.display(), i + 1);
+        }
+        items.push(Item {
+            id,
+            expected: expected.clone(),
+        });
+    }
+    Ok(Dataset {
+        path: path.to_path_buf(),
+        sha256: sha256_hex(&bytes),
+        items,
+    })
+}
+
+/// One prediction.
+#[derive(Debug, Clone, Default)]
+pub struct Prediction {
+    pub output: Option<Value>,
+    pub error: Option<String>,
+    pub latency_ms: Option<f64>,
+    pub cost_usd: Option<f64>,
+}
+
+/// Predictions by id, plus the file digest.
+#[derive(Debug, Clone)]
+pub struct Predictions {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub by_id: BTreeMap<String, Prediction>,
+}
+
+pub fn load_predictions(path: &Path) -> Result<Predictions> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let text = String::from_utf8(bytes.clone()).context("predictions are not UTF-8")?;
+    let mut by_id = BTreeMap::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(line)
+            .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
+        let id = id_key(v.get("id"))
+            .with_context(|| format!("{}:{}: missing `id`", path.display(), i + 1))?;
+        let p = Prediction {
+            output: v.get("output").cloned(),
+            error: v.get("error").and_then(|e| match e {
+                Value::Null => None,
+                Value::String(s) => Some(s.clone()),
+                other => Some(other.to_string()),
+            }),
+            latency_ms: v.get("latency_ms").and_then(Value::as_f64),
+            cost_usd: v.get("cost_usd").and_then(Value::as_f64),
+        };
+        if by_id.insert(id.clone(), p).is_some() {
+            bail!(
+                "{}:{}: duplicate prediction for id {id:?}",
+                path.display(),
+                i + 1
+            );
+        }
+    }
+    Ok(Predictions {
+        path: path.to_path_buf(),
+        sha256: sha256_hex(&bytes),
+        by_id,
+    })
+}
+
+/// Runs a user-supplied runner: `sh -c CMD` with `CODEPROOF_DATASET` and
+/// `CODEPROOF_PREDICTIONS` set. The runner must write prediction lines to
+/// `CODEPROOF_PREDICTIONS`. Returns the exit status success flag.
+pub fn run_runner(cmd: &str, dataset: &Path, predictions: &Path) -> Result<bool> {
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .env("CODEPROOF_DATASET", dataset)
+        .env("CODEPROOF_PREDICTIONS", predictions)
+        .status()
+        .with_context(|| format!("failed to start runner `{cmd}`"))?;
+    Ok(status.success())
+}
+
+/// Per-item outcome: `Some(true/false)` scored, `None` errored or missing.
+fn outcomes(
+    ds: &Dataset,
+    preds: &Predictions,
+    scorer: Scorer,
+    tolerance: f64,
+) -> Vec<Option<bool>> {
+    ds.items
+        .iter()
+        .map(|it| {
+            let p = preds.by_id.get(&it.id)?;
+            if p.error.is_some() {
+                return None;
+            }
+            let out = p.output.as_ref()?;
+            Some(scorer.score(&it.expected, out, tolerance))
+        })
+        .collect()
+}
+
+/// Model identity and task.
+#[derive(Debug, Clone, Default)]
+pub struct ModelInfo {
+    pub name: String,
+    pub version: Option<String>,
+    /// `sha256:<hex>` of the weights or a manifest naming them.
+    pub digest: Option<String>,
+    pub provider: Option<String>,
+    /// `owned`, `confidential` or `external`.
+    pub location: Option<String>,
+    pub task: String,
+    pub split: Option<String>,
+}
+
+/// The acceptance threshold for a single-model evaluation.
+#[derive(Debug, Clone, Copy)]
+pub struct Threshold {
+    pub min_score: f64,
+    pub min_samples: usize,
+}
+
+/// The Intelligence OS §7.1 verdict rule: pass iff `n ≥ min_samples` and
+/// the interval's lower bound clears `min_score`; fail iff its upper bound
+/// is below; otherwise inconclusive.
+pub fn threshold_verdict(lo: f64, hi: f64, n: usize, t: Threshold) -> CheckVerdict {
+    if hi < t.min_score {
+        CheckVerdict::Fail
+    } else if n >= t.min_samples && lo >= t.min_score {
+        CheckVerdict::Pass
+    } else {
+        CheckVerdict::Inconclusive
+    }
+}
+
+/// Options for [`evaluate_model`].
+#[derive(Debug, Clone)]
+pub struct ModelEvalOptions {
+    pub scorer: Scorer,
+    pub tolerance: f64,
+    pub confidence: f64,
+    pub threshold: Option<Threshold>,
+    /// False when a runner exited non-zero: the result is then inconclusive.
+    pub runner_completed: bool,
+}
+
+impl Default for ModelEvalOptions {
+    fn default() -> Self {
+        Self {
+            scorer: Scorer::Exact,
+            tolerance: 0.0,
+            confidence: 0.95,
+            threshold: None,
+            runner_completed: true,
+        }
+    }
+}
+
+fn model_subject(m: &ModelInfo) -> Subject {
+    Subject {
+        kind: SubjectKind::Model,
+        name: m.name.clone(),
+        version: m.version.clone(),
+        digest: m.digest.clone(),
+    }
+}
+
+fn model_attrs(mut c: Check, m: &ModelInfo, ds: &Dataset) -> Check {
+    c = c
+        .attr("task", m.task.clone())
+        .attr("dataset_path", ds.path.to_string_lossy().into_owned())
+        .attr("higher_is_better", "true");
+    if let Some(s) = &m.split {
+        c = c.attr("split", s.clone());
+    }
+    if let Some(p) = &m.provider {
+        c = c.attr("model_provider", p.clone());
+    }
+    if let Some(l) = &m.location {
+        c = c.attr("model_location", l.clone());
+    }
+    c
+}
+
+/// Scores one model's predictions. Produces a `statistical` check
+/// `model.<metric>` with a Wilson estimate, and `observed` checks for latency
+/// and cost when the predictions carry them.
+pub fn evaluate_model(
+    model: &ModelInfo,
+    ds: &Dataset,
+    preds: &Predictions,
+    opts: &ModelEvalOptions,
+) -> AcceptanceReport {
+    let metric = opts.scorer.metric_name();
+    let outs = outcomes(ds, preds, opts.scorer, opts.tolerance);
+    let n = outs.len();
+    let successes = outs.iter().filter(|o| **o == Some(true)).count();
+    let errors = outs.iter().filter(|o| o.is_none()).count();
+    let unknown_ids = preds
+        .by_id
+        .keys()
+        .filter(|id| !ds.items.iter().any(|it| &it.id == *id))
+        .count();
+    let (lo, hi) = wilson_interval(successes, n, opts.confidence);
+    let score = if n == 0 {
+        0.0
+    } else {
+        successes as f64 / n as f64
+    };
+
+    let mut c = Check::new(
+        format!("model.{metric}"),
+        format!("{} {metric} on {}", model.name, model.task),
+        EvidenceKind::Statistical,
+    )
+    .measure("n", n as f64)
+    .measure("successes", successes as f64)
+    .measure("errors", errors as f64)
+    .measure("score", score);
+    c.estimate = Some(Estimate {
+        metric: metric.into(),
+        value: score,
+        lower: lo,
+        upper: hi,
+        confidence: opts.confidence,
+        n,
+        trials: 1,
+        method: "wilson".into(),
+        dataset_digest: Some(format!("sha256:{}", ds.sha256)),
+    });
+    c = model_attrs(c, model, ds);
+    c.evidence = vec![
+        ds.path.to_string_lossy().into_owned(),
+        preds.path.to_string_lossy().into_owned(),
+    ];
+
+    let verdict = if n == 0 {
+        c = c.reason("the dataset has no items");
+        CheckVerdict::Inconclusive
+    } else if !opts.runner_completed {
+        c = c.reason("the runner did not complete; predictions may be partial");
+        CheckVerdict::Inconclusive
+    } else if let Some(t) = opts.threshold {
+        c = c
+            .measure("threshold_min_score", t.min_score)
+            .measure("threshold_min_samples", t.min_samples as f64);
+        let v = threshold_verdict(lo, hi, n, t);
+        c = c.reason(format!(
+            "{metric} {score:.3} [{lo:.3}, {hi:.3}] at {:.0}% vs ≥ {} with n={n} (min {})",
+            opts.confidence * 100.0,
+            t.min_score,
+            t.min_samples
+        ));
+        v
+    } else {
+        // No threshold: the release policy decides.
+        CheckVerdict::Info
+    };
+    c = c.verdict(verdict);
+    if errors > 0 {
+        c = c.reason(format!(
+            "{errors} item(s) had no prediction or an error; counted as failures"
+        ));
+    }
+    if unknown_ids > 0 {
+        c = c.reason(format!(
+            "{unknown_ids} prediction(s) name ids that are not in the dataset and were ignored"
+        ));
+    }
+
+    let mut checks = vec![c];
+
+    let lat: Vec<f64> = ds
+        .items
+        .iter()
+        .filter_map(|it| preds.by_id.get(&it.id)?.latency_ms)
+        .collect();
+    if !lat.is_empty() {
+        checks.push(
+            Check::new(
+                "model.latency",
+                "Latency per request",
+                EvidenceKind::Observed,
+            )
+            .verdict(CheckVerdict::Info)
+            .measure("samples", lat.len() as f64)
+            .measure("p50_ms", quantile(&lat, 0.50))
+            .measure("p95_ms", quantile(&lat, 0.95))
+            .measure("p99_ms", quantile(&lat, 0.99)),
+        );
+    }
+    let costs: Vec<f64> = ds
+        .items
+        .iter()
+        .filter_map(|it| preds.by_id.get(&it.id)?.cost_usd)
+        .collect();
+    if !costs.is_empty() {
+        let total: f64 = costs.iter().sum();
+        let mut cost = Check::new("model.cost", "Cost", EvidenceKind::Observed)
+            .verdict(CheckVerdict::Info)
+            .measure("samples", costs.len() as f64)
+            .measure("usd_total", total)
+            .measure("usd_per_request", total / costs.len() as f64);
+        if successes > 0 {
+            cost = cost.measure("usd_per_success", total / successes as f64);
+        }
+        checks.push(cost);
+    }
+
+    let mut report = AcceptanceReport::new(model_subject(model), checks);
+    report.sources = vec![
+        SourceRef {
+            kind: "dataset".into(),
+            path: ds.path.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", ds.sha256),
+        },
+        SourceRef {
+            kind: "predictions".into(),
+            path: preds.path.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", preds.sha256),
+        },
+    ];
+    report.limitations = vec![format!(
+        "{metric} is measured on {n} item(s) of this dataset; it does not show behaviour on inputs outside it"
+    )];
+    report
+}
+
+/// Options for [`compare_models`].
+#[derive(Debug, Clone)]
+pub struct CompareOptions {
+    pub scorer: Scorer,
+    pub tolerance: f64,
+    pub confidence: f64,
+    /// Largest drop in score (candidate − baseline) that is acceptable, e.g.
+    /// 0.02. `None` leaves the decision to the release policy.
+    pub max_regression: Option<f64>,
+    pub bootstrap_iterations: usize,
+    pub seed: u64,
+}
+
+impl Default for CompareOptions {
+    fn default() -> Self {
+        Self {
+            scorer: Scorer::Exact,
+            tolerance: 0.0,
+            confidence: 0.95,
+            max_regression: None,
+            bootstrap_iterations: 10_000,
+            seed: 0x000c_0de9_f00f,
+        }
+    }
+}
+
+/// Candidate versus baseline on the same items. Errors and missing
+/// predictions count as failures for either model. The check
+/// `model.regression.<metric>` carries the paired-bootstrap interval of the
+/// difference and the exact McNemar p-value.
+pub fn compare_models(
+    candidate: &ModelInfo,
+    ds: &Dataset,
+    cand: &Predictions,
+    base: &Predictions,
+    baseline_name: &str,
+    opts: &CompareOptions,
+) -> AcceptanceReport {
+    let metric = opts.scorer.metric_name();
+    let c_out = outcomes(ds, cand, opts.scorer, opts.tolerance);
+    let b_out = outcomes(ds, base, opts.scorer, opts.tolerance);
+    let cv: Vec<f64> = c_out
+        .iter()
+        .map(|o| f64::from(u8::from(*o == Some(true))))
+        .collect();
+    let bv: Vec<f64> = b_out
+        .iter()
+        .map(|o| f64::from(u8::from(*o == Some(true))))
+        .collect();
+    let n = cv.len();
+    // b: baseline right, candidate wrong; c: candidate right, baseline wrong.
+    let b = cv
+        .iter()
+        .zip(&bv)
+        .filter(|(c, b)| **b == 1.0 && **c == 0.0)
+        .count();
+    let c = cv
+        .iter()
+        .zip(&bv)
+        .filter(|(c, b)| **c == 1.0 && **b == 0.0)
+        .count();
+    let (delta, lo, hi) = paired_bootstrap_difference(
+        &cv,
+        &bv,
+        opts.confidence,
+        opts.bootstrap_iterations,
+        opts.seed,
+    );
+    let p = mcnemar_exact_p(b, c);
+    let base_score = if n == 0 {
+        0.0
+    } else {
+        bv.iter().sum::<f64>() / n as f64
+    };
+    let cand_score = if n == 0 {
+        0.0
+    } else {
+        cv.iter().sum::<f64>() / n as f64
+    };
+
+    let mut check = Check::new(
+        format!("model.regression.{metric}"),
+        format!(
+            "{} vs {baseline_name}: change in {metric} on {}",
+            candidate.name, candidate.task
+        ),
+        EvidenceKind::Statistical,
+    )
+    .measure("n", n as f64)
+    .measure("baseline_score", base_score)
+    .measure("candidate_score", cand_score)
+    .measure("baseline_only_correct", b as f64)
+    .measure("candidate_only_correct", c as f64)
+    .measure("mcnemar_p", p)
+    .measure(
+        "candidate_errors",
+        c_out.iter().filter(|o| o.is_none()).count() as f64,
+    )
+    .measure(
+        "baseline_errors",
+        b_out.iter().filter(|o| o.is_none()).count() as f64,
+    )
+    .attr("baseline", baseline_name.to_string());
+    check.estimate = Some(Estimate {
+        metric: format!("delta_{metric}"),
+        value: delta,
+        lower: lo,
+        upper: hi,
+        confidence: opts.confidence,
+        n,
+        trials: 1,
+        method: "paired-bootstrap-percentile".into(),
+        dataset_digest: Some(format!("sha256:{}", ds.sha256)),
+    });
+    check = model_attrs(check, candidate, ds);
+    let verdict = if n == 0 {
+        check = check.reason("the dataset has no items");
+        CheckVerdict::Inconclusive
+    } else if let Some(r) = opts.max_regression {
+        check = check.measure("max_regression", r).reason(format!(
+            "Δ{metric} {delta:+.3} [{lo:+.3}, {hi:+.3}] at {:.0}%, tolerated drop {r}; McNemar p={p:.3} ({b} vs {c} discordant)",
+            opts.confidence * 100.0
+        ));
+        if lo >= -r {
+            CheckVerdict::Pass
+        } else if hi < -r {
+            CheckVerdict::Fail
+        } else {
+            CheckVerdict::Inconclusive
+        }
+    } else {
+        CheckVerdict::Info
+    };
+    check = check.verdict(verdict);
+
+    let mut report = AcceptanceReport::new(model_subject(candidate), vec![check]);
+    report.sources = vec![
+        SourceRef {
+            kind: "dataset".into(),
+            path: ds.path.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", ds.sha256),
+        },
+        SourceRef {
+            kind: "predictions".into(),
+            path: cand.path.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", cand.sha256),
+        },
+        SourceRef {
+            kind: "baseline_predictions".into(),
+            path: base.path.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", base.sha256),
+        },
+    ];
+    report.limitations = vec![
+        "the comparison covers this dataset only; a difference within the interval is not evidence of equivalence".into(),
+    ];
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scorers() {
+        assert!(Scorer::Exact.score(&json!("a"), &json!("a"), 0.0));
+        assert!(!Scorer::Exact.score(&json!("a"), &json!("A"), 0.0));
+        assert!(Scorer::Normalized.score(&json!(" Hello  World"), &json!("hello world"), 0.0));
+        assert!(Scorer::Contains.score(&json!("paris"), &json!("It is Paris."), 0.0));
+        assert!(Scorer::Json.score(&json!({"a": 1}), &json!("{\"a\": 1}"), 0.0));
+        assert!(Scorer::Numeric.score(&json!(1.0), &json!("1.004"), 0.01));
+        assert!(!Scorer::Numeric.score(&json!(1.0), &json!("x"), 0.01));
+    }
+
+    #[test]
+    fn threshold_rule_matches_the_intelligence_os_spec() {
+        let t = Threshold {
+            min_score: 0.85,
+            min_samples: 100,
+        };
+        assert_eq!(threshold_verdict(0.86, 0.92, 120, t), CheckVerdict::Pass);
+        assert_eq!(
+            threshold_verdict(0.78, 0.91, 120, t),
+            CheckVerdict::Inconclusive
+        );
+        assert_eq!(threshold_verdict(0.70, 0.84, 120, t), CheckVerdict::Fail);
+        assert_eq!(
+            threshold_verdict(0.90, 0.99, 50, t),
+            CheckVerdict::Inconclusive
+        );
+    }
+}

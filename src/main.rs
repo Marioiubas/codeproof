@@ -416,6 +416,11 @@ enum Commands {
     CheckDecision(accept_cli::CheckDecisionArgs),
     /// Serve the versioned JSON verification API (one request per line on stdin)
     Api(accept_cli::ApiArgs),
+    /// Evaluate models, agents and datasets into acceptance reports
+    Eval {
+        #[command(subcommand)]
+        command: accept_cli::EvalCommand,
+    },
     /// Export evidence or a gate decision to another system's format
     Export {
         #[command(subcommand)]
@@ -1023,6 +1028,7 @@ fn run() -> Result<ExitCode> {
         }
         Commands::Evidence(a) => accept_cli::run_evidence(a),
         Commands::Export { target } => accept_cli::run_export(target),
+        Commands::Eval { command } => accept_cli::run_eval(command),
         Commands::Gate(a) => accept_cli::run_gate(a),
         Commands::Approve(a) => accept_cli::run_approve(a),
         Commands::CheckDecision(a) => accept_cli::run_check_decision(a),

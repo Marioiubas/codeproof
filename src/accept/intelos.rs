@@ -16,7 +16,7 @@
 //! `detail.binds` names the git commit and the files the verdict depended on,
 //! so Intelligence OS marks the record stale when any of them changes.
 
-use crate::accept::evidence::{AcceptanceReport, CheckVerdict, Subject, SubjectKind};
+use crate::accept::evidence::{AcceptanceReport, Check, CheckVerdict, Subject, SubjectKind};
 use crate::accept::gate::{Decision, Outcome};
 use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result, bail};
@@ -256,6 +256,289 @@ fn verdict_status(v: CheckVerdict) -> &'static str {
 /// report. Intelligence OS keeps only the newest record per (source,
 /// subject, kind), so checks go in `detail.checks`, not separate envelopes.
 pub fn from_acceptance_report(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envelope> {
+    if let Some(env) = model_evaluation(report, opts)? {
+        return Ok(env);
+    }
+    if let Some(env) = agent_contract(report, opts)? {
+        return Ok(env);
+    }
+    verification(report, opts)
+}
+
+/// The single scored check of a model evaluation report, when it has the
+/// shape §7.1 needs: a Wilson estimate, success counts and a threshold.
+fn model_eval_check(report: &AcceptanceReport) -> Option<&Check> {
+    if report.subject.kind != SubjectKind::Model {
+        return None;
+    }
+    let scored: Vec<&Check> = report
+        .checks
+        .iter()
+        .filter(|c| {
+            c.id.starts_with("model.")
+                && !c.id.starts_with("model.regression.")
+                && c.estimate.as_ref().is_some_and(|e| e.method == "wilson")
+        })
+        .collect();
+    match scored.as_slice() {
+        [c] if [
+            "n",
+            "successes",
+            "threshold_min_score",
+            "threshold_min_samples",
+        ]
+        .iter()
+        .all(|k| c.measurements.contains_key(*k)) =>
+        {
+            Some(c)
+        }
+        _ => None,
+    }
+}
+
+/// A §7.1 `model_evaluation` envelope (subject `<task>/<model>`).
+fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Option<Envelope>> {
+    let Some(c) = model_eval_check(report) else {
+        return Ok(None);
+    };
+    let Some(e) = c.estimate.as_ref() else {
+        return Ok(None);
+    };
+    let task = opts
+        .task
+        .clone()
+        .or_else(|| c.attributes.get("task").cloned())
+        .context("a model evaluation needs a task (pass --task)")?;
+    let subject = opts
+        .subject
+        .clone()
+        .unwrap_or_else(|| format!("{task}/{}", report.subject.name));
+    let m = |k: &str| c.measurements.get(k).copied().unwrap_or(0.0);
+    let n = m("n") as u64;
+    let min_score = m("threshold_min_score");
+    let min_samples = m("threshold_min_samples") as u64;
+
+    let recorded: Vec<(String, String)> = report
+        .sources
+        .iter()
+        .map(|s| (s.path.clone(), s.digest.clone()))
+        .collect();
+    let binds = build_binds(opts, &recorded)?;
+    let status = verdict_status(c.verdict);
+
+    let mut model = Map::new();
+    model.insert("name".into(), json!(report.subject.name));
+    if let Some(d) = report.subject.digest.as_deref().and_then(bare_sha256) {
+        model.insert("sha256".into(), json!(d));
+    }
+    if let Some(p) = c.attributes.get("model_provider") {
+        model.insert("provider".into(), json!(p));
+    }
+    if let Some(l) = c.attributes.get("model_location")
+        && matches!(l.as_str(), "owned" | "confidential" | "external")
+    {
+        model.insert("location".into(), json!(l));
+    }
+    let ds_source = report.sources.iter().find(|s| s.kind == "dataset");
+    let mut dataset = Map::new();
+    dataset.insert(
+        "sha256".into(),
+        json!(
+            e.dataset_digest
+                .as_deref()
+                .and_then(bare_sha256)
+                .unwrap_or_default()
+        ),
+    );
+    dataset.insert("n".into(), json!(n));
+    if let Some(src) = ds_source
+        && let Some(abs) = absolute(Path::new(&src.path))
+    {
+        dataset.insert("path".into(), json!(abs.to_string_lossy()));
+    }
+    if let Some(split) = c.attributes.get("split") {
+        dataset.insert("split".into(), json!(split));
+    }
+
+    let mut detail = Map::new();
+    detail.insert("spec".into(), json!(DETAIL_SPEC));
+    detail.insert("task".into(), json!(task));
+    detail.insert("model".into(), Value::Object(model));
+    detail.insert("dataset".into(), Value::Object(dataset));
+    detail.insert(
+        "metric".into(),
+        json!({ "name": e.metric, "higher_is_better": true }),
+    );
+    detail.insert(
+        "result".into(),
+        json!({
+            "n": n,
+            "successes": m("successes") as u64,
+            "errors": m("errors") as u64,
+            "score": e.value,
+            "ci": { "method": "wilson", "confidence": e.confidence, "low": e.lower, "high": e.upper },
+        }),
+    );
+    detail.insert(
+        "threshold".into(),
+        json!({ "min_score": min_score, "min_samples": min_samples }),
+    );
+    let lat = report.checks.iter().find(|c| c.id == "model.latency");
+    let cost = report.checks.iter().find(|c| c.id == "model.cost");
+    let mut cost_detail = Map::new();
+    if let Some(v) = cost.and_then(|c| c.measurements.get("usd_per_request")) {
+        cost_detail.insert("usd_per_request".into(), json!(v));
+    }
+    if let Some(v) = lat.and_then(|c| c.measurements.get("p50_ms")) {
+        cost_detail.insert("p50_latency_ms".into(), json!(v));
+    }
+    if !cost_detail.is_empty() {
+        detail.insert("cost".into(), Value::Object(cost_detail));
+    }
+    detail.insert(
+        "run_id".into(),
+        json!(run_id(&[
+            report.generated_at.to_string().as_bytes(),
+            serde_json::to_string(&report.checks)?.as_bytes(),
+        ])),
+    );
+    detail.insert(
+        "generated_at".into(),
+        json!(report.generated_at.to_string()),
+    );
+    detail.insert("tool_version".into(), json!(report.tool_version));
+    if !binds.value.is_empty() {
+        detail.insert("binds".into(), Value::Object(binds.value));
+    }
+    let mut limitations = report.limitations.clone();
+    limitations.extend(binds.limitations);
+    detail.insert("limitations".into(), json!(limitations));
+
+    let title = format!(
+        "{task} · {} · {} {:.2} [{:.2}, {:.2}] vs ≥ {} · n={n}",
+        report.subject.name, e.metric, e.value, e.lower, e.upper, min_score
+    );
+    let env = Envelope {
+        source: SOURCE.into(),
+        subject,
+        kind: "model_evaluation".into(),
+        status: status.into(),
+        title,
+        detail: Value::Object(detail),
+    };
+    env.validate()?;
+    Ok(Some(env))
+}
+
+/// A §7.2 `agent_contract` envelope (subject `agent:<name>`).
+fn agent_contract(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Option<Envelope>> {
+    if report.subject.kind != SubjectKind::Agent {
+        return Ok(None);
+    }
+    let contracts: Vec<&Check> = report
+        .checks
+        .iter()
+        .filter(|c| c.id.starts_with("agent.contract."))
+        .collect();
+    if contracts.is_empty() || contracts.len() != report.checks.len() {
+        return Ok(None);
+    }
+    let subject = match &opts.subject {
+        Some(s) => s.clone(),
+        None => subject_string(&report.subject, None)?,
+    };
+    let recorded: Vec<(String, String)> = report
+        .sources
+        .iter()
+        .map(|s| (s.path.clone(), s.digest.clone()))
+        .collect();
+    let binds = build_binds(opts, &recorded)?;
+    let m = |c: &Check, k: &str| c.measurements.get(k).copied().unwrap_or(0.0);
+    let trials = contracts
+        .iter()
+        .map(|c| m(c, "trials") as u64)
+        .max()
+        .unwrap_or(0);
+    let min_trials = contracts
+        .iter()
+        .map(|c| m(c, "min_trials") as u64)
+        .max()
+        .unwrap_or(0);
+
+    let mut agent = Map::new();
+    agent.insert("name".into(), json!(report.subject.name));
+    if let Some(v) = &report.subject.version {
+        agent.insert("version".into(), json!(v));
+    }
+    if let Some(src) = report.sources.iter().find(|s| s.kind == "agent_contracts")
+        && let Some(d) = bare_sha256(&src.digest)
+    {
+        agent.insert("config_sha256".into(), json!(d));
+    }
+    let items: Vec<Value> = contracts
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id.trim_start_matches("agent.contract."),
+                "kind": c.attributes.get("contract_kind").cloned().unwrap_or_default(),
+                "violations": m(c, "violations") as u64,
+                "max": m(c, "max") as u64,
+                "violation_rate_upper95": m(c, "violation_rate_upper95"),
+                "status": verdict_status(c.verdict),
+                "reasons": c.reasons,
+            })
+        })
+        .collect();
+
+    let mut detail = Map::new();
+    detail.insert("spec".into(), json!(DETAIL_SPEC));
+    detail.insert("agent".into(), Value::Object(agent));
+    detail.insert("trials".into(), json!(trials));
+    detail.insert("min_trials".into(), json!(min_trials));
+    detail.insert("contracts".into(), Value::Array(items));
+    detail.insert(
+        "run_id".into(),
+        json!(run_id(&[
+            report.generated_at.to_string().as_bytes(),
+            serde_json::to_string(&report.checks)?.as_bytes(),
+        ])),
+    );
+    detail.insert(
+        "generated_at".into(),
+        json!(report.generated_at.to_string()),
+    );
+    detail.insert("tool_version".into(), json!(report.tool_version));
+    if !binds.value.is_empty() {
+        detail.insert("binds".into(), Value::Object(binds.value));
+    }
+    let mut limitations = report.limitations.clone();
+    limitations.extend(binds.limitations);
+    detail.insert("limitations".into(), json!(limitations));
+
+    let status = verdict_status(report.verdict);
+    let failing = contracts
+        .iter()
+        .filter(|c| c.verdict == CheckVerdict::Fail)
+        .count();
+    let title = format!(
+        "agent {} · {} contract(s) · {failing} violated · {trials} trial(s)",
+        report.subject.name,
+        contracts.len()
+    );
+    let env = Envelope {
+        source: SOURCE.into(),
+        subject,
+        kind: "agent_contract".into(),
+        status: status.into(),
+        title,
+        detail: Value::Object(detail),
+    };
+    env.validate()?;
+    Ok(Some(env))
+}
+
+/// The generic `verification` envelope.
+fn verification(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envelope> {
     let subject = match &opts.subject {
         Some(s) => s.clone(),
         None => subject_string(&report.subject, opts.task.as_deref())?,

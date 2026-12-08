@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.9.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.10.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.9.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.10.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.9.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.10.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.9.0`)
+## Core Capabilities (`v0.10.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP014`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
@@ -118,6 +118,13 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - Policy protection: the gate blocks when the policy differs from the pinned digest, or when the change touches `[protect].paths` or the policy itself, unless a separate key signs an approval for exactly that change (`codeproof approve`). Decision records carry a digest and an optional Ed25519 signature (`codeproof check-decision`).
   - `codeproof export intelos --from report.json | --decision decision.json --repo .` writes an Intelligence OS evidence envelope v1 for `intelos ingest envelope -`, bound to the git commit and the policy, report and extra `--bind` files. An ACCEPT whose policy digest was not pinned or whose changed paths were not checked is exported as `inconclusive`.
   - `codeproof api` serves a versioned JSON Lines API (`version`, `scan`, `verify`, `evidence`, `gate`). Requests that would run tests or mutants are refused unless the server was started with `--allow-exec`.
+
+- **Model, Agent and Dataset Evaluation (`codeproof eval`)**:
+  - `eval model --model M --task T --dataset ds.jsonl --predictions p.jsonl --min-score 0.85 --min-samples 100` scores predictions (`exact`, `normalized`, `contains`, `json`, `numeric` scorers) and reports a Wilson interval. It passes only when `n` meets the minimum and the interval's lower bound clears the score, fails when the upper bound is below, and is inconclusive otherwise. Missing or errored predictions count as failures and are reported. `--runner CMD` produces the predictions first. Latency percentiles and cost per request and per success are recorded when predictions carry them.
+  - `eval compare --predictions cand.jsonl --baseline prod.jsonl --max-regression 0.02` compares a candidate with production on the same items: a paired-bootstrap interval on the score difference (seeded, reproducible) and an exact McNemar test.
+  - `eval agent --contracts agent.toml --traces runs.jsonl` checks recorded runs against contracts: forbidden or undeclared tool calls, argument scopes (`..` cannot escape a prefix), tool order, output schema, completion and canary disclosure. Zero violations is reported with a 95% upper bound on the violation rate, not as zero risk; a harness error or too few trials is inconclusive.
+  - `eval dataset --dataset ds.jsonl --manifest m.toml --against train.txt` checks the digest against the provenance manifest, well-formedness, duplicates and word n-gram contamination against declared corpora. Contamination above `--max-overlap` is inconclusive: the dataset cannot show the model is good.
+  - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
 
 ---
 
@@ -223,7 +230,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.9.0
+- uses: Marioiubas/codeproof@v0.10.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never
