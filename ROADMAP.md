@@ -80,7 +80,20 @@ Still open, now planned for v0.12:
 | Distributed verification | An `ExecutionMode::Remote` backend that runs checks on ComputeMesh workers outside the change's trust boundary, then returns signed results to verify. |
 | Security verification | Imports AegisQ findings and policy evidence (SARIF or a native schema) as checks with their own evidence kind, so release policies can require them. |
 
-### v0.12+: Operations (P2)
+### v0.12+: Operations (P2) — partly shipped in 0.12.0
+
+Shipped in 0.12.0:
+- `monitor` (production monitoring: drift opens an incident);
+- `golden` (hash-locked reference sets, protected through the gate);
+- `eval trials` and `eval sample-size`;
+- prompt-injection suites (`agent.injection.<category>`);
+- `infra probe` (runtime health probes as observed evidence).
+
+Planned for v0.13:
+- adversarial generation;
+- automated remediation with independent re-evaluation;
+- static checks of Kubernetes and IaC manifests;
+- signed reviewer labels.
 
 | Feature | Deliverable |
 | --- | --- |

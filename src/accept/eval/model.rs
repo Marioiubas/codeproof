@@ -15,7 +15,8 @@ use crate::accept::evidence::{
     sha256_hex,
 };
 use crate::accept::stats::{
-    mcnemar_exact_p, paired_bootstrap_difference, quantile, wilson_interval,
+    bootstrap_mean_interval, mcnemar_exact_p, paired_bootstrap_difference, quantile,
+    wilson_interval,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -663,4 +664,160 @@ mod tests {
             CheckVerdict::Inconclusive
         );
     }
+}
+
+/// Options for [`evaluate_trials`].
+#[derive(Debug, Clone)]
+pub struct TrialOptions {
+    pub scorer: Scorer,
+    pub tolerance: f64,
+    pub confidence: f64,
+    pub threshold: Option<Threshold>,
+    pub seed: u64,
+    pub iterations: usize,
+}
+
+impl Default for TrialOptions {
+    fn default() -> Self {
+        Self {
+            scorer: Scorer::Exact,
+            tolerance: 0.0,
+            confidence: 0.95,
+            threshold: None,
+            seed: 0x000c_0de9_f00f,
+            iterations: 4000,
+        }
+    }
+}
+
+/// Scores repeated trials of the same model on the same dataset (one
+/// predictions file per trial, e.g. different sampling seeds).
+///
+/// Trials of one item are not independent, so the unit is the item: each
+/// item scores the share of its trials that succeeded, and the interval
+/// resamples items (a clustered bootstrap). It is widened to at least the
+/// Wilson interval over the items, so that it does not collapse to a point
+/// when every item behaves the same way in every trial. A missing or errored
+/// prediction counts as a failed trial. Items whose outcome differs between
+/// trials are reported as unstable.
+pub fn evaluate_trials(
+    model: &ModelInfo,
+    ds: &Dataset,
+    trials: &[Predictions],
+    opts: &TrialOptions,
+) -> AcceptanceReport {
+    let metric = opts.scorer.metric_name();
+    let t = trials.len();
+    let per_trial: Vec<Vec<Option<bool>>> = trials
+        .iter()
+        .map(|p| outcomes(ds, p, opts.scorer, opts.tolerance))
+        .collect();
+    let n = ds.items.len();
+    let mut item_means = Vec::with_capacity(n);
+    let mut unstable = 0usize;
+    for i in 0..n {
+        let wins = per_trial.iter().filter(|o| o[i] == Some(true)).count();
+        if wins != 0 && wins != t {
+            unstable += 1;
+        }
+        item_means.push(if t == 0 { 0.0 } else { wins as f64 / t as f64 });
+    }
+    let score = if n == 0 {
+        0.0
+    } else {
+        item_means.iter().sum::<f64>() / n as f64
+    };
+    let (blo, bhi) =
+        bootstrap_mean_interval(&item_means, opts.confidence, opts.iterations, opts.seed);
+    let (wlo, whi) = wilson_interval((score * n as f64).round() as usize, n, opts.confidence);
+    let (lo, hi) = (blo.min(wlo), bhi.max(whi));
+    let trial_scores: Vec<f64> = per_trial
+        .iter()
+        .map(|o| {
+            if n == 0 {
+                0.0
+            } else {
+                o.iter().filter(|x| **x == Some(true)).count() as f64 / n as f64
+            }
+        })
+        .collect();
+    let errors: usize = per_trial
+        .iter()
+        .map(|o| o.iter().filter(|x| x.is_none()).count())
+        .sum();
+
+    let mut c = Check::new(
+        format!("model.{metric}"),
+        format!(
+            "{} {metric} on {} over {t} trial(s)",
+            model.name, model.task
+        ),
+        EvidenceKind::Statistical,
+    )
+    .measure("n", n as f64)
+    .measure("trials", t as f64)
+    .measure("score", score)
+    .measure("errors", errors as f64)
+    .measure("unstable_items", unstable as f64)
+    .measure(
+        "trial_score_min",
+        trial_scores.iter().copied().fold(f64::INFINITY, f64::min),
+    )
+    .measure(
+        "trial_score_max",
+        trial_scores
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max),
+    )
+    .attr("seed", format!("{:#x}", opts.seed));
+    c.estimate = Some(Estimate {
+        metric: metric.into(),
+        value: score,
+        lower: lo,
+        upper: hi,
+        confidence: opts.confidence,
+        n,
+        trials: t,
+        method: "clustered-bootstrap+wilson".into(),
+        dataset_digest: Some(format!("sha256:{}", ds.sha256)),
+    });
+    c = model_attrs(c, model, ds);
+    c.evidence = trials
+        .iter()
+        .map(|p| p.path.to_string_lossy().into_owned())
+        .collect();
+    if unstable > 0 {
+        c = c.reason(format!(
+            "{unstable} of {n} item(s) gave different outcomes across trials"
+        ));
+    }
+    let verdict = if t < 2 {
+        c = c.reason("repeated-trial evaluation needs at least 2 trials");
+        CheckVerdict::Inconclusive
+    } else {
+        match opts.threshold {
+            Some(th) => threshold_verdict(lo, hi, n, th),
+            None => CheckVerdict::Info,
+        }
+    };
+    let mut report = AcceptanceReport::new(model_subject(model), vec![c.verdict(verdict)]);
+    report.sources.push(SourceRef {
+        kind: "dataset".into(),
+        path: ds.path.to_string_lossy().into_owned(),
+        digest: format!("sha256:{}", ds.sha256),
+    });
+    for p in trials {
+        report.sources.push(SourceRef {
+            kind: "predictions".into(),
+            path: p.path.to_string_lossy().into_owned(),
+            digest: format!("sha256:{}", p.sha256),
+        });
+    }
+    report.limitations = vec![
+        "The interval resamples items: trials of one item are not counted as independent samples"
+            .into(),
+    ];
+    report.refresh_verdict();
+    report
 }

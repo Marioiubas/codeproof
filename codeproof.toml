@@ -318,3 +318,11 @@ criticality = "critical"
 files = ["src/accept/import/aegisq.rs", "src/accept/remote.rs", "src/accept/eval/judge.rs"]
 tests = ["CP-38"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-39"
+title = "Operations: drift monitoring with Newcombe intervals that opens incidents instead of gating, golden dataset hash locks, repeated trials with an item-clustered interval, prompt-injection resistance per attack category, infrastructure health probes"
+criticality = "critical"
+files = ["src/accept/monitor.rs", "src/accept/golden.rs", "src/accept/infra.rs", "src/accept/eval/model.rs", "src/accept/eval/agent.rs"]
+tests = ["CP-39"]
+min_assertions = 20
