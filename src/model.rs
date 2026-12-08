@@ -822,6 +822,11 @@ pub struct ArtifactSignature {
     pub signature_hex: String,
 }
 
+/// Version of the serialized [`VerificationReport`] format. Bumped when fields
+/// are added or change meaning; readers should accept older versions (new
+/// fields have serde defaults).
+pub const REPORT_SCHEMA_VERSION: &str = "0.8.0";
+
 /// Complete, reproducible verification report and artifact schema (v0.7.0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationReport {

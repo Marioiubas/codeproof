@@ -357,7 +357,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let git_commit = manifest.git_commit.clone();
 
     let mut report = VerificationReport {
-        schema_version: "0.7.0".to_string(),
+        schema_version: crate::model::REPORT_SCHEMA_VERSION.to_string(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
         generated_at: jiff::Timestamp::now(),
         project_name: config.project.name.clone(),

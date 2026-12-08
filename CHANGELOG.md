@@ -14,6 +14,12 @@ Developer and agent experience.
 - `doctor` checks for a git repository and warns when the test command will not produce per-test evidence.
 - Requirement CP-34 and `tests/v080_dx_tests.rs`.
 
+### Architecture
+- `src/dataflow.rs` (3,843 lines) is split mechanically into `src/dataflow/{mod,ts,rust,python,go,java}.rs`. Behaviour is unchanged: the test suite, the bench and the corpus finding counts are identical before and after.
+- `lib.rs` documents the supported library surface (`verifier`, `model`, `config`, the renderers, `mcp`). The other modules are `#[doc(hidden)]` implementation details.
+- The report schema version is a named constant, `model::REPORT_SCHEMA_VERSION`, now `0.8.0` (adds `evidence_level`). Older reports still load.
+- `docs/ARCHITECTURE.md` describes the pipeline, trust boundaries and quality gates.
+
 ### Added (verification validity)
 - **Evidence levels** on every requirement: `traced` (suite exit code only), `tested` (each mapped test observed passing) and `proven` (tested, and mutants in the mapped code were killed with none surviving, or the requirement's contracts passed). They appear in all report formats and in the banner's Evidence line. `[thresholds] min_evidence_level` and per-requirement `[requirements.evidence] min_level` make a requirement below its floor **Inconclusive**.
 - **CP015 `weak_oracle`**: flags a test whose every assertion only checks that a value exists or a call succeeded (`assert x is not None`, `assert!(r.is_ok())`, `expect(x).toBeDefined()`, `assertNotNull`, `assert.NotNil`/`require.NoError`). Such a test passes with wrong results. A test with at least one value assertion is not flagged.

@@ -1,0 +1,1482 @@
+//! TypeScript / JavaScript test data-flow (CP009, CP012, CP013) and
+//! cross-file test-helper summaries.
+
+use super::*;
+
+/// Information collected about module-level symbols in a TS/JS file.
+#[derive(Debug, Default)]
+pub(super) struct FileSymbolTable {
+    /// Local identifier name -> imported module specifier (e.g. `verifyToken` -> `./auth`).
+    imported_symbols: BTreeMap<String, String>,
+    /// Local identifier name -> original exported name when aliased (e.g. `mk` -> `makeStaticUser`).
+    imported_original_names: BTreeMap<String, String>,
+    /// Namespace imports (e.g. `import * as auth from "./auth"` -> `auth`).
+    namespace_imports: BTreeMap<String, String>,
+    /// Top-level helper function names declared in this same file whose bodies reference production symbols.
+    local_prod_helpers: BTreeSet<String>,
+    /// Top-level pure/non-prod helper names declared in this file.
+    local_decl_helpers: BTreeSet<String>,
+    /// Module specifiers explicitly mocked via `vi.mock(...)` / `jest.mock(...)`.
+    mocked_modules: BTreeSet<String>,
+}
+
+/// Runs conservative intraprocedural data-flow analysis on TypeScript/JS test files.
+pub fn analyze_ts_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    let empty_helpers = BTreeMap::new();
+    analyze_ts_dataflow_with_helpers(root, source, file, out, &empty_helpers);
+}
+
+/// Runs TS/JS assertion data-flow analysis with cross-file test-helper export provenance.
+pub fn analyze_ts_dataflow_with_helpers(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    out: &mut FileAnalysis,
+    helper_exports: &BTreeMap<(String, String), ValueOrigin>,
+) {
+    let symbols = collect_file_symbols(root, source);
+    visit_tests(root, source, file, &symbols, helper_exports, out);
+}
+
+pub(super) fn collect_file_symbols(root: Node<'_>, source: &str) -> FileSymbolTable {
+    let mut table = FileSymbolTable::default();
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        match child.kind() {
+            "import_statement" => parse_import_statement(child, source, &mut table),
+            "lexical_declaration" | "variable_declaration" => {
+                parse_require_declaration(child, source, &mut table);
+            }
+            "function_declaration" => {
+                if let Some(name_node) = child.child_by_field_name("name") {
+                    let name = node_text(name_node, source).trim().to_string();
+                    table.local_decl_helpers.insert(name);
+                }
+            }
+            "expression_statement" => {
+                let text = node_text(child, source);
+                collect_mock_calls(text, &mut table.mocked_modules);
+            }
+            _ => {}
+        }
+    }
+
+    // Second pass: mark any local top-level helper that calls an imported symbol as `local_prod_helpers`.
+    let mut cursor2 = root.walk();
+    for child in root.children(&mut cursor2) {
+        if child.kind() == "function_declaration"
+            && let Some(name_node) = child.child_by_field_name("name")
+        {
+            let name = node_text(name_node, source).trim().to_string();
+            let body_text = node_text(child, source);
+            if table
+                .imported_symbols
+                .keys()
+                .chain(table.namespace_imports.keys())
+                .any(|sym| contains_identifier_token(body_text, sym))
+            {
+                table.local_prod_helpers.insert(name);
+            }
+        }
+    }
+
+    table
+}
+
+pub(super) fn is_test_framework_module(specifier: &str) -> bool {
+    let s = specifier.trim();
+    matches!(
+        s,
+        "vitest"
+            | "jest"
+            | "@jest/globals"
+            | "node:test"
+            | "node:assert"
+            | "node:assert/strict"
+            | "assert"
+            | "chai"
+            | "sinon"
+            | "mocha"
+            | "uvu"
+            | "ava"
+    ) || s.starts_with("@testing-library/")
+}
+
+pub(super) fn is_relative_or_src_module(specifier: &str) -> bool {
+    let s = specifier.trim();
+    if is_test_framework_module(s) {
+        return false;
+    }
+    s.starts_with("./")
+        || s.starts_with("../")
+        || s.starts_with("@/")
+        || s.starts_with("~/")
+        || s.starts_with("src/")
+}
+
+pub(super) fn parse_import_statement(node: Node<'_>, source: &str, table: &mut FileSymbolTable) {
+    let Some(src_node) = node.child_by_field_name("source") else {
+        return;
+    };
+    let module_spec = node_text(src_node, source)
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_string();
+    if is_test_framework_module(&module_spec) {
+        return;
+    }
+
+    let mut stack = vec![node];
+    while let Some(cur) = stack.pop() {
+        match cur.kind() {
+            "import_specifier" => {
+                let alias_node = cur.child_by_field_name("alias");
+                let name_node = cur.child_by_field_name("name");
+                let target = alias_node.or(name_node);
+                if let Some(id_node) = target {
+                    let sym = node_text(id_node, source).trim().to_string();
+                    let orig = name_node
+                        .map(|n| node_text(n, source).trim().to_string())
+                        .unwrap_or_else(|| sym.clone());
+                    if !sym.is_empty() {
+                        table
+                            .imported_symbols
+                            .insert(sym.clone(), module_spec.clone());
+                        table.imported_original_names.insert(sym, orig);
+                    }
+                }
+            }
+            "namespace_import" => {
+                let mut w = cur.walk();
+                for ch in cur.named_children(&mut w) {
+                    if ch.kind() == "identifier" {
+                        let sym = node_text(ch, source).trim().to_string();
+                        if !sym.is_empty() {
+                            table.namespace_imports.insert(sym, module_spec.clone());
+                        }
+                    }
+                }
+            }
+            "import_clause" => {
+                let mut w = cur.walk();
+                for ch in cur.named_children(&mut w) {
+                    if ch.kind() == "identifier" {
+                        let sym = node_text(ch, source).trim().to_string();
+                        if !sym.is_empty() {
+                            table.namespace_imports.insert(sym, module_spec.clone());
+                        }
+                    } else {
+                        stack.push(ch);
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut w = cur.walk();
+        for ch in cur.children(&mut w) {
+            stack.push(ch);
+        }
+    }
+}
+
+pub(super) fn parse_require_declaration(node: Node<'_>, source: &str, table: &mut FileSymbolTable) {
+    let mut w = node.walk();
+    for decl in node.named_children(&mut w) {
+        if decl.kind() != "variable_declarator" {
+            continue;
+        }
+        let Some(value) = decl.child_by_field_name("value") else {
+            continue;
+        };
+        if value.kind() != "call_expression" {
+            continue;
+        }
+        let Some(func) = value.child_by_field_name("function") else {
+            continue;
+        };
+        if node_text(func, source).trim() != "require" {
+            continue;
+        }
+        let Some(args) = value.child_by_field_name("arguments") else {
+            continue;
+        };
+        let mut arg_w = args.walk();
+        let Some(first_arg) = args.named_children(&mut arg_w).next() else {
+            continue;
+        };
+        let module_spec = node_text(first_arg, source)
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_string();
+        if is_test_framework_module(&module_spec) {
+            continue;
+        }
+        if let Some(name_node) = decl.child_by_field_name("name") {
+            let mut bound = Vec::new();
+            collect_pattern_identifiers(name_node, source, &mut bound);
+            if name_node.kind() == "identifier" {
+                for sym in bound {
+                    table.namespace_imports.insert(sym, module_spec.clone());
+                }
+            } else {
+                for sym in bound {
+                    table.imported_symbols.insert(sym, module_spec.clone());
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn collect_mock_calls(text: &str, out: &mut BTreeSet<String>) {
+    for prefix in ["vi.mock(", "jest.mock("] {
+        let mut idx = 0;
+        while let Some(rel) = text[idx..].find(prefix) {
+            let start = idx + rel + prefix.len();
+            let rest = text[start..].trim_start();
+            if let Some(quote) = rest.chars().next()
+                && (quote == '"' || quote == '\'')
+                && let Some(end) = rest[1..].find(quote)
+            {
+                out.insert(rest[1..1 + end].to_string());
+            }
+            idx = start;
+        }
+    }
+}
+
+pub(super) fn visit_tests(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    symbols: &FileSymbolTable,
+    helper_exports: &BTreeMap<(String, String), ValueOrigin>,
+    out: &mut FileAnalysis,
+) {
+    if node.kind() == "call_expression"
+        && let Some(test_info) = extract_active_test_callback(node, source)
+    {
+        analyze_test_body(
+            test_info.callback,
+            source,
+            file,
+            &test_info.name,
+            symbols,
+            helper_exports,
+            out,
+        );
+        return;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        visit_tests(child, source, file, symbols, helper_exports, out);
+    }
+}
+
+pub(super) struct TestBlock<'a> {
+    name: String,
+    callback: Node<'a>,
+}
+
+pub(super) fn extract_active_test_callback<'a>(
+    node: Node<'a>,
+    source: &str,
+) -> Option<TestBlock<'a>> {
+    let callee = node.child_by_field_name("function")?;
+    let callee_text = node_text(callee, source).trim();
+    if !matches!(callee_text, "test" | "it" | "test.only" | "it.only") {
+        return None;
+    }
+    let args = node.child_by_field_name("arguments")?;
+    let mut named_args = Vec::new();
+    let mut cursor = args.walk();
+    for child in args.named_children(&mut cursor) {
+        named_args.push(child);
+    }
+    let test_name = named_args
+        .first()
+        .map(|n| {
+            node_text(*n, source)
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+                .to_string()
+        })
+        .unwrap_or_else(|| "<unnamed test>".to_string());
+    let callback = *named_args.get(1)?;
+    let _ = extract_requirement_ids(&test_name);
+    Some(TestBlock {
+        name: test_name,
+        callback,
+    })
+}
+
+#[derive(Debug)]
+pub(super) struct AssertionRecord<'a> {
+    pub(super) node: Node<'a>,
+    pub(super) origin: ValueOrigin,
+    pub(super) text: &'a str,
+}
+
+#[derive(Debug)]
+pub(super) struct IgnoredProdCall<'a> {
+    pub(super) node: Node<'a>,
+    pub(super) symbol: String,
+    pub(super) receivers_or_captures: Vec<String>,
+}
+
+pub(super) struct DataflowState<'a> {
+    file: &'a str,
+    helper_exports: &'a BTreeMap<(String, String), ValueOrigin>,
+    env: BTreeMap<String, ValueOrigin>,
+    mock_vars: BTreeSet<String>,
+    test_mocked_modules: BTreeSet<String>,
+    tainted_by_callback_or_receiver: BTreeSet<String>,
+    asserted_identifiers: BTreeSet<String>,
+    assertions: Vec<AssertionRecord<'a>>,
+    ignored_prod_calls: Vec<IgnoredProdCall<'a>>,
+}
+
+pub(super) fn analyze_test_body<'a>(
+    callback: Node<'a>,
+    source: &'a str,
+    file: &'a str,
+    test_name: &str,
+    symbols: &FileSymbolTable,
+    helper_exports: &'a BTreeMap<(String, String), ValueOrigin>,
+    out: &mut FileAnalysis,
+) {
+    let body = callback.child_by_field_name("body").unwrap_or(callback);
+    let mut test_mocked_modules = BTreeSet::new();
+    collect_mock_calls(node_text(body, source), &mut test_mocked_modules);
+
+    let mut state = DataflowState {
+        file,
+        helper_exports,
+        env: BTreeMap::new(),
+        mock_vars: BTreeSet::new(),
+        test_mocked_modules,
+        tainted_by_callback_or_receiver: BTreeSet::new(),
+        asserted_identifiers: BTreeSet::new(),
+        assertions: Vec::new(),
+        ignored_prod_calls: Vec::new(),
+    };
+
+    // Function parameters in a test callback (e.g. Playwright fixtures `{ page }`) start Unknown.
+    if let Some(params) = callback.child_by_field_name("parameters") {
+        let mut param_ids = Vec::new();
+        collect_pattern_identifiers(params, source, &mut param_ids);
+        for p in param_ids {
+            state.env.insert(p, ValueOrigin::Unknown);
+        }
+    }
+
+    if body.kind() == "statement_block" {
+        analyze_statement_sequence(body, source, symbols, &mut state);
+    } else {
+        let _ = eval_expr(body, source, symbols, &state);
+        collect_assertions_in_node(body, source, symbols, &mut state);
+    }
+
+    let mut emitted_disconnected = false;
+    let mut has_non_pure_assertion = false;
+    let mut has_real_prod_assertion = false;
+    let mut mocked_assertions = Vec::new();
+
+    for rec in &state.assertions {
+        match rec.origin {
+            ValueOrigin::LocalPure => {
+                // Avoid double-reporting tautological assertions already owned by CP004.
+                if is_already_tautological_for_cp004(rec.text) {
+                    continue;
+                }
+                emitted_disconnected = true;
+                let mut finding = make_finding(
+                    FindingKind::DisconnectedAssertion,
+                    Severity::High,
+                    file,
+                    rec.node,
+                    test_name,
+                    format!(
+                        "Assertion `{}` in `{test_name}` checks only local constants/literals with no data-flow dependency on production code",
+                        rec.text.lines().next().unwrap_or("").trim()
+                    ),
+                    source,
+                );
+                finding.confidence = Confidence::High;
+                out.findings.push(finding);
+            }
+            ValueOrigin::ProductionDerived => {
+                has_non_pure_assertion = true;
+                has_real_prod_assertion = true;
+            }
+            ValueOrigin::MockedProduction => {
+                has_non_pure_assertion = true;
+                mocked_assertions.push(rec);
+            }
+            ValueOrigin::Unknown => {
+                has_non_pure_assertion = true;
+            }
+        }
+    }
+
+    // CP013: CriticalBehaviorHiddenBehindMocks
+    if !has_real_prod_assertion && let Some(first_mock) = mocked_assertions.first() {
+        let mut finding = make_finding(
+            FindingKind::CriticalBehaviorHiddenBehindMocks,
+            Severity::High,
+            file,
+            first_mock.node,
+            test_name,
+            format!(
+                "Test `{test_name}` mocks the module under test and asserts only mocked return values without unmocked production evidence"
+            ),
+            source,
+        );
+        finding.confidence = Confidence::High;
+        out.findings.push(finding);
+    }
+
+    // CP012: IgnoredProductionReturn
+    // Emit only when a bare production call discards its return value AND neither a side-effect
+    // receiver/callback variable nor a ProductionDerived/Unknown assertion validates it.
+    if !state.ignored_prod_calls.is_empty() && !has_non_pure_assertion {
+        for ignored in &state.ignored_prod_calls {
+            let captured_and_asserted = ignored
+                .receivers_or_captures
+                .iter()
+                .any(|id| state.asserted_identifiers.contains(id));
+            if captured_and_asserted {
+                continue;
+            }
+            let mut finding = make_finding(
+                FindingKind::IgnoredProductionReturn,
+                Severity::Medium,
+                file,
+                ignored.node,
+                &ignored.symbol,
+                format!(
+                    "Test `{test_name}` invokes production symbol `{}` but discards its return value without asserting production-derived state",
+                    ignored.symbol
+                ),
+                source,
+            );
+            finding.confidence = if emitted_disconnected || state.assertions.is_empty() {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            };
+            out.findings.push(finding);
+        }
+    }
+}
+
+pub(super) fn analyze_statement_sequence<'a>(
+    block: Node<'a>,
+    source: &'a str,
+    symbols: &FileSymbolTable,
+    state: &mut DataflowState<'a>,
+) {
+    let mut cursor = block.walk();
+    for stmt in block.children(&mut cursor) {
+        analyze_statement(stmt, source, symbols, state);
+    }
+}
+
+pub(super) fn analyze_statement<'a>(
+    stmt: Node<'a>,
+    source: &'a str,
+    symbols: &FileSymbolTable,
+    state: &mut DataflowState<'a>,
+) {
+    match stmt.kind() {
+        "lexical_declaration" | "variable_declaration" => {
+            let mut cursor = stmt.walk();
+            for decl in stmt.named_children(&mut cursor) {
+                if decl.kind() == "variable_declarator" {
+                    let Some(name_node) = decl.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let origin = if let Some(val) = decl.child_by_field_name("value") {
+                        let val_text = node_text(val, source);
+                        if val_text.contains("vi.fn(") || val_text.contains("jest.fn(") {
+                            let mut ids = Vec::new();
+                            collect_pattern_identifiers(name_node, source, &mut ids);
+                            for id in ids {
+                                state.mock_vars.insert(id);
+                            }
+                            ValueOrigin::Unknown
+                        } else {
+                            eval_expr(val, source, symbols, state)
+                        }
+                    } else {
+                        ValueOrigin::LocalPure
+                    };
+                    let mut ids = Vec::new();
+                    collect_pattern_identifiers(name_node, source, &mut ids);
+                    for id in ids {
+                        state.env.insert(id, origin);
+                    }
+                    if let Some(val) = decl.child_by_field_name("value") {
+                        mark_callback_captures(val, source, state);
+                        collect_assertions_in_node(val, source, symbols, state);
+                    }
+                }
+            }
+        }
+        "expression_statement" => {
+            let mut w = stmt.walk();
+            if let Some(expr) = stmt.named_children(&mut w).next() {
+                handle_expression_statement(stmt, expr, source, symbols, state);
+            }
+        }
+        "if_statement" | "for_statement" | "for_in_statement" | "while_statement"
+        | "try_statement" | "catch_clause" | "statement_block" => {
+            // Conservatively collect assertions and mark reassigned variables inside branches as Unknown.
+            let before_env = state.env.clone();
+            let mut cursor = stmt.walk();
+            for child in stmt.named_children(&mut cursor) {
+                if child.kind() == "statement_block" {
+                    analyze_statement_sequence(child, source, symbols, state);
+                } else {
+                    analyze_statement(child, source, symbols, state);
+                }
+            }
+            for (k, prev) in before_env {
+                if let Some(cur) = state.env.get_mut(&k)
+                    && *cur != prev
+                {
+                    *cur = prev.join(*cur);
+                }
+            }
+        }
+        "return_statement" => {
+            collect_assertions_in_node(stmt, source, symbols, state);
+        }
+        _ => {
+            collect_assertions_in_node(stmt, source, symbols, state);
+        }
+    }
+}
+
+pub(super) fn handle_expression_statement<'a>(
+    stmt: Node<'a>,
+    expr: Node<'a>,
+    source: &'a str,
+    symbols: &FileSymbolTable,
+    state: &mut DataflowState<'a>,
+) {
+    let inner = unwrap_await_parens(expr);
+    if inner.kind() == "assignment_expression"
+        && let (Some(left), Some(right)) = (
+            inner.child_by_field_name("left"),
+            inner.child_by_field_name("right"),
+        )
+    {
+        let rhs_origin = eval_expr(right, source, symbols, state);
+        let mut lhs_ids = Vec::new();
+        collect_pattern_identifiers(left, source, &mut lhs_ids);
+        for id in lhs_ids {
+            state.env.insert(id, rhs_origin);
+        }
+        collect_assertions_in_node(right, source, symbols, state);
+        return;
+    }
+
+    if is_assertion_call(inner, source) {
+        collect_assertions_in_node(inner, source, symbols, state);
+        return;
+    }
+
+    // Check bare call whose return value is ignored.
+    if inner.kind() == "call_expression" {
+        if let Some(prod_sym) = bare_call_production_symbol(inner, source, symbols, state) {
+            let mut captures = Vec::new();
+            collect_identifiers_in_subtree(inner, source, &mut captures);
+            for id in &captures {
+                if state.env.get(id) == Some(&ValueOrigin::LocalPure) {
+                    state.env.insert(id.clone(), ValueOrigin::Unknown);
+                    state.tainted_by_callback_or_receiver.insert(id.clone());
+                }
+            }
+            state.ignored_prod_calls.push(IgnoredProdCall {
+                node: stmt,
+                symbol: prod_sym,
+                receivers_or_captures: captures,
+            });
+            return;
+        }
+        mark_callback_captures(inner, source, state);
+    }
+
+    collect_assertions_in_node(inner, source, symbols, state);
+}
+
+pub(super) fn mark_callback_captures(node: Node<'_>, source: &str, state: &mut DataflowState<'_>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let mut ids = Vec::new();
+    let mut w = args.walk();
+    for arg in args.named_children(&mut w) {
+        if matches!(arg.kind(), "arrow_function" | "function_expression") {
+            collect_identifiers_in_subtree(arg, source, &mut ids);
+        }
+    }
+    for id in ids {
+        if state.env.get(&id) == Some(&ValueOrigin::LocalPure) {
+            state.env.insert(id.clone(), ValueOrigin::Unknown);
+            state.tainted_by_callback_or_receiver.insert(id);
+        }
+    }
+}
+
+pub(super) fn bare_call_production_symbol(
+    call_node: Node<'_>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+) -> Option<String> {
+    let func = call_node.child_by_field_name("function")?;
+    let callee_text = node_text(func, source).trim();
+    if is_test_utility_call(callee_text) {
+        return None;
+    }
+    if func.kind() == "identifier"
+        && let Some(mod_spec) = symbols.imported_symbols.get(callee_text)
+        && !symbols.mocked_modules.contains(mod_spec)
+        && is_relative_or_src_module(mod_spec)
+    {
+        let export_name = symbols
+            .imported_original_names
+            .get(callee_text)
+            .map(String::as_str)
+            .unwrap_or(callee_text);
+        if lookup_ts_helper_export(state.file, mod_spec, export_name, state.helper_exports)
+            == Some(ValueOrigin::LocalPure)
+        {
+            return None;
+        }
+        return Some(callee_text.to_string());
+    }
+    if func.kind() == "member_expression"
+        && let Some(obj) = func.child_by_field_name("object")
+    {
+        let root = root_identifier(obj, source);
+        if let Some(root_name) = root
+            && let Some(mod_spec) = symbols.namespace_imports.get(&root_name)
+            && !symbols.mocked_modules.contains(mod_spec)
+            && is_relative_or_src_module(mod_spec)
+        {
+            if let Some(prop) = func.child_by_field_name("property") {
+                let prop_name = node_text(prop, source).trim();
+                if lookup_ts_helper_export(state.file, mod_spec, prop_name, state.helper_exports)
+                    == Some(ValueOrigin::LocalPure)
+                {
+                    return None;
+                }
+            }
+            return Some(callee_text.to_string());
+        }
+    }
+    if func.kind() == "identifier" && symbols.local_prod_helpers.contains(callee_text) {
+        return Some(callee_text.to_string());
+    }
+    None
+}
+
+pub(super) fn is_assertion_call(node: Node<'_>, source: &str) -> bool {
+    if node.kind() != "call_expression" {
+        return false;
+    }
+    let Some(func) = node.child_by_field_name("function") else {
+        return false;
+    };
+    let fn_text = node_text(func, source).trim();
+    if fn_text.starts_with("expect(") {
+        return true;
+    }
+    fn_text == "assert"
+        || fn_text.starts_with("assert.")
+        || (fn_text.starts_with("expect.") && fn_text.contains("assertions"))
+}
+
+pub(super) fn collect_assertions_in_node<'a>(
+    node: Node<'a>,
+    source: &'a str,
+    symbols: &FileSymbolTable,
+    state: &mut DataflowState<'a>,
+) {
+    if is_assertion_call(node, source)
+        && let Some(func) = node.child_by_field_name("function")
+    {
+        let fn_text = node_text(func, source).trim();
+        let full_text = node_text(node, source);
+        let mut ids = Vec::new();
+        collect_identifiers_in_subtree(node, source, &mut ids);
+        for id in ids {
+            state.asserted_identifiers.insert(id);
+        }
+
+        if fn_text.starts_with("expect.") && fn_text.contains("assertions") {
+            return;
+        }
+
+        if fn_text.starts_with("expect(") {
+            if let Some(expect_call) = find_root_expect_call(node, source)
+                && let Some(args) = expect_call.child_by_field_name("arguments")
+            {
+                let mut w = args.walk();
+                let mut combined = ValueOrigin::LocalPure;
+                let mut count = 0usize;
+                for arg in args.named_children(&mut w) {
+                    let o = eval_expr(arg, source, symbols, state);
+                    combined = if count == 0 { o } else { combined.join(o) };
+                    count += 1;
+                }
+                // Also inspect matcher arguments if the outer subject was LocalPure (e.g. rare custom matchers)
+                if count == 0 {
+                    combined = ValueOrigin::Unknown;
+                }
+                if combined == ValueOrigin::LocalPure
+                    && let Some(outer_args) = node.child_by_field_name("arguments")
+                {
+                    let mut ow = outer_args.walk();
+                    for oarg in outer_args.named_children(&mut ow) {
+                        if eval_expr(oarg, source, symbols, state) == ValueOrigin::ProductionDerived
+                        {
+                            combined = ValueOrigin::ProductionDerived;
+                        }
+                    }
+                }
+                state.assertions.push(AssertionRecord {
+                    node,
+                    origin: combined,
+                    text: full_text,
+                });
+                return;
+            }
+        } else if (fn_text == "assert" || fn_text.starts_with("assert."))
+            && let Some(args) = node.child_by_field_name("arguments")
+        {
+            let mut w = args.walk();
+            let mut named: Vec<Node<'_>> = args.named_children(&mut w).collect();
+            // For `assert.equal(actual, expected, msg?)`, skip trailing failure message literal if 3+ args.
+            if (fn_text.contains("equal") || fn_text.contains("Equal")) && named.len() >= 3 {
+                named.pop();
+            }
+            if fn_text == "assert.fail" {
+                return;
+            }
+            let mut combined = ValueOrigin::LocalPure;
+            if named.is_empty() {
+                combined = ValueOrigin::Unknown;
+            } else {
+                for (idx, arg) in named.iter().enumerate() {
+                    let o = eval_expr(*arg, source, symbols, state);
+                    combined = if idx == 0 { o } else { combined.join(o) };
+                }
+            }
+            state.assertions.push(AssertionRecord {
+                node,
+                origin: combined,
+                text: full_text,
+            });
+            return;
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_assertions_in_node(child, source, symbols, state);
+    }
+}
+
+pub(super) fn find_root_expect_call<'a>(mut node: Node<'a>, source: &str) -> Option<Node<'a>> {
+    loop {
+        if node.kind() == "call_expression"
+            && let Some(func) = node.child_by_field_name("function")
+        {
+            let txt = node_text(func, source).trim();
+            if txt == "expect" {
+                return Some(node);
+            }
+            node = func;
+            continue;
+        }
+        if let Some(obj) = node.child_by_field_name("object") {
+            node = obj;
+            continue;
+        }
+        return None;
+    }
+}
+
+pub(super) fn eval_expr(
+    node: Node<'_>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+) -> ValueOrigin {
+    let cur = unwrap_await_parens(node);
+    match cur.kind() {
+        "number" | "string" | "true" | "false" | "null" | "undefined" | "regex" => {
+            ValueOrigin::LocalPure
+        }
+        "template_string" => {
+            let mut origin = ValueOrigin::LocalPure;
+            let mut w = cur.walk();
+            for ch in cur.named_children(&mut w) {
+                if ch.kind() == "template_substitution" {
+                    let mut sw = ch.walk();
+                    for inner in ch.named_children(&mut sw) {
+                        origin = origin.join(eval_expr(inner, source, symbols, state));
+                    }
+                }
+            }
+            origin
+        }
+        "array" | "object" => {
+            let mut origin = ValueOrigin::LocalPure;
+            let mut w = cur.walk();
+            for ch in cur.named_children(&mut w) {
+                if ch.kind() == "pair" {
+                    if let Some(val) = ch.child_by_field_name("value") {
+                        origin = origin.join(eval_expr(val, source, symbols, state));
+                    }
+                } else if ch.kind() == "shorthand_property_identifier" {
+                    let name = node_text(ch, source).trim();
+                    origin = origin.join(resolve_identifier(name, symbols, state));
+                } else if ch.kind() == "spread_element" {
+                    let mut sw = ch.walk();
+                    for inner in ch.named_children(&mut sw) {
+                        origin = origin.join(eval_expr(inner, source, symbols, state));
+                    }
+                } else {
+                    origin = origin.join(eval_expr(ch, source, symbols, state));
+                }
+            }
+            origin
+        }
+        "unary_expression" | "binary_expression" | "ternary_expression" => {
+            let mut origin = ValueOrigin::LocalPure;
+            let mut w = cur.walk();
+            for ch in cur.named_children(&mut w) {
+                origin = origin.join(eval_expr(ch, source, symbols, state));
+            }
+            origin
+        }
+        "identifier" | "shorthand_property_identifier" => {
+            let name = node_text(cur, source).trim();
+            resolve_identifier(name, symbols, state)
+        }
+        "member_expression"
+        | "subscript_expression"
+        | "non_null_expression"
+        | "as_expression"
+        | "type_assertion"
+        | "satisfies_expression" => {
+            if let Some(obj) = cur.child_by_field_name("object") {
+                return eval_expr(obj, source, symbols, state);
+            }
+            let mut w = cur.walk();
+            if let Some(first) = cur.named_children(&mut w).next() {
+                eval_expr(first, source, symbols, state)
+            } else {
+                ValueOrigin::Unknown
+            }
+        }
+        "call_expression" | "new_expression" => eval_call_expr(cur, source, symbols, state),
+        "arrow_function" | "function_expression" => {
+            let text = node_text(cur, source);
+            if contains_production_call(cur, source, symbols, state) {
+                ValueOrigin::ProductionDerived
+            } else if contains_any_call(cur)
+                || state.env.keys().any(|k| {
+                    contains_identifier_token(text, k)
+                        && state.env.get(k) != Some(&ValueOrigin::LocalPure)
+                })
+            {
+                ValueOrigin::Unknown
+            } else {
+                ValueOrigin::LocalPure
+            }
+        }
+        _ => ValueOrigin::Unknown,
+    }
+}
+
+pub(super) fn eval_call_expr(
+    node: Node<'_>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+) -> ValueOrigin {
+    let Some(func) = node
+        .child_by_field_name("function")
+        .or_else(|| node.child_by_field_name("constructor"))
+    else {
+        return ValueOrigin::Unknown;
+    };
+    let callee_text = node_text(func, source).trim();
+
+    if func.kind() == "identifier" {
+        if let Some(mod_spec) = symbols.imported_symbols.get(callee_text) {
+            if symbols.mocked_modules.contains(mod_spec)
+                || state.test_mocked_modules.contains(mod_spec)
+            {
+                return ValueOrigin::MockedProduction;
+            }
+            let export_name = symbols
+                .imported_original_names
+                .get(callee_text)
+                .map(String::as_str)
+                .unwrap_or(callee_text);
+            if let Some(helper_origin) =
+                lookup_ts_helper_export(state.file, mod_spec, export_name, state.helper_exports)
+            {
+                return if helper_origin == ValueOrigin::LocalPure {
+                    eval_arguments_origin(node, source, symbols, state)
+                } else {
+                    helper_origin
+                };
+            }
+            return ValueOrigin::ProductionDerived;
+        }
+        if symbols.local_prod_helpers.contains(callee_text) {
+            return ValueOrigin::ProductionDerived;
+        }
+        if state.mock_vars.contains(callee_text) {
+            return ValueOrigin::Unknown;
+        }
+        if is_pure_builtin_call(callee_text) {
+            return eval_arguments_origin(node, source, symbols, state);
+        }
+        if state.env.get(callee_text) == Some(&ValueOrigin::LocalPure) {
+            return ValueOrigin::LocalPure;
+        }
+        // Any unknown/unresolved function or local helper defaults conservatively to Unknown.
+        return ValueOrigin::Unknown;
+    }
+
+    if func.kind() == "member_expression"
+        && let Some(obj) = func.child_by_field_name("object")
+    {
+        let obj_text = node_text(obj, source).trim();
+        if obj_text == "Promise"
+            && let Some(prop) = func.child_by_field_name("property")
+            && matches!(
+                node_text(prop, source).trim(),
+                "all" | "race" | "allSettled" | "resolve"
+            )
+        {
+            return eval_arguments_origin(node, source, symbols, state);
+        }
+        if is_pure_namespace_builtin(obj_text) {
+            return eval_arguments_origin(node, source, symbols, state);
+        }
+        if let Some(root_name) = root_identifier(obj, source)
+            && let Some(mod_spec) = symbols.namespace_imports.get(&root_name)
+        {
+            if symbols.mocked_modules.contains(mod_spec)
+                || state.test_mocked_modules.contains(mod_spec)
+            {
+                return ValueOrigin::MockedProduction;
+            }
+            if let Some(prop) = func.child_by_field_name("property") {
+                let prop_name = node_text(prop, source).trim();
+                if let Some(helper_origin) =
+                    lookup_ts_helper_export(state.file, mod_spec, prop_name, state.helper_exports)
+                {
+                    return if helper_origin == ValueOrigin::LocalPure {
+                        eval_arguments_origin(node, source, symbols, state)
+                    } else {
+                        helper_origin
+                    };
+                }
+            }
+            return ValueOrigin::ProductionDerived;
+        }
+        return eval_expr(obj, source, symbols, state);
+    }
+
+    ValueOrigin::Unknown
+}
+
+pub(super) fn eval_arguments_origin(
+    call_node: Node<'_>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+) -> ValueOrigin {
+    let Some(args) = call_node.child_by_field_name("arguments") else {
+        return ValueOrigin::LocalPure;
+    };
+    let mut origin = ValueOrigin::LocalPure;
+    let mut w = args.walk();
+    for ch in args.named_children(&mut w) {
+        origin = origin.join(eval_expr(ch, source, symbols, state));
+    }
+    origin
+}
+
+pub(super) fn resolve_identifier(
+    name: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+) -> ValueOrigin {
+    if state.mock_vars.contains(name) || state.tainted_by_callback_or_receiver.contains(name) {
+        return ValueOrigin::Unknown;
+    }
+    if let Some(origin) = state.env.get(name) {
+        return *origin;
+    }
+    if let Some(mod_spec) = symbols
+        .imported_symbols
+        .get(name)
+        .or_else(|| symbols.namespace_imports.get(name))
+    {
+        if symbols.mocked_modules.contains(mod_spec) {
+            return ValueOrigin::Unknown;
+        }
+        return ValueOrigin::ProductionDerived;
+    }
+    // Unresolved identifiers (module-level fixtures, outer variables, globals) abstain as Unknown.
+    ValueOrigin::Unknown
+}
+
+pub(super) fn contains_production_call(
+    node: Node<'_>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+) -> bool {
+    if node.kind() == "call_expression"
+        && eval_call_expr(node, source, symbols, state) == ValueOrigin::ProductionDerived
+    {
+        return true;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        if contains_production_call(ch, source, symbols, state) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn contains_any_call(node: Node<'_>) -> bool {
+    if matches!(node.kind(), "call_expression" | "new_expression") {
+        return true;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        if contains_any_call(ch) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn is_pure_builtin_call(name: &str) -> bool {
+    matches!(
+        name,
+        "Number" | "String" | "Boolean" | "BigInt" | "Array" | "parseInt" | "parseFloat"
+    )
+}
+
+pub(super) fn is_pure_namespace_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "Math" | "JSON" | "Object" | "Array" | "Number" | "String"
+    )
+}
+
+pub(super) fn is_test_utility_call(name: &str) -> bool {
+    matches!(
+        name,
+        "console.log"
+            | "console.warn"
+            | "console.error"
+            | "vi.fn"
+            | "vi.spyOn"
+            | "vi.mock"
+            | "vi.clearAllMocks"
+            | "vi.resetAllMocks"
+            | "vi.useFakeTimers"
+            | "vi.useRealTimers"
+            | "jest.fn"
+            | "jest.spyOn"
+            | "jest.mock"
+            | "jest.clearAllMocks"
+            | "jest.resetAllMocks"
+            | "beforeEach"
+            | "afterEach"
+            | "setTimeout"
+    )
+}
+
+pub(super) fn unwrap_await_parens<'a>(mut node: Node<'a>) -> Node<'a> {
+    loop {
+        match node.kind() {
+            "await_expression" | "parenthesized_expression" => {
+                let mut w = node.walk();
+                if let Some(inner) = node.named_children(&mut w).next() {
+                    node = inner;
+                    continue;
+                }
+                return node;
+            }
+            _ => return node,
+        }
+    }
+}
+
+pub(super) fn root_identifier(mut node: Node<'_>, source: &str) -> Option<String> {
+    loop {
+        match node.kind() {
+            "identifier" => return Some(node_text(node, source).trim().to_string()),
+            "member_expression" | "subscript_expression" | "non_null_expression" => {
+                node = node.child_by_field_name("object")?;
+            }
+            _ => return None,
+        }
+    }
+}
+
+pub(super) fn collect_pattern_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => {
+            let name = node_text(node, source).trim();
+            if !name.is_empty() && !out.iter().any(|existing| existing == name) {
+                out.push(name.to_string());
+            }
+        }
+        "pair_pattern" => {
+            if let Some(val) = node.child_by_field_name("value") {
+                collect_pattern_identifiers(val, source, out);
+            }
+        }
+        "object_assignment_pattern" | "assignment_pattern" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                collect_pattern_identifiers(left, source, out);
+            }
+        }
+        _ => {
+            let mut w = node.walk();
+            for ch in node.named_children(&mut w) {
+                collect_pattern_identifiers(ch, source, out);
+            }
+        }
+    }
+}
+
+pub(super) fn collect_identifiers_in_subtree(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    if matches!(node.kind(), "identifier" | "shorthand_property_identifier") {
+        let name = node_text(node, source).trim();
+        if !name.is_empty() && !out.iter().any(|existing| existing == name) {
+            out.push(name.to_string());
+        }
+        return;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_identifiers_in_subtree(ch, source, out);
+    }
+}
+
+pub(super) fn contains_identifier_token(haystack: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = haystack[pos..].find(ident) {
+        let start = pos + rel;
+        let end = start + ident.len();
+        let left_ok = start == 0 || !is_ident_char(bytes[start - 1]);
+        let right_ok = end >= bytes.len() || !is_ident_char(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        pos = start + ident.len();
+    }
+    false
+}
+
+pub(super) fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+pub(super) fn is_already_tautological_for_cp004(expr: &str) -> bool {
+    let compact: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(after) = compact.strip_prefix("expect(")
+        && let Some((actual, rest)) = after.split_once(").")
+    {
+        for matcher in ["toBe(", "toEqual(", "toStrictEqual("] {
+            if let Some(m_rest) = rest.strip_prefix(matcher)
+                && let Some(expected) = m_rest.strip_suffix(')')
+            {
+                return actual == expected || (actual == "true" && expected == "true");
+            }
+        }
+    }
+    compact.contains("assert(true")
+}
+
+pub(super) fn is_ts_test_helper_path(rel_path: &str) -> bool {
+    let norm = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let file_name = Path::new(&norm)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if file_name.contains(".test.") || file_name.contains(".spec.") {
+        return false;
+    }
+    norm.starts_with("tests/")
+        || norm.contains("/tests/")
+        || norm.starts_with("__tests__/")
+        || norm.contains("/__tests__/")
+        || norm.contains("helper")
+        || norm.contains("fixture")
+        || norm.contains("support")
+        || norm.contains("test_utils")
+        || norm.contains("test-utils")
+}
+
+pub(super) fn normalize_posix_join(base_dir: &str, rel_spec: &str) -> Option<String> {
+    if !rel_spec.starts_with("./") && !rel_spec.starts_with("../") {
+        return None;
+    }
+    let mut parts: Vec<&str> = if base_dir.is_empty() {
+        Vec::new()
+    } else {
+        base_dir.split('/').filter(|s| !s.is_empty()).collect()
+    };
+    for seg in rel_spec.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+pub(super) fn resolve_ts_specifier_candidates(from_file: &str, specifier: &str) -> Vec<String> {
+    let dir = Path::new(from_file)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let Some(joined) = normalize_posix_join(&dir, specifier) else {
+        return Vec::new();
+    };
+    let mut out = vec![joined.clone()];
+    for ext in [".ts", ".tsx", ".js", ".mjs", ".cjs"] {
+        out.push(format!("{joined}{ext}"));
+        out.push(format!("{joined}/index{ext}"));
+    }
+    out
+}
+
+pub(super) fn lookup_ts_helper_export(
+    from_file: &str,
+    mod_spec: &str,
+    export_name: &str,
+    helper_exports: &BTreeMap<(String, String), ValueOrigin>,
+) -> Option<ValueOrigin> {
+    if helper_exports.is_empty() {
+        return None;
+    }
+    for cand in resolve_ts_specifier_candidates(from_file, mod_spec) {
+        if let Some(&origin) = helper_exports.get(&(cand, export_name.to_string())) {
+            return Some(origin);
+        }
+    }
+    None
+}
+
+/// Resolves cross-file TS/JS test-helper export provenance so pure fixture helpers are
+/// distinguished from helpers invoking real production modules.
+pub fn resolve_ts_helper_exports(files: &[ScannedFile]) -> BTreeMap<(String, String), ValueOrigin> {
+    let mut exports: BTreeMap<(String, String), ValueOrigin> = BTreeMap::new();
+    let helper_files: Vec<&ScannedFile> = files
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.language,
+                Language::TypeScript | Language::Tsx | Language::JavaScript
+            ) && is_ts_test_helper_path(&f.rel_path)
+        })
+        .collect();
+
+    if helper_files.is_empty() {
+        return exports;
+    }
+
+    // Two-pass fixed point resolves helpers calling other helpers in helper files.
+    for _pass in 0..2 {
+        let prev = exports.clone();
+        for file in &helper_files {
+            let mut parser = Parser::new();
+            if parser.set_language(&file.language.ts_language()).is_err() {
+                continue;
+            }
+            let Some(tree) = parser.parse(&file.source, None) else {
+                continue;
+            };
+            let root = tree.root_node();
+            let symbols = collect_file_symbols(root, &file.source);
+            collect_exported_helper_origins(
+                root,
+                &file.source,
+                &file.rel_path,
+                &symbols,
+                &prev,
+                &mut exports,
+            );
+        }
+    }
+    exports
+}
+
+pub(super) fn collect_exported_helper_origins(
+    root: Node<'_>,
+    source: &str,
+    rel_path: &str,
+    symbols: &FileSymbolTable,
+    prev_exports: &BTreeMap<(String, String), ValueOrigin>,
+    out: &mut BTreeMap<(String, String), ValueOrigin>,
+) {
+    let mut w = root.walk();
+    for child in root.children(&mut w) {
+        if child.kind() != "export_statement" {
+            continue;
+        }
+        let mut cw = child.walk();
+        for inner in child.named_children(&mut cw) {
+            match inner.kind() {
+                "function_declaration" => {
+                    if let Some(name_node) = inner.child_by_field_name("name")
+                        && let Some(body) = inner.child_by_field_name("body")
+                    {
+                        let name = node_text(name_node, source).trim().to_string();
+                        if let Some(origin) = classify_ts_exported_helper_fn(
+                            body,
+                            source,
+                            rel_path,
+                            symbols,
+                            prev_exports,
+                        ) {
+                            out.insert((rel_path.to_string(), name), origin);
+                        }
+                    }
+                }
+                "lexical_declaration" | "variable_declaration" => {
+                    let mut dw = inner.walk();
+                    for decl in inner.named_children(&mut dw) {
+                        if decl.kind() == "variable_declarator"
+                            && let (Some(name_node), Some(val_node)) = (
+                                decl.child_by_field_name("name"),
+                                decl.child_by_field_name("value"),
+                            )
+                            && matches!(val_node.kind(), "arrow_function" | "function_expression")
+                        {
+                            let name = node_text(name_node, source).trim().to_string();
+                            let body = val_node.child_by_field_name("body").unwrap_or(val_node);
+                            if let Some(origin) = classify_ts_exported_helper_fn(
+                                body,
+                                source,
+                                rel_path,
+                                symbols,
+                                prev_exports,
+                            ) {
+                                out.insert((rel_path.to_string(), name), origin);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(super) fn classify_ts_exported_helper_fn(
+    body: Node<'_>,
+    source: &str,
+    rel_path: &str,
+    symbols: &FileSymbolTable,
+    prev_exports: &BTreeMap<(String, String), ValueOrigin>,
+) -> Option<ValueOrigin> {
+    let mut state = DataflowState {
+        file: rel_path,
+        helper_exports: prev_exports,
+        env: BTreeMap::new(),
+        mock_vars: BTreeSet::new(),
+        test_mocked_modules: BTreeSet::new(),
+        tainted_by_callback_or_receiver: BTreeSet::new(),
+        asserted_identifiers: BTreeSet::new(),
+        assertions: Vec::new(),
+        ignored_prod_calls: Vec::new(),
+    };
+
+    if body.kind() == "statement_block" {
+        analyze_statement_sequence(body, source, symbols, &mut state);
+        let mut saw_return = false;
+        let mut combined = ValueOrigin::LocalPure;
+        collect_return_origins(
+            body,
+            source,
+            symbols,
+            &state,
+            &mut saw_return,
+            &mut combined,
+        );
+        if contains_production_call(body, source, symbols, &state) {
+            return Some(ValueOrigin::ProductionDerived);
+        }
+        if saw_return {
+            return match combined {
+                ValueOrigin::ProductionDerived => Some(ValueOrigin::ProductionDerived),
+                ValueOrigin::LocalPure => Some(ValueOrigin::LocalPure),
+                _ => None,
+            };
+        }
+        return None;
+    }
+
+    match eval_expr(body, source, symbols, &state) {
+        ValueOrigin::ProductionDerived => Some(ValueOrigin::ProductionDerived),
+        ValueOrigin::LocalPure => Some(ValueOrigin::LocalPure),
+        _ => None,
+    }
+}
+
+pub(super) fn collect_return_origins(
+    node: Node<'_>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+    saw_return: &mut bool,
+    combined: &mut ValueOrigin,
+) {
+    if node.kind() == "return_statement" {
+        let mut w = node.walk();
+        for ch in node.named_children(&mut w) {
+            let o = eval_expr(ch, source, symbols, state);
+            *combined = if !*saw_return { o } else { combined.join(o) };
+            *saw_return = true;
+        }
+        return;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_return_origins(ch, source, symbols, state, saw_return, combined);
+    }
+}

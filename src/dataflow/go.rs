@@ -1,0 +1,513 @@
+//! Go `_test.go` data-flow (CP009, CP012).
+
+use super::*;
+
+/// Runs conservative intraprocedural assertion data-flow analysis on Go `_test.go` files.
+pub fn analyze_go_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    visit_go_tests(root, source, file, out);
+}
+
+pub(super) fn visit_go_tests(node: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    if matches!(node.kind(), "function_declaration" | "method_declaration") {
+        let fn_name = node
+            .child_by_field_name("name")
+            .map(|n| node_text(n, source).trim())
+            .unwrap_or("");
+        let is_go_test = (file.ends_with("_test.go") || Language::is_test_file(Path::new(file)))
+            && fn_name.starts_with("Test")
+            && node
+                .child_by_field_name("parameters")
+                .is_some_and(|p| node_text(p, source).contains("testing.T"));
+
+        if is_go_test && let Some(body) = node.child_by_field_name("body") {
+            analyze_go_test_body(body, source, file, fn_name, out);
+            return;
+        }
+    }
+
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        visit_go_tests(ch, source, file, out);
+    }
+}
+
+pub(super) struct GoTestState<'a> {
+    env: BTreeMap<String, ValueOrigin>,
+    asserted_identifiers: BTreeSet<String>,
+    assertions: Vec<AssertionRecord<'a>>,
+    ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+}
+
+pub(super) fn analyze_go_test_body<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    file: &str,
+    fn_name: &str,
+    out: &mut FileAnalysis,
+) {
+    let mut state = GoTestState {
+        env: BTreeMap::new(),
+        asserted_identifiers: BTreeSet::new(),
+        assertions: Vec::new(),
+        ignored_calls: Vec::new(),
+    };
+    analyze_go_block(body, source, &mut state);
+
+    let mut emitted_disconnected = false;
+    let mut has_non_pure_assertion = false;
+    for rec in &state.assertions {
+        match rec.origin {
+            ValueOrigin::LocalPure => {
+                if is_tautological_go_text(rec.text) {
+                    continue;
+                }
+                emitted_disconnected = true;
+                let mut finding = make_finding(
+                    FindingKind::DisconnectedAssertion,
+                    Severity::High,
+                    file,
+                    rec.node,
+                    fn_name,
+                    format!(
+                        "Go assertion `{}` in `{fn_name}` checks only local constants/literals with no data-flow dependency on production code",
+                        rec.text.lines().next().unwrap_or("").trim()
+                    ),
+                    source,
+                );
+                finding.confidence = Confidence::High;
+                out.findings.push(finding);
+            }
+            ValueOrigin::ProductionDerived
+            | ValueOrigin::MockedProduction
+            | ValueOrigin::Unknown => {
+                has_non_pure_assertion = true;
+            }
+        }
+    }
+
+    if !state.ignored_calls.is_empty() && !has_non_pure_assertion {
+        for (stmt_node, sym, captures) in &state.ignored_calls {
+            if captures
+                .iter()
+                .any(|id| state.asserted_identifiers.contains(id))
+            {
+                continue;
+            }
+            let mut finding = make_finding(
+                FindingKind::IgnoredProductionReturn,
+                Severity::Medium,
+                file,
+                *stmt_node,
+                sym,
+                format!(
+                    "Go test `{fn_name}` invokes `{sym}` but discards its return value without asserting production-derived state"
+                ),
+                source,
+            );
+            finding.confidence = if emitted_disconnected || state.assertions.is_empty() {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            };
+            out.findings.push(finding);
+        }
+    }
+}
+
+pub(super) fn analyze_go_block<'a>(block: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
+    let mut w = block.walk();
+    for stmt in block.children(&mut w) {
+        analyze_go_stmt(stmt, source, state);
+    }
+}
+
+pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
+    match stmt.kind() {
+        "short_var_declaration" | "assignment_statement" => {
+            let (Some(left), Some(right)) = (
+                stmt.child_by_field_name("left"),
+                stmt.child_by_field_name("right"),
+            ) else {
+                return;
+            };
+            let mut rhs_exprs = Vec::new();
+            let mut rw = right.walk();
+            for ch in right.named_children(&mut rw) {
+                rhs_exprs.push(ch);
+            }
+            let mut lhs_names = Vec::new();
+            collect_go_lhs_names(left, source, &mut lhs_names);
+
+            if lhs_names.iter().all(|n| n == "_") {
+                for rhs in &rhs_exprs {
+                    if rhs.kind() == "call_expression"
+                        && let Some(sym) = go_ignored_prod_symbol(*rhs, source)
+                    {
+                        let mut captures = Vec::new();
+                        collect_go_identifiers(*rhs, source, &mut captures);
+                        state.ignored_calls.push((stmt, sym, captures));
+                    }
+                }
+                return;
+            }
+
+            let joined = rhs_exprs
+                .iter()
+                .map(|r| eval_go_expr(*r, source, state))
+                .reduce(ValueOrigin::join)
+                .unwrap_or(ValueOrigin::Unknown);
+
+            for (idx, name) in lhs_names.into_iter().enumerate() {
+                if name == "_" {
+                    continue;
+                }
+                let origin = rhs_exprs
+                    .get(idx)
+                    .map(|r| eval_go_expr(*r, source, state))
+                    .unwrap_or(joined);
+                state.env.insert(name, origin);
+            }
+        }
+        "var_declaration" => {
+            let mut w = stmt.walk();
+            for ch in stmt.named_children(&mut w) {
+                if ch.kind() == "var_spec"
+                    && let Some(name_node) = ch.child_by_field_name("name")
+                {
+                    let origin = ch
+                        .child_by_field_name("value")
+                        .map(|v| eval_go_expr(v, source, state))
+                        .unwrap_or(ValueOrigin::LocalPure);
+                    let mut names = Vec::new();
+                    collect_go_lhs_names(name_node, source, &mut names);
+                    for n in names {
+                        state.env.insert(n, origin);
+                    }
+                }
+            }
+        }
+        "call_expression" => {
+            if is_go_assert_call(stmt, source) {
+                record_go_call_assertion(stmt, stmt, source, state);
+            } else if let Some(sym) = go_ignored_prod_symbol(stmt, source) {
+                let mut captures = Vec::new();
+                collect_go_identifiers(stmt, source, &mut captures);
+                state.ignored_calls.push((stmt, sym, captures));
+            }
+        }
+        "expression_statement" => {
+            let mut w = stmt.walk();
+            if let Some(expr) = stmt.named_children(&mut w).next()
+                && expr.kind() == "call_expression"
+            {
+                if is_go_assert_call(expr, source) {
+                    record_go_call_assertion(expr, stmt, source, state);
+                } else if let Some(sym) = go_ignored_prod_symbol(expr, source) {
+                    let mut captures = Vec::new();
+                    collect_go_identifiers(expr, source, &mut captures);
+                    state.ignored_calls.push((stmt, sym, captures));
+                }
+            }
+        }
+        "if_statement" => {
+            let before = state.env.clone();
+            if let Some(init) = stmt.child_by_field_name("initializer") {
+                analyze_go_stmt(init, source, state);
+            }
+            if let Some(cond) = stmt.child_by_field_name("condition")
+                && let Some(conseq) = stmt.child_by_field_name("consequence")
+            {
+                if block_contains_go_t_failure(conseq, source) {
+                    let mut ids = Vec::new();
+                    collect_go_identifiers(cond, source, &mut ids);
+                    for id in ids {
+                        state.asserted_identifiers.insert(id);
+                    }
+                    let origin = eval_go_expr(cond, source, state);
+                    state.assertions.push(AssertionRecord {
+                        node: stmt,
+                        origin,
+                        text: node_text(stmt, source).trim(),
+                    });
+                } else {
+                    analyze_go_block(conseq, source, state);
+                }
+            }
+            if let Some(alt) = stmt.child_by_field_name("alternative") {
+                analyze_go_stmt(alt, source, state);
+            }
+            for (k, prev) in before {
+                if let Some(cur) = state.env.get_mut(&k)
+                    && *cur != prev
+                {
+                    *cur = prev.join(*cur);
+                }
+            }
+        }
+        "statement_list" | "for_statement" | "block" => {
+            analyze_go_block(stmt, source, state);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn block_contains_go_t_failure(node: Node<'_>, source: &str) -> bool {
+    if node.kind() == "call_expression"
+        && let Some(func) = node.child_by_field_name("function")
+        && matches!(
+            node_text(func, source).trim(),
+            "t.Error" | "t.Errorf" | "t.Fatal" | "t.Fatalf" | "t.Fail" | "t.FailNow"
+        )
+    {
+        return true;
+    }
+    let mut w = node.walk();
+    node.children(&mut w)
+        .any(|c| block_contains_go_t_failure(c, source))
+}
+
+pub(super) fn is_go_assert_call(call: Node<'_>, source: &str) -> bool {
+    let Some(func) = call.child_by_field_name("function") else {
+        return false;
+    };
+    let fn_txt = node_text(func, source).trim();
+    fn_txt.starts_with("assert.") || fn_txt.starts_with("require.")
+}
+
+pub(super) fn record_go_call_assertion<'a>(
+    call: Node<'a>,
+    stmt: Node<'a>,
+    source: &'a str,
+    state: &mut GoTestState<'a>,
+) {
+    let mut ids = Vec::new();
+    collect_go_identifiers(call, source, &mut ids);
+    for id in ids {
+        state.asserted_identifiers.insert(id);
+    }
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return;
+    };
+    let mut aw = args.walk();
+    let named: Vec<Node<'_>> = args.named_children(&mut aw).collect();
+    // Skip leading `t` parameter in `assert.Equal(t, actual, expected)` / `require.True(t, cond)`.
+    let value_args = if named
+        .first()
+        .is_some_and(|n| node_text(*n, source).trim() == "t")
+    {
+        &named[1..]
+    } else {
+        &named[..]
+    };
+    let mut combined = ValueOrigin::LocalPure;
+    if value_args.is_empty() {
+        combined = ValueOrigin::Unknown;
+    } else {
+        for (i, arg) in value_args.iter().enumerate() {
+            let o = eval_go_expr(*arg, source, state);
+            combined = if i == 0 { o } else { combined.join(o) };
+        }
+    }
+    state.assertions.push(AssertionRecord {
+        node: stmt,
+        origin: combined,
+        text: node_text(call, source).trim(),
+    });
+}
+
+pub(super) fn is_tautological_go_text(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if (compact.starts_with("assert.True(") || compact.starts_with("require.True("))
+        && compact.ends_with(",true)")
+    {
+        return true;
+    }
+    if (compact.starts_with("assert.Equal(") || compact.starts_with("require.Equal("))
+        && let Some(start) = compact.find('(')
+        && let Some(end) = compact.rfind(')')
+    {
+        let args: Vec<&str> = compact[start + 1..end].split(',').collect();
+        if args.len() >= 3 && !args[1].is_empty() && args[1] == args[2] {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>) -> ValueOrigin {
+    match node.kind() {
+        "int_literal"
+        | "float_literal"
+        | "imaginary_literal"
+        | "rune_literal"
+        | "interpreted_string_literal"
+        | "raw_string_literal"
+        | "true"
+        | "false"
+        | "nil" => ValueOrigin::LocalPure,
+        "binary_expression"
+        | "unary_expression"
+        | "parenthesized_expression"
+        | "type_conversion_expression"
+        | "composite_literal"
+        | "literal_value"
+        | "literal_element"
+        | "keyed_element"
+        | "slice_expression" => {
+            let mut out = ValueOrigin::LocalPure;
+            let mut w = node.walk();
+            for ch in node.named_children(&mut w) {
+                if matches!(
+                    ch.kind(),
+                    "type_identifier" | "slice_type" | "map_type" | "struct_type"
+                ) {
+                    continue;
+                }
+                out = out.join(eval_go_expr(ch, source, state));
+            }
+            out
+        }
+        "identifier" => {
+            let name = node_text(node, source).trim();
+            state.env.get(name).copied().unwrap_or(ValueOrigin::Unknown)
+        }
+        "selector_expression" | "index_expression" => {
+            if let Some(op) = node
+                .child_by_field_name("operand")
+                .or_else(|| node.child_by_field_name("expression"))
+            {
+                eval_go_expr(op, source, state)
+            } else {
+                ValueOrigin::Unknown
+            }
+        }
+        "call_expression" => {
+            let Some(func) = node.child_by_field_name("function") else {
+                return ValueOrigin::Unknown;
+            };
+            let fn_txt = node_text(func, source).trim();
+            if matches!(
+                fn_txt,
+                "len"
+                    | "cap"
+                    | "make"
+                    | "new"
+                    | "append"
+                    | "copy"
+                    | "delete"
+                    | "min"
+                    | "max"
+                    | "clear"
+                    | "int"
+                    | "int64"
+                    | "int32"
+                    | "uint"
+                    | "uint64"
+                    | "float64"
+                    | "string"
+                    | "bool"
+                    | "byte"
+                    | "rune"
+            ) {
+                return eval_go_args(node, source, state);
+            }
+            if let Some((pkg, _)) = fn_txt.split_once('.') {
+                if pkg == "t" || pkg == "assert" || pkg == "require" {
+                    return ValueOrigin::Unknown;
+                }
+                if matches!(
+                    pkg,
+                    "fmt"
+                        | "strings"
+                        | "strconv"
+                        | "math"
+                        | "bytes"
+                        | "errors"
+                        | "sort"
+                        | "slices"
+                        | "maps"
+                ) {
+                    return eval_go_args(node, source, state);
+                }
+            }
+            ValueOrigin::ProductionDerived
+        }
+        _ => ValueOrigin::Unknown,
+    }
+}
+
+pub(super) fn eval_go_args(call: Node<'_>, source: &str, state: &GoTestState<'_>) -> ValueOrigin {
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return ValueOrigin::LocalPure;
+    };
+    let mut out = ValueOrigin::LocalPure;
+    let mut w = args.walk();
+    for ch in args.named_children(&mut w) {
+        out = out.join(eval_go_expr(ch, source, state));
+    }
+    out
+}
+
+pub(super) fn go_ignored_prod_symbol(call: Node<'_>, source: &str) -> Option<String> {
+    let func = call.child_by_field_name("function")?;
+    let fn_txt = node_text(func, source).trim();
+    if let Some((pkg, method)) = fn_txt.split_once('.') {
+        if matches!(pkg, "t" | "fmt" | "log" | "assert" | "require" | "testing") {
+            return None;
+        }
+        let lower_m = method.to_ascii_lowercase();
+        if lower_m.starts_with("set")
+            || lower_m.starts_with("add")
+            || lower_m.starts_with("push")
+            || lower_m.starts_with("register")
+            || lower_m.starts_with("close")
+            || lower_m.starts_with("reset")
+            || lower_m.starts_with("cleanup")
+        {
+            return None;
+        }
+        return Some(fn_txt.to_string());
+    }
+    if matches!(
+        fn_txt,
+        "len"
+            | "make"
+            | "new"
+            | "append"
+            | "copy"
+            | "delete"
+            | "close"
+            | "panic"
+            | "recover"
+            | "print"
+            | "println"
+    ) {
+        return None;
+    }
+    Some(fn_txt.to_string())
+}
+
+pub(super) fn collect_go_lhs_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    if node.kind() == "identifier" {
+        out.push(node_text(node, source).trim().to_string());
+        return;
+    }
+    let mut w = node.walk();
+    for ch in node.named_children(&mut w) {
+        collect_go_lhs_names(ch, source, out);
+    }
+}
+
+pub(super) fn collect_go_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    if node.kind() == "identifier" {
+        let name = node_text(node, source).trim();
+        if !name.is_empty() && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+        return;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_go_identifiers(ch, source, out);
+    }
+}

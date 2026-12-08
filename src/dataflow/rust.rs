@@ -1,0 +1,576 @@
+//! Rust `#[test]` data-flow (CP009, CP012).
+
+use super::*;
+
+// ============================================================================
+// Rust Intraprocedural Assertion Data-Flow Analysis (CP009, CP012)
+// ============================================================================
+
+/// Runs conservative intraprocedural data-flow analysis on Rust `#[test]` functions.
+pub fn analyze_rust_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    let has_prod_context = has_rust_prod_context(root, source);
+    visit_rust_tests(root, source, file, has_prod_context, out);
+}
+
+pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "use_declaration" => return true,
+            "mod_item" => {
+                let mut w = node.walk();
+                let is_cfg_test = rust_preceding_attrs(node, source)
+                    .iter()
+                    .any(|a| a.contains("cfg") && a.contains("test"));
+                if !is_cfg_test {
+                    for ch in node.children(&mut w) {
+                        stack.push(ch);
+                    }
+                }
+                continue;
+            }
+            "function_item" => {
+                let is_test = rust_preceding_attrs(node, source).iter().any(|a| {
+                    let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
+                    inner == "test" || inner.ends_with("::test")
+                });
+                if !is_test {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            stack.push(ch);
+        }
+    }
+    false
+}
+
+pub(super) fn rust_preceding_attrs(node: Node<'_>, source: &str) -> Vec<String> {
+    let mut attrs = Vec::new();
+    let mut cur = node.prev_sibling();
+    while let Some(sib) = cur {
+        match sib.kind() {
+            "attribute_item" => attrs.push(node_text(sib, source).trim().to_string()),
+            "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+        cur = sib.prev_sibling();
+    }
+    attrs
+}
+
+pub(super) fn visit_rust_tests(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    has_prod_context: bool,
+    out: &mut FileAnalysis,
+) {
+    if node.kind() == "function_item" {
+        let attrs = rust_preceding_attrs(node, source);
+        let is_test = attrs.iter().any(|a| {
+            let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
+            inner == "test" || inner.ends_with("::test")
+        });
+        let is_ignored = attrs.iter().any(|a| a.contains("ignore"));
+        let should_panic = attrs.iter().any(|a| a.contains("should_panic"));
+        if is_test
+            && !is_ignored
+            && !should_panic
+            && let Some(body) = node.child_by_field_name("body")
+        {
+            let fn_name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).trim().to_string())
+                .unwrap_or_else(|| "<unnamed>".to_string());
+            analyze_rust_test_body(body, source, file, &fn_name, has_prod_context, out);
+        }
+        return;
+    }
+
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        visit_rust_tests(ch, source, file, has_prod_context, out);
+    }
+}
+
+pub(super) struct RustTestState<'a> {
+    env: BTreeMap<String, ValueOrigin>,
+    asserted_identifiers: BTreeSet<String>,
+    assertions: Vec<AssertionRecord<'a>>,
+    ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+}
+
+pub(super) fn analyze_rust_test_body<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    file: &str,
+    fn_name: &str,
+    has_prod_context: bool,
+    out: &mut FileAnalysis,
+) {
+    let mut state = RustTestState {
+        env: BTreeMap::new(),
+        asserted_identifiers: BTreeSet::new(),
+        assertions: Vec::new(),
+        ignored_calls: Vec::new(),
+    };
+
+    analyze_rust_block(body, source, &mut state);
+
+    let mut has_non_pure_assertion = false;
+    let mut emitted_disconnected = false;
+    for rec in &state.assertions {
+        match rec.origin {
+            ValueOrigin::LocalPure => {
+                if !has_prod_context || is_tautological_rust_text(rec.text) {
+                    continue;
+                }
+                emitted_disconnected = true;
+                let mut finding = make_finding(
+                    FindingKind::DisconnectedAssertion,
+                    Severity::High,
+                    file,
+                    rec.node,
+                    fn_name,
+                    format!(
+                        "Assertion `{}` in Rust test `{fn_name}` checks only local constants/literals with no data-flow dependency on production code",
+                        rec.text.lines().next().unwrap_or("").trim()
+                    ),
+                    source,
+                );
+                finding.confidence = Confidence::High;
+                out.findings.push(finding);
+            }
+            ValueOrigin::ProductionDerived
+            | ValueOrigin::MockedProduction
+            | ValueOrigin::Unknown => {
+                has_non_pure_assertion = true;
+            }
+        }
+    }
+
+    if !state.ignored_calls.is_empty() && !has_non_pure_assertion {
+        for (stmt_node, sym, captures) in &state.ignored_calls {
+            if captures
+                .iter()
+                .any(|id| state.asserted_identifiers.contains(id))
+            {
+                continue;
+            }
+            let mut finding = make_finding(
+                FindingKind::IgnoredProductionReturn,
+                Severity::Medium,
+                file,
+                *stmt_node,
+                sym,
+                format!(
+                    "Rust test `{fn_name}` invokes `{sym}` but discards its return value without asserting production-derived state"
+                ),
+                source,
+            );
+            finding.confidence = if emitted_disconnected || state.assertions.is_empty() {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            };
+            out.findings.push(finding);
+        }
+    }
+}
+
+pub(super) fn analyze_rust_block<'a>(
+    block: Node<'a>,
+    source: &'a str,
+    state: &mut RustTestState<'a>,
+) {
+    let mut w = block.walk();
+    for stmt in block.children(&mut w) {
+        match stmt.kind() {
+            "let_declaration" => {
+                let Some(pat) = stmt.child_by_field_name("pattern") else {
+                    continue;
+                };
+                let pat_text = node_text(pat, source).trim();
+                let val_node = stmt.child_by_field_name("value");
+                if pat_text == "_"
+                    && let Some(val) = val_node
+                    && let Some(sym) = rust_ignored_call_symbol(val, source)
+                {
+                    let mut captures = Vec::new();
+                    collect_rust_identifiers(val, source, &mut captures);
+                    taint_rust_mutated_vars(val, source, state);
+                    state.ignored_calls.push((stmt, sym, captures));
+                    continue;
+                }
+                let origin = val_node
+                    .map(|v| eval_rust_expr(v, source, state))
+                    .unwrap_or(ValueOrigin::LocalPure);
+                let mut bound = Vec::new();
+                collect_rust_identifiers(pat, source, &mut bound);
+                for id in bound {
+                    if id != "_" {
+                        state.env.insert(id, origin);
+                    }
+                }
+                if let Some(val) = val_node {
+                    taint_rust_mutated_vars(val, source, state);
+                }
+            }
+            "expression_statement" => {
+                let mut ew = stmt.walk();
+                if let Some(expr) = stmt.named_children(&mut ew).next() {
+                    handle_rust_expr_stmt(stmt, expr, source, state);
+                }
+            }
+            "macro_invocation" => {
+                collect_rust_assert_macro(stmt, source, state);
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn handle_rust_expr_stmt<'a>(
+    stmt: Node<'a>,
+    expr: Node<'a>,
+    source: &'a str,
+    state: &mut RustTestState<'a>,
+) {
+    if expr.kind() == "macro_invocation" {
+        collect_rust_assert_macro(expr, source, state);
+        return;
+    }
+    if expr.kind() == "assignment_expression"
+        && let (Some(left), Some(right)) = (
+            expr.child_by_field_name("left"),
+            expr.child_by_field_name("right"),
+        )
+    {
+        let origin = eval_rust_expr(right, source, state);
+        let mut ids = Vec::new();
+        collect_rust_identifiers(left, source, &mut ids);
+        for id in ids {
+            state.env.insert(id, origin);
+        }
+        return;
+    }
+    taint_rust_mutated_vars(expr, source, state);
+    if let Some(sym) = rust_ignored_call_symbol(expr, source) {
+        let mut captures = Vec::new();
+        collect_rust_identifiers(expr, source, &mut captures);
+        state.ignored_calls.push((stmt, sym, captures));
+    }
+}
+
+pub(super) fn collect_rust_assert_macro<'a>(
+    node: Node<'a>,
+    source: &'a str,
+    state: &mut RustTestState<'a>,
+) {
+    let Some(macro_node) = node.child_by_field_name("macro") else {
+        return;
+    };
+    let name = node_text(macro_node, source).trim();
+    if !matches!(
+        name,
+        "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+    ) {
+        return;
+    }
+    let text = node_text(node, source);
+    let mut ids = Vec::new();
+    collect_rust_identifiers(node, source, &mut ids);
+    for id in ids {
+        state.asserted_identifiers.insert(id);
+    }
+
+    let origin = eval_rust_macro_assert_origin(name, node, source, state);
+    state
+        .assertions
+        .push(AssertionRecord { node, origin, text });
+}
+
+pub(super) fn eval_rust_macro_assert_origin(
+    macro_name: &str,
+    node: Node<'_>,
+    source: &str,
+    state: &RustTestState<'_>,
+) -> ValueOrigin {
+    let mut w = node.walk();
+    let Some(tt) = node.children(&mut w).find(|c| c.kind() == "token_tree") else {
+        return ValueOrigin::Unknown;
+    };
+    let mut inner_origin = ValueOrigin::LocalPure;
+    let mut saw_any = false;
+    let mut parser = tree_sitter::Parser::new();
+    let _ = parser.set_language(&tree_sitter_rust::LANGUAGE.into());
+
+    let raw = node_text(tt, source).trim();
+    let unwrapped = raw
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
+        .unwrap_or(raw);
+    let parts = split_rust_args_top_level(unwrapped);
+    let check_count = if macro_name.ends_with("_eq") || macro_name.ends_with("_ne") {
+        parts.len().min(2)
+    } else {
+        parts.len().min(1)
+    };
+
+    for part in &parts[..check_count] {
+        saw_any = true;
+        let snippet = format!("fn __probe() {{ let _ = {part}; }}");
+        if let Some(tree) = parser.parse(&snippet, None) {
+            let probe_root = tree.root_node();
+            if let Some(val_node) = find_first_kind(probe_root, "let_declaration")
+                .and_then(|ld| ld.child_by_field_name("value"))
+            {
+                let o = eval_rust_expr(val_node, &snippet, state);
+                inner_origin = inner_origin.join(o);
+            } else {
+                inner_origin = inner_origin.join(ValueOrigin::Unknown);
+            }
+        } else {
+            inner_origin = ValueOrigin::Unknown;
+        }
+    }
+
+    if saw_any {
+        inner_origin
+    } else {
+        ValueOrigin::Unknown
+    }
+}
+
+pub(super) fn find_first_kind<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
+    if node.kind() == kind {
+        return Some(node);
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        if let Some(found) = find_first_kind(ch, kind) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub(super) fn eval_rust_expr(
+    node: Node<'_>,
+    source: &str,
+    state: &RustTestState<'_>,
+) -> ValueOrigin {
+    match node.kind() {
+        "integer_literal" | "float_literal" | "string_literal" | "raw_string_literal"
+        | "char_literal" | "boolean_literal" => ValueOrigin::LocalPure,
+        "identifier" => {
+            let name = node_text(node, source).trim();
+            state.env.get(name).copied().unwrap_or(ValueOrigin::Unknown)
+        }
+        "parenthesized_expression"
+        | "unary_expression"
+        | "binary_expression"
+        | "tuple_expression"
+        | "array_expression"
+        | "type_cast_expression" => {
+            let mut out = ValueOrigin::LocalPure;
+            let mut w = node.walk();
+            for ch in node.named_children(&mut w) {
+                out = out.join(eval_rust_expr(ch, source, state));
+            }
+            out
+        }
+        "reference_expression" => {
+            if node_text(node, source).trim_start().starts_with("&mut") {
+                return ValueOrigin::Unknown;
+            }
+            let mut w = node.walk();
+            if let Some(inner) = node.named_children(&mut w).next() {
+                eval_rust_expr(inner, source, state)
+            } else {
+                ValueOrigin::Unknown
+            }
+        }
+        "field_expression" | "index_expression" => {
+            if let Some(val) = node.child_by_field_name("value") {
+                eval_rust_expr(val, source, state)
+            } else {
+                ValueOrigin::Unknown
+            }
+        }
+        "call_expression" => {
+            if let Some(func) = node.child_by_field_name("function") {
+                let fn_txt = node_text(func, source).trim();
+                if fn_txt == "String::from"
+                    && let Some(args) = node.child_by_field_name("arguments")
+                {
+                    let mut out = ValueOrigin::LocalPure;
+                    let mut w = args.walk();
+                    for arg in args.named_children(&mut w) {
+                        out = out.join(eval_rust_expr(arg, source, state));
+                    }
+                    return out;
+                }
+                if func.kind() == "field_expression"
+                    && let Some(field) = func.child_by_field_name("field")
+                    && matches!(
+                        node_text(field, source).trim(),
+                        "to_string" | "to_owned" | "len" | "is_empty"
+                    )
+                    && let Some(recv) = func.child_by_field_name("value")
+                    && eval_rust_expr(recv, source, state) == ValueOrigin::LocalPure
+                {
+                    return ValueOrigin::LocalPure;
+                }
+            }
+            ValueOrigin::ProductionDerived
+        }
+        "await_expression" | "try_expression" => ValueOrigin::ProductionDerived,
+        _ => ValueOrigin::Unknown,
+    }
+}
+
+pub(super) fn rust_ignored_call_symbol(expr: Node<'_>, source: &str) -> Option<String> {
+    let mut cur = expr;
+    while matches!(
+        cur.kind(),
+        "parenthesized_expression" | "await_expression" | "try_expression"
+    ) {
+        let mut w = cur.walk();
+        cur = cur.named_children(&mut w).next()?;
+    }
+    if cur.kind() != "call_expression" {
+        return None;
+    }
+    let func = cur.child_by_field_name("function")?;
+    let fn_txt = node_text(func, source).trim();
+    if fn_txt.starts_with("std::")
+        || fn_txt.starts_with("fs::")
+        || fn_txt.starts_with("thread::")
+        || matches!(fn_txt, "drop" | "Some" | "Ok" | "Err")
+    {
+        return None;
+    }
+    if func.kind() == "field_expression"
+        && let Some(field) = func.child_by_field_name("field")
+    {
+        let method = node_text(field, source).trim();
+        if matches!(
+            method,
+            "push"
+                | "push_str"
+                | "insert"
+                | "remove"
+                | "clear"
+                | "extend"
+                | "write"
+                | "write_all"
+                | "flush"
+                | "join"
+                | "unwrap"
+                | "expect"
+        ) {
+            return None;
+        }
+    }
+    Some(fn_txt.to_string())
+}
+
+pub(super) fn taint_rust_mutated_vars(node: Node<'_>, source: &str, state: &mut RustTestState<'_>) {
+    if node.kind() == "reference_expression"
+        && node_text(node, source).trim_start().starts_with("&mut")
+    {
+        let mut ids = Vec::new();
+        collect_rust_identifiers(node, source, &mut ids);
+        for id in ids {
+            state.env.insert(id, ValueOrigin::Unknown);
+        }
+    }
+    if node.kind() == "call_expression"
+        && let Some(func) = node.child_by_field_name("function")
+        && func.kind() == "field_expression"
+        && let Some(recv) = func.child_by_field_name("value")
+        && recv.kind() == "identifier"
+    {
+        let recv_name = node_text(recv, source).trim().to_string();
+        state.env.insert(recv_name, ValueOrigin::Unknown);
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        taint_rust_mutated_vars(ch, source, state);
+    }
+}
+
+pub(super) fn collect_rust_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    if node.kind() == "identifier" {
+        let name = node_text(node, source).trim();
+        if !name.is_empty() && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+        return;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_rust_identifiers(ch, source, out);
+    }
+}
+
+pub(super) fn split_rust_args_top_level(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut prev_escape = false;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if in_str {
+            if prev_escape {
+                prev_escape = false;
+            } else if ch == '\\' {
+                prev_escape = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(s[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..].trim());
+    }
+    out
+}
+
+pub(super) fn is_tautological_rust_text(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact == "assert!(true)" || compact == "debug_assert!(true)" {
+        return true;
+    }
+    for prefix in ["assert_eq!(", "debug_assert_eq!("] {
+        if let Some(rest) = compact.strip_prefix(prefix)
+            && let Some(inner) = rest.strip_suffix(')')
+            && let Some((lhs, rhs)) = inner.split_once(',')
+        {
+            return lhs == rhs;
+        }
+    }
+    false
+}
