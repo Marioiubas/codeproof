@@ -622,10 +622,20 @@ fn copy_project_to_workspace(
         }
 
         let target = dst.join(&rel);
-        if path.is_dir() {
+        let Some(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            // Never dereference: a link such as `key -> ~/.ssh/id_rsa` would copy
+            // host files into the sandbox. Recreate links that stay inside the
+            // project; drop everything else.
+            if copy_contained_symlink(src, path, &target)? {
+                initial.insert(PathBuf::from(&rel));
+            }
+        } else if file_type.is_dir() {
             fs::create_dir_all(&target)?;
             initial.insert(PathBuf::from(&rel));
-        } else if path.is_file() {
+        } else if file_type.is_file() {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -634,6 +644,38 @@ fn copy_project_to_workspace(
         }
     }
     Ok(initial)
+}
+
+/// Recreates `link` at `target` only when it resolves to a path inside `src_root`.
+/// Returns whether the link was recreated.
+fn copy_contained_symlink(src_root: &Path, link: &Path, target: &Path) -> Result<bool> {
+    let Ok(resolved) = link.canonicalize() else {
+        return Ok(false);
+    };
+    let root = src_root
+        .canonicalize()
+        .unwrap_or_else(|_| src_root.to_path_buf());
+    if !resolved.starts_with(&root) {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        let link_text = fs::read_link(link)?;
+        if link_text.is_absolute() {
+            // An absolute link would point back at the original tree from the copy.
+            return Ok(false);
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        std::os::unix::fs::symlink(link_text, target)?;
+        Ok(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Ok(false)
+    }
 }
 
 fn cleanup_workspace_contaminants(workspace_root: &Path, initial: &HashSet<PathBuf>) {

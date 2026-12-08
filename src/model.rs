@@ -640,6 +640,21 @@ pub struct TestRunSummary {
     pub output_truncated: bool,
     pub stdout_tail: String,
     pub stderr_tail: String,
+    /// Per-test outcomes parsed from runner output, when the format names each test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_tests: Option<ObservedTests>,
+}
+
+/// Individual test outcomes observed in test-runner output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedTests {
+    /// Recognised output formats, e.g. `libtest`, `pytest`, `tap`.
+    pub formats: Vec<String>,
+    /// False when runner output was truncated, so absence is not conclusive.
+    pub complete: bool,
+    pub passed: Vec<String>,
+    pub failed: Vec<String>,
+    pub ignored: Vec<String>,
 }
 
 /// Explicit policy verdict distinguishing observed failure from inconclusive/missing evidence.

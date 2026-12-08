@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.7.1`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.7.2`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.7.1-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.7.2-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.7.1
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.7.2
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.7.0`)
+## Core Capabilities (`v0.7.2`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP014`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
@@ -145,7 +145,7 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof verify [PATH]` | Full pipeline: AST scan, baseline tests, coverage, contracts, mutation, signed proof |
 | `codeproof scan [PATH]` | Static-only AST, data-flow & secret scan (never runs repo commands) |
 | `codeproof mutate [PATH]` | AST-guided mutation testing in isolated temp workspaces (`--diff`, `--filter`, `--full-suite`) |
-| `codeproof check-proof [PATH]` | Verify `.codeproof/report.json` SHA-256 digest, freshness, and `--verify-key` Ed25519 signature |
+| `codeproof check-proof [PATH]` | Verify `.codeproof/report.json` SHA-256 digest, freshness, and `--verify-key` Ed25519 signature (`--require-verdict pass`, `--require-signature` to gate on them) |
 | `codeproof compare <BASE> <CUR>` | Compare two reports (`terminal`, `json`, `markdown`), flagging regressions & `invalidated_requirements` |
 | `codeproof discover [PATH]` | Auto-discover candidate `[[requirements]]` from public symbols and tests (`--write`) |
 | `codeproof init [PATH]` | Generate starter `codeproof.toml` (see also [examples/codeproof.example.toml](examples/codeproof.example.toml)) |
@@ -154,7 +154,22 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
 | `codeproof bench` | Evaluate `regression` (60), `dev` (80), `heldout` JSON, or `all` with 95% Wilson CIs |
 | `codeproof watch [PATH]` | Re-run verification automatically when source files change |
-| `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server (`--allow-root`, `--read-only`) |
+| `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server; read-only by default (`--allow-root`, `--allow-exec`) |
+
+### Exit codes
+
+| Code | `verify` meaning |
+| --- | --- |
+| `0` | **PASS**: every gate passed with the evidence it requires |
+| `1` | **FAIL**: a gate failed on observed evidence |
+| `2` | Usage or runtime error (for example a project path that does not exist) |
+| `3` | **INCONCLUSIVE**: evidence is missing (no tests, tests not run, mapped tests never observed running, mutation skipped where required) |
+
+Treat `3` as a failure in CI unless you deliberately accept partial evidence. `scan` exits `1` when it finds integrity issues; `check-proof` exits `1` when the digest, freshness, signature or required verdict check fails.
+
+### Per-test evidence
+
+Since v0.7.2 a requirement is only **Verified** when each mapped test was observed running and passing in the test runner's output, not just when the suite exited 0. CodeProof reads per-test lines from `cargo test` (libtest), `pytest -v` / `pytest -rA`, and TAP (`node --test --test-reporter=tap`). A mapped test that never ran (for example a Rust file without its `mod` line) makes the requirement **NotTested**. Runner formats that do not name each test (plain `pytest`, Jest/Vitest default reporters) are reported as a limitation; use a verbose reporter to get per-test evidence.
 
 ---
 
@@ -193,7 +208,7 @@ Expose CodeProof to coding agents (Claude Code, Codex, Cursor, Antigravity) with
   "mcpServers": {
     "codeproof": {
       "command": "codeproof",
-      "args": ["mcp", "--allow-root", "/path/to/repo", "--read-only"]
+      "args": ["mcp", "--allow-root", "/path/to/repo"]
     }
   }
 }

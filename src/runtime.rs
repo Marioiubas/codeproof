@@ -1136,45 +1136,13 @@ pub fn build_execution_graph(
     }
 }
 
+/// True when any requirement file pattern covers `rel_path` (see [`crate::matcher`]).
 pub fn path_matches_patterns(rel_path: &str, patterns: &[String]) -> bool {
-    if patterns.is_empty() {
-        return false;
-    }
-    let norm = rel_path.replace('\\', "/");
-    for pat in patterns {
-        let p = pat.trim_start_matches("./").replace('\\', "/");
-        if p.ends_with('/') {
-            if norm.starts_with(&p) {
-                return true;
-            }
-        } else if norm == p || norm.contains(&p) {
-            return true;
-        }
-    }
-    false
+    crate::matcher::path_matches_any(rel_path, patterns)
 }
 
 fn test_matches_patterns(tc: &TestCase, req: &RequirementSpec) -> bool {
-    if tc
-        .requirement_ids
-        .iter()
-        .any(|id| id.eq_ignore_ascii_case(&req.id))
-    {
-        return true;
-    }
-    for pat in &req.tests {
-        let p_lower = pat.to_ascii_lowercase();
-        if tc.name.to_ascii_lowercase().contains(&p_lower)
-            || tc.file.to_ascii_lowercase().contains(&p_lower)
-            || tc
-                .requirement_ids
-                .iter()
-                .any(|id| id.eq_ignore_ascii_case(pat))
-        {
-            return true;
-        }
-    }
-    false
+    crate::matcher::test_matches(tc, req)
 }
 
 #[cfg(test)]

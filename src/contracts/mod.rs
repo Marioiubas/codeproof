@@ -4,7 +4,7 @@ pub mod sqlite;
 
 use crate::config::ContractSpec;
 use crate::exec::ExecutionPolicy;
-use crate::model::{ContractOutcome, ContractResult};
+use crate::model::{ContractOutcome, ContractResult, ExecutionMode};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -86,6 +86,21 @@ pub fn run_requirement_contracts(
     specs
         .iter()
         .map(|spec| match spec.kind.to_ascii_lowercase().as_str() {
+            // HTTP and SQLite adapters run on the host, outside the container, so
+            // they would bypass isolation. Report them as skipped instead.
+            kind @ ("http" | "sqlite") if policy.mode == ExecutionMode::Isolated => {
+                ContractResult {
+                    name: spec.name.clone(),
+                    requirement_id: spec.requirement_id.clone(),
+                    target: resolve_target_label(spec, cfg),
+                    outcome: ContractOutcome::Skipped,
+                    status_code: None,
+                    duration_ms: 0,
+                    message: format!(
+                        "`{kind}` contracts run on the host and are not available in isolated mode"
+                    ),
+                }
+            }
             "http" => http_adapter.evaluate(spec, &effective_cfg),
             "cli" => cli_adapter.evaluate(spec, &effective_cfg),
             "sqlite" => sqlite_adapter.evaluate(spec, &effective_cfg),

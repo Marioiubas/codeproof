@@ -38,8 +38,32 @@ jobs:
           fi
           echo "version=v${CARGO_VERSION}" >> "$GITHUB_OUTPUT"
 
-  build-archives:
+  # A tag must never publish code that has not passed the test suite, even if
+  # the tag was pushed without waiting for CI on its commit.
+  test:
     needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Ensure sqlite3 CLI
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+
+      - name: Self-verify must PASS
+        run: cargo run --locked -- verify . --no-artifact
+
+  build-archives:
+    needs: [preflight, test]
     strategy:
       fail-fast: false
       matrix:
@@ -179,6 +203,9 @@ jobs:
     if: github.ref_type == 'tag'
     needs: verify-dist
     runs-on: ubuntu-latest
+    # Add required reviewers or tag rules to this environment in the repository
+    # settings to require a human approval before anything is published.
+    environment: release
     permissions:
       contents: write
       id-token: write

@@ -29,7 +29,8 @@ impl Default for McpConfig {
     fn default() -> Self {
         Self {
             allow_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            read_only: false,
+            // Execution of repository commands is opt-in (`--allow-exec`).
+            read_only: true,
         }
     }
 }
@@ -203,7 +204,7 @@ fn tool_definitions() -> Value {
                     "jobs": { "type": "integer", "description": "Parallel mutation worker count (0 = auto)" },
                     "use_cache": { "type": "boolean", "description": "Whether to use content-addressed mutant cache (default true)" },
                     "coverage_path": { "type": "string", "description": "Optional path to LCOV or Istanbul coverage-final.json inside workspace" },
-                    "run_contracts": { "type": "boolean", "description": "Execute configured behavioral contracts (blocked in --read-only mode)" },
+                    "run_contracts": { "type": "boolean", "description": "Execute configured behavioral contracts (requires the server to run with --allow-exec)" },
                     "contract_base_url": { "type": "string", "description": "Override base URL for HTTP behavioral contracts" },
                     "allow_remote_contracts": { "type": "boolean", "description": "Allow non-loopback HTTP contract targets" }
                 }
@@ -295,7 +296,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "run_contracts",
-            "description": "Execute configured behavioral HTTP contract checks from codeproof.toml (blocked in --read-only mode).",
+            "description": "Execute configured behavioral HTTP contract checks from codeproof.toml (requires the server to run with --allow-exec).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -324,10 +325,12 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
         let root = resolve_allowed_path(&cfg.allow_root, path_str)?;
         match name {
             "verify_project" => {
+                // In read-only mode an omitted `skip_tests` means a static run,
+                // not an error.
                 let skip_tests = args
                     .get("skip_tests")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                    .unwrap_or(cfg.read_only);
                 let mutate = args
                     .get("mutate")
                     .and_then(|v| v.as_bool())
@@ -338,7 +341,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                     .unwrap_or(false);
                 if cfg.read_only && (!skip_tests || mutate || run_contracts) {
                     anyhow::bail!(
-                        "Execution denied: MCP server is running in --read-only mode (pass skip_tests=true, mutate=false, run_contracts=false)"
+                        "Execution denied: the MCP server is read-only (restart it with --allow-exec to run tests, mutations or contracts)"
                     );
                 }
                 let mut opts = VerifyOptions::for_path(root);
@@ -404,7 +407,9 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
             }
             "run_mutations" => {
                 if cfg.read_only {
-                    anyhow::bail!("Execution denied: MCP server is running in --read-only mode");
+                    anyhow::bail!(
+                        "Execution denied: the MCP server is read-only (restart it with --allow-exec)"
+                    );
                 }
                 let max_mutants = args
                     .get("max_mutants")
@@ -442,7 +447,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                 let cfg_digest = compute_config_digest(resolved_cfg_path.as_deref());
                 let dep_digest = compute_dependency_digest(&root);
                 let env_fp = build_environment_manifest(ExecutionMode::TrustedLocal).fingerprint;
-                let cache_path = use_cache.then(|| root.join(".codeproof/cache.json"));
+                let cache_path = use_cache.then(|| crate::cache::default_cache_path(&root));
                 let mut_opts = MutationOptions {
                     filter: filter.as_deref(),
                     max_mutants,
@@ -483,7 +488,9 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if cfg.read_only && (!skip_tests || mutate) {
-                    anyhow::bail!("Execution denied: MCP server is running in --read-only mode");
+                    anyhow::bail!(
+                        "Execution denied: the MCP server is read-only (restart it with --allow-exec)"
+                    );
                 }
                 let mut opts = VerifyOptions::for_path(root);
                 opts.run_tests = !skip_tests;
@@ -557,7 +564,9 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
             }
             "run_contracts" => {
                 if cfg.read_only {
-                    anyhow::bail!("Execution denied: MCP server is running in --read-only mode");
+                    anyhow::bail!(
+                        "Execution denied: the MCP server is read-only (restart it with --allow-exec)"
+                    );
                 }
                 let (config, _) = CodeProofConfig::load(&root, None)?;
                 let run_cfg = ContractRunConfig {
@@ -569,10 +578,13 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string())
                         .or_else(|| config.contract_config.base_url.clone()),
+                    // Both the caller and the repository must opt in: a repository
+                    // config alone can never widen network reach.
                     allow_remote: args
                         .get("allow_remote_contracts")
                         .and_then(|v| v.as_bool())
-                        .unwrap_or(config.contract_config.allow_remote),
+                        .unwrap_or(false)
+                        && config.contract_config.allow_remote,
                     default_timeout_ms: config.contract_config.default_timeout_ms,
                 };
                 let results = run_requirement_contracts(

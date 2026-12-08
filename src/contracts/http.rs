@@ -401,11 +401,7 @@ fn decode_chunked(raw: &[u8]) -> Vec<u8> {
 
 fn preview_body(body: &str) -> String {
     let trimmed = body.trim();
-    if trimmed.len() > 120 {
-        format!("{}...", &trimmed[..117])
-    } else {
-        trimmed.to_string()
-    }
+    crate::analyzer::clip_chars(trimmed, 120)
 }
 
 #[cfg(test)]

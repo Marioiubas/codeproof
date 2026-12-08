@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 const CACHE_SCHEMA_VERSION: &str = "0.4.0";
@@ -17,7 +17,7 @@ pub struct CacheEntry {
     pub duration_ms: u64,
 }
 
-/// Content-addressed mutant execution cache persisted atomically at `.codeproof/cache.json`.
+/// Content-addressed mutant execution cache, persisted atomically at [`default_cache_path`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MutantCache {
     pub schema_version: String,
@@ -31,6 +31,24 @@ impl Default for MutantCache {
             entries: BTreeMap::new(),
         }
     }
+}
+
+/// Default location of the mutant cache for the project at `root`.
+///
+/// The cache lives in the user's cache directory, never inside the repository:
+/// a repository-supplied `.codeproof/cache.json` could otherwise pre-seed
+/// "killed" results and fake a mutation score.
+pub fn default_cache_path(root: &Path) -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let digest = hex::encode(Sha256::digest(canonical.to_string_lossy().as_bytes()));
+    base.join("codeproof")
+        .join(&digest[..16])
+        .join("mutants.json")
 }
 
 impl MutantCache {

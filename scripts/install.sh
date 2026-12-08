@@ -3,7 +3,7 @@
 # checksum against the release's SHA256SUMS.txt, and installs the binary.
 #
 #   curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/install.sh | sh
-#   sh install.sh v0.7.1            # specific version
+#   sh install.sh v0.7.2            # specific version
 #
 # Environment overrides:
 #   CODEPROOF_INSTALL_DIR   install directory (default: $HOME/.local/bin)

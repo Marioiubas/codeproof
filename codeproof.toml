@@ -254,3 +254,27 @@ criticality = "high"
 files = ["src/verifier.rs", "src/compare.rs", "src/sarif.rs"]
 tests = ["CP-30"]
 min_assertions = 9
+
+[[requirements]]
+id = "CP-31"
+title = "No vacuous PASS: per-test execution evidence, missing-path refusal, and empty-tree INCONCLUSIVE"
+criticality = "critical"
+files = ["src/observed.rs", "src/verifier.rs", "src/runner.rs"]
+tests = ["CP-31"]
+min_assertions = 6
+
+[[requirements]]
+id = "CP-32"
+title = "Non-ASCII source safety and per-file analyzer panic containment"
+criticality = "critical"
+files = ["src/analyzer/mod.rs"]
+tests = ["CP-32"]
+min_assertions = 3
+
+[[requirements]]
+id = "CP-33"
+title = "Untrusted-repository hardening: git hooks/filters, ref injection, sqlite, host contracts, secrets, cache, MCP default"
+criticality = "critical"
+files = ["src/git.rs", "src/git_diff.rs", "src/contracts/sqlite.rs", "src/contracts/mod.rs", "src/exec.rs", "src/cache.rs", "src/mcp.rs"]
+tests = ["CP-33"]
+min_assertions = 12

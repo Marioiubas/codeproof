@@ -40,6 +40,15 @@ struct Cli {
     command: Commands,
 }
 
+/// Minimum recorded verdict accepted by `check-proof --require-verdict`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum RequiredVerdict {
+    /// Only PASS is accepted
+    Pass,
+    /// PASS or INCONCLUSIVE are accepted
+    NotFail,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum OutputFormat {
     Terminal,
@@ -252,6 +261,14 @@ enum Commands {
         /// Output format (`terminal` or `json`)
         #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
         format: OutputFormat,
+        /// Also fail (exit 1) unless the recorded verdict is PASS. Without this,
+        /// check-proof only checks integrity and freshness, so a fresh, intact
+        /// FAIL report exits 0.
+        #[arg(long, value_enum)]
+        require_verdict: Option<RequiredVerdict>,
+        /// Also fail unless the report carries a signature that verifies against --verify-key
+        #[arg(long, requires = "verify_key")]
+        require_signature: bool,
         /// Repository root path
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -342,8 +359,13 @@ enum Commands {
         /// Restrict all MCP tool file access to this workspace root (defaults to current working directory)
         #[arg(long)]
         allow_root: Option<PathBuf>,
-        /// Forbid executing repository test commands or mutations via MCP
-        #[arg(long)]
+        /// Allow MCP clients to execute the repository's test command, mutations
+        /// and contracts. Off by default: an agent connected to the server can
+        /// otherwise run arbitrary repository-supplied commands.
+        #[arg(long, conflicts_with = "read_only")]
+        allow_exec: bool,
+        /// Kept for compatibility: read-only is now the default
+        #[arg(long, hide = true)]
         read_only: bool,
     },
 }
@@ -516,7 +538,7 @@ fn run() -> Result<ExitCode> {
             format,
             output,
         } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let (cfg, resolved_cfg) = CodeProofConfig::load(&root, config.as_deref())?;
             let scan = scan_only(&root, config.as_deref())?;
             let diff_scope = match diff {
@@ -537,7 +559,7 @@ fn run() -> Result<ExitCode> {
                 eff_img,
             )
             .fingerprint;
-            let cache_path = (!no_cache).then(|| root.join(".codeproof/cache.json"));
+            let cache_path = (!no_cache).then(|| codeproof::cache::default_cache_path(&root));
 
             let mut_opts = MutationOptions {
                 filter: filter.as_deref(),
@@ -605,6 +627,8 @@ fn run() -> Result<ExitCode> {
             config,
             verify_key,
             format,
+            require_verdict,
+            require_signature,
             path,
         } => {
             let artifact_path = artifact.unwrap_or_else(|| path.join(".codeproof/report.json"));
@@ -661,13 +685,32 @@ fn run() -> Result<ExitCode> {
                     println!("Note                  : {}", check.authenticity_note);
                 }
             }
-            let sig_ok = check.signature_valid != Some(false);
+            let sig_ok = if require_signature {
+                check.signature_valid == Some(true)
+            } else {
+                check.signature_valid != Some(false)
+            };
+            let verdict_ok = match require_verdict {
+                None => true,
+                Some(RequiredVerdict::Pass) => check.report_verdict == Verdict::Pass,
+                Some(RequiredVerdict::NotFail) => check.report_verdict != Verdict::Fail,
+            };
+            if !verdict_ok && !matches!(format, OutputFormat::Json) {
+                eprintln!(
+                    "codeproof: recorded verdict {} does not meet --require-verdict",
+                    check.report_verdict.label()
+                );
+            }
+            if require_signature && !sig_ok && !matches!(format, OutputFormat::Json) {
+                eprintln!("codeproof: --require-signature: no valid signature for the given key");
+            }
             Ok(
                 if check.proof_hash_valid
                     && check.source_tree_fresh
                     && check.config_fresh
                     && check.dependencies_fresh
                     && sig_ok
+                    && verdict_ok
                 {
                     ExitCode::SUCCESS
                 } else {
@@ -708,7 +751,7 @@ fn run() -> Result<ExitCode> {
             write,
             force,
         } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let (cfg, _) = CodeProofConfig::load(&root, config.as_deref())?;
             let items = discover_requirements(&root, &cfg)?;
             let toml_out = render_discovered_toml(
@@ -750,7 +793,7 @@ fn run() -> Result<ExitCode> {
             max_mutants,
             max_cycles,
         } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let mut last_hash = String::new();
             let mut cycle = 0usize;
             let mut last_verdict;
@@ -811,7 +854,7 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Doctor { path, format } => {
-            let root = path.canonicalize().unwrap_or(path);
+            let root = codeproof::verifier::resolve_project_root(&path)?;
             let report = run_doctor(&root);
             match format {
                 OutputFormat::Json => {
@@ -842,13 +885,14 @@ fn run() -> Result<ExitCode> {
         }
         Commands::Mcp {
             allow_root,
-            read_only,
+            allow_exec,
+            read_only: _,
         } => {
             let cfg = McpConfig {
                 allow_root: allow_root.unwrap_or_else(|| {
                     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
                 }),
-                read_only,
+                read_only: !allow_exec,
             };
             mcp::serve_stdio_with_config(&cfg)?;
             Ok(ExitCode::SUCCESS)

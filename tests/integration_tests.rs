@@ -595,7 +595,9 @@ fn test_content_addressed_mutant_cache_hit_and_invalidation() {
     let mut1 = rep1.mutation.expect("mutation 1");
     assert_eq!(mut1.cached_hits, 0);
     assert!(mut1.tested > 0);
-    assert!(demo_copy.join(".codeproof/cache.json").exists());
+    // The cache lives outside the repository so the repository cannot pre-seed it.
+    assert!(codeproof::cache::default_cache_path(&demo_copy).exists());
+    assert!(!demo_copy.join(".codeproof/cache.json").exists());
 
     // Run 2: warm cache -> all mutants served from cache instantly
     let rep2 = verify_project(&opts).expect("run 2");
