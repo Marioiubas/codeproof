@@ -31,6 +31,7 @@
     "files": 271,
     "findings": {
       "assertionless_test": 109,
+      "disconnected_assertion": 1,
       "ignored_production_return": 42,
       "placeholder_impl": 26,
       "skipped_test": 18,

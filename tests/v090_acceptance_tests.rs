@@ -641,3 +641,52 @@ class AuthTest {
         res.findings
     );
 }
+
+// @req(CP-36)
+#[test]
+fn java_method_call_inside_an_assertion_does_not_hide_a_disconnected_assertion() {
+    // Escape tracking (a local passed to or mutated by another call is no
+    // longer pure) must not treat reads inside the assertion as escapes.
+    let src = r#"
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+class LenTest {
+    @Test
+    void localStringLen() {
+        String s = "abc";
+        assertEquals(3, s.length());
+    }
+}
+"#;
+    let res = analyze_source("src/test/java/LenTest.java", Language::Java, src).unwrap();
+    assert!(
+        res.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DisconnectedAssertion),
+        "{:?}",
+        res.findings
+    );
+
+    // A local mutated by a call outside the assertion is not pure.
+    let src = r#"
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+class WriterTest {
+    @Test
+    void writes() {
+        StringWriter out = new StringWriter();
+        JsonWriter w = new JsonWriter(out);
+        w.value(1);
+        assertEquals("1", out.toString());
+    }
+}
+"#;
+    let res = analyze_source("src/test/java/WriterTest.java", Language::Java, src).unwrap();
+    assert!(
+        !res.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::DisconnectedAssertion),
+        "{:?}",
+        res.findings
+    );
+}

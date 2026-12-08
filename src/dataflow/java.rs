@@ -108,6 +108,11 @@ pub(super) fn collect_java_escaped_locals(
         collect_java_identifiers(n, source, &mut ids);
         out.extend(ids);
     };
+    // Calls inside an assertion only read their operands
+    // (`assertEquals(3, s.length())`); they do not make a local escape.
+    if node.kind() == "method_invocation" && is_java_assertion_call(node, source, helpers) {
+        return;
+    }
     match node.kind() {
         "update_expression" => mark_ids(node, out),
         "assignment_expression" => {
@@ -122,7 +127,7 @@ pub(super) fn collect_java_escaped_locals(
             }
         }
         "lambda_expression" => mark_ids(node, out),
-        "method_invocation" if !is_java_assertion_call(node, source, helpers) => {
+        "method_invocation" => {
             if let Some(obj) = node.child_by_field_name("object")
                 && obj.kind() == "identifier"
             {
