@@ -322,7 +322,7 @@ pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
 // eval
 // ---------------------------------------------------------------------------
 
-use codeproof::accept::eval::{agent, dataset, model};
+use codeproof::accept::eval::{agent, dataset, judge, model};
 use codeproof::accept::evidence::{AcceptanceReport, CheckVerdict};
 
 #[derive(Debug, clap::Subcommand)]
@@ -335,6 +335,45 @@ pub enum EvalCommand {
     Agent(EvalAgentArgs),
     /// Check a dataset's integrity, provenance and contamination
     Dataset(EvalDatasetArgs),
+    /// Calibrate an LLM judge against human labels and build a review queue
+    Judge(EvalJudgeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct EvalJudgeArgs {
+    /// Subject the judge evaluated (a model or system name)
+    #[arg(long)]
+    pub subject: String,
+    /// Judge name, used in check ids (`judge.<name>.*`)
+    #[arg(long)]
+    pub name: String,
+    /// The judge's labels: JSONL with `id` and `label`
+    #[arg(long)]
+    pub judge: PathBuf,
+    /// Human labels: JSONL with `id`, `label` and `reviewer`
+    #[arg(long)]
+    pub human: PathBuf,
+    /// The judge model (recorded)
+    #[arg(long)]
+    pub model: Option<String>,
+    /// The rubric file (its digest is recorded)
+    #[arg(long)]
+    pub rubric: Option<PathBuf>,
+    /// The judge prompt file (its digest is recorded)
+    #[arg(long)]
+    pub prompt: Option<PathBuf>,
+    /// The label that counts as a pass
+    #[arg(long, default_value = "pass")]
+    pub pass_label: String,
+    /// Required judge–human agreement (Cohen's κ)
+    #[arg(long)]
+    pub min_agreement: Option<f64>,
+    /// Write the review queue (JSONL) here
+    #[arg(long)]
+    pub queue: Option<PathBuf>,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -581,5 +620,160 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             )?;
             finish(&report, a.output.as_deref())
         }
+        EvalCommand::Judge(a) => {
+            let digest = |p: &Option<PathBuf>| -> Result<Option<String>> {
+                p.as_ref()
+                    .map(|p| {
+                        fs::read(p)
+                            .map(|b| codeproof::accept::evidence::sha256_hex(&b))
+                            .with_context(|| format!("Failed to read {}", p.display()))
+                    })
+                    .transpose()
+            };
+            let (judge, jd) = judge::load_labels(&a.judge)?;
+            let (human, hd) = judge::load_labels(&a.human)?;
+            let out = judge::calibrate(
+                &a.subject,
+                &judge::JudgeConfig {
+                    name: a.name,
+                    model: a.model,
+                    rubric_sha256: digest(&a.rubric)?,
+                    prompt_sha256: digest(&a.prompt)?,
+                    pass_label: a.pass_label,
+                    min_agreement: a.min_agreement,
+                },
+                &judge,
+                &jd,
+                &human,
+                &hd,
+            )?;
+            if let Some(q) = &a.queue {
+                let mut text = String::new();
+                for item in &out.queue {
+                    text.push_str(&serde_json::to_string(item)?);
+                    text.push('\n');
+                }
+                fs::write(q, text).with_context(|| format!("Failed to write {}", q.display()))?;
+                eprintln!(
+                    "review queue: {} item(s) in {}",
+                    out.queue.len(),
+                    q.display()
+                );
+            }
+            finish(&out.report, a.output.as_deref())
+        }
     }
+}
+
+// ---------------------------------------------------------------------------
+// import
+// ---------------------------------------------------------------------------
+
+use codeproof::accept::import::aegisq;
+
+#[derive(Debug, clap::Subcommand)]
+pub enum ImportSource {
+    /// AegisQ scan, probe, policy-check, bench or diff JSON (cryptographic
+    /// inventory and post-quantum readiness)
+    Aegisq(AegisqArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AegisqArgs {
+    /// The AegisQ JSON file
+    pub file: PathBuf,
+    /// Which scan findings get their own (info) check
+    #[arg(long, value_enum, default_value_t = aegisq::PerFinding::Actionable)]
+    pub per_finding: aegisq::PerFinding,
+    /// Results generated more than this many days ago are inconclusive
+    #[arg(long)]
+    pub max_age_days: Option<u64>,
+    /// Treat syntax fallbacks in the scan as partial coverage
+    #[arg(long)]
+    pub strict: bool,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
+}
+
+pub fn run_import(src: ImportSource) -> Result<ExitCode> {
+    let ImportSource::Aegisq(a) = src;
+    let report = aegisq::import(
+        &a.file,
+        &aegisq::ImportOptions {
+            per_finding: a.per_finding,
+            max_age_days: a.max_age_days,
+            strict: a.strict,
+        },
+    )?;
+    let code = finish(&report, a.output.as_deref())?;
+    // An inventory (every check `info`) is a successful import, not an
+    // inconclusive one: release policies decide on its counts.
+    if report
+        .checks
+        .iter()
+        .all(|c| c.verdict == CheckVerdict::Info)
+    {
+        return Ok(ExitCode::SUCCESS);
+    }
+    Ok(code)
+}
+
+// ---------------------------------------------------------------------------
+// remote
+// ---------------------------------------------------------------------------
+
+use codeproof::accept::remote;
+
+#[derive(Debug, Args)]
+pub struct RemoteArgs {
+    /// Project root (a git repository; its HEAD is what runs remotely)
+    #[arg(default_value = ".")]
+    pub root: PathBuf,
+    /// Test command (default: `project.test_command` in codeproof.toml)
+    #[arg(long)]
+    pub command: Option<String>,
+    /// Worker tag the job requires; use a dedicated, operator-controlled class
+    #[arg(long, default_value = "codeproof")]
+    pub require: String,
+    /// Per-task timeout on the worker, in seconds
+    #[arg(long, default_value_t = 1800)]
+    pub timeout: u64,
+    /// Outer deadline for the whole run, in seconds; the job is cancelled on expiry
+    #[arg(long, default_value_t = 3600)]
+    pub deadline: u64,
+    /// The `cmesh` executable
+    #[arg(long, default_value = "cmesh")]
+    pub cmesh: PathBuf,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
+}
+
+pub fn run_remote(a: RemoteArgs) -> Result<ExitCode> {
+    // The coordinator is configured through the environment only:
+    // CMESH_COORDINATOR, CMESH_FINGERPRINT (required) and CMESH_ADMIN_TOKEN.
+    let coord = remote::Coordinator::from_env()?;
+    let root = a
+        .root
+        .canonicalize()
+        .with_context(|| format!("{} not found", a.root.display()))?;
+    let (cfg, _) = codeproof::config::CodeProofConfig::load(&root, None)?;
+    let command = a
+        .command
+        .or(cfg.project.test_command.clone())
+        .context("no test command: pass --command or set project.test_command")?;
+    let report = remote::run_remote(
+        &coord,
+        &remote::RemoteOptions {
+            root,
+            project: cfg.project.name.clone(),
+            command,
+            require: a.require,
+            task_timeout_secs: a.timeout,
+            deadline_secs: a.deadline,
+            cmesh: a.cmesh,
+        },
+    )?;
+    finish(&report, a.output.as_deref())
 }

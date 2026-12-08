@@ -1,0 +1,907 @@
+//! Imports AegisQ output (cryptographic inventory and post-quantum readiness)
+//! as acceptance evidence.
+//!
+//! AegisQ JSON carries `"schema_version": "1"` (a missing version is read as
+//! 1, as AegisQ does); another major version is refused. Unknown fields are
+//! ignored. Mapping rules:
+//!
+//! - Scan findings are inventory, not verdicts: every scan check is `info`,
+//!   and release policies gate on counts (`aegisq.scan.priority.critical`,
+//!   `metric = "count"`, `max = 0`). Every priority and status gets a check,
+//!   with 0 when absent, so such a rule never goes unresolved for lack of a
+//!   check. Counts come from `findings[]`, not from `summary`.
+//! - Only AegisQ's own gates produce `fail`: a policy check that did not
+//!   pass, a failed known-answer test or size check.
+//! - A scan with warnings, skipped files, no files scanned or a summary that
+//!   disagrees with the findings is `inconclusive`, and its counts are
+//!   withheld: a partial inventory cannot show that something is absent.
+//!   A bench in which everything was skipped is inconclusive: skip is not
+//!   pass. A fuzzy diff (`best_effort`) is inconclusive.
+//! - Nothing here is `statistical`: AegisQ's exposure probability comes from
+//!   an assumed curve, not from sampling.
+
+use crate::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
+    sha256_hex,
+};
+use anyhow::{Context, Result, bail};
+use jiff::Timestamp;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub const PRIORITIES: [&str; 5] = ["critical", "high", "medium", "low", "info"];
+pub const STATUSES: [&str; 6] = [
+    "classically-broken",
+    "quantum-vulnerable",
+    "reduced-margin",
+    "hybrid",
+    "quantum-resistant",
+    "unknown",
+];
+const CHANGES: [&str; 7] = [
+    "new",
+    "worsened",
+    "unsuppressed",
+    "suppressed",
+    "improved",
+    "resolved",
+    "unchanged",
+];
+
+fn priority_rank(p: &str) -> Option<usize> {
+    // critical = 4 … info = 0
+    PRIORITIES.iter().position(|x| *x == p).map(|i| 4 - i)
+}
+
+/// Which scan findings get their own check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum PerFinding {
+    None,
+    /// Priority low or above, and every private key
+    #[default]
+    Actionable,
+    All,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportOptions {
+    pub per_finding: PerFinding,
+    /// Results older than this many days are inconclusive.
+    pub max_age_days: Option<u64>,
+    /// Treat `stats.syntax_fallbacks > 0` as partial coverage.
+    pub strict: bool,
+}
+
+/// The kind of AegisQ document, by content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocKind {
+    Scan,
+    Probe,
+    PolicyCheck,
+    BenchKat,
+    BenchSizes,
+    Diff,
+}
+
+pub fn detect(v: &Value) -> Result<DocKind> {
+    let fmt = v.get("format").and_then(Value::as_str).unwrap_or("");
+    let is_aegisq = v.get("tool").and_then(Value::as_str) == Some("aegisq");
+    if fmt == "aegisq-bench-kat/1" {
+        return Ok(DocKind::BenchKat);
+    }
+    if fmt == "aegisq-bench-sizes/1" {
+        return Ok(DocKind::BenchSizes);
+    }
+    if v.get("bomFormat").is_some() {
+        bail!("CycloneDX CBOMs are not imported: run `aegisq scan --format json` and import that");
+    }
+    if v.get("runs").is_some() {
+        bail!("SARIF is not imported (it has no scan-health data): import AegisQ JSON instead");
+    }
+    if !is_aegisq {
+        bail!("not an AegisQ document (no \"tool\": \"aegisq\")");
+    }
+    if fmt == "aegisq-policy-check" {
+        return Ok(DocKind::PolicyCheck);
+    }
+    if v.get("before").is_some() && v.get("after").is_some() {
+        return Ok(DocKind::Diff);
+    }
+    if v.get("findings").is_some() {
+        return Ok(
+            if v.get("live_probe").and_then(Value::as_bool) == Some(true) {
+                DocKind::Probe
+            } else {
+                DocKind::Scan
+            },
+        );
+    }
+    bail!("unrecognised AegisQ document")
+}
+
+fn check_schema_version(v: &Value) -> Result<()> {
+    match v.get("schema_version") {
+        None => Ok(()),
+        Some(Value::String(s)) if s == "1" => Ok(()),
+        Some(other) => bail!(
+            "AegisQ schema_version {other} is not supported (this importer reads major version 1)"
+        ),
+    }
+}
+
+fn s<'a>(v: &'a Value, path: &str) -> Option<&'a str> {
+    v.pointer(path).and_then(Value::as_str)
+}
+
+fn n(v: &Value, path: &str) -> f64 {
+    v.pointer(path).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn slug(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Reasons the document is too old, or of unknown age, to rely on.
+fn staleness(generated: Option<&str>, max_age_days: Option<u64>) -> Option<String> {
+    let max = max_age_days?;
+    let g = generated?;
+    if g == "1970-01-01T00:00:00Z" {
+        return Some(
+            "generated with --reproducible and no SOURCE_DATE_EPOCH: its age is unknown".into(),
+        );
+    }
+    let ts: Timestamp = g.parse().ok()?;
+    let age_days = Timestamp::now().duration_since(ts).as_secs() / 86_400;
+    (age_days > max as i64).then(|| format!("generated {age_days} day(s) ago, older than {max}"))
+}
+
+/// Imports one AegisQ JSON file.
+pub fn import(path: &Path, opts: &ImportOptions) -> Result<AcceptanceReport> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let v: Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("{} is not JSON", path.display()))?;
+    let kind = detect(&v)?;
+    check_schema_version(&v)?;
+    let mut report = match kind {
+        DocKind::Scan | DocKind::Probe => scan(&v, kind == DocKind::Probe, opts),
+        DocKind::PolicyCheck => policy_check(&v, opts),
+        DocKind::BenchKat => bench_kat(&v),
+        DocKind::BenchSizes => bench_sizes(&v),
+        DocKind::Diff => diff(&v),
+    };
+    let label = match kind {
+        DocKind::Scan => "scan",
+        DocKind::Probe => "probe",
+        DocKind::PolicyCheck => "policy-check",
+        DocKind::BenchKat => "bench-kat",
+        DocKind::BenchSizes => "bench-sizes",
+        DocKind::Diff => "diff",
+    };
+    report.sources.push(SourceRef {
+        kind: format!("aegisq-{label}"),
+        path: path.to_string_lossy().into_owned(),
+        digest: format!("sha256:{}", sha256_hex(&bytes)),
+    });
+    report.refresh_verdict();
+    Ok(report)
+}
+
+fn subject(name: &str, infra: bool) -> Subject {
+    Subject {
+        kind: if infra {
+            SubjectKind::Infrastructure
+        } else {
+            SubjectKind::Software
+        },
+        name: if name.trim().is_empty() {
+            "unknown".into()
+        } else {
+            name.into()
+        },
+        version: None,
+        digest: None,
+    }
+}
+
+fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
+    let prefix = if probe { "aegisq.probe" } else { "aegisq.scan" };
+    let kind = if probe {
+        EvidenceKind::Observed
+    } else {
+        EvidenceKind::Static
+    };
+    let empty = vec![];
+    let findings = v
+        .get("findings")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let warnings: Vec<String> = v
+        .get("warnings")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|w| w.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Counts from findings[]; suppressed findings stay out of the gates,
+    // except private keys, which AegisQ never lets anyone suppress.
+    let mut by_priority: BTreeMap<&str, usize> = PRIORITIES.iter().map(|p| (*p, 0)).collect();
+    let mut by_status: BTreeMap<&str, usize> = STATUSES.iter().map(|p| (*p, 0)).collect();
+    let mut by_asset: BTreeMap<String, usize> = BTreeMap::new();
+    let mut suppressed = 0usize;
+    let mut private_keys = Vec::new();
+    for f in findings {
+        let is_private_key = s(f, "/asset/type") == Some("key-material")
+            && s(f, "/asset/kind") == Some("private-key");
+        if is_private_key {
+            private_keys.push(format!(
+                "{}:{}",
+                s(f, "/location/path").unwrap_or("?"),
+                f.pointer("/location/line")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            ));
+        }
+        if f.get("suppressed").is_some_and(|x| !x.is_null()) {
+            suppressed += 1;
+            continue;
+        }
+        if let Some(p) = s(f, "/assessment/priority")
+            && let Some(c) = by_priority.get_mut(p)
+        {
+            *c += 1;
+        }
+        let st = match s(f, "/assessment/status") {
+            Some("hybrid-pq") => Some("hybrid"),
+            other => other,
+        };
+        if let Some(st) = st
+            && let Some(c) = by_status.get_mut(st)
+        {
+            *c += 1;
+        }
+        if let Some(a) = s(f, "/asset/type") {
+            *by_asset.entry(a.to_string()).or_default() += 1;
+        }
+    }
+
+    // Coverage problems make the inventory partial.
+    let mut partial = Vec::new();
+    if !warnings.is_empty() {
+        partial.push(format!("AegisQ reported {} warning(s)", warnings.len()));
+    }
+    if n(v, "/stats/skipped_too_large") > 0.0 {
+        partial.push(format!(
+            "{} file(s) were skipped as too large",
+            n(v, "/stats/skipped_too_large")
+        ));
+    }
+    if !probe && n(v, "/stats/files_scanned") == 0.0 {
+        partial.push("no files were scanned".into());
+    }
+    if opts.strict && n(v, "/stats/syntax_fallbacks") > 0.0 {
+        partial.push(format!(
+            "{} file(s) fell back from syntax analysis",
+            n(v, "/stats/syntax_fallbacks")
+        ));
+    }
+    if let Some(total) = v.pointer("/summary/total").and_then(Value::as_u64)
+        && total as usize != findings.len() - suppressed
+    {
+        partial.push(format!(
+            "summary.total {total} does not match the {} findings",
+            findings.len()
+        ));
+    }
+    if let Some(stale) = staleness(s(v, "/generated"), opts.max_age_days) {
+        partial.push(stale);
+    }
+
+    let mut summary = Check::new(
+        format!("{prefix}.summary"),
+        format!(
+            "AegisQ {} inventory of {}",
+            if probe { "probe" } else { "scan" },
+            s(v, "/subject").unwrap_or("?")
+        ),
+        kind,
+    )
+    .attr("aegisq_version", s(v, "/version").unwrap_or("").to_string())
+    .attr("generated", s(v, "/generated").unwrap_or("").to_string())
+    .attr(
+        "crqc_cdf_illustrative",
+        v.pointer("/assumptions/crqc_cdf_is_illustrative_default")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            .to_string(),
+    );
+    if let Some(p) = s(v, "/policy_source") {
+        summary = summary.attr("policy_source", p.to_string());
+    }
+    for w in warnings.iter().take(10) {
+        summary = summary.reason(format!("warning: {w}"));
+    }
+    let mut checks = Vec::new();
+    if partial.is_empty() {
+        summary = summary
+            .measure("total", (findings.len() - suppressed) as f64)
+            .measure("suppressed", suppressed as f64)
+            .measure("action_required", n(v, "/summary/action_required"))
+            .measure("pq_safe", n(v, "/summary/pq_safe"))
+            .measure("files_scanned", n(v, "/stats/files_scanned"))
+            .measure("files_seen", n(v, "/stats/files_seen"))
+            .measure("skipped_binary", n(v, "/stats/skipped_binary"))
+            .measure("syntax_fallbacks", n(v, "/stats/syntax_fallbacks"))
+            .measure("warnings", 0.0);
+        for (p, c) in &by_priority {
+            summary = summary.measure(format!("priority.{p}"), *c as f64);
+        }
+        for (st, c) in &by_status {
+            summary = summary.measure(format!("status.{st}"), *c as f64);
+        }
+        for (a, c) in &by_asset {
+            summary = summary.measure(format!("asset.{a}"), *c as f64);
+        }
+        checks.push(summary.verdict(CheckVerdict::Info));
+
+        let mut at_or_above = 0usize;
+        for p in PRIORITIES {
+            let c = by_priority[p];
+            at_or_above += c;
+            checks.push(
+                Check::new(
+                    format!("{prefix}.priority.{p}"),
+                    format!("Findings at priority {p}"),
+                    kind,
+                )
+                .verdict(CheckVerdict::Info)
+                .measure("count", c as f64)
+                .measure("count_at_or_above", at_or_above as f64),
+            );
+        }
+        for st in STATUSES {
+            checks.push(
+                Check::new(
+                    format!("{prefix}.status.{st}"),
+                    format!("Findings with quantum status {st}"),
+                    kind,
+                )
+                .verdict(CheckVerdict::Info)
+                .measure("count", by_status[st] as f64),
+            );
+        }
+        let mut pk = Check::new(
+            format!("{prefix}.private_keys"),
+            "Private keys found (never suppressible)",
+            kind,
+        )
+        .verdict(CheckVerdict::Info)
+        .measure("count", private_keys.len() as f64);
+        pk.evidence = private_keys.clone();
+        checks.push(pk);
+    } else {
+        // Withhold the counts: a rule like `max = 0` must not pass on a
+        // partial inventory.
+        for r in &partial {
+            summary = summary.reason(r.clone());
+        }
+        checks.push(summary.verdict(CheckVerdict::Inconclusive));
+        for p in PRIORITIES {
+            checks.push(
+                Check::new(
+                    format!("{prefix}.priority.{p}"),
+                    format!("Findings at priority {p}"),
+                    kind,
+                )
+                .verdict(CheckVerdict::Inconclusive)
+                .reason("inventory is partial; count withheld"),
+            );
+        }
+        for st in STATUSES {
+            checks.push(
+                Check::new(
+                    format!("{prefix}.status.{st}"),
+                    format!("Findings with quantum status {st}"),
+                    kind,
+                )
+                .verdict(CheckVerdict::Inconclusive)
+                .reason("inventory is partial; count withheld"),
+            );
+        }
+        let mut pk = Check::new(
+            format!("{prefix}.private_keys"),
+            "Private keys found (never suppressible)",
+            kind,
+        )
+        .verdict(CheckVerdict::Inconclusive)
+        .reason("inventory is partial; count withheld");
+        // Keys that were found are still evidence.
+        pk.evidence = private_keys;
+        checks.push(pk);
+    }
+
+    for f in findings {
+        let priority = s(f, "/assessment/priority").unwrap_or("info");
+        let is_private_key = s(f, "/asset/kind") == Some("private-key");
+        let include = match opts.per_finding {
+            PerFinding::None => false,
+            PerFinding::All => true,
+            PerFinding::Actionable => {
+                is_private_key || priority_rank(priority).is_some_and(|r| r >= 1)
+            }
+        };
+        let Some(fp) = s(f, "/fingerprint").filter(|x| !x.is_empty()) else {
+            continue;
+        };
+        if !include {
+            continue;
+        }
+        let asset_name = s(f, "/algorithm/name")
+            .or_else(|| s(f, "/asset/protocol"))
+            .or_else(|| s(f, "/asset/name"))
+            .or_else(|| s(f, "/asset/subject"))
+            .or_else(|| s(f, "/asset/format"))
+            .unwrap_or("?");
+        let mut c = Check::new(
+            format!("{prefix}.finding.{fp}"),
+            format!(
+                "{} {} ({})",
+                s(f, "/asset/type").unwrap_or("?"),
+                asset_name,
+                s(f, "/assessment/status").unwrap_or("?")
+            ),
+            kind,
+        )
+        .verdict(CheckVerdict::Info)
+        .measure("score", n(f, "/assessment/score"))
+        .measure("priority_rank", priority_rank(priority).unwrap_or(0) as f64)
+        .measure("nist_quantum_level", n(f, "/algorithm/nist_quantum_level"))
+        .measure(
+            "suppressed",
+            f64::from(u8::from(f.get("suppressed").is_some_and(|x| !x.is_null()))),
+        )
+        .measure(
+            "fallback",
+            f64::from(u8::from(
+                f.get("fallback").and_then(Value::as_bool) == Some(true),
+            )),
+        )
+        .attr("priority", priority.to_string())
+        .attr(
+            "status",
+            s(f, "/assessment/status").unwrap_or("").to_string(),
+        )
+        .attr("usage", s(f, "/usage").unwrap_or("").to_string())
+        .attr("asset_type", s(f, "/asset/type").unwrap_or("").to_string())
+        .attr("asset_name", asset_name.to_string())
+        .attr("detector", s(f, "/detector").unwrap_or("").to_string())
+        .attr("confidence", s(f, "/confidence").unwrap_or("").to_string());
+        if let Some(b) = f
+            .pointer("/algorithm/classical_bits")
+            .and_then(Value::as_f64)
+        {
+            c = c.measure("classical_bits", b);
+        }
+        if let Some(e) = f.pointer("/assessment/exposure").filter(|e| !e.is_null()) {
+            c = c
+                .measure("exposure_probability", n(e, "/probability"))
+                .measure("exposure_horizon_years", n(e, "/horizon_years"));
+        }
+        if let Some(y) = f.pointer("/asset/remaining_years").and_then(Value::as_f64) {
+            c = c.measure("remaining_years", y);
+        }
+        if let Some(sc) = s(f, "/assessment/scope") {
+            c = c.attr("scope", sc.to_string());
+        }
+        if let Some(r) = s(f, "/suppressed") {
+            c = c.attr("suppression_reason", r.to_string());
+        }
+        c.evidence = vec![format!(
+            "{}:{}",
+            s(f, "/location/path").unwrap_or("?"),
+            f.pointer("/location/line")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        )];
+        for k in ["/assessment/rationale", "/assessment/recommendation"] {
+            if let Some(t) = s(f, k) {
+                c = c.reason(t.to_string());
+            }
+        }
+        checks.push(c);
+    }
+
+    let mut r = AcceptanceReport::new(subject(s(v, "/subject").unwrap_or(""), probe), checks);
+    r.limitations.push(
+        "AegisQ's inventory covers the cryptography its detectors recognise in the scanned files; absence from it is not proof of absence".into(),
+    );
+    if v.pointer("/assumptions/crqc_cdf_is_illustrative_default")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        r.limitations.push(
+            "exposure probabilities and priorities rest on AegisQ's illustrative default CRQC curve, not an organisational estimate".into(),
+        );
+    }
+    r
+}
+
+fn policy_check(v: &Value, opts: &ImportOptions) -> AcceptanceReport {
+    let fail_on = s(v, "/fail_on");
+    let fail_rank = fail_on.and_then(priority_rank).unwrap_or(0);
+    let passed = v.get("passed").and_then(Value::as_bool);
+    let empty = vec![];
+    let entries = v.get("entries").and_then(Value::as_array).unwrap_or(&empty);
+    let rules = v
+        .pointer("/policy/rules")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let policy_name = s(v, "/policy/name").unwrap_or("");
+
+    let mut overall = Check::new(
+        "aegisq.policy",
+        format!(
+            "AegisQ policy check{}",
+            if policy_name.is_empty() {
+                String::new()
+            } else {
+                format!(" ({policy_name})")
+            }
+        ),
+        EvidenceKind::Static,
+    )
+    .attr("policy_name", policy_name.to_string())
+    .attr(
+        "policy_sha256",
+        s(v, "/policy/sha256").unwrap_or("").to_string(),
+    )
+    .attr(
+        "policy_path",
+        s(v, "/policy/path").unwrap_or("").to_string(),
+    )
+    .attr("as_of", s(v, "/as_of").unwrap_or("").to_string())
+    .attr("fail_on", fail_on.unwrap_or("any").to_string())
+    .attr(
+        "report_subject",
+        s(v, "/report/subject").unwrap_or("").to_string(),
+    )
+    .attr(
+        "report_generated",
+        s(v, "/report/generated").unwrap_or("").to_string(),
+    )
+    .attr("aegisq_version", s(v, "/version").unwrap_or("").to_string());
+    if policy_name.contains("UNREVIEWED") {
+        overall = overall.attr("policy_unreviewed", "true");
+    }
+
+    let stale = staleness(
+        s(v, "/as_of").map(|d| format!("{d}T00:00:00Z")).as_deref(),
+        opts.max_age_days,
+    );
+    match (passed, &stale) {
+        (_, Some(why)) => {
+            overall = overall
+                .reason(format!("policy check is stale: {why}"))
+                .verdict(CheckVerdict::Inconclusive);
+        }
+        (None, _) => {
+            overall = overall
+                .reason("the document has no `passed` field")
+                .verdict(CheckVerdict::Inconclusive);
+        }
+        (Some(p), None) => {
+            overall = overall
+                .measure("violations", n(v, "/summary/violations"))
+                .measure("pending", n(v, "/summary/pending"))
+                .measure("waived", n(v, "/summary/waived"))
+                .measure("suppressed", n(v, "/summary/suppressed"))
+                .measure("rules", rules.len() as f64);
+            for sev in PRIORITIES {
+                overall = overall.measure(
+                    format!("violations.{sev}"),
+                    n(v, &format!("/summary/by_severity/{sev}")),
+                );
+            }
+            overall = overall.verdict(if p {
+                CheckVerdict::Pass
+            } else {
+                CheckVerdict::Fail
+            });
+        }
+    }
+    let mut checks = vec![overall];
+
+    // Per deny rule (plus the built-in private-key rule).
+    let mut deny_ids: Vec<String> = rules
+        .iter()
+        .filter(|r| s(r, "/action").unwrap_or("deny") == "deny")
+        .filter_map(|r| s(r, "/id").map(String::from))
+        .collect();
+    if !deny_ids.iter().any(|i| i == "aegisq.private-key") {
+        deny_ids.push("aegisq.private-key".into());
+    }
+    for id in &deny_ids {
+        let rule = rules.iter().find(|r| s(r, "/id") == Some(id));
+        let mine: Vec<&Value> = entries
+            .iter()
+            .filter(|e| s(e, "/rule_id") == Some(id.as_str()))
+            .collect();
+        let count = |state: &str| {
+            mine.iter()
+                .filter(|e| s(e, "/state") == Some(state))
+                .count()
+        };
+        let blocking = mine
+            .iter()
+            .filter(|e| s(e, "/state") == Some("violation"))
+            .filter(|e| {
+                // The private-key rule always counts, whatever fail_on says.
+                id == "aegisq.private-key"
+                    || priority_rank(s(e, "/severity").unwrap_or("info")).unwrap_or(0) >= fail_rank
+            })
+            .count();
+        let violations = count("violation");
+        let mut c = Check::new(
+            format!("aegisq.policy.rule.{id}"),
+            rule.and_then(|r| s(r, "/description"))
+                .unwrap_or("AegisQ policy rule")
+                .to_string(),
+            EvidenceKind::Static,
+        );
+        if stale.is_none() {
+            c = c
+                .measure("violation", violations as f64)
+                .measure("pending", count("pending") as f64)
+                .measure("waived", count("waived") as f64)
+                .measure("suppressed", count("suppressed") as f64);
+        }
+        if let Some(r) = rule {
+            for k in ["severity", "after", "source"] {
+                if let Some(x) = s(r, &format!("/{k}")) {
+                    c = c.attr(if k == "after" { "deadline" } else { k }, x.to_string());
+                }
+            }
+        }
+        for e in mine
+            .iter()
+            .filter(|e| s(e, "/state") == Some("violation"))
+            .take(10)
+        {
+            c.evidence.push(format!(
+                "{}:{}",
+                s(e, "/finding/path").unwrap_or("?"),
+                e.pointer("/finding/line")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            ));
+        }
+        let verdict = if stale.is_some() {
+            CheckVerdict::Inconclusive
+        } else if blocking > 0 {
+            c = c.reason(format!("{blocking} violation(s) at or above the gate"));
+            CheckVerdict::Fail
+        } else if violations > 0 {
+            c = c.reason(format!("{violations} violation(s), all below fail_on"));
+            CheckVerdict::Info
+        } else {
+            CheckVerdict::Pass
+        };
+        checks.push(c.verdict(verdict));
+    }
+
+    for r in rules.iter().filter(|r| s(r, "/action") == Some("waive")) {
+        let Some(id) = s(r, "/id") else { continue };
+        let applied = entries
+            .iter()
+            .filter(|e| s(e, "/waived_by") == Some(id))
+            .count();
+        let expired = match (s(r, "/until"), s(v, "/as_of")) {
+            (Some(u), Some(a)) => u < a,
+            _ => false,
+        };
+        let mut c = Check::new(
+            format!("aegisq.policy.waiver.{id}"),
+            s(r, "/description").unwrap_or("AegisQ waiver").to_string(),
+            EvidenceKind::Static,
+        )
+        .verdict(CheckVerdict::Info)
+        .measure("applied", applied as f64)
+        .attr("expired", expired.to_string());
+        if let Some(u) = s(r, "/until") {
+            c = c.attr("until", u.to_string());
+        }
+        checks.push(c);
+    }
+
+    let mut r = AcceptanceReport::new(
+        subject(s(v, "/report/subject").unwrap_or(""), false),
+        checks,
+    );
+    if policy_name.contains("UNREVIEWED") {
+        r.limitations
+            .push("the AegisQ policy is marked UNREVIEWED by its authors".into());
+    }
+    r
+}
+
+fn bench_verdict(pass: f64, fail: f64) -> CheckVerdict {
+    if fail > 0.0 {
+        CheckVerdict::Fail
+    } else if pass == 0.0 {
+        CheckVerdict::Inconclusive
+    } else {
+        CheckVerdict::Pass
+    }
+}
+
+fn bench_kat(v: &Value) -> AcceptanceReport {
+    let (p, f, sk) = (
+        n(v, "/totals/pass"),
+        n(v, "/totals/fail"),
+        n(v, "/totals/skip"),
+    );
+    let mut overall = Check::new(
+        "aegisq.bench.kat",
+        "Known-answer tests of post-quantum implementations",
+        EvidenceKind::Observed,
+    )
+    .measure("pass", p)
+    .measure("fail", f)
+    .measure("skip", sk);
+    let ov = bench_verdict(p, f);
+    if ov == CheckVerdict::Inconclusive {
+        overall = overall.reason("every case was skipped (unsupported): skip is not pass");
+    }
+    let mut checks = vec![overall.verdict(ov)];
+    let mut per: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new();
+    for r in v
+        .get("results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let e = per
+            .entry(s(r, "/provider").unwrap_or("?").to_string())
+            .or_default();
+        match s(r, "/verdict") {
+            Some("pass") => e.0 += 1.0,
+            Some("fail") => e.1 += 1.0,
+            _ => e.2 += 1.0,
+        }
+    }
+    for (prov, (p, f, sk)) in per {
+        let mut c = Check::new(
+            format!("aegisq.bench.kat.{}", slug(&prov.replace(':', "-"))),
+            format!("Known-answer tests: {prov}"),
+            EvidenceKind::Observed,
+        )
+        .measure("pass", p)
+        .measure("fail", f)
+        .measure("skip", sk);
+        let vd = bench_verdict(p, f);
+        if vd == CheckVerdict::Inconclusive {
+            c = c.reason("every case was skipped (unsupported)");
+        }
+        checks.push(c.verdict(vd));
+    }
+    let mut r = AcceptanceReport::new(subject("aegisq-bench", false), checks);
+    r.limitations
+        .push("a known-answer-test pass is not FIPS 140-3 or CAVP validation".into());
+    r
+}
+
+fn bench_sizes(v: &Value) -> AcceptanceReport {
+    let (p, f, sk) = (
+        n(v, "/totals/pass"),
+        n(v, "/totals/fail"),
+        n(v, "/totals/skip"),
+    );
+    let mut c = Check::new(
+        "aegisq.bench.sizes",
+        "Published key, ciphertext and signature sizes match",
+        EvidenceKind::Observed,
+    )
+    .measure("pass", p)
+    .measure("fail", f)
+    .measure("skip", sk);
+    let vd = bench_verdict(p, f);
+    if vd == CheckVerdict::Inconclusive {
+        c = c.reason("every size check was skipped");
+    }
+    let mut checks = vec![c.verdict(vd)];
+    for h in v
+        .pointer("/handshake/results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(g) = s(h, "/group") else { continue };
+        checks.push(
+            Check::new(
+                format!("aegisq.bench.handshake.{}", slug(g)),
+                format!("Handshake bytes with {g} (capacity data)"),
+                EvidenceKind::Observed,
+            )
+            .verdict(CheckVerdict::Info)
+            .measure("total", n(h, "/total"))
+            .measure("client_to_server", n(h, "/client_to_server"))
+            .measure("server_to_client", n(h, "/server_to_client")),
+        );
+    }
+    AcceptanceReport::new(subject("aegisq-bench", false), checks)
+}
+
+fn diff(v: &Value) -> AcceptanceReport {
+    let best_effort = v.get("best_effort").and_then(Value::as_bool) == Some(true);
+    let mut c = Check::new(
+        "aegisq.diff",
+        "Change in the cryptographic inventory",
+        EvidenceKind::Static,
+    )
+    .attr("best_effort", best_effort.to_string());
+    if best_effort {
+        c = c
+            .reason("matching was fuzzy (a CBOM without per-occurrence identity); counts withheld")
+            .verdict(CheckVerdict::Inconclusive);
+    } else {
+        for ch in CHANGES {
+            c = c.measure(format!("counts.{ch}"), n(v, &format!("/counts/{ch}")));
+        }
+        for field in ["total", "action_required", "pq_safe", "suppressed"] {
+            let b = n(v, &format!("/before/summary/{field}"));
+            let a = n(v, &format!("/after/summary/{field}"));
+            c = c
+                .measure(format!("before.{field}"), b)
+                .measure(format!("after.{field}"), a)
+                .measure(format!("delta.{field}"), a - b);
+        }
+        for p in PRIORITIES {
+            let b = n(v, &format!("/before/summary/by_priority/{p}"));
+            let a = n(v, &format!("/after/summary/by_priority/{p}"));
+            c = c.measure(format!("delta.priority.{p}"), a - b);
+        }
+        c = c.verdict(CheckVerdict::Info);
+    }
+    AcceptanceReport::new(
+        subject(s(v, "/after/subject").unwrap_or(""), false),
+        vec![c],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn detection_and_version() {
+        assert_eq!(
+            detect(&json!({"tool": "aegisq", "findings": []})).unwrap(),
+            DocKind::Scan
+        );
+        assert_eq!(
+            detect(&json!({"tool": "aegisq", "findings": [], "live_probe": true})).unwrap(),
+            DocKind::Probe
+        );
+        assert_eq!(
+            detect(&json!({"tool": "aegisq", "format": "aegisq-policy-check"})).unwrap(),
+            DocKind::PolicyCheck
+        );
+        assert!(detect(&json!({"bomFormat": "CycloneDX"})).is_err());
+        assert!(detect(&json!({"tool": "other"})).is_err());
+        assert!(check_schema_version(&json!({"schema_version": "2"})).is_err());
+        assert!(check_schema_version(&json!({})).is_ok());
+    }
+}

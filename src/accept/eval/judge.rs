@@ -1,0 +1,311 @@
+//! LLM-as-judge calibration and the human review queue.
+//!
+//! A judge's labels are `judgment` evidence. They count only as far as the
+//! judge agrees with human reviewers on a calibration subset (Cohen's κ).
+//! The release policy's `min_agreement` enforces that. This module:
+//!
+//! - measures judge–human agreement on the items both labelled;
+//! - measures inter-rater agreement where two or more humans labelled the
+//!   same item;
+//! - summarises the judge's verdicts, carrying κ on that check so a policy
+//!   rule over the verdicts can check it;
+//! - builds a review queue: items where the judge and the humans disagree,
+//!   items where the humans disagree, and, when the judge is below the
+//!   agreement threshold, every item that no human has labelled.
+//!
+//! Human labels are read as given. They are not signed yet, so their
+//! provenance rests on the file's own custody, and the report says so.
+
+use crate::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
+    sha256_hex,
+};
+use crate::accept::stats::cohen_kappa;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct Label {
+    pub id: String,
+    pub label: String,
+    pub reviewer: Option<String>,
+}
+
+fn id_of(v: &Value) -> Option<String> {
+    match v.get("id")? {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Reads `{"id", "label", "reviewer"?}` lines.
+pub fn load_labels(path: &Path) -> Result<(Vec<Label>, String)> {
+    let raw = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let digest = sha256_hex(&raw);
+    let mut out = Vec::new();
+    for (i, line) in String::from_utf8_lossy(&raw).lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(line)
+            .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
+        let Some(id) = id_of(&v) else {
+            bail!("{}:{}: missing id", path.display(), i + 1);
+        };
+        let label = match v.get("label") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Bool(b)) => b.to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => bail!("{}:{}: missing label", path.display(), i + 1),
+        };
+        out.push(Label {
+            id,
+            label,
+            reviewer: v.get("reviewer").and_then(Value::as_str).map(String::from),
+        });
+    }
+    Ok((out, digest))
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JudgeConfig {
+    pub name: String,
+    pub model: Option<String>,
+    pub rubric_sha256: Option<String>,
+    pub prompt_sha256: Option<String>,
+    /// The label that counts as a pass, for the pass rate.
+    pub pass_label: String,
+    /// Required judge–human κ; below it the judge's results go to humans.
+    pub min_agreement: Option<f64>,
+}
+
+/// One review-queue item.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct QueueItem {
+    pub id: String,
+    pub judge_label: Option<String>,
+    pub human_labels: Vec<String>,
+    pub reason: String,
+}
+
+pub struct JudgeOutcome {
+    pub report: AcceptanceReport,
+    pub queue: Vec<QueueItem>,
+}
+
+fn majority(labels: &[String]) -> Option<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for l in labels {
+        *counts.entry(l).or_default() += 1;
+    }
+    let max = *counts.values().max()?;
+    let top: Vec<&str> = counts
+        .iter()
+        .filter(|(_, c)| **c == max)
+        .map(|(l, _)| *l)
+        .collect();
+    (top.len() == 1).then(|| top[0].to_string())
+}
+
+pub fn calibrate(
+    subject: &str,
+    cfg: &JudgeConfig,
+    judge: &[Label],
+    judge_digest: &str,
+    humans: &[Label],
+    humans_digest: &str,
+) -> Result<JudgeOutcome> {
+    let mut by_judge: BTreeMap<&str, &str> = BTreeMap::new();
+    for l in judge {
+        if by_judge.insert(&l.id, &l.label).is_some() {
+            bail!("the judge labelled item {} twice", l.id);
+        }
+    }
+    let mut by_human: BTreeMap<&str, Vec<(Option<&str>, String)>> = BTreeMap::new();
+    for l in humans {
+        by_human
+            .entry(&l.id)
+            .or_default()
+            .push((l.reviewer.as_deref(), l.label.clone()));
+    }
+
+    // Judge versus the human majority, on items with a clear majority.
+    let mut pairs = Vec::new();
+    let mut queue = Vec::new();
+    let mut human_pairs = Vec::new();
+    for (id, labels) in &by_human {
+        let hl: Vec<String> = labels.iter().map(|(_, l)| l.clone()).collect();
+        if labels.len() >= 2 {
+            human_pairs.push((labels[0].1.clone(), labels[1].1.clone()));
+        }
+        let maj = majority(&hl);
+        let jl = by_judge.get(id).map(|s| s.to_string());
+        match (&maj, &jl) {
+            (None, _) => queue.push(QueueItem {
+                id: id.to_string(),
+                judge_label: jl.clone(),
+                human_labels: hl.clone(),
+                reason: "reviewers disagree".into(),
+            }),
+            (Some(m), Some(j)) => {
+                pairs.push((j.clone(), m.clone()));
+                if m != j {
+                    queue.push(QueueItem {
+                        id: id.to_string(),
+                        judge_label: jl.clone(),
+                        human_labels: hl.clone(),
+                        reason: "judge disagrees with reviewers".into(),
+                    });
+                }
+            }
+            (Some(_), None) => {}
+        }
+    }
+    let kappa = cohen_kappa(&pairs);
+    let raw_agreement = if pairs.is_empty() {
+        None
+    } else {
+        Some(pairs.iter().filter(|(a, b)| a == b).count() as f64 / pairs.len() as f64)
+    };
+    let below = match (cfg.min_agreement, kappa) {
+        (Some(min), Some(k)) => k < min,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if below {
+        for (id, l) in &by_judge {
+            if !by_human.contains_key(id) {
+                queue.push(QueueItem {
+                    id: id.to_string(),
+                    judge_label: Some(l.to_string()),
+                    human_labels: vec![],
+                    reason: "judge is below the agreement threshold; needs a human label".into(),
+                });
+            }
+        }
+    }
+
+    let prefix = format!("judge.{}", cfg.name);
+    let tag = |c: Check| -> Check {
+        let c = c
+            .attr("rater", "llm")
+            .attr("judge", cfg.name.clone())
+            .attr("pass_label", cfg.pass_label.clone());
+        let c = match &cfg.model {
+            Some(m) => c.attr("judge_model", m.clone()),
+            None => c.reason("no judge model recorded"),
+        };
+        let c = match &cfg.rubric_sha256 {
+            Some(d) => c.attr("rubric_sha256", d.clone()),
+            None => c.reason("no rubric digest recorded"),
+        };
+        match &cfg.prompt_sha256 {
+            Some(d) => c.attr("prompt_sha256", d.clone()),
+            None => c,
+        }
+    };
+
+    let mut cal = tag(Check::new(
+        format!("{prefix}.calibration"),
+        format!(
+            "Agreement of judge `{}` with human reviewers (Cohen's κ)",
+            cfg.name
+        ),
+        EvidenceKind::Judgment,
+    ))
+    .measure("n_calibration", pairs.len() as f64)
+    .reason("human labels are not signed; their provenance rests on the label file");
+    if let Some(k) = kappa {
+        cal = cal.measure("agreement_kappa", k);
+    }
+    if let Some(r) = raw_agreement {
+        cal = cal.measure("raw_agreement", r);
+    }
+    if let Some(min) = cfg.min_agreement {
+        cal = cal.measure("min_agreement", min);
+    }
+    if pairs.len() < 30 {
+        cal = cal.reason(format!(
+            "only {} calibration item(s); κ is imprecise below about 30",
+            pairs.len()
+        ));
+    }
+    cal = match (cfg.min_agreement, kappa) {
+        (None, _) => cal.verdict(CheckVerdict::Info),
+        (Some(_), None) => cal
+            .verdict(CheckVerdict::Inconclusive)
+            .reason("no item was labelled by both the judge and a clear human majority"),
+        (Some(min), Some(k)) if k < min => cal.verdict(CheckVerdict::Inconclusive).reason(format!(
+            "κ={k:.3} is below {min}: the judge's results are routed to humans"
+        )),
+        (Some(min), Some(k)) => cal
+            .verdict(CheckVerdict::Pass)
+            .reason(format!("κ={k:.3} meets {min}")),
+    };
+
+    let passes = judge.iter().filter(|l| l.label == cfg.pass_label).count();
+    let mut verdicts = tag(Check::new(
+        format!("{prefix}.verdicts"),
+        format!("Verdicts of judge `{}`", cfg.name),
+        EvidenceKind::Judgment,
+    ))
+    .measure("n", judge.len() as f64)
+    .measure("passes", passes as f64);
+    if !judge.is_empty() {
+        verdicts = verdicts.measure("pass_rate", passes as f64 / judge.len() as f64);
+    }
+    if let Some(k) = kappa {
+        verdicts = verdicts.measure("agreement_kappa", k);
+    }
+    verdicts = if below {
+        verdicts
+            .verdict(CheckVerdict::Inconclusive)
+            .reason("the judge is below the agreement threshold; these verdicts need human review")
+    } else {
+        verdicts.verdict(CheckVerdict::Info)
+    };
+
+    let mut checks = vec![cal, verdicts];
+    if !human_pairs.is_empty() {
+        let hk = cohen_kappa(&human_pairs);
+        let mut c = Check::new(
+            "human.agreement",
+            "Inter-rater agreement between the first two reviewers of each item (Cohen's κ)",
+            EvidenceKind::Judgment,
+        )
+        .attr("rater", "human")
+        .measure("n_items", human_pairs.len() as f64)
+        .verdict(CheckVerdict::Info);
+        if let Some(k) = hk {
+            c = c.measure("human_kappa", k);
+        }
+        checks.push(c);
+    }
+
+    let mut report = AcceptanceReport::new(
+        Subject {
+            kind: SubjectKind::Model,
+            name: subject.to_string(),
+            version: None,
+            digest: None,
+        },
+        checks,
+    );
+    report.sources.push(SourceRef {
+        kind: "judge-labels".into(),
+        path: String::new(),
+        digest: format!("sha256:{judge_digest}"),
+    });
+    report.sources.push(SourceRef {
+        kind: "human-labels".into(),
+        path: String::new(),
+        digest: format!("sha256:{humans_digest}"),
+    });
+    report.refresh_verdict();
+    queue.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(JudgeOutcome { report, queue })
+}

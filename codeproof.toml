@@ -310,3 +310,11 @@ criticality = "critical"
 files = ["src/accept/eval/model.rs", "src/accept/eval/agent.rs", "src/accept/eval/dataset.rs", "src/accept/intelos.rs"]
 tests = ["CP-37"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-38"
+title = "Breadth adapters: AegisQ scan, probe, policy-check, bench and diff import (counts withheld from partial inventories, only AegisQ's own gates fail), ComputeMesh remote test execution (pinned coordinator, content-bound request id, wrapper result bound to the input digest, everything short of a verified result inconclusive), LLM-judge calibration against human labels with a review queue"
+criticality = "critical"
+files = ["src/accept/import/aegisq.rs", "src/accept/remote.rs", "src/accept/eval/judge.rs"]
+tests = ["CP-38"]
+min_assertions = 20

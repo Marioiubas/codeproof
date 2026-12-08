@@ -8,8 +8,10 @@
 pub mod eval;
 pub mod evidence;
 pub mod gate;
+pub mod import;
 pub mod intelos;
 pub mod policy;
+pub mod remote;
 pub mod stats;
 
 pub use evidence::{
