@@ -337,6 +337,48 @@ pub enum EvalCommand {
     Dataset(EvalDatasetArgs),
     /// Calibrate an LLM judge against human labels and build a review queue
     Judge(EvalJudgeArgs),
+    /// Score repeated trials of one model (one predictions file per trial)
+    Trials(EvalTrialsArgs),
+    /// How many items a proportion needs for a given interval half-width
+    SampleSize(SampleSizeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct EvalTrialsArgs {
+    #[command(flatten)]
+    pub id: ModelIdArgs,
+    #[arg(long)]
+    pub dataset: PathBuf,
+    /// One predictions JSONL per trial; repeat the flag (at least 2)
+    #[arg(long = "predictions", required = true, num_args = 1)]
+    pub predictions: Vec<PathBuf>,
+    #[arg(long, value_enum, default_value = "exact")]
+    pub scorer: model::Scorer,
+    #[arg(long, default_value_t = 0.0)]
+    pub tolerance: f64,
+    #[arg(long, default_value_t = 0.95)]
+    pub confidence: f64,
+    #[arg(long, requires = "min_samples")]
+    pub min_score: Option<f64>,
+    #[arg(long, requires = "min_score")]
+    pub min_samples: Option<usize>,
+    /// Bootstrap seed (recorded in the report)
+    #[arg(long, default_value_t = 0x000c_0de9_f00f)]
+    pub seed: u64,
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct SampleSizeArgs {
+    /// Expected proportion (use 0.5 when unknown: the most conservative)
+    #[arg(long, default_value_t = 0.5)]
+    pub p: f64,
+    /// Largest acceptable half-width of the interval
+    #[arg(long)]
+    pub margin: f64,
+    #[arg(long, default_value_t = 0.95)]
+    pub confidence: f64,
 }
 
 #[derive(Debug, Args)]
@@ -620,6 +662,50 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             )?;
             finish(&report, a.output.as_deref())
         }
+        EvalCommand::Trials(a) => {
+            let info = model_info(&a.id)?;
+            let ds = model::load_dataset(&a.dataset)?;
+            let trials = a
+                .predictions
+                .iter()
+                .map(|p| model::load_predictions(p))
+                .collect::<Result<Vec<_>>>()?;
+            let threshold = match (a.min_score, a.min_samples) {
+                (Some(min_score), Some(min_samples)) => Some(model::Threshold {
+                    min_score,
+                    min_samples,
+                }),
+                _ => None,
+            };
+            let report = model::evaluate_trials(
+                &info,
+                &ds,
+                &trials,
+                &model::TrialOptions {
+                    scorer: a.scorer,
+                    tolerance: a.tolerance,
+                    confidence: a.confidence,
+                    threshold,
+                    seed: a.seed,
+                    ..Default::default()
+                },
+            );
+            finish(&report, a.output.as_deref())
+        }
+        EvalCommand::SampleSize(a) => {
+            if !(a.margin > 0.0 && a.margin < 1.0) || !(0.0..=1.0).contains(&a.p) {
+                anyhow::bail!("--margin must be in (0, 1) and --p in [0, 1]");
+            }
+            let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
+            println!("{n}");
+            eprintln!(
+                "{n} independent items give a {:.0}% interval of about ±{} at p = {} (normal approximation; Wilson is close for p away from 0 and 1)",
+                a.confidence * 100.0,
+                a.margin,
+                a.p
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         EvalCommand::Judge(a) => {
             let digest = |p: &Option<PathBuf>| -> Result<Option<String>> {
                 p.as_ref()
@@ -776,4 +862,137 @@ pub fn run_remote(a: RemoteArgs) -> Result<ExitCode> {
         },
     )?;
     finish(&report, a.output.as_deref())
+}
+
+// ---------------------------------------------------------------------------
+// monitor
+// ---------------------------------------------------------------------------
+
+use codeproof::accept::monitor;
+
+#[derive(Debug, Args)]
+pub struct MonitorArgs {
+    /// The baseline acceptance report (e.g. the release evaluation)
+    #[arg(long)]
+    pub baseline: PathBuf,
+    /// The current acceptance report (e.g. an evaluation of sampled production traffic)
+    #[arg(long)]
+    pub current: PathBuf,
+    /// Largest tolerated drop in a proportion metric
+    #[arg(long, default_value_t = 0.02)]
+    pub max_drop: f64,
+    /// Confidence level of the drift intervals
+    #[arg(long, default_value_t = 0.95)]
+    pub confidence: f64,
+    /// Write an incident record here when a regression is confirmed
+    #[arg(long)]
+    pub incident: Option<PathBuf>,
+    /// Write the drift report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
+}
+
+pub fn run_monitor(a: MonitorArgs) -> Result<ExitCode> {
+    let digest = |p: &Path| -> Result<String> {
+        Ok(format!(
+            "sha256:{}",
+            codeproof::accept::evidence::sha256_hex(
+                &fs::read(p).with_context(|| format!("Failed to read {}", p.display()))?
+            )
+        ))
+    };
+    let out = monitor::monitor(
+        &load_any_report(&a.baseline)?,
+        &load_any_report(&a.current)?,
+        &digest(&a.baseline)?,
+        &digest(&a.current)?,
+        &monitor::MonitorOptions {
+            max_drop: a.max_drop,
+            confidence: a.confidence,
+        },
+    );
+    if let (Some(path), Some(inc)) = (&a.incident, &out.incident) {
+        write_or_print(
+            &format!("{}\n", serde_json::to_string_pretty(inc)?),
+            Some(path),
+        )?;
+        eprintln!(
+            "incident opened: {} regression(s) in {}",
+            inc.regressions.len(),
+            path.display()
+        );
+    }
+    finish(&out.report, a.output.as_deref())
+}
+
+// ---------------------------------------------------------------------------
+// golden
+// ---------------------------------------------------------------------------
+
+use codeproof::accept::golden;
+
+#[derive(Debug, clap::Subcommand)]
+pub enum GoldenCommand {
+    /// Record the SHA-256 of reference files in a lock file
+    Lock {
+        /// The lock file to write (files are recorded relative to its directory)
+        #[arg(long, default_value = "golden.lock")]
+        lock: PathBuf,
+        /// Name of the golden set (used in check ids)
+        #[arg(long)]
+        name: String,
+        /// Files to lock
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Check reference files against their lock (exit 0 unchanged, 1 changed or missing)
+    Check {
+        #[arg(long, default_value = "golden.lock")]
+        lock: PathBuf,
+        /// Write the acceptance report here (default: stdout)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+}
+
+pub fn run_golden(cmd: GoldenCommand) -> Result<ExitCode> {
+    match cmd {
+        GoldenCommand::Lock { lock, name, files } => {
+            let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            let l = golden::lock(&lock, &name, &refs)?;
+            fs::write(&lock, format!("{}\n", serde_json::to_string_pretty(&l)?))
+                .with_context(|| format!("Failed to write {}", lock.display()))?;
+            eprintln!(
+                "locked {} file(s) in {}; add it and the files to the policy's [protect].paths",
+                l.files.len(),
+                lock.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        GoldenCommand::Check { lock, output } => finish(&golden::check(&lock)?, output.as_deref()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// infra
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, clap::Subcommand)]
+pub enum InfraCommand {
+    /// Run health probes from a TOML file (observed evidence about a target)
+    Probe {
+        /// The probe file
+        #[arg(long)]
+        probes: PathBuf,
+        /// Write the acceptance report here (default: stdout)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+}
+
+pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
+    let InfraCommand::Probe { probes, output } = cmd;
+    let (file, digest) = codeproof::accept::infra::load(&probes)?;
+    let report = codeproof::accept::infra::run_probes(&file, &digest, &probes)?;
+    finish(&report, output.as_deref())
 }

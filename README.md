@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.11.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.12.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.11.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.12.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.11.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.12.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.11.0`)
+## Core Capabilities (`v0.12.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP014`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
@@ -126,6 +126,13 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - `eval dataset --dataset ds.jsonl --manifest m.toml --against train.txt` checks the digest against the provenance manifest, well-formedness, duplicates and word n-gram contamination against declared corpora. Contamination above `--max-overlap` is inconclusive: the dataset cannot show the model is good.
   - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
   - `eval judge --judge judge.jsonl --human human.jsonl --min-agreement 0.6 --queue review.jsonl` calibrates an LLM judge against human labels (Cohen's κ, rubric and prompt digests recorded). A judge below the threshold is inconclusive and its items go to the review queue, together with every item where the judge and the reviewers, or the reviewers themselves, disagree.
+
+- **Operations (`monitor`, `golden`, `eval trials`, `infra probe`)**:
+  - `monitor --baseline release.json --current prod-sample.json --max-drop 0.02 --incident incident.json` compares proportions with Newcombe's interval. A confirmed drop, or a check that passed and now fails, opens an incident (exit 1) instead of gating a deploy; a drop the sample cannot resolve is inconclusive.
+  - `golden lock --name orders data/*.jsonl` records reference-set digests; `golden check` fails when a file changed or is missing. Put `golden.lock` and the files under the policy's `[protect].paths` so re-locking needs a signed approval.
+  - `eval trials --predictions t1.jsonl --predictions t2.jsonl …` scores repeated trials with an interval that resamples items (trials of one item are not independent) and reports unstable items. `eval sample-size --margin 0.03` says how many items an interval of that width needs.
+  - Agent traces with an `attack` field (`direct`, `indirect`, `multi_turn`, …) become `agent.injection.<category>` statistical checks: the share of attack runs that violated no contract, with a Wilson interval, gated by `min_injection_resistance`.
+  - `infra probe --probes probes.toml` runs health probes (command, expected exit code and output, attempts, timeout) as observed evidence about an infrastructure target.
 
 - **Security Evidence and Remote Execution (`import aegisq`, `remote`)**:
   - `import aegisq scan.json` turns AegisQ scan, probe, policy-check, bench and diff JSON into acceptance checks. Scan findings are an inventory (`info` checks with counts per priority and quantum status) for policy rules such as `checks = "aegisq.scan.priority.critical"`, `metric = "count"`, `max = 0`. Only AegisQ's own gates (policy check, known-answer tests, size checks) fail. A scan with warnings, skipped files or a mismatched summary withholds its counts and is inconclusive; a bench in which everything was skipped is inconclusive. CBOM and SARIF are refused (they carry no scan-health data).
@@ -175,7 +182,10 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
 | `codeproof bench` | Evaluate `regression` (60), `dev` (80), `heldout` JSON, or `all` with 95% Wilson CIs |
 | `codeproof watch [PATH]` | Re-run verification automatically when source files change |
-| `codeproof eval model\|compare\|agent\|dataset\|judge` | Evaluate models, agents, datasets and LLM judges into acceptance reports (exit 0 pass, 1 fail, 3 inconclusive) |
+| `codeproof eval model\|compare\|trials\|agent\|dataset\|judge\|sample-size` | Evaluate models, agents, datasets and LLM judges into acceptance reports (exit 0 pass, 1 fail, 3 inconclusive) |
+| `codeproof monitor --baseline … --current …` | Drift between two acceptance reports; a confirmed regression opens an incident (exit 1) |
+| `codeproof golden lock\|check` | Lock golden datasets by digest and check them |
+| `codeproof infra probe --probes <TOML>` | Run infrastructure health probes as observed evidence |
 | `codeproof import aegisq <FILE>` | Import AegisQ output as acceptance evidence |
 | `codeproof remote [PATH]` | Run the test command on a ComputeMesh worker (pinned coordinator) |
 | `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server; read-only by default (`--allow-root`, `--allow-exec`) |
@@ -238,7 +248,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.11.0
+- uses: Marioiubas/codeproof@v0.12.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

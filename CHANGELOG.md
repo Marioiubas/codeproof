@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.12.0] - 2026-12-08
+
+Operations: the same evidence after release. Monitoring compares production with the release evaluation and opens incidents rather than gating. Reference sets are locked by digest. The statistical carry-overs from v0.11 are added: repeated trials and prompt-injection suites.
+
+### Added
+- **`codeproof monitor`**: compares a current acceptance report (e.g. an evaluation of sampled production traffic) with a baseline (e.g. the release evaluation).
+  - **Proportions**: Wilson estimates are compared with Newcombe's interval for the difference of two independent proportions. A check drifts (fail) when the whole interval is below `-max_drop`, holds (pass) when the lower bound is at least `-max_drop`, and is otherwise inconclusive.
+  - **Other checks**: a check that passed and now fails has regressed; one missing from the current report is inconclusive.
+  - **Incidents**: a confirmed regression writes an incident record (`codeproof-incident/1`, with both report digests) and exits 1. The monitor does not gate a deploy.
+- **`codeproof golden lock | check`**: records the SHA-256 of reference files in `golden.lock` (paths relative to the lock). `check` reports one observed check per file: pass if unchanged, fail if changed, missing, or named outside the lock's directory. With the lock and files under `[protect].paths`, re-locking needs a signed approval at the gate.
+- **`codeproof eval trials`**: scores repeated trials of a model (one predictions file per trial). The unit is the item. The score is the mean of per-item success rates, and the interval comes from a seeded bootstrap over items, widened to at least the Wilson interval so it never collapses to a point. `unstable_items` counts items whose outcome differs between trials. Fewer than two trials is inconclusive.
+- **`codeproof eval sample-size`**: the number of independent items for a given interval half-width.
+- **Prompt-injection suites**: agent traces may carry `attack` (a category). Each category becomes a `statistical` check `agent.injection.<category>`: the share of attack runs that violated no contract, with a 95% Wilson interval. With `min_injection_resistance` in `[agent]`, the interval decides pass, fail or inconclusive; without it the check is informational. An attack run that errored in the harness makes its category inconclusive.
+- **`codeproof infra probe`**: runs health probes from TOML (command, expected exit code, required output, attempts, timeout) as observed evidence about an `infrastructure` subject. Any attempt that completes unsuccessfully fails the probe, and a timeout is inconclusive.
+- Requirement CP-39 and `tests/v120_operations_tests.rs`, including Newcombe's published example (56/70 vs 48/80 → [0.0524, 0.3339]).
+
+### Known limitations
+- The monitor compares independent samples. For the same items scored twice, use `eval compare` (paired).
+- Probes are commands run with the caller's permissions. They are not sandboxed.
+- Moved to v0.13:
+  - adversarial case generation with human approval;
+  - remediation re-evaluation;
+  - Kubernetes and IaC manifest checks;
+  - signed reviewer labels;
+  - the evaluation marketplace;
+  - formal-verification adapters.
+
 ## [0.11.0] - 2026-12-08
 
 Breadth: security evidence from AegisQ, test execution on ComputeMesh workers, and LLM-judge calibration. Each is built from the interface specifications for those systems and follows the same rule as the rest of the acceptance layer: anything short of complete, verified evidence is inconclusive, never a pass.

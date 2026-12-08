@@ -8,8 +8,11 @@
 pub mod eval;
 pub mod evidence;
 pub mod gate;
+pub mod golden;
 pub mod import;
+pub mod infra;
 pub mod intelos;
+pub mod monitor;
 pub mod policy;
 pub mod remote;
 pub mod stats;

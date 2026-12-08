@@ -97,6 +97,10 @@ verification report ──evidence──▶ acceptance report (subject + checks)
   contracts), `dataset` (provenance, integrity, contamination), `judge`
   (LLM-judge calibration against human labels, review queue).
 - `import`: other tools' output as evidence (`aegisq`).
+- `monitor`: drift between a baseline and a current report (Newcombe
+  intervals for proportions); confirmed regressions become incidents.
+- `golden`: digest locks for reference datasets.
+- `infra`: infrastructure health probes.
 - `remote`: test execution on ComputeMesh workers via the `cmesh` CLI. The
   verdict comes from a wrapper result bound to CodeProof's own digest of
   the bundle; transport is pinned, but workers are not attested.
