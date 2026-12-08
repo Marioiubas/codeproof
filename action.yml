@@ -30,7 +30,7 @@ inputs:
     description: In verify mode, also run mutation testing ("true"/"false").
     default: "false"
   comment:
-    description: Post or update one sticky PR comment with the result ("true"/"false"). Needs `pull-requests: write`.
+    description: "Post or update one sticky PR comment with the result (\"true\"/\"false\"). Needs `pull-requests: write`."
     default: "true"
   sarif-file:
     description: Where to write the SARIF report (upload it with github/codeql-action/upload-sarif).
