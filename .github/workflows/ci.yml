@@ -107,6 +107,7 @@ jobs:
         with:
           version: none
           path: fixtures/demo-auth
+          base: none
           fail-on: never
           comment: "false"
           sarif-file: demo.sarif

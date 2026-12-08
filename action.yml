@@ -19,7 +19,7 @@ inputs:
       requirements (executes the repository's test_command).
     default: scan
   base:
-    description: Git ref to diff against. Defaults to the pull request base SHA; empty on push events means the whole repository.
+    description: Git ref to diff against. Defaults to the pull request base SHA; on push events, or with "none", the whole repository is checked.
     default: ""
   fail-on:
     description: >-
@@ -73,6 +73,7 @@ runs:
         out="$RUNNER_TEMP/codeproof"
         mkdir -p "$out"
         diff_args=()
+        if [ "$CP_BASE" = none ]; then CP_BASE=""; fi
         if [ -n "$CP_BASE" ]; then
           # Make sure the base commit is present in shallow checkouts.
           git -C "$CP_PATH" cat-file -e "$CP_BASE^{commit}" 2>/dev/null \
