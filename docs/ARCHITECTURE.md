@@ -94,7 +94,12 @@ verification report ──evidence──▶ acceptance report (subject + checks)
   `binds`, never-fake-a-pass status mapping).
 - `eval`: adapters that turn recorded artifacts into evidence: `model`
   (scores, Wilson intervals, paired regression), `agent` (trace
-  contracts), `dataset` (provenance, integrity, contamination).
+  contracts), `dataset` (provenance, integrity, contamination), `judge`
+  (LLM-judge calibration against human labels, review queue).
+- `import`: other tools' output as evidence (`aegisq`).
+- `remote`: test execution on ComputeMesh workers via the `cmesh` CLI. The
+  verdict comes from a wrapper result bound to CodeProof's own digest of
+  the bundle; transport is pinned, but workers are not attested.
 - `stats`: interval and test primitives used by the evaluation adapters.
 
 ## Interfaces

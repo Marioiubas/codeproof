@@ -421,6 +421,14 @@ enum Commands {
         #[command(subcommand)]
         command: accept_cli::EvalCommand,
     },
+    /// Run the test command on a ComputeMesh worker (pinned coordinator from
+    /// CMESH_COORDINATOR / CMESH_FINGERPRINT / CMESH_ADMIN_TOKEN)
+    Remote(accept_cli::RemoteArgs),
+    /// Import another tool's output as an acceptance report
+    Import {
+        #[command(subcommand)]
+        source: accept_cli::ImportSource,
+    },
     /// Export evidence or a gate decision to another system's format
     Export {
         #[command(subcommand)]
@@ -1029,6 +1037,8 @@ fn run() -> Result<ExitCode> {
         Commands::Evidence(a) => accept_cli::run_evidence(a),
         Commands::Export { target } => accept_cli::run_export(target),
         Commands::Eval { command } => accept_cli::run_eval(command),
+        Commands::Import { source } => accept_cli::run_import(source),
+        Commands::Remote(a) => accept_cli::run_remote(a),
         Commands::Gate(a) => accept_cli::run_gate(a),
         Commands::Approve(a) => accept_cli::run_approve(a),
         Commands::CheckDecision(a) => accept_cli::run_check_decision(a),

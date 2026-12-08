@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.11.0] - 2026-12-08
+
+Breadth: security evidence from AegisQ, test execution on ComputeMesh workers, and LLM-judge calibration. Each is built from the interface specifications for those systems and follows the same rule as the rest of the acceptance layer: anything short of complete, verified evidence is inconclusive, never a pass.
+
+### Added
+- **`codeproof import aegisq <FILE>`**: imports AegisQ JSON (`schema_version` 1; another major version is refused) as an acceptance report.
+  - **Scan and probe**: an inventory. Every check is `info`, with a count per priority (`aegisq.scan.priority.<p>`, also counted at or above that priority), per quantum status and for private keys, so a policy rule such as `metric = "count"`, `max = 0` decides. Every priority and status gets a check even at 0. Counts come from `findings[]`, not from `summary`. Suppressed findings are left out of the counts, except private keys, which AegisQ never lets anyone suppress. A probe is `observed` evidence about infrastructure; a scan is `static` evidence about software.
+  - **Partial inventories**: warnings, files skipped as too large, no files scanned, or a summary that disagrees with the findings make the scan inconclusive, and its counts are withheld, so `max = 0` cannot pass on a partial inventory. The same applies to syntax fallbacks with `--strict`, and to a result older than `--max-age-days` (including a `--reproducible` timestamp of unknown age).
+  - **Per-finding checks**: `--per-finding none|actionable|all` sets which findings get their own `info` check. The default, `actionable`, covers low priority and above, plus every private key.
+  - **Failures**: only AegisQ's own gates fail. A policy check fails per deny rule; the built-in `aegisq.private-key` rule is always reported; waivers are listed. A known-answer test or size check fails. A bench in which everything was skipped is inconclusive (skip is not pass), and so is a fuzzy (`best_effort`) diff.
+  - **Refused inputs**: CycloneDX CBOMs and SARIF are refused, because they carry no scan-health data.
+  - An import that is only an inventory exits 0.
+- **`codeproof remote [PATH]`**: runs the test command on a ComputeMesh worker through the `cmesh` CLI.
+  - **Configuration**: the coordinator comes from the environment only: `CMESH_COORDINATOR`, `CMESH_FINGERPRINT` and `CMESH_ADMIN_TOKEN`. The fingerprint is required and normalised as ComputeMesh does (64 hex digits).
+  - **Bundle**: CodeProof bundles `git archive HEAD`, the command and a wrapper, and computes its own digest of the bundle.
+  - **Submit and wait**: the job is submitted with `--attempts 1` and a request id derived from that digest, the command and the job spec, because ComputeMesh does not compare the spec of a repeated id. CodeProof then waits under an outer `--deadline`, and the job is cancelled on expiry.
+  - **Wrapper**: on the worker, the wrapper hashes its staged bundle and runs the tests. It always exits 0 once the tests ran, since ComputeMesh collects outputs only from successful tasks, and records the real exit code in `out/result.json`.
+  - **Verdict**: the check `remote.tests` (`observed`) passes or fails only when that file was fetched, is schema-valid, and names this job, task 0 and this bundle's digest. Every other outcome is inconclusive: a submit or wait error, a failed or cancelled task, a missing or mismatched result, or an expired deadline.
+  - **Trust**: the check records the coordinator, the pinned fingerprint, the job, the request id and the digests of the result and logs. It also carries the trust statement "worker attestation: none".
+- **`codeproof eval judge`**: calibrates an LLM judge against human labels.
+  - **Calibration**: Cohen's κ against the human majority, raw agreement and the size of the calibration set (flagged below 30). The judge model and the digests of the rubric and prompt are recorded.
+  - **Threshold**: below `--min-agreement`, the calibration and the judge's verdicts are inconclusive, and the verdicts check carries κ so a policy's `min_agreement` can check it.
+  - **Inter-rater agreement**: where two or more reviewers labelled an item, agreement between the first two is reported as `human.agreement`.
+  - **Review queue** (`--queue`): JSONL listing the items where the judge and the reviewers disagree, the items where the reviewers disagree, and, when the judge is below the threshold, every item that no human labelled.
+- Requirement CP-38 and `tests/v110_import_tests.rs`, `tests/v110_remote_tests.rs` and `tests/v110_judge_tests.rs`. The remote tests drive a fake `cmesh` that runs the wrapper locally.
+
+### Known limitations
+- ComputeMesh has no worker attestation or result signing. A remote pass is trusted only as far as every holder of a worker token for the pool, and a hostile worker can write any result file. Run a dedicated worker class (`--require`) with per-worker tokens.
+- `cmesh` has no machine-readable output. The job id and the cancelled count are parsed from its text, which ComputeMesh does not promise to keep stable.
+- Human labels are not signed yet.
+- Moved to v0.12:
+  - repeated trials with seed control;
+  - prompt-injection suites;
+  - golden datasets (hash-locked and protected);
+  - a minimum sample-size calculator in `doctor`.
+
 ## [0.10.0] - 2026-12-08
 
 Model and agent evaluation. Each adapter reads recorded artifacts (a dataset, predictions, agent traces) and writes an acceptance report that lists its inputs with their digests, so a result can be reproduced and gated with `codeproof gate`.
