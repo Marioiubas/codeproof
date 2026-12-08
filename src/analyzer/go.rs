@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use tree_sitter::Node;
 
@@ -9,10 +10,18 @@ pub fn analyze(
     is_test_file: bool,
     out: &mut FileAnalysis,
 ) {
-    walk(root, source, file, is_test_file, out);
+    let h = &crate::dataflow::helpers::go_file_helpers(root, source);
+    walk(root, source, file, is_test_file, h, out);
 }
 
-fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut FileAnalysis) {
+fn walk(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) {
     match node.kind() {
         "function_declaration" | "method_declaration" => {
             let fn_name = node
@@ -56,7 +65,7 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
                             source,
                         ));
                     }
-                    assertions = count_go_assertions(body, source, file, &fn_name, out);
+                    assertions = count_go_assertions(body, source, file, &fn_name, h, out);
                 }
 
                 if !skipped && assertions == 0 {
@@ -127,7 +136,7 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, out);
+        walk(child, source, file, is_test_file, h, out);
     }
 }
 
@@ -196,6 +205,7 @@ fn count_go_assertions(
     source: &str,
     file: &str,
     fn_name: &str,
+    h: &FileHelpers,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -210,7 +220,7 @@ fn count_go_assertions(
         );
         let is_assert_lib = fn_txt.starts_with("assert.") || fn_txt.starts_with("require.");
 
-        if is_testing_failure {
+        if is_testing_failure || h.is_asserting_call(fn_txt) {
             count += 1;
         } else if is_assert_lib {
             let full = node_text(node, source);
@@ -232,7 +242,7 @@ fn count_go_assertions(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        count += count_go_assertions(child, source, file, fn_name, out);
+        count += count_go_assertions(child, source, file, fn_name, h, out);
     }
     count
 }

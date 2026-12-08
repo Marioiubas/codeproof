@@ -13,6 +13,11 @@
 //! * [`config::CodeProofConfig`] and [`config::CodeProofConfig::load`]: `codeproof.toml`.
 //! * [`report`], [`sarif`] and [`html`]: renderers for a report.
 //! * [`mcp`]: the stdio MCP server.
+//! * [`accept`]: acceptance reports (schema 1.0), release policies and
+//!   deployment gates for software, model, agent, dataset and
+//!   infrastructure evidence.
+//! * [`api`]: the JSON request/response verification API used by
+//!   `codeproof api`.
 //!
 //! Every other module is public so the integration tests and the binary can
 //! reach it, but it is an implementation detail and may change in any
@@ -20,6 +25,8 @@
 //!
 //! See `docs/ARCHITECTURE.md` for how the pieces fit together.
 
+pub mod accept;
+pub mod api;
 pub mod config;
 pub mod html;
 pub mod mcp;

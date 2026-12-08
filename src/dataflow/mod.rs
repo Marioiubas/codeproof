@@ -11,6 +11,7 @@ use std::path::Path;
 use tree_sitter::{Node, Parser};
 
 mod go;
+pub mod helpers;
 mod java;
 mod python;
 mod rust;

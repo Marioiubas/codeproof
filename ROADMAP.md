@@ -26,9 +26,9 @@ Rules that follow from this:
 
 ## 2. Milestones
 
-### v0.9: Acceptance core (P0, software-first)
+### v0.9: Acceptance core (P0, software-first) — shipped in 0.9.0
 
-These make CodeProof something a deployment pipeline can depend on.
+These make CodeProof something a deployment pipeline can depend on. Shipped: the unified report, release policies, the protected gate with signed approvals and decisions, the JSON Lines API and the Intelligence OS envelope export. Still open: the HTTP transport and `cargo-semver-checks` for the API, and a package-level helper index for the remaining false positives (see CHANGELOG).
 
 | Feature | Deliverable |
 | --- | --- |
@@ -80,13 +80,13 @@ These make CodeProof something a deployment pipeline can depend on.
 | Evaluation marketplace | Shareable, signed packages of benchmarks, contracts and policies with provenance and licence metadata. |
 | Formal verification adapters | Imports results from Kani, Prusti, Dafny, TLA+ or SMT-based tools for suitable deterministic components. This is the only source of `formal` evidence and the only place the word `proven` is used. |
 
-## 3. Integration points that need their real interfaces
+## 3. Integration points
 
-CodeProof will define each of these as an adapter with a documented schema. The first implementations need their actual API specifications:
+The interface specifications for the three systems were received on 2026-12-08. What they settle:
 
-- **IntelligenceOS:** how deployments call the gate (CLI in the pipeline, HTTP service, or both), and where decision records are stored.
-- **ComputeMesh:** job submission, worker identity and attestation, and result transport.
-- **AegisQ:** the format of findings and policy evidence.
+- **IntelligenceOS** does not call the gate. CodeProof pushes evidence to it: one evidence envelope v1 per record, piped to `intelos ingest envelope -` (or the MCP tool `record_evidence`). The envelope's top level is frozen; everything else goes in `detail`, and `detail.binds` (git commit, file digests) makes a record stale when its inputs change. IntelligenceOS keeps only the newest record per source, subject and kind, so CodeProof rolls checks up into one envelope. Implemented in 0.9.0 as `codeproof export intelos`. The `model_evaluation` and `agent_contract` detail shapes (v1alpha1) follow in v0.10; `model_evaluation` accepts only Wilson intervals.
+- **ComputeMesh** has no result signing or worker attestation. A remote result is only as trustworthy as the worker pool, so remote checks will be reported as such and anything short of a completed job with a valid result file is INCONCLUSIVE. CodeProof will drive the `cmesh` CLI (submit with an idempotent request id, wait, fetch) rather than link to it.
+- **AegisQ** emits versioned JSON (scan, policy check, bench, diff) and exits 0, 1 or 2. Scan findings will import as `static` information checks; only AegisQ's own policy gates produce failures, and warnings, skipped files or empty scans make the import INCONCLUSIVE.
 
 ## 4. Not changing
 

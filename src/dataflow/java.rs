@@ -4,7 +4,205 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Java `@Test` methods.
 pub fn analyze_java_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    visit_java_tests(root, source, file, false, out);
+    let mut helpers = BTreeSet::new();
+    collect_java_assertion_helpers(root, source, &mut helpers);
+    visit_java_tests(root, source, file, false, &helpers, out);
+}
+
+/// Names of non-test methods in this file whose body asserts. A test that
+/// calls such a helper is asserting through it (e.g. `assertRoundTrip(x)`).
+pub(super) fn collect_java_assertion_helpers(
+    node: Node<'_>,
+    source: &str,
+    out: &mut BTreeSet<String>,
+) {
+    if node.kind() == "method_declaration" {
+        let anns = collect_java_method_annotations(node, source);
+        if !anns.iter().any(|a| a.starts_with("@Test"))
+            && let (Some(name), Some(body)) = (
+                node.child_by_field_name("name"),
+                node.child_by_field_name("body"),
+            )
+        {
+            let text = node_text(body, source);
+            if text.contains("assert")
+                || text.contains("fail(")
+                || text.contains("verify(")
+                || text.contains("expect(")
+            {
+                out.insert(node_text(name, source).trim().to_string());
+            }
+        }
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_java_assertion_helpers(ch, source, out);
+    }
+}
+
+/// True for a call that is an assertion: a JUnit/TestNG/Hamcrest assert, a
+/// custom `assert*`/`fail` helper, a same-file helper that asserts, or a
+/// fluent chain rooted in `assertThat`/`assertWithMessage`/`verify`/`expect`
+/// (Truth, AssertJ, Mockito).
+pub(super) fn is_java_assertion_call(
+    call: Node<'_>,
+    source: &str,
+    helpers: &BTreeSet<String>,
+) -> bool {
+    let mut cur = Some(call);
+    while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
+        if let Some(n) = c.child_by_field_name("name") {
+            let name = node_text(n, source).trim();
+            // `verify`/`expect` are also common production method names
+            // (`AuthService.verify(token)`): count them only when called
+            // unqualified (static import), on a chain, or on a known
+            // assertion library.
+            let receiver_is_library = match c.child_by_field_name("object") {
+                None => true,
+                Some(o) if o.kind() == "method_invocation" => true,
+                Some(o) => is_java_assertion_library(node_text(o, source).trim()),
+            };
+            if is_java_assertion_name(name)
+                || name.starts_with("assert")
+                || name == "fail"
+                || ((name.starts_with("verify") || name.starts_with("expect"))
+                    && receiver_is_library)
+                || helpers.contains(name)
+            {
+                return true;
+            }
+        }
+        cur = c.child_by_field_name("object");
+    }
+    false
+}
+
+/// Receivers whose `verify*`/`expect*` methods are assertions.
+fn is_java_assertion_library(receiver: &str) -> bool {
+    let base = receiver.rsplit('.').next().unwrap_or(receiver);
+    matches!(
+        base,
+        "Mockito"
+            | "BDDMockito"
+            | "EasyMock"
+            | "PowerMockito"
+            | "Truth"
+            | "Truth8"
+            | "Assertions"
+            | "Assert"
+            | "Assume"
+            | "StepVerifier"
+            | "MockMvcResultMatchers"
+    )
+}
+
+/// Collects identifiers that escape or are mutated within a test body.
+pub(super) fn collect_java_escaped_locals(
+    node: Node<'_>,
+    source: &str,
+    helpers: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    let mark_ids = |n: Node<'_>, out: &mut BTreeSet<String>| {
+        let mut ids = Vec::new();
+        collect_java_identifiers(n, source, &mut ids);
+        out.extend(ids);
+    };
+    // Calls inside an assertion only read their operands
+    // (`assertEquals(3, s.length())`); they do not make a local escape.
+    if node.kind() == "method_invocation" && is_java_assertion_call(node, source, helpers) {
+        return;
+    }
+    match node.kind() {
+        "update_expression" => mark_ids(node, out),
+        "assignment_expression" => {
+            let op = node
+                .child_by_field_name("operator")
+                .map(|o| node_text(o, source).trim())
+                .unwrap_or("=");
+            if op != "="
+                && let Some(left) = node.child_by_field_name("left")
+            {
+                mark_ids(left, out);
+            }
+        }
+        "lambda_expression" => mark_ids(node, out),
+        "method_invocation" => {
+            if let Some(obj) = node.child_by_field_name("object")
+                && obj.kind() == "identifier"
+            {
+                out.insert(node_text(obj, source).trim().to_string());
+            }
+            if let Some(args) = node.child_by_field_name("arguments") {
+                let mut w = args.walk();
+                for a in args.named_children(&mut w) {
+                    if a.kind() == "identifier" {
+                        out.insert(node_text(a, source).trim().to_string());
+                    }
+                }
+            }
+        }
+        "object_creation_expression" => {
+            if let Some(args) = node.child_by_field_name("arguments") {
+                let mut w = args.walk();
+                for a in args.named_children(&mut w) {
+                    if a.kind() == "identifier" {
+                        out.insert(node_text(a, source).trim().to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_java_escaped_locals(ch, source, helpers, out);
+    }
+}
+
+/// True when the call (or the root of its fluent chain) is a known assertion
+/// library entry point rather than a project-specific helper.
+pub(super) fn is_java_library_assertion(call: Node<'_>, source: &str) -> bool {
+    let mut cur = Some(call);
+    while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
+        if let Some(n) = c.child_by_field_name("name") {
+            let name = node_text(n, source).trim();
+            if is_java_assertion_name(name)
+                || matches!(
+                    name,
+                    "assertWithMessage" | "assertAbout" | "verify" | "expect"
+                )
+            {
+                return true;
+            }
+        }
+        cur = c.child_by_field_name("object");
+    }
+    false
+}
+
+/// Joins the origins of the arguments of every call in a fluent chain, so
+/// `assertThat(actual).isEqualTo("x")` depends on `actual`, not just `"x"`.
+pub(super) fn eval_java_chain_args(
+    call: Node<'_>,
+    source: &str,
+    state: &JavaTestState<'_>,
+) -> ValueOrigin {
+    let mut out = ValueOrigin::LocalPure;
+    let mut cur = Some(call);
+    while let Some(c) = cur {
+        match c.kind() {
+            "method_invocation" => {
+                out = out.join(eval_java_args(c, source, state));
+                cur = c.child_by_field_name("object");
+            }
+            _ => {
+                out = out.join(eval_java_expr(c, source, state));
+                cur = None;
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn visit_java_tests(
@@ -12,12 +210,13 @@ pub(super) fn visit_java_tests(
     source: &str,
     file: &str,
     in_interface: bool,
+    helpers: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
     if node.kind() == "interface_declaration" {
         let mut w = node.walk();
         for ch in node.children(&mut w) {
-            visit_java_tests(ch, source, file, true, out);
+            visit_java_tests(ch, source, file, true, helpers, out);
         }
         return;
     }
@@ -33,7 +232,7 @@ pub(super) fn visit_java_tests(
                 .map(|n| node_text(n, source).trim())
                 .unwrap_or("<anonymous>");
             if let Some(body) = node.child_by_field_name("body") {
-                analyze_java_test_body(body, source, file, method_name, out);
+                analyze_java_test_body(body, source, file, method_name, helpers, out);
             }
             return;
         }
@@ -41,7 +240,7 @@ pub(super) fn visit_java_tests(
 
     let mut w = node.walk();
     for ch in node.children(&mut w) {
-        visit_java_tests(ch, source, file, in_interface, out);
+        visit_java_tests(ch, source, file, in_interface, helpers, out);
     }
 }
 
@@ -62,6 +261,11 @@ pub(super) fn collect_java_method_annotations(method: Node<'_>, source: &str) ->
 }
 
 pub(super) struct JavaTestState<'a> {
+    helpers: &'a BTreeSet<String>,
+    /// Locals that are mutated in place or handed to other code, so their
+    /// final value may come from production code even if initialised from a
+    /// literal (`count++`, `list.add(x)`, `new Writer(buffer)`, lambdas).
+    escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
@@ -73,9 +277,14 @@ pub(super) fn analyze_java_test_body<'a>(
     source: &'a str,
     file: &str,
     method_name: &str,
+    helpers: &'a BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
+    let mut escaped = BTreeSet::new();
+    collect_java_escaped_locals(body, source, helpers, &mut escaped);
     let mut state = JavaTestState {
+        helpers,
+        escaped,
         env: BTreeMap::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
@@ -190,26 +399,30 @@ pub(super) fn analyze_java_stmt<'a>(
                             state.env.insert(name, origin);
                         }
                     }
-                    "method_invocation" => {
-                        if let Some(name_node) = expr.child_by_field_name("name") {
-                            let call_name = node_text(name_node, source).trim();
-                            if is_java_assertion_name(call_name) {
-                                let mut ids = Vec::new();
-                                collect_java_identifiers(expr, source, &mut ids);
-                                for id in ids {
-                                    state.asserted_identifiers.insert(id);
-                                }
-                                let origin = eval_java_args(expr, source, state);
-                                state.assertions.push(AssertionRecord {
-                                    node: stmt,
-                                    origin,
-                                    text: node_text(expr, source).trim(),
-                                });
-                            } else if let Some(sym) = java_ignored_prod_call(expr, source) {
-                                let mut captures = Vec::new();
-                                collect_java_identifiers(expr, source, &mut captures);
-                                state.ignored_calls.push((stmt, sym, captures));
+                    "method_invocation" if expr.child_by_field_name("name").is_some() => {
+                        if is_java_assertion_call(expr, source, state.helpers) {
+                            let mut ids = Vec::new();
+                            collect_java_identifiers(expr, source, &mut ids);
+                            for id in ids {
+                                state.asserted_identifiers.insert(id);
                             }
+                            // A custom helper (`assertRoundTrip("[1]")`) exercises
+                            // production code inside itself; literal arguments do not
+                            // make it disconnected.
+                            let origin = if is_java_library_assertion(expr, source) {
+                                eval_java_chain_args(expr, source, state)
+                            } else {
+                                ValueOrigin::Unknown
+                            };
+                            state.assertions.push(AssertionRecord {
+                                node: stmt,
+                                origin,
+                                text: node_text(expr, source).trim(),
+                            });
+                        } else if let Some(sym) = java_ignored_prod_call(expr, source) {
+                            let mut captures = Vec::new();
+                            collect_java_identifiers(expr, source, &mut captures);
+                            state.ignored_calls.push((stmt, sym, captures));
                         }
                     }
                     _ => {}
@@ -323,6 +536,9 @@ pub(super) fn eval_java_expr(
         }
         "identifier" => {
             let name = node_text(node, source).trim();
+            if state.escaped.contains(name) {
+                return ValueOrigin::Unknown;
+            }
             state.env.get(name).copied().unwrap_or(ValueOrigin::Unknown)
         }
         "field_access" | "array_access" => {

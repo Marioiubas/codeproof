@@ -67,7 +67,32 @@ The repository being verified is untrusted input; see `docs/THREAT_MODEL.md`.
   filters, fsmonitor and external diff drivers.
 - Running tests, contracts and mutants is opt-in and governed by
   `exec::ExecutionPolicy`. The MCP server is read-only unless started with
-  `--allow-exec`.
+  `--allow-exec`. So is the JSON API (`codeproof api`).
+- The deployment gate never reads its policy from the change under
+  evaluation without a check: the pipeline pins the policy digest, and a
+  change that touches protected paths or the policy needs an approval signed
+  by a key the pipeline supplies, bound to that policy digest and that exact
+  set of changed paths.
+
+## Acceptance layer (`src/accept/`)
+
+```
+verification report ──evidence──▶ acceptance report (subject + checks)
+                                         │
+             release policy (pinned) ──gate──▶ decision record (signed)
+                                         │                 │
+                                 export intelos ──▶ evidence envelope v1
+```
+
+- `evidence`: the unified report. Every check states its evidence kind;
+  kinds are not ranked against each other.
+- `policy`: rule evaluation. Statistical rules decide on the interval;
+  a check's own fail or inconclusive verdict is never overridden by its
+  measurements.
+- `gate`: protection, decision, digest and signature.
+- `intelos`: Intelligence OS envelope export (bare SHA-256 digests,
+  `binds`, never-fake-a-pass status mapping).
+- `stats`: interval and test primitives used by the evaluation adapters.
 
 ## Interfaces
 
@@ -76,6 +101,8 @@ The repository being verified is untrusted input; see `docs/THREAT_MODEL.md`.
 | CLI | `src/main.rs` (clap) |
 | GitHub Action | `action.yml` (composite; runs the CLI) |
 | MCP server | `mcp::serve_stdio_with_config` |
+| JSON API | `api::serve` (JSON Lines, API version 1) |
+| Intelligence OS | `codeproof export intelos` (evidence envelope v1) |
 | Library | `verifier::verify_project` (see the crate docs for the supported API) |
 
 ## Quality gates on this repository

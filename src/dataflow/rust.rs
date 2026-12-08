@@ -9,7 +9,8 @@ use super::*;
 /// Runs conservative intraprocedural data-flow analysis on Rust `#[test]` functions.
 pub fn analyze_rust_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
     let has_prod_context = has_rust_prod_context(root, source);
-    visit_rust_tests(root, source, file, has_prod_context, out);
+    let helpers = helpers::rust_file_helpers(root, source);
+    visit_rust_tests(root, source, file, has_prod_context, &helpers, out);
 }
 
 pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
@@ -67,6 +68,7 @@ pub(super) fn visit_rust_tests(
     source: &str,
     file: &str,
     has_prod_context: bool,
+    helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
     if node.kind() == "function_item" {
@@ -86,18 +88,19 @@ pub(super) fn visit_rust_tests(
                 .child_by_field_name("name")
                 .map(|n| node_text(n, source).trim().to_string())
                 .unwrap_or_else(|| "<unnamed>".to_string());
-            analyze_rust_test_body(body, source, file, &fn_name, has_prod_context, out);
+            analyze_rust_test_body(body, source, file, &fn_name, has_prod_context, helpers, out);
         }
         return;
     }
 
     let mut w = node.walk();
     for ch in node.children(&mut w) {
-        visit_rust_tests(ch, source, file, has_prod_context, out);
+        visit_rust_tests(ch, source, file, has_prod_context, helpers, out);
     }
 }
 
 pub(super) struct RustTestState<'a> {
+    helpers: &'a helpers::FileHelpers,
     env: BTreeMap<String, ValueOrigin>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
@@ -110,9 +113,11 @@ pub(super) fn analyze_rust_test_body<'a>(
     file: &str,
     fn_name: &str,
     has_prod_context: bool,
+    helpers: &'a helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
     let mut state = RustTestState {
+        helpers,
         env: BTreeMap::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
@@ -198,7 +203,7 @@ pub(super) fn analyze_rust_block<'a>(
                 let val_node = stmt.child_by_field_name("value");
                 if pat_text == "_"
                     && let Some(val) = val_node
-                    && let Some(sym) = rust_ignored_call_symbol(val, source)
+                    && let Some(sym) = rust_ignored_call_symbol(val, source, state.helpers)
                 {
                     let mut captures = Vec::new();
                     collect_rust_identifiers(val, source, &mut captures);
@@ -259,7 +264,25 @@ pub(super) fn handle_rust_expr_stmt<'a>(
         return;
     }
     taint_rust_mutated_vars(expr, source, state);
-    if let Some(sym) = rust_ignored_call_symbol(expr, source) {
+    if expr.kind() == "call_expression"
+        && let Some(func) = expr.child_by_field_name("function")
+        && state
+            .helpers
+            .is_asserting_call(node_text(func, source).trim())
+    {
+        // A same-file helper that asserts (`assert_paths(&dir, ..)`): an
+        // assertion whose relation to production values is unknown.
+        let mut ids = Vec::new();
+        collect_rust_identifiers(expr, source, &mut ids);
+        state.asserted_identifiers.extend(ids);
+        state.assertions.push(AssertionRecord {
+            node: stmt,
+            origin: ValueOrigin::Unknown,
+            text: node_text(expr, source),
+        });
+        return;
+    }
+    if let Some(sym) = rust_ignored_call_symbol(expr, source, state.helpers) {
         let mut captures = Vec::new();
         collect_rust_identifiers(expr, source, &mut captures);
         state.ignored_calls.push((stmt, sym, captures));
@@ -275,6 +298,17 @@ pub(super) fn collect_rust_assert_macro<'a>(
         return;
     };
     let name = node_text(macro_node, source).trim();
+    if state.helpers.asserting_macros.contains(name) {
+        let mut ids = Vec::new();
+        collect_rust_identifiers(node, source, &mut ids);
+        state.asserted_identifiers.extend(ids);
+        state.assertions.push(AssertionRecord {
+            node,
+            origin: ValueOrigin::Unknown,
+            text: node_text(node, source),
+        });
+        return;
+    }
     if !matches!(
         name,
         "assert"
@@ -440,7 +474,11 @@ pub(super) fn eval_rust_expr(
     }
 }
 
-pub(super) fn rust_ignored_call_symbol(expr: Node<'_>, source: &str) -> Option<String> {
+pub(super) fn rust_ignored_call_symbol(
+    expr: Node<'_>,
+    source: &str,
+    helpers: &helpers::FileHelpers,
+) -> Option<String> {
     let mut cur = expr;
     while matches!(
         cur.kind(),
@@ -454,6 +492,9 @@ pub(super) fn rust_ignored_call_symbol(expr: Node<'_>, source: &str) -> Option<S
     }
     let func = cur.child_by_field_name("function")?;
     let fn_txt = node_text(func, source).trim();
+    if helpers.returns_nothing(fn_txt) {
+        return None;
+    }
     if fn_txt.starts_with("std::")
         || fn_txt.starts_with("fs::")
         || fn_txt.starts_with("thread::")

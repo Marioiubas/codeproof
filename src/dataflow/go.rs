@@ -4,10 +4,17 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Go `_test.go` files.
 pub fn analyze_go_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    visit_go_tests(root, source, file, out);
+    let helpers = helpers::go_file_helpers(root, source);
+    visit_go_tests(root, source, file, &helpers, out);
 }
 
-pub(super) fn visit_go_tests(node: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+pub(super) fn visit_go_tests(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    helpers: &helpers::FileHelpers,
+    out: &mut FileAnalysis,
+) {
     if matches!(node.kind(), "function_declaration" | "method_declaration") {
         let fn_name = node
             .child_by_field_name("name")
@@ -20,18 +27,19 @@ pub(super) fn visit_go_tests(node: Node<'_>, source: &str, file: &str, out: &mut
                 .is_some_and(|p| node_text(p, source).contains("testing.T"));
 
         if is_go_test && let Some(body) = node.child_by_field_name("body") {
-            analyze_go_test_body(body, source, file, fn_name, out);
+            analyze_go_test_body(body, source, file, fn_name, helpers, out);
             return;
         }
     }
 
     let mut w = node.walk();
     for ch in node.children(&mut w) {
-        visit_go_tests(ch, source, file, out);
+        visit_go_tests(ch, source, file, helpers, out);
     }
 }
 
 pub(super) struct GoTestState<'a> {
+    helpers: &'a helpers::FileHelpers,
     env: BTreeMap<String, ValueOrigin>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
@@ -43,9 +51,11 @@ pub(super) fn analyze_go_test_body<'a>(
     source: &'a str,
     file: &str,
     fn_name: &str,
+    helpers: &'a helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
     let mut state = GoTestState {
+        helpers,
         env: BTreeMap::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
@@ -141,7 +151,7 @@ pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut G
             if lhs_names.iter().all(|n| n == "_") {
                 for rhs in &rhs_exprs {
                     if rhs.kind() == "call_expression"
-                        && let Some(sym) = go_ignored_prod_symbol(*rhs, source)
+                        && let Some(sym) = go_ignored_prod_symbol(*rhs, source, state.helpers)
                     {
                         let mut captures = Vec::new();
                         collect_go_identifiers(*rhs, source, &mut captures);
@@ -189,7 +199,8 @@ pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut G
         "call_expression" => {
             if is_go_assert_call(stmt, source) {
                 record_go_call_assertion(stmt, stmt, source, state);
-            } else if let Some(sym) = go_ignored_prod_symbol(stmt, source) {
+            } else if record_go_helper_assertion(stmt, stmt, source, state) {
+            } else if let Some(sym) = go_ignored_prod_symbol(stmt, source, state.helpers) {
                 let mut captures = Vec::new();
                 collect_go_identifiers(stmt, source, &mut captures);
                 state.ignored_calls.push((stmt, sym, captures));
@@ -202,7 +213,8 @@ pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut G
             {
                 if is_go_assert_call(expr, source) {
                     record_go_call_assertion(expr, stmt, source, state);
-                } else if let Some(sym) = go_ignored_prod_symbol(expr, source) {
+                } else if record_go_helper_assertion(expr, stmt, source, state) {
+                } else if let Some(sym) = go_ignored_prod_symbol(expr, source, state.helpers) {
                     let mut captures = Vec::new();
                     collect_go_identifiers(expr, source, &mut captures);
                     state.ignored_calls.push((stmt, sym, captures));
@@ -272,6 +284,34 @@ pub(super) fn is_go_assert_call(call: Node<'_>, source: &str) -> bool {
     };
     let fn_txt = node_text(func, source).trim();
     fn_txt.starts_with("assert.") || fn_txt.starts_with("require.")
+}
+
+/// Records a call to a same-file helper that asserts (`expectSuccess(out,
+/// err, t)`) as an assertion of unknown origin. Returns false otherwise.
+pub(super) fn record_go_helper_assertion<'a>(
+    call: Node<'a>,
+    stmt: Node<'a>,
+    source: &'a str,
+    state: &mut GoTestState<'a>,
+) -> bool {
+    let Some(func) = call.child_by_field_name("function") else {
+        return false;
+    };
+    if !state
+        .helpers
+        .is_asserting_call(node_text(func, source).trim())
+    {
+        return false;
+    }
+    let mut ids = Vec::new();
+    collect_go_identifiers(call, source, &mut ids);
+    state.asserted_identifiers.extend(ids);
+    state.assertions.push(AssertionRecord {
+        node: stmt,
+        origin: ValueOrigin::Unknown,
+        text: node_text(call, source).trim(),
+    });
+    true
 }
 
 pub(super) fn record_go_call_assertion<'a>(
@@ -448,9 +488,16 @@ pub(super) fn eval_go_args(call: Node<'_>, source: &str, state: &GoTestState<'_>
     out
 }
 
-pub(super) fn go_ignored_prod_symbol(call: Node<'_>, source: &str) -> Option<String> {
+pub(super) fn go_ignored_prod_symbol(
+    call: Node<'_>,
+    source: &str,
+    helpers: &helpers::FileHelpers,
+) -> Option<String> {
     let func = call.child_by_field_name("function")?;
     let fn_txt = node_text(func, source).trim();
+    if helpers.returns_nothing(fn_txt) {
+        return None;
+    }
     if let Some((pkg, method)) = fn_txt.split_once('.') {
         if matches!(pkg, "t" | "fmt" | "log" | "assert" | "require" | "testing") {
             return None;

@@ -1,0 +1,458 @@
+//! The unified acceptance report (schema 1.0): one format for software,
+//! model, agent, dataset and infrastructure evidence.
+//!
+//! Each [`Check`] states its [`EvidenceKind`]. Kinds are never ranked
+//! against each other: statistical evidence is an estimate with an interval,
+//! judgment evidence is an assessment with measured agreement, and only
+//! formal evidence may claim a property holds for all inputs.
+
+use crate::model::{
+    ContractOutcome, EvidenceLevel, EvidenceStatus, RuntimeEvidenceStatus, VerificationReport,
+};
+use anyhow::{Context, Result};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub const ACCEPTANCE_SCHEMA_VERSION: &str = "1.0.0";
+
+/// What kind of evidence a check is. See `ROADMAP.md` §1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceKind {
+    /// A pattern is present or absent in code or configuration as written.
+    Static,
+    /// These specific executions behaved this way.
+    Observed,
+    /// An estimate over samples, with a confidence interval.
+    Statistical,
+    /// An assessment by human reviewers or a calibrated judge.
+    Judgment,
+    /// A property holds for all inputs within a stated model. Only formal
+    /// verification adapters produce it.
+    Formal,
+}
+
+impl EvidenceKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Observed => "observed",
+            Self::Statistical => "statistical",
+            Self::Judgment => "judgment",
+            Self::Formal => "formal",
+        }
+    }
+}
+
+/// What is being accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubjectKind {
+    Software,
+    Model,
+    Agent,
+    Dataset,
+    Infrastructure,
+}
+
+impl SubjectKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Software => "software",
+            Self::Model => "model",
+            Self::Agent => "agent",
+            Self::Dataset => "dataset",
+            Self::Infrastructure => "infrastructure",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subject {
+    pub kind: SubjectKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Content digest of the thing evaluated (source tree, model weights,
+    /// agent build, dataset manifest), e.g. `sha256:…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+/// Outcome of one check. `Info` records measurements without a verdict of
+/// its own; policies may still set thresholds on its measurements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckVerdict {
+    Pass,
+    Fail,
+    Inconclusive,
+    Info,
+}
+
+impl CheckVerdict {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Fail => "FAIL",
+            Self::Inconclusive => "INCONCLUSIVE",
+            Self::Info => "INFO",
+        }
+    }
+}
+
+/// A sampled estimate. Required for statistical evidence: without `n`,
+/// trials, method and interval the estimate cannot support a decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Estimate {
+    pub metric: String,
+    pub value: f64,
+    pub lower: f64,
+    pub upper: f64,
+    /// Two-sided confidence level of `[lower, upper]`, e.g. 0.95.
+    pub confidence: f64,
+    /// Number of independent items scored.
+    pub n: usize,
+    /// Number of repeated trials per item (1 for a single run).
+    pub trials: usize,
+    /// Interval method, e.g. `wilson`, `bootstrap-percentile`.
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_digest: Option<String>,
+}
+
+impl Estimate {
+    /// Problems that make this estimate unusable for a decision.
+    pub fn defects(&self) -> Vec<String> {
+        let mut d = Vec::new();
+        if self.n == 0 {
+            d.push("sample size n is 0".into());
+        }
+        if self.trials == 0 {
+            d.push("trial count is 0".into());
+        }
+        if self.method.trim().is_empty() {
+            d.push("interval method is not stated".into());
+        }
+        if !(self.confidence > 0.0 && self.confidence < 1.0) {
+            d.push("confidence level is not in (0, 1)".into());
+        }
+        if !(self.lower.is_finite() && self.upper.is_finite()) || self.lower > self.upper {
+            d.push("interval is missing or malformed".into());
+        }
+        d
+    }
+}
+
+/// One piece of acceptance evidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    /// Stable dotted identifier, e.g. `requirement.CP-1`, `model.accuracy`.
+    pub id: String,
+    pub title: String,
+    pub kind: EvidenceKind,
+    pub verdict: CheckVerdict,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub measurements: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Estimate>,
+    /// References to where the evidence came from (files, trace ids, URLs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+impl Check {
+    pub fn new(id: impl Into<String>, title: impl Into<String>, kind: EvidenceKind) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            kind,
+            verdict: CheckVerdict::Info,
+            measurements: BTreeMap::new(),
+            attributes: BTreeMap::new(),
+            estimate: None,
+            evidence: Vec::new(),
+            reasons: Vec::new(),
+        }
+    }
+    pub fn verdict(mut self, v: CheckVerdict) -> Self {
+        self.verdict = v;
+        self
+    }
+    pub fn measure(mut self, key: impl Into<String>, value: f64) -> Self {
+        self.measurements.insert(key.into(), value);
+        self
+    }
+    pub fn attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.insert(key.into(), value.into());
+        self
+    }
+    pub fn reason(mut self, r: impl Into<String>) -> Self {
+        self.reasons.push(r.into());
+        self
+    }
+}
+
+/// Where a report's checks came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRef {
+    pub kind: String,
+    pub path: String,
+    pub digest: String,
+}
+
+/// Unified acceptance report, schema 1.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcceptanceReport {
+    pub schema_version: String,
+    pub tool_version: String,
+    pub generated_at: Timestamp,
+    pub subject: Subject,
+    pub verdict: CheckVerdict,
+    pub checks: Vec<Check>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+}
+
+impl AcceptanceReport {
+    pub fn new(subject: Subject, checks: Vec<Check>) -> Self {
+        let verdict = overall_verdict(&checks);
+        Self {
+            schema_version: ACCEPTANCE_SCHEMA_VERSION.to_string(),
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            generated_at: Timestamp::now(),
+            subject,
+            verdict,
+            checks,
+            sources: Vec::new(),
+            limitations: Vec::new(),
+        }
+    }
+
+    /// Recomputes `verdict` from the checks.
+    pub fn refresh_verdict(&mut self) {
+        self.verdict = overall_verdict(&self.checks);
+    }
+
+    pub fn to_json(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+}
+
+/// FAIL if any check failed, INCONCLUSIVE if any is inconclusive or nothing
+/// gave a verdict, PASS otherwise. Missing evidence is never a pass.
+pub fn overall_verdict(checks: &[Check]) -> CheckVerdict {
+    if checks.iter().any(|c| c.verdict == CheckVerdict::Fail) {
+        CheckVerdict::Fail
+    } else if checks
+        .iter()
+        .any(|c| c.verdict == CheckVerdict::Inconclusive)
+        || !checks.iter().any(|c| c.verdict == CheckVerdict::Pass)
+    {
+        CheckVerdict::Inconclusive
+    } else {
+        CheckVerdict::Pass
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    Ok(format!("sha256:{}", sha256_hex(&bytes)))
+}
+
+/// Converts a software `VerificationReport` into acceptance checks.
+pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport {
+    let mut checks = Vec::new();
+
+    let overall = Check::new(
+        "software.verification",
+        format!("CodeProof verification of {}", report.project_name),
+        EvidenceKind::Observed,
+    )
+    .verdict(match report.verdict {
+        crate::model::Verdict::Pass => CheckVerdict::Pass,
+        crate::model::Verdict::Fail => CheckVerdict::Fail,
+        crate::model::Verdict::Inconclusive => CheckVerdict::Inconclusive,
+    })
+    .measure("files_scanned", report.files_scanned as f64)
+    .measure("test_cases_found", report.test_cases_found as f64);
+    let mut overall = overall;
+    overall
+        .reasons
+        .extend(report.threshold_failures.iter().cloned());
+    overall
+        .reasons
+        .extend(report.inconclusive_gates.iter().cloned());
+    checks.push(overall);
+
+    if let Some(run) = &report.test_run {
+        let mut c = Check::new("tests.suite", "Test suite run", EvidenceKind::Observed)
+            .verdict(if run.timed_out || run.zero_tests_detected {
+                CheckVerdict::Inconclusive
+            } else if run.passed {
+                CheckVerdict::Pass
+            } else {
+                CheckVerdict::Fail
+            })
+            .measure("exit_code", run.exit_code as f64)
+            .measure("duration_ms", run.duration_ms as f64)
+            .attr("command", run.command.clone());
+        if let Some(obs) = &run.observed_tests {
+            c = c
+                .measure("observed_passed", obs.passed.len() as f64)
+                .measure("observed_failed", obs.failed.len() as f64);
+        }
+        checks.push(c);
+    }
+
+    for r in &report.requirements {
+        let verdict = match r.status {
+            EvidenceStatus::Verified => CheckVerdict::Pass,
+            EvidenceStatus::Failed | EvidenceStatus::Weak => CheckVerdict::Fail,
+            EvidenceStatus::Inconclusive | EvidenceStatus::NotTested => CheckVerdict::Inconclusive,
+            EvidenceStatus::NotApplicable => continue,
+        };
+        let executed = matches!(
+            r.runtime_evidence,
+            RuntimeEvidenceStatus::Passed | RuntimeEvidenceStatus::Failed
+        );
+        let mut c = Check::new(
+            format!("requirement.{}", r.id),
+            r.title.clone(),
+            if executed {
+                EvidenceKind::Observed
+            } else {
+                EvidenceKind::Static
+            },
+        )
+        .verdict(verdict)
+        .measure("matched_tests", r.matched_tests.len() as f64)
+        .measure("assertions", r.total_assertions as f64)
+        .measure("surviving_mutants", r.surviving_mutants as f64)
+        .measure("evidence_level", level_rank(r.evidence_level) as f64)
+        .attr("evidence_level", r.evidence_level.label())
+        .attr("criticality", format!("{:?}", r.criticality).to_lowercase())
+        .attr("status", format!("{:?}", r.status));
+        c.reasons.extend(r.reasons.iter().cloned());
+        c.evidence.extend(r.matched_tests.iter().cloned());
+        checks.push(c);
+    }
+
+    let mut static_check = Check::new(
+        "static.findings",
+        "Static analysis findings by rule",
+        EvidenceKind::Static,
+    )
+    .measure("total", report.findings.len() as f64);
+    // Every rule is measured, so "no findings" reads as 0 rather than missing.
+    for kind in crate::model::FindingKind::all() {
+        static_check
+            .measurements
+            .insert(kind.rule_id().to_string(), 0.0);
+    }
+    for f in &report.findings {
+        *static_check
+            .measurements
+            .entry(f.kind.rule_id().to_string())
+            .or_default() += 1.0;
+    }
+    checks.push(static_check);
+
+    if let Some(m) = &report.mutation {
+        let mut c = Check::new("mutation", "Mutation testing", EvidenceKind::Observed)
+            .measure("killed", m.killed as f64)
+            .measure("survived", m.survived as f64)
+            .measure("tested", m.tested as f64)
+            .measure("timeouts", m.timeouts as f64);
+        if let Some(score) = m.conclusive_score_pct {
+            c = c.measure("score_pct", score);
+        }
+        checks.push(c);
+    }
+
+    for contract in &report.contract_results {
+        checks.push(
+            Check::new(
+                format!("contract.{}", contract.name),
+                format!("Contract {} for {}", contract.name, contract.requirement_id),
+                EvidenceKind::Observed,
+            )
+            .verdict(match contract.outcome {
+                ContractOutcome::Passed => CheckVerdict::Pass,
+                ContractOutcome::Failed => CheckVerdict::Fail,
+                ContractOutcome::Error | ContractOutcome::Skipped => CheckVerdict::Inconclusive,
+            })
+            .measure("duration_ms", contract.duration_ms as f64)
+            .attr("target", contract.target.clone())
+            .reason(contract.message.clone()),
+        );
+    }
+
+    let mut acc = AcceptanceReport::new(
+        Subject {
+            kind: SubjectKind::Software,
+            name: report.project_name.clone(),
+            version: report.git_commit.clone(),
+            digest: Some(format!("sha256:{}", report.source_tree_hash)),
+        },
+        checks,
+    );
+    // The overall verdict of a converted report is the verification verdict;
+    // informational checks do not change it.
+    acc.limitations = report.limitations.clone();
+    acc.refresh_verdict();
+    acc
+}
+
+fn level_rank(level: EvidenceLevel) -> u8 {
+    match level {
+        EvidenceLevel::None => 0,
+        EvidenceLevel::Traced => 1,
+        EvidenceLevel::Tested => 2,
+        EvidenceLevel::Confirmed => 3,
+    }
+}
+
+/// Loads an acceptance report, converting a software `VerificationReport`
+/// when that is what the file holds.
+pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read report {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not valid JSON", path.display()))?;
+    let digest = format!("sha256:{}", sha256_hex(raw.as_bytes()));
+    let mut report = if value.get("checks").is_some() && value.get("subject").is_some() {
+        serde_json::from_value::<AcceptanceReport>(value)
+            .with_context(|| format!("{} is not a valid acceptance report", path.display()))?
+    } else {
+        let vr: VerificationReport = serde_json::from_value(value).with_context(|| {
+            format!(
+                "{} is neither an acceptance report nor a CodeProof verification report",
+                path.display()
+            )
+        })?;
+        from_verification_report(&vr)
+    };
+    report.sources.push(SourceRef {
+        kind: "report".into(),
+        path: path.display().to_string(),
+        digest,
+    });
+    Ok(report)
+}
