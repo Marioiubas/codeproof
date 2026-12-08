@@ -278,3 +278,11 @@ criticality = "critical"
 files = ["src/git.rs", "src/git_diff.rs", "src/contracts/sqlite.rs", "src/contracts/mod.rs", "src/exec.rs", "src/cache.rs", "src/mcp.rs"]
 tests = ["CP-33"]
 min_assertions = 12
+
+[[requirements]]
+id = "CP-34"
+title = "Developer and agent experience: TTY-aware colour, init detection, scan SARIF, render, go test evidence, MCP protocol negotiation and annotations"
+criticality = "high"
+files = ["src/term.rs", "src/config.rs", "src/discover.rs", "src/observed.rs", "src/mcp.rs", "src/sarif.rs", "src/report.rs"]
+tests = ["CP-34"]
+min_assertions = 10

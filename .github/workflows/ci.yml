@@ -81,6 +81,51 @@ jobs:
       - name: Hostile probe suite, injection refusal, fail-closed, cleanup
         run: scripts/isolation-smoke.sh target/debug/codeproof mirror.gcr.io/library/alpine:3.20
 
+  action:
+    name: first-party GitHub Action
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Ensure sqlite3 CLI
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+
+      - name: Build and put this commit's binary on PATH
+        run: |
+          cargo build --locked
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+
+      - name: Scan mode on the planted-defect fixture must fail
+        id: scan_bad
+        uses: ./
+        with:
+          version: none
+          path: fixtures/demo-auth
+          fail-on: never
+          comment: "false"
+          sarif-file: demo.sarif
+
+      - name: Check action outputs
+        env:
+          VERDICT: ${{ steps.scan_bad.outputs.verdict }}
+        run: |
+          test "$VERDICT" = FAIL
+          python3 -c 'import json; d=json.load(open("demo.sarif")); assert d["version"]=="2.1.0" and d["runs"][0]["results"], "empty SARIF"'
+
+      - name: Verify mode on CodeProof itself must pass
+        uses: ./
+        with:
+          version: none
+          mode: verify
+          fail-on: inconclusive
+          comment: "false"
+
   msrv:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-latest

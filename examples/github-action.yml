@@ -1,43 +1,45 @@
-name: CodeProof Verification
+# Gate pull requests with CodeProof. Copy to .github/workflows/codeproof.yml.
+name: CodeProof
 
 on:
   pull_request:
-  push:
-    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   codeproof:
     runs-on: ubuntu-latest
     permissions:
-      security-events: write
-      pull-requests: write
       contents: read
+      pull-requests: write   # sticky PR comment
+      security-events: write # SARIF upload to code scanning
     steps:
       - uses: actions/checkout@v4
+
+      # Static gate on the files this PR changes. Never runs repository code,
+      # so it is safe on pull requests from forks.
+      - id: codeproof
+        uses: Marioiubas/codeproof@v0.8.0
         with:
-          fetch-depth: 0
+          mode: scan
+          fail-on: fail
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install CodeProof
-        run: cargo install codeproof
-
-      - name: Run diff-scoped CodeProof verification (mutation + SARIF + PR Markdown)
-        id: verify
-        continue-on-error: true
-        run: |
-          codeproof verify . --mutate --diff origin/main --format sarif --output codeproof.sarif
-          codeproof verify . --skip-tests --diff origin/main --no-artifact --format markdown --output codeproof-pr.md
-
-      - name: Verify SHA-256 proof artifact integrity
-        run: codeproof check-proof .
-
-      - name: Upload SARIF to GitHub Code Scanning
-        if: always()
+      - name: Upload SARIF
+        if: always() && steps.codeproof.outputs.sarif-file != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: codeproof.sarif
+          sarif_file: ${{ steps.codeproof.outputs.sarif-file }}
 
-      - name: Fail job if verification did not pass
-        if: steps.verify.outcome == 'failure'
-        run: exit 1
+  # Optional: full verification (runs your test suite). Use only where running
+  # the PR's code is acceptable, e.g. same-repository branches.
+  # verify:
+  #   if: github.event.pull_request.head.repo.full_name == github.repository
+  #   runs-on: ubuntu-latest
+  #   permissions: { contents: read, pull-requests: write }
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: Marioiubas/codeproof@v0.8.0
+  #       with:
+  #         mode: verify
+  #         fail-on: inconclusive

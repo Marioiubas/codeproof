@@ -29,6 +29,9 @@ pub fn parse_observed_tests(stdout: &str, stderr: &str, complete: bool) -> Optio
         if let Some((name, outcome)) = parse_libtest(line) {
             formats.insert("libtest");
             record(name, outcome, &mut passed, &mut failed, &mut ignored);
+        } else if let Some((name, outcome)) = parse_go_test(line) {
+            formats.insert("go-test");
+            record(name, outcome, &mut passed, &mut failed, &mut ignored);
         } else if let Some((name, outcome)) = parse_pytest(line) {
             formats.insert("pytest");
             record(name, outcome, &mut passed, &mut failed, &mut ignored);
@@ -88,6 +91,20 @@ fn parse_libtest(line: &str) -> Option<(&str, Outcome)> {
     } else {
         return None;
     };
+    Some((name, outcome))
+}
+
+/// `--- PASS: TestName (0.00s)` from `go test -v` (subtests are indented).
+fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
+    let rest = line.trim_start().strip_prefix("--- ")?;
+    let (word, rest) = rest.split_once(": ")?;
+    let outcome = match word {
+        "PASS" => Outcome::Passed,
+        "FAIL" => Outcome::Failed,
+        "SKIP" => Outcome::Ignored,
+        _ => return None,
+    };
+    let name = rest.rsplit_once(" (").map_or(rest, |(n, _)| n);
     Some((name, outcome))
 }
 
@@ -210,6 +227,15 @@ mod tests {
         let obs = parse_observed_tests(out, "", true).expect("pytest");
         assert_eq!(obs.observe("test_one"), Observation::Passed);
         assert_eq!(obs.observe("test_two"), Observation::Failed);
+    }
+
+    #[test]
+    fn parses_go_test_verbose() {
+        let out = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n    --- FAIL: TestDiv/zero (0.01s)\n--- SKIP: TestSlow (0.00s)\n";
+        let obs = parse_observed_tests(out, "", true).expect("go");
+        assert_eq!(obs.observe("TestAdd"), Observation::Passed);
+        assert_eq!(obs.observe("TestDiv/zero"), Observation::Failed);
+        assert_eq!(obs.observe("TestSlow"), Observation::Ignored);
     }
 
     #[test]
