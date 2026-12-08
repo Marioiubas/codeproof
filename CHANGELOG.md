@@ -2,7 +2,7 @@
 
 ## [0.8.0] - 2026-12-08
 
-Developer and agent experience, workflow and supply-chain hardening, the evidence ladder (`traced` / `tested` / `proven`), weak-oracle detection (CP015), a real-repository corpus, and an architecture split of the data-flow engine.
+Developer and agent experience, workflow and supply-chain hardening, the evidence ladder (`traced` / `tested` / `confirmed`), weak-oracle detection (CP015), a real-repository corpus, and an architecture split of the data-flow engine.
 
 ### Added
 - **GitHub Action** (`action.yml`): `uses: Marioiubas/codeproof@v0.8.0` installs a release binary and runs `scan` or `verify`. It writes SARIF and the job summary, keeps one sticky PR comment, exposes `verdict`/`summary` outputs and applies a `fail-on` policy (`fail`, `inconclusive`, `never`). CI exercises it against this commit's binary.
@@ -21,7 +21,7 @@ Developer and agent experience, workflow and supply-chain hardening, the evidenc
 - `docs/ARCHITECTURE.md` describes the pipeline, trust boundaries and quality gates.
 
 ### Added (verification validity)
-- **Evidence levels** on every requirement: `traced` (suite exit code only), `tested` (each mapped test observed passing) and `proven` (tested, and mutants in the mapped code were killed with none surviving, or the requirement's contracts passed). They appear in all report formats and in the banner's Evidence line. `[thresholds] min_evidence_level` and per-requirement `[requirements.evidence] min_level` make a requirement below its floor **Inconclusive**.
+- **Evidence levels** on every requirement: `traced` (suite exit code only), `tested` (each mapped test observed passing) and `confirmed` (tested, and mutants in the mapped code were killed with none surviving, or the requirement's contracts passed). They appear in all report formats and in the banner's Evidence line. `[thresholds] min_evidence_level` and per-requirement `[requirements.evidence] min_level` make a requirement below its floor **Inconclusive**. All levels are empirical evidence from observed runs, not proofs of correctness; the name `proven` is reserved for formal-verification adapters and is accepted as an alias of `confirmed` when reading configs.
 - **CP015 `weak_oracle`**: flags a test whose every assertion only checks that a value exists or a call succeeded (`assert x is not None`, `assert!(r.is_ok())`, `expect(x).toBeDefined()`, `assertNotNull`, `assert.NotNil`/`require.NoError`). Such a test passes with wrong results. A test with at least one value assertion is not flagged.
 - Bench output now states its scope ("conformance on fixtures written by the CodeProof authors; not real-world precision or recall"). It shows per-rule recall confidence intervals with `n`, and `n/a` instead of 100% for rules with no cases.
 

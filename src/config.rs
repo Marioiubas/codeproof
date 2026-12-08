@@ -82,7 +82,7 @@ pub struct ThresholdConfig {
     pub max_secrets: usize,
     #[serde(default = "default_true")]
     pub require_all_requirements: bool,
-    /// Minimum evidence level (`traced`, `tested`, `proven`) a requirement
+    /// Minimum evidence level (`traced`, `tested`, `confirmed`) a requirement
     /// needs to count as Verified; below it the requirement is Inconclusive.
     #[serde(default)]
     pub min_evidence_level: Option<crate::model::EvidenceLevel>,

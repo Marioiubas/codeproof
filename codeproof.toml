@@ -289,7 +289,7 @@ min_assertions = 10
 
 [[requirements]]
 id = "CP-35"
-title = "Evidence ladder (traced/tested/proven) with min_evidence_level, CP015 weak oracles, CP001 interface exemptions, Python comment tags"
+title = "Evidence ladder (traced/tested/confirmed) with min_evidence_level, CP015 weak oracles, CP001 interface exemptions, Python comment tags"
 criticality = "critical"
 files = ["src/verifier.rs", "src/model.rs", "src/analyzer/mod.rs", "src/analyzer/python.rs", "src/bench.rs"]
 tests = ["CP-35"]

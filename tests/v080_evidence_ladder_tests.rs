@@ -1,5 +1,5 @@
 //! v0.8.0 evidence ladder: Verified requirements carry how strong their
-//! evidence is (traced < tested < proven), and `min_evidence_level` turns
+//! evidence is (traced < tested < confirmed), and `min_evidence_level` turns
 //! weak evidence into INCONCLUSIVE instead of PASS.
 
 use codeproof::model::{EvidenceLevel, EvidenceStatus, Verdict};
@@ -68,7 +68,7 @@ fn min_evidence_level_makes_traced_inconclusive() {
 
 // @req(CP-35)
 #[test]
-fn passing_contract_on_per_test_evidence_is_proven_and_per_requirement_override_applies() {
+fn passing_contract_on_per_test_evidence_is_confirmed_and_per_requirement_override_applies() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     exit_code_only_project(dir, "");
@@ -80,13 +80,13 @@ fn passing_contract_on_per_test_evidence_is_proven_and_per_requirement_override_
             "test_command = \"echo 'test test_add ... ok'\"",
         );
     let cfg = format!(
-        "{cfg}\n[requirements.evidence]\nmin_level = \"proven\"\n\n\
+        "{cfg}\n[requirements.evidence]\nmin_level = \"confirmed\"\n\n\
          [[contracts]]\nname = \"adds\"\nrequirement_id = \"ADD-1\"\nkind = \"cli\"\n\
          command = \"echo 3\"\nexpected_exit_code = 0\nexpect_stdout_contains = \"3\"\n"
     );
     fs::write(dir.join("codeproof.toml"), &cfg).unwrap();
 
-    // Without contracts the requirement is only `tested`, below its `proven` floor.
+    // Without contracts the requirement is only `tested`, below its `confirmed` floor.
     let report = verify_project(&opts(dir.to_path_buf())).unwrap();
     let req = &report.requirements[0];
     assert_eq!(
@@ -101,7 +101,7 @@ fn passing_contract_on_per_test_evidence_is_proven_and_per_requirement_override_
     let report = verify_project(&o).unwrap();
     let req = &report.requirements[0];
     assert_eq!(req.status, EvidenceStatus::Verified, "{:?}", req.reasons);
-    assert_eq!(req.evidence_level, EvidenceLevel::Proven);
+    assert_eq!(req.evidence_level, EvidenceLevel::Confirmed);
 }
 
 // @req(CP-35)
@@ -109,7 +109,7 @@ fn passing_contract_on_per_test_evidence_is_proven_and_per_requirement_override_
 fn evidence_level_is_ordered_and_old_reports_default_to_none() {
     assert!(EvidenceLevel::None < EvidenceLevel::Traced);
     assert!(EvidenceLevel::Traced < EvidenceLevel::Tested);
-    assert!(EvidenceLevel::Tested < EvidenceLevel::Proven);
+    assert!(EvidenceLevel::Tested < EvidenceLevel::Confirmed);
     let old: codeproof::model::RequirementResult = serde_json::from_value(serde_json::json!({
         "id": "X", "title": "x", "criticality": "high", "status": "verified",
         "runtime_evidence": "passed", "matched_tests": [], "total_assertions": 1,
@@ -117,6 +117,19 @@ fn evidence_level_is_ordered_and_old_reports_default_to_none() {
     }))
     .unwrap();
     assert_eq!(old.evidence_level, EvidenceLevel::None);
+}
+
+// @req(CP-35)
+#[test]
+fn confirmed_is_not_called_proven_but_old_proven_still_loads() {
+    // Empirical evidence must never be labelled as proof of correctness.
+    assert_eq!(EvidenceLevel::Confirmed.label(), "confirmed");
+    assert_eq!(
+        serde_json::to_value(EvidenceLevel::Confirmed).unwrap(),
+        serde_json::json!("confirmed")
+    );
+    let old: EvidenceLevel = serde_json::from_value(serde_json::json!("proven")).unwrap();
+    assert_eq!(old, EvidenceLevel::Confirmed);
 }
 
 fn kinds(
