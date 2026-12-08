@@ -23,7 +23,7 @@ exclude = [
 
 [dependencies]
 anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
 hex = "0.4"

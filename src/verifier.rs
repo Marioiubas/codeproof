@@ -24,7 +24,7 @@ use crate::runtime::{
     summarize_requirement_coverage,
 };
 use anyhow::{Context, Result};
-use chrono::Utc;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -358,7 +358,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let mut report = VerificationReport {
         schema_version: "0.7.0".to_string(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
-        generated_at: Utc::now(),
+        generated_at: jiff::Timestamp::now(),
         project_name: config.project.name.clone(),
         root_path: root.display().to_string(),
         git_commit,
