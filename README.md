@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.7.2`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.8.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.7.2-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.8.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.7.2
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.8.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.7.2`)
+## Core Capabilities (`v0.8.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP014`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).

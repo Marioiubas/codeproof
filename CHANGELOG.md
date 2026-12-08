@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased] - 0.8.0
+## [0.8.0] - 2026-12-08
 
-Developer and agent experience.
+Developer and agent experience, workflow and supply-chain hardening, the evidence ladder (`traced` / `tested` / `proven`), weak-oracle detection (CP015), a real-repository corpus, and an architecture split of the data-flow engine.
 
 ### Added
 - **GitHub Action** (`action.yml`): `uses: Marioiubas/codeproof@v0.8.0` installs a release binary and runs `scan` or `verify`. It writes SARIF and the job summary, keeps one sticky PR comment, exposes `verdict`/`summary` outputs and applies a `fail-on` policy (`fail`, `inconclusive`, `never`). CI exercises it against this commit's binary.

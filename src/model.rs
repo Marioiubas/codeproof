@@ -827,7 +827,7 @@ pub struct ArtifactSignature {
 /// fields have serde defaults).
 pub const REPORT_SCHEMA_VERSION: &str = "0.8.0";
 
-/// Complete, reproducible verification report and artifact schema (v0.7.0).
+/// Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationReport {
     pub schema_version: String,
