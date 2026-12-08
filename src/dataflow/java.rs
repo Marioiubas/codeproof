@@ -1,0 +1,484 @@
+//! Java `@Test` data-flow (CP009, CP012).
+
+use super::*;
+
+/// Runs conservative intraprocedural assertion data-flow analysis on Java `@Test` methods.
+pub fn analyze_java_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    visit_java_tests(root, source, file, false, out);
+}
+
+pub(super) fn visit_java_tests(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    in_interface: bool,
+    out: &mut FileAnalysis,
+) {
+    if node.kind() == "interface_declaration" {
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            visit_java_tests(ch, source, file, true, out);
+        }
+        return;
+    }
+    if !in_interface && node.kind() == "method_declaration" {
+        let anns = collect_java_method_annotations(node, source);
+        let is_test = anns.iter().any(|a| a.starts_with("@Test"));
+        let is_skipped = anns
+            .iter()
+            .any(|a| a.starts_with("@Disabled") || a.starts_with("@Ignore"));
+        if is_test && !is_skipped {
+            let method_name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).trim())
+                .unwrap_or("<anonymous>");
+            if let Some(body) = node.child_by_field_name("body") {
+                analyze_java_test_body(body, source, file, method_name, out);
+            }
+            return;
+        }
+    }
+
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        visit_java_tests(ch, source, file, in_interface, out);
+    }
+}
+
+pub(super) fn collect_java_method_annotations(method: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut w = method.walk();
+    for ch in method.children(&mut w) {
+        if ch.kind() == "modifiers" {
+            let mut mw = ch.walk();
+            for m in ch.children(&mut mw) {
+                if m.kind() == "marker_annotation" || m.kind() == "annotation" {
+                    out.push(node_text(m, source).trim().to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(super) struct JavaTestState<'a> {
+    env: BTreeMap<String, ValueOrigin>,
+    asserted_identifiers: BTreeSet<String>,
+    assertions: Vec<AssertionRecord<'a>>,
+    ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+}
+
+pub(super) fn analyze_java_test_body<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    file: &str,
+    method_name: &str,
+    out: &mut FileAnalysis,
+) {
+    let mut state = JavaTestState {
+        env: BTreeMap::new(),
+        asserted_identifiers: BTreeSet::new(),
+        assertions: Vec::new(),
+        ignored_calls: Vec::new(),
+    };
+    analyze_java_block(body, source, &mut state);
+
+    let mut emitted_disconnected = false;
+    let mut has_non_pure_assertion = false;
+    for rec in &state.assertions {
+        match rec.origin {
+            ValueOrigin::LocalPure => {
+                if is_tautological_java_text(rec.text) {
+                    continue;
+                }
+                emitted_disconnected = true;
+                let mut finding = make_finding(
+                    FindingKind::DisconnectedAssertion,
+                    Severity::High,
+                    file,
+                    rec.node,
+                    method_name,
+                    format!(
+                        "Java assertion `{}` in `{method_name}` checks only local constants/literals with no data-flow dependency on production code",
+                        rec.text.lines().next().unwrap_or("").trim()
+                    ),
+                    source,
+                );
+                finding.confidence = Confidence::High;
+                out.findings.push(finding);
+            }
+            ValueOrigin::ProductionDerived
+            | ValueOrigin::MockedProduction
+            | ValueOrigin::Unknown => {
+                has_non_pure_assertion = true;
+            }
+        }
+    }
+
+    if !state.ignored_calls.is_empty() && !has_non_pure_assertion {
+        for (stmt_node, sym, captures) in &state.ignored_calls {
+            if captures
+                .iter()
+                .any(|id| state.asserted_identifiers.contains(id))
+            {
+                continue;
+            }
+            let mut finding = make_finding(
+                FindingKind::IgnoredProductionReturn,
+                Severity::Medium,
+                file,
+                *stmt_node,
+                sym,
+                format!(
+                    "Java test `{method_name}` invokes `{sym}` but discards its return value without asserting production-derived state"
+                ),
+                source,
+            );
+            finding.confidence = if emitted_disconnected || state.assertions.is_empty() {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            };
+            out.findings.push(finding);
+        }
+    }
+}
+
+pub(super) fn analyze_java_block<'a>(
+    block: Node<'a>,
+    source: &'a str,
+    state: &mut JavaTestState<'a>,
+) {
+    let mut w = block.walk();
+    for stmt in block.children(&mut w) {
+        analyze_java_stmt(stmt, source, state);
+    }
+}
+
+pub(super) fn analyze_java_stmt<'a>(
+    stmt: Node<'a>,
+    source: &'a str,
+    state: &mut JavaTestState<'a>,
+) {
+    match stmt.kind() {
+        "local_variable_declaration" => {
+            let mut w = stmt.walk();
+            for ch in stmt.named_children(&mut w) {
+                if ch.kind() == "variable_declarator"
+                    && let Some(name_node) = ch.child_by_field_name("name")
+                {
+                    let name = node_text(name_node, source).trim().to_string();
+                    let origin = ch
+                        .child_by_field_name("value")
+                        .map(|v| eval_java_expr(v, source, state))
+                        .unwrap_or(ValueOrigin::LocalPure);
+                    state.env.insert(name, origin);
+                }
+            }
+        }
+        "expression_statement" => {
+            let mut w = stmt.walk();
+            if let Some(expr) = stmt.named_children(&mut w).next() {
+                match expr.kind() {
+                    "assignment_expression" => {
+                        if let (Some(left), Some(right)) = (
+                            expr.child_by_field_name("left"),
+                            expr.child_by_field_name("right"),
+                        ) {
+                            let origin = eval_java_expr(right, source, state);
+                            let name = node_text(left, source).trim().to_string();
+                            state.env.insert(name, origin);
+                        }
+                    }
+                    "method_invocation" => {
+                        if let Some(name_node) = expr.child_by_field_name("name") {
+                            let call_name = node_text(name_node, source).trim();
+                            if is_java_assertion_name(call_name) {
+                                let mut ids = Vec::new();
+                                collect_java_identifiers(expr, source, &mut ids);
+                                for id in ids {
+                                    state.asserted_identifiers.insert(id);
+                                }
+                                let origin = eval_java_args(expr, source, state);
+                                state.assertions.push(AssertionRecord {
+                                    node: stmt,
+                                    origin,
+                                    text: node_text(expr, source).trim(),
+                                });
+                            } else if let Some(sym) = java_ignored_prod_call(expr, source) {
+                                let mut captures = Vec::new();
+                                collect_java_identifiers(expr, source, &mut captures);
+                                state.ignored_calls.push((stmt, sym, captures));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "if_statement"
+        | "for_statement"
+        | "enhanced_for_statement"
+        | "while_statement"
+        | "try_statement"
+        | "block" => {
+            let before = state.env.clone();
+            let mut w = stmt.walk();
+            for ch in stmt.named_children(&mut w) {
+                if ch.kind() == "block" {
+                    analyze_java_block(ch, source, state);
+                } else {
+                    analyze_java_stmt(ch, source, state);
+                }
+            }
+            for (k, prev) in before {
+                if let Some(cur) = state.env.get_mut(&k)
+                    && *cur != prev
+                {
+                    *cur = prev.join(*cur);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn is_java_assertion_name(name: &str) -> bool {
+    matches!(
+        name,
+        "assertEquals"
+            | "assertNotEquals"
+            | "assertTrue"
+            | "assertFalse"
+            | "assertNotNull"
+            | "assertNull"
+            | "assertSame"
+            | "assertNotSame"
+            | "assertThrows"
+            | "assertDoesNotThrow"
+            | "assertArrayEquals"
+            | "assertThat"
+    )
+}
+
+pub(super) fn is_tautological_java_text(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.ends_with("assertTrue(true)") {
+        return true;
+    }
+    if compact.contains("assertEquals(")
+        && let Some(start) = compact.find('(')
+        && let Some(end) = compact.rfind(')')
+    {
+        let args: Vec<&str> = compact[start + 1..end].split(',').collect();
+        if args.len() == 2 && !args[0].is_empty() && args[0] == args[1] {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn eval_java_expr(
+    node: Node<'_>,
+    source: &str,
+    state: &JavaTestState<'_>,
+) -> ValueOrigin {
+    match node.kind() {
+        "decimal_integer_literal"
+        | "hex_integer_literal"
+        | "octal_integer_literal"
+        | "binary_integer_literal"
+        | "decimal_floating_point_literal"
+        | "hex_floating_point_literal"
+        | "true"
+        | "false"
+        | "character_literal"
+        | "string_literal"
+        | "text_block"
+        | "null_literal"
+        | "class_literal" => ValueOrigin::LocalPure,
+        "binary_expression"
+        | "unary_expression"
+        | "parenthesized_expression"
+        | "cast_expression"
+        | "ternary_expression"
+        | "array_initializer"
+        | "array_creation_expression" => {
+            let mut out = ValueOrigin::LocalPure;
+            let mut w = node.walk();
+            for ch in node.named_children(&mut w) {
+                if ch.kind() == "type_identifier" {
+                    continue;
+                }
+                out = out.join(eval_java_expr(ch, source, state));
+            }
+            out
+        }
+        "lambda_expression" => {
+            if let Some(body) = node.child_by_field_name("body") {
+                eval_java_expr(body, source, state)
+            } else {
+                ValueOrigin::Unknown
+            }
+        }
+        "identifier" => {
+            let name = node_text(node, source).trim();
+            state.env.get(name).copied().unwrap_or(ValueOrigin::Unknown)
+        }
+        "field_access" | "array_access" => {
+            if let Some(obj) = node
+                .child_by_field_name("object")
+                .or_else(|| node.child_by_field_name("array"))
+            {
+                eval_java_expr(obj, source, state)
+            } else {
+                ValueOrigin::Unknown
+            }
+        }
+        "object_creation_expression" => {
+            let ty = node
+                .child_by_field_name("type")
+                .map(|n| node_text(n, source).trim())
+                .unwrap_or("");
+            let base_ty = ty.split('<').next().unwrap_or(ty).trim();
+            if matches!(
+                base_ty,
+                "String"
+                    | "StringBuilder"
+                    | "StringBuffer"
+                    | "Integer"
+                    | "Long"
+                    | "Double"
+                    | "Float"
+                    | "Boolean"
+                    | "ArrayList"
+                    | "LinkedList"
+                    | "HashMap"
+                    | "HashSet"
+                    | "TreeMap"
+                    | "TreeSet"
+                    | "BigDecimal"
+                    | "BigInteger"
+            ) {
+                eval_java_args(node, source, state)
+            } else {
+                ValueOrigin::ProductionDerived
+            }
+        }
+        "method_invocation" => {
+            let method_name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).trim())
+                .unwrap_or("");
+            if is_java_assertion_name(method_name) {
+                return eval_java_args(node, source, state);
+            }
+            if let Some(obj) = node.child_by_field_name("object") {
+                let obj_txt = node_text(obj, source).trim();
+                if matches!(
+                    obj_txt,
+                    "Math"
+                        | "Objects"
+                        | "Arrays"
+                        | "Collections"
+                        | "List"
+                        | "Map"
+                        | "Set"
+                        | "Optional"
+                        | "String"
+                        | "Integer"
+                        | "Long"
+                        | "Double"
+                        | "Boolean"
+                        | "Assertions"
+                        | "Assert"
+                ) {
+                    return eval_java_args(node, source, state);
+                }
+                let obj_origin = eval_java_expr(obj, source, state);
+                if obj_origin == ValueOrigin::LocalPure
+                    && matches!(
+                        method_name,
+                        "length"
+                            | "size"
+                            | "isEmpty"
+                            | "equals"
+                            | "toString"
+                            | "charAt"
+                            | "substring"
+                            | "trim"
+                            | "get"
+                            | "contains"
+                            | "toUpperCase"
+                            | "toLowerCase"
+                    )
+                {
+                    return eval_java_args(node, source, state);
+                }
+            }
+            ValueOrigin::ProductionDerived
+        }
+        _ => ValueOrigin::Unknown,
+    }
+}
+
+pub(super) fn eval_java_args(
+    call: Node<'_>,
+    source: &str,
+    state: &JavaTestState<'_>,
+) -> ValueOrigin {
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return ValueOrigin::LocalPure;
+    };
+    let mut out = ValueOrigin::LocalPure;
+    let mut w = args.walk();
+    for ch in args.named_children(&mut w) {
+        out = out.join(eval_java_expr(ch, source, state));
+    }
+    out
+}
+
+pub(super) fn java_ignored_prod_call(call: Node<'_>, source: &str) -> Option<String> {
+    let name = call
+        .child_by_field_name("name")
+        .map(|n| node_text(n, source).trim())?;
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("set")
+        || lower.starts_with("add")
+        || lower.starts_with("put")
+        || lower.starts_with("clear")
+        || lower.starts_with("close")
+        || lower.starts_with("reset")
+        || lower.starts_with("register")
+        || lower.starts_with("init")
+        || matches!(name, "println" | "print" | "fail")
+    {
+        return None;
+    }
+    if let Some(obj) = call.child_by_field_name("object") {
+        let obj_txt = node_text(obj, source).trim();
+        if obj_txt.starts_with("System.")
+            || obj_txt == "Mockito"
+            || obj_txt == "Assertions"
+            || obj_txt == "Assert"
+        {
+            return None;
+        }
+        return Some(format!("{obj_txt}.{name}"));
+    }
+    Some(name.to_string())
+}
+
+pub(super) fn collect_java_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    if node.kind() == "identifier" {
+        let name = node_text(node, source).trim();
+        if !name.is_empty() && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+        return;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_java_identifiers(ch, source, out);
+    }
+}

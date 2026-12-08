@@ -82,6 +82,10 @@ pub struct ThresholdConfig {
     pub max_secrets: usize,
     #[serde(default = "default_true")]
     pub require_all_requirements: bool,
+    /// Minimum evidence level (`traced`, `tested`, `proven`) a requirement
+    /// needs to count as Verified; below it the requirement is Inconclusive.
+    #[serde(default)]
+    pub min_evidence_level: Option<crate::model::EvidenceLevel>,
 }
 
 impl Default for ThresholdConfig {
@@ -93,6 +97,7 @@ impl Default for ThresholdConfig {
             max_weak_tests: 0,
             max_secrets: 0,
             require_all_requirements: true,
+            min_evidence_level: None,
         }
     }
 }
@@ -138,6 +143,9 @@ pub struct RequirementEvidencePolicy {
     pub min_evaluated_mutants: Option<usize>,
     #[serde(default)]
     pub require_contracts: bool,
+    /// Per-requirement override of `[thresholds].min_evidence_level`.
+    #[serde(default)]
+    pub min_level: Option<crate::model::EvidenceLevel>,
 }
 
 /// Global settings for optional behavioral contract verification.

@@ -255,7 +255,11 @@ fn count_js_assertions(
         let is_expect_chain = fn_text.starts_with("expect(");
         let is_assert_call = fn_text == "assert"
             || fn_text.starts_with("assert.")
-            || fn_text.starts_with("expect.") && fn_text.contains("assertions");
+            || fn_text.starts_with("expect.") && fn_text.contains("assertions")
+            // supertest / chai-http response chains: request(app).get('/').expect(200)
+            || fn_text.ends_with(".expect") && fn_text.contains(')')
+            // should.js: res.body.should.equal(...), (x).should.be.ok()
+            || fn_text.contains(".should.");
 
         if is_expect_chain {
             let full = node_text(node, source);

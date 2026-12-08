@@ -286,3 +286,11 @@ criticality = "high"
 files = ["src/term.rs", "src/config.rs", "src/discover.rs", "src/observed.rs", "src/mcp.rs", "src/sarif.rs", "src/report.rs"]
 tests = ["CP-34"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-35"
+title = "Evidence ladder (traced/tested/proven) with min_evidence_level, CP015 weak oracles, CP001 interface exemptions, Python comment tags"
+criticality = "critical"
+files = ["src/verifier.rs", "src/model.rs", "src/analyzer/mod.rs", "src/analyzer/python.rs", "src/bench.rs"]
+tests = ["CP-35"]
+min_assertions = 12

@@ -204,6 +204,7 @@ fn analyze_source_with_helpers(
     if !is_test_file {
         detect_hardcoded_secrets(source, rel_path, &mut analysis);
     }
+    detect_weak_oracles(source, rel_path, &mut analysis);
 
     apply_inline_suppressions(source, &mut analysis);
 
@@ -444,4 +445,156 @@ pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
         || lower.contains("todo")
         || lower.contains("stub")
         || lower.contains("placeholder")
+}
+
+/// Classification of one assertion line for CP015.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OracleStrength {
+    Weak,
+    Strong,
+}
+
+/// Classifies a line that contains an assertion. Returns `None` for lines
+/// that are not assertions. "Weak" means the assertion only checks that a
+/// value exists or an operation succeeded, never what the value is.
+fn classify_assertion_line(line: &str) -> Option<OracleStrength> {
+    let l = line.trim();
+    if l.starts_with("//") || l.starts_with('#') && !l.starts_with("#[") || l.starts_with('*') {
+        return None;
+    }
+    let compact: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+
+    // JavaScript / TypeScript expect(...) matchers.
+    if compact.contains("expect(") {
+        // Type checks (`toBeInstanceOf`, `isinstance`) are deliberately not
+        // weak: a real-repository corpus showed they usually assert a contract.
+        const WEAK: [&str; 5] = [
+            ".toBeDefined()",
+            ".toBeTruthy()",
+            ".not.toBeNull()",
+            ".not.toBeUndefined()",
+            ".not.toBeFalsy()",
+        ];
+        return Some(if WEAK.iter().any(|w| compact.contains(w)) {
+            OracleStrength::Weak
+        } else {
+            OracleStrength::Strong
+        });
+    }
+    // Rust assertion macros.
+    if let Some(rest) = compact
+        .strip_prefix("assert!(")
+        .or_else(|| compact.strip_prefix("debug_assert!("))
+    {
+        let inner = rest.trim_end_matches(';');
+        let inner = inner.strip_suffix(')').unwrap_or(inner);
+        let weak = inner.ends_with(".is_some()")
+            || inner.ends_with(".is_ok()")
+            || (inner.starts_with('!') && inner.ends_with(".is_empty()"));
+        // `assert!(a.is_some() && a.unwrap() == 3)` carries a real check.
+        let compound = inner.contains("&&") || inner.contains("==") || inner.contains("||");
+        return Some(if weak && !compound {
+            OracleStrength::Weak
+        } else {
+            OracleStrength::Strong
+        });
+    }
+    if compact.starts_with("assert_eq!(")
+        || compact.starts_with("assert_ne!(")
+        || compact.starts_with("assert_matches!(")
+        || compact.starts_with("debug_assert_eq!(")
+    {
+        return Some(OracleStrength::Strong);
+    }
+    // Python.
+    if let Some(expr) = l.strip_prefix("assert ") {
+        let expr = expr.split(',').next().unwrap_or(expr).trim();
+        let weak = expr.ends_with(" is not None")
+            || expr.starts_with("len(") && (expr.ends_with("> 0") || expr.ends_with(">= 1"));
+        return Some(if weak {
+            OracleStrength::Weak
+        } else {
+            OracleStrength::Strong
+        });
+    }
+    if compact.starts_with("self.assert")
+        || compact.starts_with("assert") && !compact.starts_with("assert.") && compact.contains('(')
+    {
+        // unittest / JUnit / AssertJ style.
+        let weak = compact.starts_with("self.assertIsNotNone(")
+            || compact.starts_with("assertNotNull(")
+            || compact.starts_with("Assertions.assertNotNull(")
+            || compact.starts_with("assertThat(") && compact.ends_with(".isNotNull();");
+        return Some(if weak {
+            OracleStrength::Weak
+        } else {
+            OracleStrength::Strong
+        });
+    }
+    // Go testify.
+    if compact.starts_with("assert.") || compact.starts_with("require.") {
+        let weak = compact.starts_with("assert.NotNil(")
+            || compact.starts_with("require.NotNil(")
+            || compact.starts_with("assert.NoError(")
+            || compact.starts_with("require.NoError(");
+        return Some(if weak {
+            OracleStrength::Weak
+        } else {
+            OracleStrength::Strong
+        });
+    }
+    if compact.starts_with("t.Error") || compact.starts_with("t.Fatal") {
+        return Some(OracleStrength::Strong);
+    }
+    None
+}
+
+/// CP015: flags active tests whose every assertion is a weak oracle.
+fn detect_weak_oracles(source: &str, rel_path: &str, analysis: &mut FileAnalysis) {
+    if analysis.tests.is_empty() {
+        return;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    let mut new = Vec::new();
+    for tc in &analysis.tests {
+        if tc.skipped || tc.assertions == 0 || tc.end_line < tc.line {
+            continue;
+        }
+        let body = lines
+            .get(tc.line.saturating_sub(1)..tc.end_line.min(lines.len()))
+            .unwrap_or(&[]);
+        let mut weak = 0usize;
+        let mut strong = 0usize;
+        let mut first_weak: Option<(usize, &str)> = None;
+        for (i, line) in body.iter().enumerate() {
+            match classify_assertion_line(line) {
+                Some(OracleStrength::Weak) => {
+                    weak += 1;
+                    first_weak.get_or_insert((tc.line + i, line.trim()));
+                }
+                Some(OracleStrength::Strong) => strong += 1,
+                None => {}
+            }
+        }
+        if strong == 0
+            && weak > 0
+            && let Some((line, snippet)) = first_weak
+        {
+            new.push(Finding {
+                kind: FindingKind::WeakOracle,
+                severity: FindingKind::WeakOracle.default_severity(),
+                confidence: crate::model::Confidence::Medium,
+                file: rel_path.to_string(),
+                line,
+                column: 1,
+                symbol: tc.name.clone(),
+                message: format!(
+                    "Test `{}` only checks that values exist or calls succeed ({weak} weak assertion(s)); it would pass with wrong results",
+                    tc.name
+                ),
+                snippet: snippet.chars().take(160).collect(),
+            });
+        }
+    }
+    analysis.findings.extend(new);
 }

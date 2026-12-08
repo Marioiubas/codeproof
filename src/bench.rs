@@ -396,6 +396,26 @@ fn round2(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
 }
 
+/// Printed with every bench result so the numbers are not read as field accuracy.
+pub const BENCH_SCOPE_NOTE: &str = "  Scope: conformance on fixtures written by the CodeProof authors. These numbers show the\n  rules behave as specified on known cases; they are not real-world precision or recall.\n\n";
+
+/// A percentage, or `n/a` when its denominator is zero (no cases to measure).
+fn ratio_pct(value: f64, denominator: usize) -> String {
+    if denominator == 0 {
+        "n/a".to_string()
+    } else {
+        format!("{:.1}%", value * 100.0)
+    }
+}
+
+fn ci_range(ci: &ConfidenceInterval, n: usize) -> String {
+    if n == 0 {
+        "n/a".to_string()
+    } else {
+        format!("[{:.0}%, {:.0}%] n={n}", ci.lower * 100.0, ci.upper * 100.0)
+    }
+}
+
 pub fn render_bench_terminal(report: &BenchReport) -> String {
     let mut out = format!(
         "CodeProof Bench [{}] ({} cases: {} defective, {} clean) — {} ms\n\n",
@@ -405,6 +425,7 @@ pub fn render_bench_terminal(report: &BenchReport) -> String {
         report.clean_cases,
         report.elapsed_ms
     );
+    out.push_str(BENCH_SCOPE_NOTE);
     out.push_str(&format!(
         "  TP: {}  FP: {}  TN: {}  FN: {}\n  Precision: {:.2}% (95% CI [{:.2}%, {:.2}%])\n  Recall   : {:.2}% (95% CI [{:.2}%, {:.2}%])\n  F1       : {:.2}%  |  False-verification rate: {:.2}%\n\n",
         report.tp,
@@ -420,18 +441,21 @@ pub fn render_bench_terminal(report: &BenchReport) -> String {
         report.f1 * 100.0,
         report.false_verification_rate * 100.0
     ));
-    out.push_str("  Rule   Label                           Exp   TP   FP   FN   Prec    Rec\n");
+    out.push_str(
+        "  Rule   Label                                   Exp   TP   FP   FN    Prec     Rec  Rec 95% CI\n",
+    );
     for r in &report.per_rule {
         out.push_str(&format!(
-            "  {:<6} {:<30} {:>4} {:>4} {:>4} {:>4} {:>5.1}% {:>5.1}%\n",
+            "  {:<6} {:<38} {:>4} {:>4} {:>4} {:>4} {:>7} {:>7}  {}\n",
             r.rule_id,
             r.label,
             r.expected,
             r.tp,
             r.fp,
             r.fn_count,
-            r.precision * 100.0,
-            r.recall * 100.0
+            ratio_pct(r.precision, r.tp + r.fp),
+            ratio_pct(r.recall, r.expected),
+            ci_range(&r.recall_ci_95, r.expected)
         ));
     }
     if !report.per_language.is_empty() {
@@ -476,18 +500,20 @@ pub fn render_bench_markdown(report: &BenchReport) -> String {
         report.fn_count,
         report.elapsed_ms
     );
-    out.push_str("| Rule | Name | Expected | TP | FP | FN | Precision | Recall |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    out.push_str(&format!("> {}\n", BENCH_SCOPE_NOTE.trim()));
+    out.push_str("| Rule | Name | Expected | TP | FP | FN | Precision | Recall | Recall 95% CI |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n");
     for r in &report.per_rule {
         out.push_str(&format!(
-            "| `{}` | {} | {} | {} | {} | {} | {:.1}% | {:.1}% |\n",
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             r.rule_id,
             r.label,
             r.expected,
             r.tp,
             r.fp,
             r.fn_count,
-            r.precision * 100.0,
-            r.recall * 100.0
+            ratio_pct(r.precision, r.tp + r.fp),
+            ratio_pct(r.recall, r.expected),
+            ci_range(&r.recall_ci_95, r.expected)
         ));
     }
     if !report.per_language.is_empty() {
@@ -1537,7 +1563,9 @@ fn build_dev_corpus() -> Vec<BenchCase> {
             "DEV-C39",
             Language::Java,
             "src/test/java/DevC39Test.java",
-            None,
+            // Labelled clean before CP015 existed; its only assertion is
+            // `assertNotNull`, which is the definition of a weak oracle.
+            Some(FindingKind::WeakOracle),
             "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertNotNull;\nclass DevC39Test {\n  @Test void returnsToken() {\n    String tok = issuer.mint(\"alice\");\n    assertNotNull(tok);\n  }\n}",
         ),
         case(

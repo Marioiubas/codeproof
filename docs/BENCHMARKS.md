@@ -1,4 +1,11 @@
-# CodeProof Bench (v0.4.0)
+# CodeProof Bench
+
+> **Read this first.** The bench measures *conformance*: whether each rule fires on fixtures the CodeProof authors wrote to exhibit (or avoid) that rule's defect. 100% here means the rules behave as specified on known cases. It is **not** an estimate of precision or recall on real code, and small per-rule `n` means wide confidence intervals (one case gives a 95% recall interval of roughly [21%, 100%]). `codeproof bench` prints each rule's `n` and interval, and `n/a` for rules with no cases. The tables below are a v0.4.0 snapshot; run the command for current numbers.
+>
+> Ground-truth changes are recorded in `CHANGELOG.md` under "Bench ground truth".
+>
+> For behaviour on real code, see the `real-repository corpus` CI job (`scripts/corpus.sh`), which scans six pinned public repositories and tracks per-rule finding counts against `corpus/baseline.json`. Those counts are raw and include known false-positive sources listed in the changelog.
+
 
 `codeproof bench` executes an in-process 60-case benchmark suite (`30` deliberately defective cases + `30` clean control cases) spanning Rust, TypeScript, JavaScript, Python, Go, and Java via `src/bench.rs`.
 

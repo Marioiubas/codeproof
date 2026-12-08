@@ -28,8 +28,12 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
+                let mut tagged_text: Vec<String> = collect_preceding_comments(node, source);
                 if let Some(body) = node.child_by_field_name("body") {
-                    for id in extract_requirement_ids(node_text(body, source)) {
+                    tagged_text.push(node_text(body, source).to_string());
+                }
+                for text in &tagged_text {
+                    for id in extract_requirement_ids(text) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
                         }
@@ -113,6 +117,7 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
                 }
                 if let Some(body) = node.child_by_field_name("body")
                     && is_placeholder_python_block(body, source)
+                    && !is_interface_declaration(node, source)
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -202,6 +207,28 @@ fn count_python_assertions(
     count
 }
 
+/// Comment lines directly above a test function (above its decorators, if
+/// any), where `# @req(ID)` tags are conventionally written.
+fn collect_preceding_comments(fn_node: Node<'_>, source: &str) -> Vec<String> {
+    let anchor = match fn_node.parent() {
+        Some(p) if p.kind() == "decorated_definition" => p,
+        _ => fn_node,
+    };
+    let mut comments = Vec::new();
+    // Only a contiguous comment block ending on the line just above counts.
+    let mut next_row = anchor.start_position().row;
+    let mut cur = anchor.prev_sibling();
+    while let Some(prev) = cur {
+        if prev.kind() != "comment" || prev.end_position().row + 1 != next_row {
+            break;
+        }
+        comments.push(node_text(prev, source).to_string());
+        next_row = prev.start_position().row;
+        cur = prev.prev_sibling();
+    }
+    comments
+}
+
 fn collect_python_decorators(fn_node: Node<'_>, source: &str) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(parent) = fn_node.parent()
@@ -215,6 +242,46 @@ fn collect_python_decorators(fn_node: Node<'_>, source: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// A placeholder body is the declaration itself, not missing code, for
+/// `@abstractmethod` / `@overload` methods and for any method of a `Protocol`
+/// or `ABC` class.
+fn is_interface_declaration(fn_node: Node<'_>, source: &str) -> bool {
+    let decorators = collect_python_decorators(fn_node, source);
+    if decorators.iter().any(|d| {
+        let d = d.trim_start_matches('@').trim();
+        let name = d.rsplit('.').next().unwrap_or(d);
+        matches!(
+            name,
+            "abstractmethod"
+                | "abstractproperty"
+                | "abstractclassmethod"
+                | "abstractstaticmethod"
+                | "overload"
+        )
+    }) {
+        return true;
+    }
+    let mut cur = fn_node.parent();
+    while let Some(n) = cur {
+        if n.kind() == "class_definition" {
+            let Some(supers) = n.child_by_field_name("superclasses") else {
+                return false;
+            };
+            let txt = node_text(supers, source);
+            return txt
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '='))
+                .filter(|t| !t.is_empty())
+                .any(|t| {
+                    let t = t.trim_start_matches("metaclass=");
+                    let base = t.rsplit('.').next().unwrap_or(t);
+                    matches!(base, "Protocol" | "ABC" | "ABCMeta")
+                });
+        }
+        cur = n.parent();
+    }
+    false
 }
 
 fn is_only_pass(block: Node<'_>) -> bool {

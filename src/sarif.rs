@@ -35,6 +35,7 @@ pub fn render_sarif_findings(
         rule_def(FindingKind::IgnoredProductionReturn),
         rule_def(FindingKind::CriticalBehaviorHiddenBehindMocks),
         rule_def(FindingKind::StaleRequirementEvidence),
+        rule_def(FindingKind::WeakOracle),
         json!({
             "id": "CP101",
             "name": "SurvivingMutant",

@@ -141,6 +141,11 @@ pub fn render_terminal(report: &VerificationReport) -> String {
                 EvidenceStatus::NotTested => "NotTested".yellow().to_string(),
                 EvidenceStatus::NotApplicable => "NotApplicable".dimmed().to_string(),
             };
+            let status_str = if req.evidence_level == crate::model::EvidenceLevel::None {
+                status_str
+            } else {
+                format!("{status_str} · {}", req.evidence_level.label())
+            };
             let cov_note = req
                 .coverage_evidence
                 .as_ref()
@@ -419,8 +424,10 @@ pub fn render_markdown(report: &VerificationReport) -> String {
 
     if !report.requirements.is_empty() {
         out.push_str("### Requirements Traceability\n\n");
-        out.push_str("| ID | Requirement | Status | Runtime | Tests | Assertions | Notes |\n");
-        out.push_str("| --- | --- | --- | --- | ---: | ---: | --- |\n");
+        out.push_str(
+            "| ID | Requirement | Status | Evidence | Runtime | Tests | Assertions | Notes |\n",
+        );
+        out.push_str("| --- | --- | --- | --- | --- | ---: | ---: | --- |\n");
         for req in &report.requirements {
             let notes = if req.reasons.is_empty() {
                 "—".to_string()
@@ -428,10 +435,11 @@ pub fn render_markdown(report: &VerificationReport) -> String {
                 req.reasons.join("; ")
             };
             out.push_str(&format!(
-                "| `{}` | {} | **{}** | `{}` | {} | {} | {} |\n",
+                "| `{}` | {} | **{}** | {} | `{}` | {} | {} | {} |\n",
                 req.id,
                 req.title,
                 req.status.label(),
+                req.evidence_level.label(),
                 req.runtime_evidence.label(),
                 req.matched_tests.len(),
                 req.total_assertions,
@@ -539,6 +547,21 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
     } else {
         "coverage: not collected".to_string()
     });
+    let mut levels = [0usize; 3];
+    for r in &report.requirements {
+        match r.evidence_level {
+            crate::model::EvidenceLevel::Proven => levels[0] += 1,
+            crate::model::EvidenceLevel::Tested => levels[1] += 1,
+            crate::model::EvidenceLevel::Traced => levels[2] += 1,
+            crate::model::EvidenceLevel::None => {}
+        }
+    }
+    if levels.iter().sum::<usize>() > 0 {
+        parts.push(format!(
+            "requirements: {} proven, {} tested, {} traced",
+            levels[0], levels[1], levels[2]
+        ));
+    }
     if !report.contract_results.is_empty() {
         let ran = report
             .contract_results

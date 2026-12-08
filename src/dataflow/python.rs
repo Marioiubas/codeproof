@@ -1,0 +1,566 @@
+//! Python test data-flow (CP009, CP012, CP013).
+
+use super::*;
+
+// ============================================================================
+// Python Intraprocedural Assertion Data-Flow Analysis (CP009, CP012, CP013)
+// ============================================================================
+
+/// Runs conservative intraprocedural data-flow analysis on Python test files.
+pub fn analyze_python_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    let imports = collect_python_imports(root, source);
+    visit_python_tests(root, source, file, &imports, out);
+}
+
+#[derive(Debug, Default)]
+pub(super) struct PyImportTable {
+    symbols: BTreeMap<String, String>,
+    modules: BTreeSet<String>,
+}
+
+pub(super) fn is_python_stdlib_or_test_mod(mod_name: &str) -> bool {
+    let top = mod_name
+        .trim_start_matches('.')
+        .split('.')
+        .next()
+        .unwrap_or("");
+    matches!(
+        top,
+        "pytest"
+            | "unittest"
+            | "mock"
+            | "typing"
+            | "dataclasses"
+            | "os"
+            | "sys"
+            | "json"
+            | "re"
+            | "math"
+            | "time"
+            | "datetime"
+            | "pathlib"
+            | "collections"
+            | "itertools"
+            | "functools"
+            | "tempfile"
+            | "io"
+            | "sqlite3"
+    )
+}
+
+pub(super) fn collect_python_imports(root: Node<'_>, source: &str) -> PyImportTable {
+    let mut table = PyImportTable::default();
+    let mut w = root.walk();
+    for ch in root.children(&mut w) {
+        match ch.kind() {
+            "import_statement" => {
+                let raw = node_text(ch, source);
+                if let Some(rest) = raw.strip_prefix("import ") {
+                    for part in rest.split(',') {
+                        let p = part.trim();
+                        if let Some((m, alias)) = p.split_once(" as ") {
+                            let m_clean = m.trim();
+                            if !is_python_stdlib_or_test_mod(m_clean) {
+                                table.modules.insert(alias.trim().to_string());
+                            }
+                        } else if !is_python_stdlib_or_test_mod(p) {
+                            let leaf = p.split('.').next().unwrap_or(p).trim();
+                            table.modules.insert(leaf.to_string());
+                        }
+                    }
+                }
+            }
+            "import_from_statement" => {
+                if let Some(mod_node) = ch.child_by_field_name("module_name") {
+                    let mod_name = node_text(mod_node, source).trim().to_string();
+                    if is_python_stdlib_or_test_mod(&mod_name) {
+                        continue;
+                    }
+                    let text = node_text(ch, source);
+                    if let Some((_, rhs)) = text.split_once(" import ") {
+                        for item in rhs.trim().trim_matches(|c| c == '(' || c == ')').split(',') {
+                            let item = item.trim();
+                            if item.is_empty() || item == "*" {
+                                continue;
+                            }
+                            let name = item
+                                .split_once(" as ")
+                                .map(|(_, a)| a.trim())
+                                .unwrap_or(item);
+                            table.symbols.insert(name.to_string(), mod_name.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    table
+}
+
+pub(super) fn visit_python_tests(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    imports: &PyImportTable,
+    out: &mut FileAnalysis,
+) {
+    if node.kind() == "function_definition" {
+        let fn_name = node
+            .child_by_field_name("name")
+            .map(|n| node_text(n, source).trim().to_string())
+            .unwrap_or_default();
+        if fn_name.starts_with("test_")
+            && let Some(body) = node.child_by_field_name("body")
+        {
+            let mut decorators = Vec::new();
+            if let Some(parent) = node.parent()
+                && parent.kind() == "decorated_definition"
+            {
+                let mut dw = parent.walk();
+                for ch in parent.children(&mut dw) {
+                    if ch.kind() == "decorator" {
+                        decorators.push(node_text(ch, source).trim().to_string());
+                    }
+                }
+            }
+            let is_skipped = decorators
+                .iter()
+                .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"));
+            if !is_skipped {
+                analyze_python_test_body(body, source, file, &fn_name, &decorators, imports, out);
+            }
+            return;
+        }
+    }
+
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        visit_python_tests(ch, source, file, imports, out);
+    }
+}
+
+pub(super) struct PyTestState<'a> {
+    env: BTreeMap<String, ValueOrigin>,
+    patched_symbols: BTreeSet<String>,
+    asserted_identifiers: BTreeSet<String>,
+    assertions: Vec<AssertionRecord<'a>>,
+    ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+}
+
+pub(super) fn analyze_python_test_body<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    file: &str,
+    fn_name: &str,
+    decorators: &[String],
+    imports: &PyImportTable,
+    out: &mut FileAnalysis,
+) {
+    let mut patched_symbols = BTreeSet::new();
+    for dec in decorators {
+        extract_python_patched_targets(dec, &mut patched_symbols);
+    }
+    extract_python_monkeypatch_targets(node_text(body, source), &mut patched_symbols);
+
+    let mut state = PyTestState {
+        env: BTreeMap::new(),
+        patched_symbols,
+        asserted_identifiers: BTreeSet::new(),
+        assertions: Vec::new(),
+        ignored_calls: Vec::new(),
+    };
+
+    if let Some(params) = body
+        .parent()
+        .and_then(|fn_n| fn_n.child_by_field_name("parameters"))
+    {
+        let mut pw = params.walk();
+        for p in params.named_children(&mut pw) {
+            if p.kind() == "identifier" {
+                let p_name = node_text(p, source).trim().to_string();
+                let origin = if p_name.starts_with("mock_")
+                    || (!state.patched_symbols.is_empty()
+                        && decorators.iter().any(|d| d.contains("patch")))
+                {
+                    ValueOrigin::MockedProduction
+                } else {
+                    ValueOrigin::Unknown
+                };
+                state.env.insert(p_name, origin);
+            }
+        }
+    }
+
+    analyze_python_block(body, source, imports, &mut state);
+
+    let mut has_non_pure_assertion = false;
+    let mut has_real_prod_assertion = false;
+    let mut emitted_disconnected = false;
+    let mut mocked_assertions = Vec::new();
+
+    for rec in &state.assertions {
+        match rec.origin {
+            ValueOrigin::LocalPure => {
+                let expr = rec
+                    .text
+                    .strip_prefix("assert")
+                    .unwrap_or(rec.text)
+                    .split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                let is_taut = expr == "True"
+                    || expr
+                        .split_once("==")
+                        .is_some_and(|(l, r)| !l.trim().is_empty() && l.trim() == r.trim());
+                if is_taut {
+                    continue;
+                }
+                emitted_disconnected = true;
+                let mut finding = make_finding(
+                    FindingKind::DisconnectedAssertion,
+                    Severity::High,
+                    file,
+                    rec.node,
+                    fn_name,
+                    format!(
+                        "Assertion `{}` in Python test `{fn_name}` checks only local constants/literals with no data-flow dependency on production code",
+                        rec.text.lines().next().unwrap_or("").trim()
+                    ),
+                    source,
+                );
+                finding.confidence = Confidence::High;
+                out.findings.push(finding);
+            }
+            ValueOrigin::ProductionDerived => {
+                has_non_pure_assertion = true;
+                has_real_prod_assertion = true;
+            }
+            ValueOrigin::MockedProduction => {
+                has_non_pure_assertion = true;
+                mocked_assertions.push(rec);
+            }
+            ValueOrigin::Unknown => {
+                has_non_pure_assertion = true;
+            }
+        }
+    }
+
+    if !has_real_prod_assertion
+        && !state.patched_symbols.is_empty()
+        && let Some(first_mock) = mocked_assertions.first()
+    {
+        let mut finding = make_finding(
+            FindingKind::CriticalBehaviorHiddenBehindMocks,
+            Severity::High,
+            file,
+            first_mock.node,
+            fn_name,
+            format!(
+                "Python test `{fn_name}` patches the target behavior and asserts only patched/mocked results without unmocked production evidence"
+            ),
+            source,
+        );
+        finding.confidence = Confidence::High;
+        out.findings.push(finding);
+    }
+
+    if !state.ignored_calls.is_empty() && !has_non_pure_assertion {
+        for (stmt_node, sym, captures) in &state.ignored_calls {
+            if captures
+                .iter()
+                .any(|id| state.asserted_identifiers.contains(id))
+            {
+                continue;
+            }
+            let mut finding = make_finding(
+                FindingKind::IgnoredProductionReturn,
+                Severity::Medium,
+                file,
+                *stmt_node,
+                sym,
+                format!(
+                    "Python test `{fn_name}` invokes `{sym}` but discards its return value without asserting production-derived state"
+                ),
+                source,
+            );
+            finding.confidence = if emitted_disconnected || state.assertions.is_empty() {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            };
+            out.findings.push(finding);
+        }
+    }
+}
+
+pub(super) fn analyze_python_block<'a>(
+    block: Node<'a>,
+    source: &'a str,
+    imports: &PyImportTable,
+    state: &mut PyTestState<'a>,
+) {
+    let mut w = block.walk();
+    for stmt in block.children(&mut w) {
+        match stmt.kind() {
+            "expression_statement" => {
+                let mut ew = stmt.walk();
+                if let Some(expr) = stmt.named_children(&mut ew).next() {
+                    if expr.kind() == "assignment" {
+                        if let (Some(left), Some(right)) = (
+                            expr.child_by_field_name("left"),
+                            expr.child_by_field_name("right"),
+                        ) {
+                            let origin = eval_py_expr(right, source, imports, state);
+                            let mut ids = Vec::new();
+                            collect_py_identifiers(left, source, &mut ids);
+                            for id in ids {
+                                state.env.insert(id, origin);
+                            }
+                        }
+                    } else if expr.kind() == "call" {
+                        let txt = node_text(expr, source).trim();
+                        if txt.starts_with("self.assert") {
+                            let mut ids = Vec::new();
+                            collect_py_identifiers(expr, source, &mut ids);
+                            for id in ids {
+                                state.asserted_identifiers.insert(id);
+                            }
+                            let origin = eval_py_call_args_origin(expr, source, imports, state);
+                            state.assertions.push(AssertionRecord {
+                                node: stmt,
+                                origin,
+                                text: txt,
+                            });
+                        } else if let Some(sym) = py_ignored_prod_call(expr, source, imports) {
+                            let mut captures = Vec::new();
+                            collect_py_identifiers(expr, source, &mut captures);
+                            state.ignored_calls.push((stmt, sym, captures));
+                        }
+                    }
+                }
+            }
+            "assert_statement" => {
+                let text = node_text(stmt, source).trim();
+                let mut ids = Vec::new();
+                collect_py_identifiers(stmt, source, &mut ids);
+                for id in ids {
+                    state.asserted_identifiers.insert(id);
+                }
+                let mut aw = stmt.walk();
+                let mut combined = ValueOrigin::LocalPure;
+                let mut count = 0usize;
+                for ch in stmt.named_children(&mut aw) {
+                    let o = eval_py_expr(ch, source, imports, state);
+                    combined = if count == 0 { o } else { combined.join(o) };
+                    count += 1;
+                    if count == 1 {
+                        break;
+                    }
+                }
+                if count == 0 {
+                    combined = ValueOrigin::Unknown;
+                }
+                state.assertions.push(AssertionRecord {
+                    node: stmt,
+                    origin: combined,
+                    text,
+                });
+            }
+            "with_statement" => {
+                let txt = node_text(stmt, source);
+                if txt.contains("pytest.raises") || txt.contains("assertRaises") {
+                    state.assertions.push(AssertionRecord {
+                        node: stmt,
+                        origin: ValueOrigin::ProductionDerived,
+                        text: txt,
+                    });
+                } else {
+                    extract_python_patched_targets(txt, &mut state.patched_symbols);
+                    if let Some(body) = stmt.child_by_field_name("body") {
+                        analyze_python_block(body, source, imports, state);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn eval_py_expr(
+    node: Node<'_>,
+    source: &str,
+    imports: &PyImportTable,
+    state: &PyTestState<'_>,
+) -> ValueOrigin {
+    match node.kind() {
+        "integer" | "float" | "string" | "true" | "false" | "none" => ValueOrigin::LocalPure,
+        "identifier" => {
+            let name = node_text(node, source).trim();
+            if state.patched_symbols.contains(name) {
+                return ValueOrigin::MockedProduction;
+            }
+            if let Some(o) = state.env.get(name) {
+                return *o;
+            }
+            if imports.symbols.contains_key(name) || imports.modules.contains(name) {
+                return ValueOrigin::ProductionDerived;
+            }
+            ValueOrigin::Unknown
+        }
+        "binary_operator"
+        | "unary_operator"
+        | "boolean_operator"
+        | "comparison_operator"
+        | "parenthesized_expression"
+        | "list"
+        | "tuple"
+        | "dictionary"
+        | "set"
+        | "pair" => {
+            let mut out = ValueOrigin::LocalPure;
+            let mut w = node.walk();
+            for ch in node.named_children(&mut w) {
+                out = out.join(eval_py_expr(ch, source, imports, state));
+            }
+            out
+        }
+        "attribute" | "subscript" => {
+            if let Some(obj) = node
+                .child_by_field_name("object")
+                .or_else(|| node.child_by_field_name("value"))
+            {
+                eval_py_expr(obj, source, imports, state)
+            } else {
+                ValueOrigin::Unknown
+            }
+        }
+        "call" => {
+            let Some(func) = node.child_by_field_name("function") else {
+                return ValueOrigin::Unknown;
+            };
+            let fn_txt = node_text(func, source).trim();
+            let leaf = fn_txt.rsplit('.').next().unwrap_or(fn_txt);
+            if matches!(
+                fn_txt,
+                "len" | "str" | "int" | "float" | "bool" | "list" | "dict"
+            ) {
+                return eval_py_call_args_origin(node, source, imports, state);
+            }
+            if state.patched_symbols.contains(leaf)
+                || state.patched_symbols.contains(fn_txt)
+                || state.env.get(fn_txt) == Some(&ValueOrigin::MockedProduction)
+            {
+                return ValueOrigin::MockedProduction;
+            }
+            if imports.symbols.contains_key(fn_txt)
+                || fn_txt
+                    .split('.')
+                    .next()
+                    .is_some_and(|root_mod| imports.modules.contains(root_mod))
+            {
+                return ValueOrigin::ProductionDerived;
+            }
+            ValueOrigin::Unknown
+        }
+        _ => ValueOrigin::Unknown,
+    }
+}
+
+pub(super) fn eval_py_call_args_origin(
+    call_node: Node<'_>,
+    source: &str,
+    imports: &PyImportTable,
+    state: &PyTestState<'_>,
+) -> ValueOrigin {
+    let Some(args) = call_node.child_by_field_name("arguments") else {
+        return ValueOrigin::Unknown;
+    };
+    let mut out = ValueOrigin::LocalPure;
+    let mut saw = false;
+    let mut w = args.walk();
+    for ch in args.named_children(&mut w) {
+        saw = true;
+        out = out.join(eval_py_expr(ch, source, imports, state));
+    }
+    if saw { out } else { ValueOrigin::Unknown }
+}
+
+pub(super) fn py_ignored_prod_call(
+    node: Node<'_>,
+    source: &str,
+    imports: &PyImportTable,
+) -> Option<String> {
+    let func = node.child_by_field_name("function")?;
+    let fn_txt = node_text(func, source).trim();
+    if matches!(fn_txt, "print" | "setattr") || fn_txt.starts_with("monkeypatch.") {
+        return None;
+    }
+    if imports.symbols.contains_key(fn_txt)
+        || fn_txt
+            .split('.')
+            .next()
+            .is_some_and(|root_mod| imports.modules.contains(root_mod))
+    {
+        return Some(fn_txt.to_string());
+    }
+    None
+}
+
+pub(super) fn extract_python_patched_targets(text: &str, out: &mut BTreeSet<String>) {
+    for pat in ["patch(\"", "patch('"] {
+        let mut idx = 0;
+        while let Some(rel) = text[idx..].find(pat) {
+            let start = idx + rel + pat.len();
+            let quote = pat.chars().last().unwrap_or('"');
+            if let Some(end) = text[start..].find(quote) {
+                let target = &text[start..start + end];
+                if let Some(leaf) = target.rsplit('.').next()
+                    && !leaf.is_empty()
+                {
+                    out.insert(leaf.to_string());
+                }
+                idx = start + end + 1;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+pub(super) fn extract_python_monkeypatch_targets(text: &str, out: &mut BTreeSet<String>) {
+    let mut idx = 0;
+    while let Some(rel) = text[idx..].find("monkeypatch.setattr(") {
+        let start = idx + rel + "monkeypatch.setattr(".len();
+        let rest = &text[start..];
+        if let Some(end) = rest.find(')') {
+            let args = &rest[..end];
+            for token in args.split(',').take(2) {
+                let cleaned = token.trim().trim_matches(|c| c == '"' || c == '\'');
+                if let Some(leaf) = cleaned.rsplit('.').next()
+                    && !leaf.is_empty()
+                {
+                    out.insert(leaf.to_string());
+                }
+            }
+            idx = start + end;
+        } else {
+            break;
+        }
+    }
+}
+
+pub(super) fn collect_py_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
+    if node.kind() == "identifier" {
+        let name = node_text(node, source).trim();
+        if !name.is_empty() && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+        return;
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_py_identifiers(ch, source, out);
+    }
+}

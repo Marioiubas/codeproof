@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Scans pinned real repositories with `codeproof scan` and compares per-rule
+# finding counts with corpus/baseline.json.
+#
+# Fails when CodeProof crashes or errors on real code (any exit other than
+# 0 or 1), or when a rule's count rises above the baseline: on code that did
+# not change, a rise is a new false-positive source until shown otherwise.
+# Run with --update to rewrite the baseline after an intended change.
+#
+# Usage: scripts/corpus.sh <codeproof-binary> <work-dir> [--update]
+set -euo pipefail
+
+bin=$1
+work=$2
+update=${3:-}
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$work"
+
+status=0
+while read -r repo sha; do
+  case "$repo" in '' | '#'*) continue ;; esac
+  name=${repo##*/}
+  dir="$work/$name"
+  if [ ! -d "$dir/.git" ]; then
+    git init -q "$dir"
+    git -C "$dir" fetch -q --depth 1 "https://github.com/$repo.git" "$sha"
+    git -C "$dir" checkout -q FETCH_HEAD
+  fi
+  set +e
+  "$bin" --color never scan "$dir" --format json --output "$work/$name.json" 2>"$work/$name.err"
+  code=$?
+  set -e
+  if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+    echo "::error::codeproof scan exited $code on $repo@$sha"
+    cat "$work/$name.err"
+    status=1
+  fi
+done < "$root/corpus/repos.txt"
+
+python3 - "$work" "$root/corpus/baseline.json" "$update" <<'PY' || status=1
+import collections, json, os, sys
+
+work, baseline_path, update = sys.argv[1], sys.argv[2], sys.argv[3] == "--update"
+current = {}
+for name in sorted(os.listdir(work)):
+    if not name.endswith(".json"):
+        continue
+    with open(os.path.join(work, name)) as fh:
+        data = json.load(fh)
+    counts = collections.Counter(f["kind"] for f in data["findings"])
+    current[name[:-5]] = {
+        "files": data["files_scanned"],
+        "tests": data["test_cases_found"],
+        "findings": dict(sorted(counts.items())),
+    }
+
+if update:
+    with open(baseline_path, "w") as fh:
+        json.dump(current, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+    print(f"baseline updated: {baseline_path}")
+    sys.exit(0)
+
+baseline = json.load(open(baseline_path)) if os.path.exists(baseline_path) else {}
+rules = sorted({r for v in list(current.values()) + list(baseline.values()) for r in v["findings"]})
+lines = ["## CodeProof corpus scan", "",
+         "Finding counts on pinned real repositories (baseline → now). These are raw counts, not verified defects.", "",
+         "| Repository | Files | Tests | " + " | ".join(rules) + " |",
+         "| --- | ---: | ---: | " + " | ".join("---:" for _ in rules) + " |"]
+rises = []
+for repo, cur in sorted(current.items()):
+    base = baseline.get(repo, {"findings": {}})
+    cells = []
+    for r in rules:
+        b, c = base["findings"].get(r, 0), cur["findings"].get(r, 0)
+        cells.append(str(c) if b == c else f"{b} → **{c}**")
+        if c > b:
+            rises.append(f"{repo}: {r} {b} → {c}")
+    lines.append(f"| {repo} | {cur['files']} | {cur['tests']} | " + " | ".join(cells) + " |")
+report = "\n".join(lines) + "\n"
+print(report)
+summary = os.environ.get("GITHUB_STEP_SUMMARY")
+if summary:
+    with open(summary, "a") as fh:
+        fh.write(report)
+if rises:
+    for r in rises:
+        print(f"::error::finding count rose on unchanged code: {r}")
+    print("If the rise is intended, run scripts/corpus.sh <bin> <dir> --update and commit corpus/baseline.json.")
+    sys.exit(1)
+PY
+exit "$status"

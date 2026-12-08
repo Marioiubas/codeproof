@@ -63,6 +63,7 @@ pub enum FindingKind {
     IgnoredProductionReturn,
     CriticalBehaviorHiddenBehindMocks,
     StaleRequirementEvidence,
+    WeakOracle,
 }
 
 impl FindingKind {
@@ -82,6 +83,7 @@ impl FindingKind {
             Self::IgnoredProductionReturn => "Ignored Production Return",
             Self::CriticalBehaviorHiddenBehindMocks => "Critical Behavior Hidden Behind Mocks",
             Self::StaleRequirementEvidence => "Stale Requirement Evidence",
+            Self::WeakOracle => "Weak Oracle",
         }
     }
 
@@ -101,6 +103,7 @@ impl FindingKind {
             Self::IgnoredProductionReturn => "CP012",
             Self::CriticalBehaviorHiddenBehindMocks => "CP013",
             Self::StaleRequirementEvidence => "CP014",
+            Self::WeakOracle => "CP015",
         }
     }
 
@@ -120,6 +123,7 @@ impl FindingKind {
             Self::IgnoredProductionReturn => "ignored_production_return",
             Self::CriticalBehaviorHiddenBehindMocks => "critical_behavior_hidden_behind_mocks",
             Self::StaleRequirementEvidence => "stale_requirement_evidence",
+            Self::WeakOracle => "weak_oracle",
         }
     }
 
@@ -167,6 +171,9 @@ impl FindingKind {
             Self::StaleRequirementEvidence => {
                 "Re-run tests and runtime coverage covering the changed production files/lines mapped to this requirement."
             }
+            Self::WeakOracle => {
+                "Assert on the value itself (equality, error kind, state change), not only that it exists or succeeded."
+            }
         }
     }
 
@@ -186,6 +193,7 @@ impl FindingKind {
             Self::IgnoredProductionReturn,
             Self::CriticalBehaviorHiddenBehindMocks,
             Self::StaleRequirementEvidence,
+            Self::WeakOracle,
         ]
     }
 
@@ -203,7 +211,8 @@ impl FindingKind {
             Self::SwallowedError
             | Self::ExcessiveMocking
             | Self::CriticalBranchNotExercised
-            | Self::IgnoredProductionReturn => Severity::Medium,
+            | Self::IgnoredProductionReturn
+            | Self::WeakOracle => Severity::Medium,
         }
     }
 
@@ -238,6 +247,9 @@ impl FindingKind {
             }
             Self::StaleRequirementEvidence => {
                 "/* Production file src/auth.ts changed relative to HEAD while runtime tests were skipped or changed lines had 0 coverage */"
+            }
+            Self::WeakOracle => {
+                "#[test]\nfn parses_token() {\n    assert!(parse(\"a.b.c\").is_ok());\n}"
             }
         }
     }
@@ -281,6 +293,9 @@ impl FindingKind {
             }
             Self::StaleRequirementEvidence => {
                 "/* Run `codeproof verify --diff HEAD --collect-coverage` and ensure changed lines are executed by passing tests */"
+            }
+            Self::WeakOracle => {
+                "#[test]\nfn parses_token() {\n    assert_eq!(parse(\"a.b.c\").unwrap().subject, \"b\");\n}"
             }
         }
     }
@@ -438,6 +453,37 @@ impl EvidenceStatus {
             Self::Inconclusive => "Inconclusive",
             Self::NotTested => "NotTested",
             Self::NotApplicable => "NotApplicable",
+        }
+    }
+}
+
+/// How strong the evidence behind a requirement is, weakest to strongest.
+///
+/// * `traced`: mapped tests exist and the suite passed, but individual tests
+///   were not observed (the runner's output names no tests).
+/// * `tested`: every mapped test was observed running and passing.
+/// * `proven`: tested, and an oracle check confirmed the tests can fail:
+///   mutants in the mapped code were killed with none surviving, or the
+///   requirement's behavioural contracts all passed.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceLevel {
+    #[default]
+    None,
+    Traced,
+    Tested,
+    Proven,
+}
+
+impl EvidenceLevel {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Traced => "traced",
+            Self::Tested => "tested",
+            Self::Proven => "proven",
         }
     }
 }
@@ -609,6 +655,9 @@ pub struct RequirementResult {
     pub title: String,
     pub criticality: Criticality,
     pub status: EvidenceStatus,
+    /// Strength of the evidence; `none` unless the status is Verified or Weak.
+    #[serde(default)]
+    pub evidence_level: EvidenceLevel,
     pub runtime_evidence: RuntimeEvidenceStatus,
     pub matched_tests: Vec<String>,
     pub total_assertions: usize,
@@ -772,6 +821,11 @@ pub struct ArtifactSignature {
     pub key_id: String,
     pub signature_hex: String,
 }
+
+/// Version of the serialized [`VerificationReport`] format. Bumped when fields
+/// are added or change meaning; readers should accept older versions (new
+/// fields have serde defaults).
+pub const REPORT_SCHEMA_VERSION: &str = "0.8.0";
 
 /// Complete, reproducible verification report and artifact schema (v0.7.0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
