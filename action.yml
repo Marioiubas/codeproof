@@ -69,7 +69,8 @@ runs:
         CP_SARIF: ${{ inputs.sarif-file }}
         NO_COLOR: "1"
       run: |
-        set -uo pipefail
+        # GitHub runs `shell: bash` with -e; CodeProof exit codes carry the verdict.
+        set +e -uo pipefail
         out="$RUNNER_TEMP/codeproof"
         mkdir -p "$out"
         diff_args=()
