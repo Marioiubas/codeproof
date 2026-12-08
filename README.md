@@ -132,6 +132,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | `CP012` | `ignored_production_return` | Medium | Data-Flow | Production call whose return value is discarded without asserting derived state |
 | `CP013` | `critical_behavior_hidden_behind_mocks` | High | Data-Flow | Test mocks/patches the module under test and asserts only mocked results |
 | `CP014` | `stale_requirement_evidence` | High | Diff / Coverage | Mapped production file changed under `--diff` without passing tests or covered lines |
+| `CP015` | `weak_oracle` | Medium | AST | Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`) |
 | `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
 
 Run `codeproof explain <RULE|all>` for remediation guidance and examples.
@@ -173,6 +174,18 @@ Treat `3` as a failure in CI unless you deliberately accept partial evidence. `s
 ### Per-test evidence
 
 Since v0.7.2 a requirement is only **Verified** when each mapped test was observed running and passing in the test runner's output, not just when the suite exited 0. CodeProof reads per-test lines from `cargo test` (libtest), `pytest -v` / `pytest -rA`, `go test -v`, and TAP (`node --test --test-reporter=tap`). A mapped test that never ran (for example a Rust file without its `mod` line) makes the requirement **NotTested**. Runner formats that do not name each test (plain `pytest`, Jest/Vitest default reporters) are reported as a limitation; use a verbose reporter to get per-test evidence.
+
+### Evidence levels
+
+Every Verified requirement also reports how strong its evidence is:
+
+| Level | Meaning |
+| --- | --- |
+| `traced` | Mapped tests exist and the suite passed, but the runner's output named no tests |
+| `tested` | Every mapped test was observed running and passing |
+| `proven` | Tested, and an oracle check showed the tests can fail: mutants in the mapped code were all killed (`--mutate`), or the requirement's behavioural contracts passed (`--run-contracts`) |
+
+Set a floor with `[thresholds] min_evidence_level = "tested"` (or per requirement with `[requirements.evidence] min_level = "proven"`). A requirement below its floor is **Inconclusive**, so the verdict cannot be PASS on weaker evidence.
 
 ---
 

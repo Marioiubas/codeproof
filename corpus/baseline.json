@@ -1,0 +1,68 @@
+{
+  "cobra": {
+    "files": 36,
+    "findings": {
+      "assertionless_test": 70,
+      "disconnected_assertion": 19,
+      "ignored_production_return": 115,
+      "skipped_test": 1
+    },
+    "tests": 279
+  },
+  "express": {
+    "files": 142,
+    "findings": {
+      "assertionless_test": 125
+    },
+    "tests": 1164
+  },
+  "flask": {
+    "files": 83,
+    "findings": {
+      "assertionless_test": 14,
+      "disconnected_assertion": 64,
+      "ignored_production_return": 11,
+      "placeholder_impl": 12,
+      "swallowed_error": 3
+    },
+    "tests": 395
+  },
+  "gson": {
+    "files": 271,
+    "findings": {
+      "assertionless_test": 109,
+      "ignored_production_return": 4354,
+      "placeholder_impl": 26,
+      "skipped_test": 18,
+      "swallowed_error": 8,
+      "weak_oracle": 6
+    },
+    "tests": 1664
+  },
+  "requests": {
+    "files": 37,
+    "findings": {
+      "assertionless_test": 14,
+      "disconnected_assertion": 18,
+      "excessive_mocking": 1,
+      "ignored_production_return": 4,
+      "placeholder_impl": 6,
+      "skipped_test": 7,
+      "swallowed_error": 6,
+      "tautological_assertion": 3
+    },
+    "tests": 347
+  },
+  "ripgrep": {
+    "files": 105,
+    "findings": {
+      "assertionless_test": 138,
+      "disconnected_assertion": 5,
+      "ignored_production_return": 185,
+      "placeholder_impl": 1,
+      "skipped_test": 1,
+      "weak_oracle": 2
+    },
+    "tests": 540
+  }
+}

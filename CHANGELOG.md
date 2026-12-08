@@ -14,6 +14,26 @@ Developer and agent experience.
 - `doctor` checks for a git repository and warns when the test command will not produce per-test evidence.
 - Requirement CP-34 and `tests/v080_dx_tests.rs`.
 
+### Added (verification validity)
+- **Evidence levels** on every requirement: `traced` (suite exit code only), `tested` (each mapped test observed passing) and `proven` (tested, and mutants in the mapped code were killed with none surviving, or the requirement's contracts passed). They appear in all report formats and in the banner's Evidence line. `[thresholds] min_evidence_level` and per-requirement `[requirements.evidence] min_level` make a requirement below its floor **Inconclusive**.
+- **CP015 `weak_oracle`**: flags a test whose every assertion only checks that a value exists or a call succeeded (`assert x is not None`, `assert!(r.is_ok())`, `expect(x).toBeDefined()`, `assertNotNull`, `assert.NotNil`/`require.NoError`). Such a test passes with wrong results. A test with at least one value assertion is not flagged.
+- Bench output now states its scope ("conformance on fixtures written by the CodeProof authors; not real-world precision or recall"). It shows per-rule recall confidence intervals with `n`, and `n/a` instead of 100% for rules with no cases.
+
+- **Real-repository corpus** (`corpus/repos.txt`, `scripts/corpus.sh`, CI job `real-repository corpus`): six pinned public repositories (ripgrep, requests, express, cobra, gson, flask) are scanned on every push. The job fails if CodeProof crashes or errors on any of them, or if a rule's finding count rises above `corpus/baseline.json`; the full count table goes to the job summary. The first run already changed a rule: CP015 originally treated `isinstance`/`toBeInstanceOf` as weak, and 11 of its 19 corpus findings were type-contract checks, so those patterns were removed.
+
+### Known limitations surfaced by the corpus
+The counts are raw, not verified defects, and several rules are noisy on real code. These are the next things to fix:
+- CP003 reports 138 "assertionless" tests in ripgrep, which asserts through custom macros, and 125 in express.
+- CP012 reports 4,354 ignored production returns in gson, mostly builder and fluent calls.
+
+### Fixed
+- Python `# @req(ID)` comments directly above a test (or above its decorators) were ignored; only tags in the name or body counted. A comment separated by a blank line still does not count.
+- CP003 now recognises supertest/chai-http response chains (`request(app).get('/').expect(200)`) and should.js (`res.body.should.equal(...)`) as assertions. On express this cut "assertionless" reports from 964 to 125.
+- CP001 no longer flags `@abstractmethod`/`@overload` stubs or methods of `Protocol`/`ABC` classes, where a `...` body is the declaration, not missing code.
+
+### Bench ground truth
+- `DEV-C39` (a Java test whose only assertion is `assertNotNull(tok)`) was labelled clean before CP015 existed and is now labelled CP015. The dev suite is 41 defective / 39 clean. This is a definitional change, not a detection improvement.
+
 ### Security
 - `serde_json` 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659: stack overflow on deeply nested input, unvalidated `RawValue`, non-UTF-8 error text).
 - Replaced the unmaintained `chrono` (RUSTSEC-2026-0543) with `jiff`. `generated_at` keeps the same RFC 3339 format, and existing reports still load.

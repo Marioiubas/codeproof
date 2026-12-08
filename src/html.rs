@@ -52,10 +52,11 @@ pub fn render_html(report: &VerificationReport) -> String {
             escape_html(&r.reasons.join("; "))
         };
         req_rows.push_str(&format!(
-            "<tr><td><code>{}</code></td><td>{}</td><td><span class=\"pill {status_cls}\">{}</span></td><td>{}</td><td>{}</td><td>{notes}</td></tr>\n",
+            "<tr><td><code>{}</code></td><td>{}</td><td><span class=\"pill {status_cls}\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{notes}</td></tr>\n",
             escape_html(&r.id),
             escape_html(&r.title),
             r.status.label(),
+            r.evidence_level.label(),
             r.matched_tests.len(),
             r.total_assertions
         ));
@@ -199,7 +200,7 @@ pub fn render_html(report: &VerificationReport) -> String {
 
   <h2>Requirements Traceability</h2>
   <table>
-    <thead><tr><th>ID</th><th>Requirement</th><th>Status</th><th>Tests</th><th>Assertions</th><th>Notes</th></tr></thead>
+    <thead><tr><th>ID</th><th>Requirement</th><th>Status</th><th>Evidence</th><th>Tests</th><th>Assertions</th><th>Notes</th></tr></thead>
     <tbody>{req_rows_html}</tbody>
   </table>
 

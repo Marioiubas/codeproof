@@ -10,9 +10,9 @@ use crate::git_diff::{DiffScope, compute_diff_scope};
 use crate::language::Language;
 use crate::metrics::compute_quality_metrics;
 use crate::model::{
-    ArtifactManifest, ContractOutcome, ContractResult, EvidenceStatus, ExecutionMode, Finding,
-    FindingKind, MutantStatus, MutationSummary, ObservedTests, RemediationItem,
-    RequirementCoverageEvidence, RequirementMutationEvidence, RequirementResult,
+    ArtifactManifest, ContractOutcome, ContractResult, EvidenceLevel, EvidenceStatus,
+    ExecutionMode, Finding, FindingKind, MutantStatus, MutationSummary, ObservedTests,
+    RemediationItem, RequirementCoverageEvidence, RequirementMutationEvidence, RequirementResult,
     RuntimeEvidenceStatus, RuntimeEvidenceSummary, Severity, TestCase, TestRunSummary, Verdict,
     VerificationReport,
 };
@@ -312,6 +312,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &contract_results,
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
+        config.thresholds.min_evidence_level,
     );
 
     let (threshold_failures, inconclusive_gates) = evaluate_thresholds(
@@ -780,6 +781,7 @@ fn evaluate_requirements(
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<&ObservedTests>,
+    min_level: Option<EvidenceLevel>,
 ) -> Vec<RequirementResult> {
     specs
         .iter()
@@ -794,6 +796,7 @@ fn evaluate_requirements(
                 contract_results,
                 runtime_status,
                 observed,
+                min_level,
             )
         })
         .collect()
@@ -810,6 +813,7 @@ fn evaluate_single_requirement(
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<&ObservedTests>,
+    global_min_level: Option<EvidenceLevel>,
 ) -> RequirementResult {
     let matched: Vec<&TestCase> = tests
         .iter()
@@ -973,6 +977,9 @@ fn evaluate_single_requirement(
         force_inconclusive = true;
     }
 
+    // Set once each mapped test has been observed passing by name.
+    let mut per_test_confirmed = false;
+
     // A green suite only proves that *something* passed. Each mapped test must
     // itself be observed running; a test that was never compiled or collected
     // (e.g. a Rust file without its `mod` line) is not evidence.
@@ -983,6 +990,7 @@ fn evaluate_single_requirement(
     {
         match observed {
             Some(obs) => {
+                per_test_confirmed = true;
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
                 for t in &active_tests {
@@ -993,6 +1001,9 @@ fn evaluate_single_requirement(
                             missing.push(t.name.clone())
                         }
                     }
+                }
+                if !failed.is_empty() || !missing.is_empty() {
+                    per_test_confirmed = false;
                 }
                 if !failed.is_empty() {
                     reasons.push(format!(
@@ -1179,6 +1190,48 @@ fn evaluate_single_requirement(
         }
     }
 
+    // Evidence ladder: how much the passing result actually shows.
+    let mut evidence_level = if hard_failed || force_not_tested || force_inconclusive {
+        EvidenceLevel::None
+    } else if per_test_confirmed {
+        let mutants_killed_all = mutation_evidence
+            .as_ref()
+            .is_some_and(|m| m.killed > 0 && m.survived == 0);
+        let contracts_passed = !req_contracts.is_empty()
+            && req_contracts
+                .iter()
+                .all(|c| c.outcome == ContractOutcome::Passed);
+        if mutants_killed_all || contracts_passed {
+            EvidenceLevel::Proven
+        } else {
+            EvidenceLevel::Tested
+        }
+    } else if runtime_status == RuntimeEvidenceStatus::Passed {
+        EvidenceLevel::Traced
+    } else {
+        EvidenceLevel::None
+    };
+    let required_level = spec.evidence.min_level.or(global_min_level);
+    if let Some(required) = required_level
+        && !hard_failed
+        && !force_not_tested
+        && !force_inconclusive
+        && evidence_level < required
+    {
+        reasons.push(format!(
+            "Evidence level `{}` is below the required `{}`{}",
+            evidence_level.label(),
+            required.label(),
+            match required {
+                EvidenceLevel::Proven => " (run with --mutate or add behavioural contracts)",
+                EvidenceLevel::Tested => " (use a runner output that names each test)",
+                _ => "",
+            }
+        ));
+        force_inconclusive = true;
+        evidence_level = EvidenceLevel::None;
+    }
+
     let status = if hard_failed {
         EvidenceStatus::Failed
     } else if force_not_tested {
@@ -1202,6 +1255,7 @@ fn evaluate_single_requirement(
         title: spec.title.clone(),
         criticality: spec.criticality,
         status,
+        evidence_level,
         runtime_evidence: runtime_status,
         matched_tests: matched_names,
         total_assertions,
@@ -1395,6 +1449,7 @@ fn compute_trust_score(
             FindingKind::CriticalBranchNotExercised => 8.0,
             FindingKind::SwallowedError => 6.0,
             FindingKind::ExcessiveMocking => 6.0,
+            FindingKind::WeakOracle => 6.0,
         };
         score -= penalty;
     }
