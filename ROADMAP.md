@@ -89,11 +89,11 @@ Shipped in 0.12.0:
 - prompt-injection suites (`agent.injection.<category>`);
 - `infra probe` (runtime health probes as observed evidence).
 
-Planned for v0.13:
-- adversarial generation;
-- automated remediation with independent re-evaluation;
-- static checks of Kubernetes and IaC manifests;
-- signed reviewer labels.
+Shipped in 0.13.0:
+- `eval perturb` and `eval promote` (adversarial generation with signed human approval);
+- `remediation` (independent re-evaluation of a fix under the same policy);
+- `infra manifests` (static checks of Kubernetes objects and Terraform plans);
+- `attest` and signed reviewer labels for `eval judge`.
 
 | Feature | Deliverable |
 | --- | --- |
@@ -102,7 +102,9 @@ Planned for v0.13:
 | Automated remediation | Proposes fixes. Each fix is re-evaluated independently by a fresh gate run under the same protected policy; the proposer can never approve its own fix. |
 | Infrastructure verification | Checks deployment configuration (manifests, IaC policy) as `static` evidence and runtime health probes as `observed` evidence. |
 
-### Later (P3)
+### Later (P3) — formal adapters shipped in 0.13.0
+
+`import formal --tool kani|dafny|tlc|smt` shipped in 0.13.0. The evaluation marketplace is still planned.
 
 | Feature | Deliverable |
 | --- | --- |

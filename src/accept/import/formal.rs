@@ -1,0 +1,460 @@
+//! Formal verification results as `formal` evidence: Kani, Dafny, TLC and
+//! SMT solvers (Z3, cvc5).
+//!
+//! This is the only source in CodeProof whose checks may say "proven", and
+//! only within a stated scope, which every check carries in its `scope`
+//! attribute:
+//!
+//! - **Kani**: bounded model checking of one harness. It holds for every
+//!   input the harness admits, up to the loop bounds; a failed unwinding
+//!   assertion means the bound was too small, so the result is
+//!   inconclusive, not a defect.
+//! - **Dafny**: deductive verification of the program's annotated
+//!   specifications. It is only as strong as the specifications, and
+//!   `assume` statements weaken it.
+//! - **TLC**: exhaustive exploration of a finite model, for the constants
+//!   in the model's configuration only. Completeness relies on state
+//!   fingerprints, whose collision probability TLC reports and is recorded.
+//! - **SMT**: each `unsat` answer is read as "the negated property has no
+//!   model", i.e. the property holds for the encoding as written. Whether
+//!   the encoding models the system is not checked.
+//!
+//! The tool's text output is parsed as printed by the tool. Specification
+//! files passed with `--spec` are recorded with their digests so a result
+//! can be tied to what was proven.
+
+use crate::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
+    sha256_hex,
+};
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Tool {
+    Kani,
+    Dafny,
+    Tlc,
+    Smt,
+}
+
+impl Tool {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Kani => "kani",
+            Self::Dafny => "dafny",
+            Self::Tlc => "tlc",
+            Self::Smt => "smt",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FormalOptions {
+    pub tool: Tool,
+    /// Subject (default: the output file's stem).
+    pub subject: Option<String>,
+    /// Name used in check ids for single-result tools (default: subject).
+    pub name: Option<String>,
+    /// Specification, harness or model files the result is about.
+    pub specs: Vec<PathBuf>,
+}
+
+fn safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_:.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn formal(id: String, title: String, scope: &str) -> Check {
+    Check::new(id, title, EvidenceKind::Formal).attr("scope", scope)
+}
+
+fn proven(c: Check) -> Check {
+    c.verdict(CheckVerdict::Pass)
+        .attr("claim", "proven within scope")
+}
+
+fn first_number(s: &str) -> Option<f64> {
+    s.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find(|t| !t.is_empty() && t.chars().any(|c| c.is_ascii_digit()))
+        .and_then(|t| t.parse().ok())
+}
+
+/// The number written just before `word` in `s` ("5 verified" → 5).
+fn count_before(s: &str, word: &str) -> Option<f64> {
+    let toks: Vec<&str> = s
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .collect();
+    toks.windows(2)
+        .filter(|w| w[1].starts_with(word))
+        .find_map(|w| w[0].parse().ok())
+}
+
+// ---------------------------------------------------------------------------
+
+fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
+    const SCOPE: &str =
+        "bounded model checking: all inputs the harness admits, up to its loop bounds";
+    let mut checks = Vec::new();
+    let mut sections: Vec<(String, Vec<&str>)> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Checking harness ") {
+            sections.push((rest.trim_end_matches("...").trim().to_string(), Vec::new()));
+        } else if let Some((_, body)) = sections.last_mut() {
+            body.push(line);
+        }
+    }
+    if sections.is_empty() {
+        bail!("no `Checking harness` lines: is this `cargo kani` output?");
+    }
+    for (harness, body) in sections {
+        let mut c = formal(
+            format!("formal.kani.{}", safe(&harness)),
+            format!("Kani harness `{harness}`"),
+            SCOPE,
+        )
+        .attr("harness", harness.clone());
+        if let Some(v) = version {
+            c = c.attr("tool_version", v);
+        }
+        let result = body
+            .iter()
+            .find_map(|l| l.trim().strip_prefix("VERIFICATION:- "))
+            .map(str::trim);
+        let mut failures = Vec::new();
+        let mut failing = false;
+        for l in &body {
+            let t = l.trim();
+            if t.contains("Status: FAILURE") {
+                failing = true;
+            } else if failing && let Some(d) = t.strip_prefix("- Description:") {
+                failures.push(d.trim().trim_matches('"').to_string());
+                failing = false;
+            }
+        }
+        let unsupported = body
+            .iter()
+            .any(|l| l.to_lowercase().contains("unsupported construct"));
+        c = c.measure("failed_properties", failures.len() as f64);
+        c = match result {
+            Some(r) if r.starts_with("SUCCESSFUL") && !unsupported => proven(c),
+            Some(r) if r.starts_with("FAILED") => {
+                let unwind_only = !failures.is_empty()
+                    && failures.iter().all(|f| f.contains("unwinding assertion"));
+                if unsupported {
+                    c.verdict(CheckVerdict::Inconclusive)
+                        .reason("Kani reached a construct it does not support")
+                } else if unwind_only {
+                    c.verdict(CheckVerdict::Inconclusive).reason(
+                        "only unwinding assertions failed: the loop bound is too small to decide",
+                    )
+                } else {
+                    let mut c = c.verdict(CheckVerdict::Fail);
+                    for f in failures
+                        .iter()
+                        .filter(|f| !f.contains("unwinding assertion"))
+                        .take(5)
+                    {
+                        c = c.reason(format!("counterexample: {f}"));
+                    }
+                    c
+                }
+            }
+            Some(_) if unsupported => c
+                .verdict(CheckVerdict::Inconclusive)
+                .reason("Kani reached a construct it does not support"),
+            Some(r) => c
+                .verdict(CheckVerdict::Inconclusive)
+                .reason(format!("unrecognised result {r:?}")),
+            None => c
+                .verdict(CheckVerdict::Inconclusive)
+                .reason("the harness has no VERIFICATION result (interrupted?)"),
+        };
+        checks.push(c);
+    }
+    Ok(checks)
+}
+
+fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
+    const SCOPE: &str =
+        "deductive verification of the program against its own annotated specifications";
+    let Some(summary) = text
+        .lines()
+        .find(|l| l.contains("Dafny program verifier finished with"))
+    else {
+        bail!("no `Dafny program verifier finished with` line: is this `dafny verify` output?");
+    };
+    let tail = summary.split("finished with").nth(1).unwrap_or("");
+    let verified = count_before(tail, "verified").unwrap_or(0.0);
+    let errors = count_before(tail, "error").unwrap_or(0.0);
+    let timeouts = count_before(tail, "time").unwrap_or(0.0);
+    let resource = count_before(tail, "out").unwrap_or(0.0);
+    let inconclusive = count_before(tail, "inconclusive").unwrap_or(0.0);
+    let mut c = formal(
+        format!("formal.dafny.{}", safe(name)),
+        format!("Dafny verification of `{name}`"),
+        SCOPE,
+    )
+    .measure("verified", verified)
+    .measure("errors", errors)
+    .measure("timeouts", timeouts + resource)
+    .measure("inconclusive", inconclusive);
+    if let Some(v) = version {
+        c = c.attr("tool_version", v);
+    }
+    let error_lines: Vec<&str> = text.lines().filter(|l| l.contains(": Error:")).collect();
+    let assumes = text
+        .lines()
+        .filter(|l| l.contains("Warning") && l.contains("assume"))
+        .count();
+    c = if errors > 0.0 {
+        let mut c = c.verdict(CheckVerdict::Fail);
+        for l in error_lines.iter().take(5) {
+            c = c.reason(l.trim().to_string());
+        }
+        c
+    } else if timeouts + resource + inconclusive > 0.0 {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason("some verification conditions timed out or ran out of resources")
+    } else if verified == 0.0 {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason("nothing was verified")
+    } else if assumes > 0 {
+        c.verdict(CheckVerdict::Inconclusive).reason(format!(
+            "{assumes} assume statement warning(s): the proof rests on unproven assumptions"
+        ))
+    } else {
+        proven(c)
+    };
+    Ok(vec![c])
+}
+
+fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
+    const SCOPE: &str =
+        "finite-model check: holds for the model's configured constants and state space only";
+    if !text.contains("TLC") && !text.contains("states generated") {
+        bail!("this does not look like TLC output");
+    }
+    let mut c = formal(
+        format!("formal.tlc.{}", safe(name)),
+        format!("TLC model check of `{name}`"),
+        SCOPE,
+    );
+    if let Some(v) = version {
+        c = c.attr("tool_version", v);
+    }
+    let mut left_on_queue = None;
+    for l in text.lines() {
+        if l.contains("distinct states found") {
+            if let Some(n) = count_before(l, "distinct") {
+                c = c.measure("distinct_states", n);
+            }
+            if let Some(n) = count_before(l, "states") {
+                c = c.measure("states_generated", n);
+            }
+            left_on_queue = l
+                .split("distinct states found,")
+                .nth(1)
+                .and_then(first_number);
+        }
+        if l.contains("calculated (optimistic)")
+            && let Some(p) = l
+                .split('=')
+                .nth(1)
+                .and_then(|v| v.trim().parse::<f64>().ok())
+        {
+            c = c.measure("fingerprint_collision_probability", p);
+        }
+        if let Some(rest) = l
+            .split("depth of the complete state graph search is")
+            .nth(1)
+            && let Some(d) = first_number(rest)
+        {
+            c = c.measure("depth", d);
+        }
+    }
+    let errors: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            l.starts_with("Error:")
+                && (l.contains("violated")
+                    || l.contains("Deadlock")
+                    || l.contains("is false")
+                    || l.contains("Assumption"))
+        })
+        .collect();
+    let completed = text.contains("Model checking completed. No error has been found.");
+    c = if !errors.is_empty() {
+        let mut c = c.verdict(CheckVerdict::Fail);
+        for e in errors.iter().take(5) {
+            c = c.reason(e.to_string());
+        }
+        c
+    } else if !completed {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason("TLC did not report a completed check (stopped, simulation mode, or an error in the spec)")
+    } else if left_on_queue.is_some_and(|n| n > 0.0) {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason("states were left on the queue: the state space was not exhausted")
+    } else {
+        proven(c)
+    };
+    Ok(vec![c])
+}
+
+fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
+    const SCOPE: &str = "unsat of the negated property: holds for the SMT encoding as written";
+    let mut checks = Vec::new();
+    let mut label: Option<String> = None;
+    let mut n = 0usize;
+    let mut depth = 0i64;
+    for raw in text.lines() {
+        let l = raw.trim();
+        if l.is_empty() {
+            continue;
+        }
+        // Skip models and other s-expressions, which can span lines.
+        if depth > 0 || l.starts_with('(') {
+            if l.starts_with("(error") {
+                n += 1;
+                checks.push(
+                    formal(
+                        format!(
+                            "formal.smt.{}.{}",
+                            safe(name),
+                            safe(&label.take().unwrap_or_else(|| n.to_string()))
+                        ),
+                        format!("SMT query {n} of `{name}`"),
+                        SCOPE,
+                    )
+                    .verdict(CheckVerdict::Inconclusive)
+                    .reason(format!("solver error: {l}")),
+                );
+            }
+            depth += l.matches('(').count() as i64 - l.matches(')').count() as i64;
+            depth = depth.max(0);
+            continue;
+        }
+        let verdict = match l {
+            "unsat" => Some(CheckVerdict::Pass),
+            "sat" => Some(CheckVerdict::Fail),
+            "unknown" | "timeout" => Some(CheckVerdict::Inconclusive),
+            _ => None,
+        };
+        let Some(v) = verdict else {
+            if !l.contains(' ') {
+                label = Some(l.trim_matches('"').to_string());
+            }
+            continue;
+        };
+        n += 1;
+        let tag = label.take().unwrap_or_else(|| n.to_string());
+        let mut c = formal(
+            format!("formal.smt.{}.{}", safe(name), safe(&tag)),
+            format!("SMT query `{tag}` of `{name}`"),
+            SCOPE,
+        )
+        .attr("answer", l);
+        if let Some(v) = version {
+            c = c.attr("tool_version", v);
+        }
+        c = match v {
+            CheckVerdict::Pass => proven(c),
+            CheckVerdict::Fail => c
+                .verdict(CheckVerdict::Fail)
+                .reason("sat: the negated property has a model (a counterexample)"),
+            _ => c
+                .verdict(CheckVerdict::Inconclusive)
+                .reason(format!("the solver answered {l}")),
+        };
+        checks.push(c);
+    }
+    if checks.is_empty() {
+        bail!("no sat/unsat/unknown answers found: is this solver output?");
+    }
+    Ok(checks)
+}
+
+fn version_line(tool: Tool, text: &str) -> Option<String> {
+    let needle = match tool {
+        Tool::Kani => "Kani Rust Verifier",
+        Tool::Dafny => "Dafny ",
+        Tool::Tlc => "TLC2 Version",
+        Tool::Smt => return None,
+    };
+    text.lines()
+        .find(|l| l.contains(needle) && l.chars().any(|c| c.is_ascii_digit()))
+        .map(|l| l.trim().chars().take(120).collect())
+}
+
+pub fn import(output: &Path, opts: &FormalOptions) -> Result<AcceptanceReport> {
+    let raw =
+        std::fs::read(output).with_context(|| format!("Failed to read {}", output.display()))?;
+    let text = String::from_utf8_lossy(&raw);
+    let stem = output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "formal".into());
+    let subject = opts.subject.clone().unwrap_or(stem);
+    let name = opts.name.clone().unwrap_or_else(|| subject.clone());
+    let version = version_line(opts.tool, &text);
+    let mut checks = match opts.tool {
+        Tool::Kani => kani(&text, version.as_deref())?,
+        Tool::Dafny => dafny(&text, &name, version.as_deref())?,
+        Tool::Tlc => tlc(&text, &name, version.as_deref())?,
+        Tool::Smt => smt(&text, &name, version.as_deref())?,
+    };
+    let mut report_sources = vec![SourceRef {
+        kind: format!("{}-output", opts.tool.label()),
+        path: output.to_string_lossy().into_owned(),
+        digest: format!("sha256:{}", sha256_hex(&raw)),
+    }];
+    let mut spec_digests = Vec::new();
+    for s in &opts.specs {
+        let b = std::fs::read(s).with_context(|| format!("Failed to read {}", s.display()))?;
+        let d = format!("sha256:{}", sha256_hex(&b));
+        spec_digests.push(d.clone());
+        report_sources.push(SourceRef {
+            kind: "specification".into(),
+            path: s.to_string_lossy().into_owned(),
+            digest: d,
+        });
+    }
+    for c in &mut checks {
+        if spec_digests.is_empty() {
+            c.reasons.push(
+                "no specification file was recorded (--spec); the result is not tied to what was checked"
+                    .into(),
+            );
+        } else {
+            c.attributes
+                .insert("spec_sha256".into(), spec_digests.join(","));
+        }
+        c.attributes.insert("tool".into(), opts.tool.label().into());
+    }
+    let mut report = AcceptanceReport::new(
+        Subject {
+            kind: SubjectKind::Software,
+            name: subject,
+            version: None,
+            digest: None,
+        },
+        checks,
+    );
+    report.sources = report_sources;
+    report.limitations = vec![
+        "A formal result holds within its stated scope (see each check's `scope`); it says nothing outside it".into(),
+        "The tool's output is trusted as printed; CodeProof does not re-run the tool".into(),
+    ];
+    report.refresh_verdict();
+    Ok(report)
+}

@@ -93,6 +93,10 @@ pub struct Protection {
     pub protected_changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_by: Option<String>,
+    /// Key id of the verified approval signature (absent in decisions made
+    /// before v0.13, and when no approval was needed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_key_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
 }
@@ -188,6 +192,7 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         changed_paths_checked: opts.changed_paths.is_some(),
         protected_changes: vec![],
         approved_by: None,
+        approver_key_id: None,
         reasons: vec![],
     };
     if let Some(expected) = &opts.expected_policy_digest {
@@ -219,7 +224,10 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         if !hits.is_empty() {
             p.protected_changes = hits.clone();
             match approval_status(policy, opts, &hits)? {
-                Ok(by) => p.approved_by = Some(by),
+                Ok((by, key_id)) => {
+                    p.approved_by = Some(by);
+                    p.approver_key_id = Some(key_id);
+                }
                 Err(why) => {
                     p.outcome = RuleOutcome::Violated;
                     p.reasons.push(format!(
@@ -237,7 +245,7 @@ fn approval_status(
     policy: &LoadedPolicy,
     opts: &GateOptions,
     hits: &[String],
-) -> Result<std::result::Result<String, String>> {
+) -> Result<std::result::Result<(String, String), String>> {
     let Some(a) = &opts.approval else {
         return Ok(Err("no approval was supplied".into()));
     };
@@ -259,7 +267,7 @@ fn approval_status(
     if !crate::artifact::verify_message_ed25519(msg.as_bytes(), &a.key_id, &a.signature_hex, key)? {
         return Ok(Err("the approval signature does not verify".into()));
     }
-    Ok(Ok(a.approved_by.clone()))
+    Ok(Ok((a.approved_by.clone(), a.key_id.clone())))
 }
 
 fn normalise(p: &str) -> String {

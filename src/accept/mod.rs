@@ -5,6 +5,7 @@
 //! See `ROADMAP.md` §1 for the rules on evidence kinds: statistical
 //! evaluation is never presented as proof of correctness.
 
+pub mod attest;
 pub mod eval;
 pub mod evidence;
 pub mod gate;
@@ -12,8 +13,10 @@ pub mod golden;
 pub mod import;
 pub mod infra;
 pub mod intelos;
+pub mod manifests;
 pub mod monitor;
 pub mod policy;
+pub mod remediation;
 pub mod remote;
 pub mod stats;
 

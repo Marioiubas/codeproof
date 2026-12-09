@@ -442,6 +442,14 @@ enum Commands {
         #[command(subcommand)]
         source: accept_cli::ImportSource,
     },
+    /// Check that a fresh gate decision about a fix is independent and
+    /// comparable to the decision it remediates
+    Remediation(accept_cli::RemediationArgs),
+    /// Sign or verify a file for a purpose (reviewer labels, golden-set additions)
+    Attest {
+        #[command(subcommand)]
+        command: accept_cli::AttestCommand,
+    },
     /// Export evidence or a gate decision to another system's format
     Export {
         #[command(subcommand)]
@@ -1051,6 +1059,8 @@ fn run() -> Result<ExitCode> {
         Commands::Export { target } => accept_cli::run_export(target),
         Commands::Eval { command } => accept_cli::run_eval(command),
         Commands::Import { source } => accept_cli::run_import(source),
+        Commands::Attest { command } => accept_cli::run_attest(command),
+        Commands::Remediation(a) => accept_cli::run_remediation(a),
         Commands::Remote(a) => accept_cli::run_remote(a),
         Commands::Monitor(a) => accept_cli::run_monitor(a),
         Commands::Golden { command } => accept_cli::run_golden(command),

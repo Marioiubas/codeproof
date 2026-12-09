@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.13.0] - 2026-12-09
+
+Assurance: the remaining P2 items and the first P3 item. Deployment manifests are checked before they are applied. Human judgments are signed. A fix is accepted only on a fresh decision the proposer did not approve. Hard cases are generated, but join a golden set only with a reviewer's signature. Formal tools are imported as the one source that may say "proven", always within a stated scope.
+
+### Added
+- **`codeproof infra manifests <JSON>`**: static checks of a Kubernetes object list (`kubectl … -o json`) or a Terraform plan (`terraform show -json`). YAML is not read: convert it with the tool that owns it, so the bytes checked are the bytes applied.
+  - **Kubernetes**: every workload (Pod, Deployment, StatefulSet, DaemonSet, ReplicaSet, ReplicationController, Job, CronJob) gets one check per rule, `k8s.<Kind>.<namespace>.<name>.<rule>`, failing when any container or init container breaks it. Rules: `run_as_non_root`, `privileged`, `privilege_escalation` (must be explicitly false), `read_only_root_fs`, `resource_limits` (cpu and memory), `image_pinned` (`latest` or no tag fails; a tag passes with a note unless `--require-digest`), `host_namespaces`, `capabilities` (drop `ALL`; add nothing but `NET_BIND_SERVICE`). `--skip <rule>` reports a rule as `info` instead of judging it.
+  - **Terraform**: `terraform.changes` (`info`) counts creates, updates, deletes and replacements, for policy rules such as `metric = "deletes"`, `max = 0`. Planned firewall resources (`aws_security_group`, `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`, `google_compute_firewall`, `azurerm_network_security_rule`) that admit ingress from `0.0.0.0/0`, `::/0`, `*` or `Internet` fail `terraform.ingress.<address>` unless every opened port is allowed with `--allow-open-port`. Sources known only after apply are inconclusive.
+- **`codeproof attest sign | verify`**: a detached Ed25519 attestation (`codeproof-attestation/1`) over a file's exact bytes for a stated purpose. The purpose is inside the signed message, so an attestation for one purpose cannot be replayed for another.
+- **Signed reviewer labels**: `eval judge --human-attestation <att> --reviewer-key <pub>` verifies a `human-labels` attestation over the human label file. A valid one records the key id (and the stated signer) on the calibration check in place of "human labels are not signed"; an invalid one is an error (exit 2).
+- **`codeproof remediation --original <decision> --fresh <decision> --gate-key <pub> --proposer-key <pub>`**: checks that a fresh gate decision about a fix shows what it claims. Both records must be intact and signed by the gate key. The original must not have accepted. The fresh decision must be newer, made under the same policy digest, cover the same subjects and accept. Neither its gate signature nor any protected-path approval in it may come from a proposer key.
+- **Approver key ids in decisions**: `protection.approver_key_id` records which key signed a protected-path approval. Decisions made before 0.13 lack it, and a remediation that relied on such an approval is inconclusive.
+- **`codeproof eval perturb`**: selects failing items (wrong, missing or errored predictions) and near misses (right but with `confidence` below a cut, or a numeric error of at least half the tolerance). Each is perturbed deterministically (`case`, `whitespace`, `punctuation`, `typo`, `distractor`, `injection`) into candidates that keep the expected answer and start as `pending_review`.
+- **`codeproof eval promote`**: appends the candidates a reviewer marked `approved` to a golden dataset, only after a `golden-additions` attestation over the reviewed file verifies. Each added item records its origin and the approving key. Ids already in the golden set are refused.
+- **`codeproof import formal --tool kani|dafny|tlc|smt <OUTPUT>`**: imports formal verification results as `formal` evidence, the only kind that may say "proven". Every check carries its `scope`, and passing ones carry `claim = "proven within scope"`.
+  - **Kani**: one check per harness. A failure that is only an unwinding assertion means the bound is too small, so it is inconclusive. An unsupported construct is also inconclusive.
+  - **Dafny**: errors fail; time-outs, nothing verified, or `assume` warnings are inconclusive.
+  - **TLC**: a violated invariant or property, or a deadlock, fails. An unfinished run or states left on the queue are inconclusive. Distinct states, depth and the fingerprint-collision probability are recorded.
+  - **SMT**: each answer is a check: `unsat` (of the negated property) passes, `sat` fails, `unknown` is inconclusive.
+  - `--spec` records the specification or harness files with their digests; without it every check says the result is not tied to what was checked.
+- Requirement CP-40 and `tests/v130_assurance_tests.rs`.
+
+### Known limitations
+- Manifest checks cover the listed rules only. Admission controllers and mutating webhooks can change what actually runs.
+- An attestation shows that a key holder approved some bytes. Which keys belong to which people is the caller's decision.
+- Formal tool output is trusted as printed; CodeProof does not re-run the tool or check that the specification matches the code.
+- The evaluation marketplace remains planned.
+
 ## [0.12.0] - 2026-12-08
 
 Operations: the same evidence after release. Monitoring compares production with the release evaluation and opens incidents rather than gating. Reference sets are locked by digest. The statistical carry-overs from v0.11 are added: repeated trials and prompt-injection suites.
