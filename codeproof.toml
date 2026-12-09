@@ -326,3 +326,11 @@ criticality = "critical"
 files = ["src/accept/monitor.rs", "src/accept/golden.rs", "src/accept/infra.rs", "src/accept/eval/model.rs", "src/accept/eval/agent.rs"]
 tests = ["CP-39"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-40"
+title = "Assurance: Kubernetes and Terraform manifest checks, purpose-bound signed attestations for reviewer labels and golden-set additions, remediation re-evaluation under the same policy with an independent approver, deterministic adversarial candidates held for review, formal-tool importers that claim proof only within a stated scope"
+criticality = "critical"
+files = ["src/accept/manifests.rs", "src/accept/attest.rs", "src/accept/remediation.rs", "src/accept/eval/adversarial.rs", "src/accept/import/formal.rs", "src/accept/eval/judge.rs", "src/accept/gate.rs"]
+tests = ["CP-40"]
+min_assertions = 20

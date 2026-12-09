@@ -13,8 +13,10 @@
 //!   items where the humans disagree, and, when the judge is below the
 //!   agreement threshold, every item that no human has labelled.
 //!
-//! Human labels are read as given. They are not signed yet, so their
-//! provenance rests on the file's own custody, and the report says so.
+//! Human labels are read as given. When the caller supplies a verified
+//! attestation (see [`crate::accept::attest`]) over the label file, the
+//! report records the signing key; otherwise it says the labels are
+//! unsigned and their provenance rests on the file's own custody.
 
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
@@ -81,6 +83,9 @@ pub struct JudgeConfig {
     pub pass_label: String,
     /// Required judge–human κ; below it the judge's results go to humans.
     pub min_agreement: Option<f64>,
+    /// Set only after the caller verified an attestation over the human
+    /// label file: `(key_id, signer)`.
+    pub human_labels_signed_by: Option<(String, Option<String>)>,
 }
 
 /// One review-queue item.
@@ -217,8 +222,20 @@ pub fn calibrate(
         ),
         EvidenceKind::Judgment,
     ))
-    .measure("n_calibration", pairs.len() as f64)
-    .reason("human labels are not signed; their provenance rests on the label file");
+    .measure("n_calibration", pairs.len() as f64);
+    cal = match &cfg.human_labels_signed_by {
+        Some((key_id, signer)) => {
+            cal = cal.attr("human_labels_key_id", key_id.clone()).reason(format!(
+                "human label file signed by key {key_id}{}; the key holder vouches for the file, not for each reviewer named in it",
+                signer.as_deref().map(|s| format!(" ({s})")).unwrap_or_default()
+            ));
+            match signer {
+                Some(s) => cal.attr("human_labels_signer", s.clone()),
+                None => cal,
+            }
+        }
+        None => cal.reason("human labels are not signed; their provenance rests on the label file"),
+    };
     if let Some(k) = kappa {
         cal = cal.measure("agreement_kappa", k);
     }

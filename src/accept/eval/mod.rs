@@ -5,6 +5,7 @@
 //! not live systems, so a result can be reproduced from its inputs: every
 //! report lists them with their digests in `sources`.
 
+pub mod adversarial;
 pub mod agent;
 pub mod dataset;
 pub mod judge;

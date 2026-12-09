@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
+use codeproof::accept::attest;
 use codeproof::accept::evidence::load_any_report;
 use codeproof::accept::gate::{
     self, Approval, Decision, GateOptions, changed_paths_since, changes_digest, render_decision,
@@ -322,7 +323,7 @@ pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
 // eval
 // ---------------------------------------------------------------------------
 
-use codeproof::accept::eval::{agent, dataset, judge, model};
+use codeproof::accept::eval::{adversarial, agent, dataset, judge, model};
 use codeproof::accept::evidence::{AcceptanceReport, CheckVerdict};
 
 #[derive(Debug, clap::Subcommand)]
@@ -341,6 +342,50 @@ pub enum EvalCommand {
     Trials(EvalTrialsArgs),
     /// How many items a proportion needs for a given interval half-width
     SampleSize(SampleSizeArgs),
+    /// Perturb failing and near-miss items into candidates for human review
+    Perturb(EvalPerturbArgs),
+    /// Add reviewed, signed candidates to a golden dataset
+    Promote(EvalPromoteArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct EvalPerturbArgs {
+    /// Dataset JSONL (`id`, `input`, `expected`)
+    #[arg(long)]
+    pub dataset: PathBuf,
+    /// Predictions JSONL (`id`, `output`, optional `error` and `confidence`)
+    #[arg(long)]
+    pub predictions: PathBuf,
+    #[arg(long, value_enum, default_value = "exact")]
+    pub scorer: model::Scorer,
+    #[arg(long, default_value_t = 0.0)]
+    pub tolerance: f64,
+    /// Correct predictions with a `confidence` below this are near misses
+    #[arg(long, default_value_t = 0.6)]
+    pub near_miss_confidence: f64,
+    /// Perturbation to apply; repeatable (default: all of case, whitespace,
+    /// punctuation, typo, distractor, injection)
+    #[arg(long = "perturbation")]
+    pub perturbations: Vec<String>,
+    /// Write the candidates (JSONL, every one `pending_review`) here
+    #[arg(long, short)]
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct EvalPromoteArgs {
+    /// The reviewed candidate file (each `status` set to approved or rejected)
+    #[arg(long)]
+    pub reviewed: PathBuf,
+    /// A `golden-additions` attestation over the reviewed file
+    #[arg(long)]
+    pub attestation: PathBuf,
+    /// The reviewer's public key
+    #[arg(long)]
+    pub reviewer_key: PathBuf,
+    /// The golden dataset JSONL to append to
+    #[arg(long)]
+    pub golden: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -395,6 +440,12 @@ pub struct EvalJudgeArgs {
     /// Human labels: JSONL with `id`, `label` and `reviewer`
     #[arg(long)]
     pub human: PathBuf,
+    /// Attestation over the human label file (`codeproof attest sign --purpose human-labels`)
+    #[arg(long, requires = "reviewer_key")]
+    pub human_attestation: Option<PathBuf>,
+    /// Public key the human-label attestation must verify against
+    #[arg(long, requires = "human_attestation")]
+    pub reviewer_key: Option<PathBuf>,
     /// The judge model (recorded)
     #[arg(long)]
     pub model: Option<String>,
@@ -692,6 +743,60 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
             );
             finish(&report, a.output.as_deref())
         }
+        EvalCommand::Perturb(a) => {
+            let perturbations = if a.perturbations.is_empty() {
+                adversarial::PERTURBATIONS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            } else {
+                a.perturbations
+            };
+            let g = adversarial::generate(
+                &a.dataset,
+                &a.predictions,
+                &adversarial::GenerateOptions {
+                    scorer: a.scorer,
+                    tolerance: a.tolerance,
+                    near_miss_confidence: a.near_miss_confidence,
+                    perturbations,
+                },
+            )?;
+            let mut text = String::new();
+            for c in &g.candidates {
+                text.push_str(&serde_json::to_string(c)?);
+                text.push('\n');
+            }
+            fs::write(&a.output, text)
+                .with_context(|| format!("Failed to write {}", a.output.display()))?;
+            eprintln!(
+                "{} candidate(s) from {} failing and {} near-miss item(s) ({} with nothing to perturb) in {}; all are pending_review",
+                g.candidates.len(),
+                g.failing,
+                g.near_miss,
+                g.skipped,
+                a.output.display()
+            );
+            eprintln!(
+                "next: set each status to approved or rejected, then `codeproof attest sign --purpose golden-additions` and `codeproof eval promote`"
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        EvalCommand::Promote(a) => {
+            let p = adversarial::promote(&a.reviewed, &a.attestation, &a.reviewer_key, &a.golden)?;
+            eprintln!(
+                "added {} approved item(s) to {} (key {}); {} rejected, {} still pending",
+                p.added,
+                a.golden.display(),
+                p.key_id,
+                p.rejected,
+                p.pending
+            );
+            if p.added > 0 {
+                eprintln!("re-lock the golden set: `codeproof golden lock …`");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         EvalCommand::SampleSize(a) => {
             if !(a.margin > 0.0 && a.margin < 1.0) || !(0.0..=1.0).contains(&a.p) {
                 anyhow::bail!("--margin must be in (0, 1) and --p in [0, 1]");
@@ -716,6 +821,14 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     })
                     .transpose()
             };
+            let signed_by = match (&a.human_attestation, &a.reviewer_key) {
+                (Some(att), Some(key)) => {
+                    let att = attest::load(att)?;
+                    attest::require(&att, &a.human, attest::HUMAN_LABELS, key)?;
+                    Some((att.key_id, att.signer))
+                }
+                _ => None,
+            };
             let (judge, jd) = judge::load_labels(&a.judge)?;
             let (human, hd) = judge::load_labels(&a.human)?;
             let out = judge::calibrate(
@@ -727,6 +840,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     prompt_sha256: digest(&a.prompt)?,
                     pass_label: a.pass_label,
                     min_agreement: a.min_agreement,
+                    human_labels_signed_by: signed_by,
                 },
                 &judge,
                 &jd,
@@ -755,13 +869,35 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
 // import
 // ---------------------------------------------------------------------------
 
-use codeproof::accept::import::aegisq;
+use codeproof::accept::import::{aegisq, formal};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ImportSource {
     /// AegisQ scan, probe, policy-check, bench or diff JSON (cryptographic
     /// inventory and post-quantum readiness)
     Aegisq(AegisqArgs),
+    /// Kani, Dafny, TLC or SMT solver output (formal evidence, within its scope)
+    Formal(FormalArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct FormalArgs {
+    /// The tool's text output (`cargo kani`, `dafny verify`, `tlc`, `z3`/`cvc5`)
+    pub file: PathBuf,
+    #[arg(long, value_enum)]
+    pub tool: formal::Tool,
+    /// Subject the result is about (default: the file name)
+    #[arg(long)]
+    pub subject: Option<String>,
+    /// Name in check ids for Dafny, TLC and SMT (default: the subject)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Specification, harness or model file the result is about; repeatable
+    #[arg(long = "spec")]
+    pub specs: Vec<PathBuf>,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -783,7 +919,21 @@ pub struct AegisqArgs {
 }
 
 pub fn run_import(src: ImportSource) -> Result<ExitCode> {
-    let ImportSource::Aegisq(a) = src;
+    let a = match src {
+        ImportSource::Aegisq(a) => a,
+        ImportSource::Formal(f) => {
+            let report = formal::import(
+                &f.file,
+                &formal::FormalOptions {
+                    tool: f.tool,
+                    subject: f.subject,
+                    name: f.name,
+                    specs: f.specs,
+                },
+            )?;
+            return finish(&report, f.output.as_deref());
+        }
+    };
     let report = aegisq::import(
         &a.file,
         &aegisq::ImportOptions {
@@ -988,11 +1138,185 @@ pub enum InfraCommand {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
+    /// Check a Kubernetes object list or a Terraform plan, as JSON (static evidence)
+    Manifests {
+        /// `kubectl … -o json` output or `terraform show -json` output
+        manifest: PathBuf,
+        /// Subject name (default: the file name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Kubernetes rule to report as info instead of judging; repeatable
+        #[arg(long = "skip")]
+        skip: Vec<String>,
+        /// Fail images pinned by tag only (default: a tag other than latest passes)
+        #[arg(long)]
+        require_digest: bool,
+        /// Port that may be open to the internet in a Terraform plan; repeatable
+        #[arg(long = "allow-open-port")]
+        allow_open_ports: Vec<u16>,
+        /// Write the acceptance report here (default: stdout)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
 }
 
 pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
-    let InfraCommand::Probe { probes, output } = cmd;
-    let (file, digest) = codeproof::accept::infra::load(&probes)?;
-    let report = codeproof::accept::infra::run_probes(&file, &digest, &probes)?;
-    finish(&report, output.as_deref())
+    match cmd {
+        InfraCommand::Probe { probes, output } => {
+            let (file, digest) = codeproof::accept::infra::load(&probes)?;
+            let report = codeproof::accept::infra::run_probes(&file, &digest, &probes)?;
+            finish(&report, output.as_deref())
+        }
+        InfraCommand::Manifests {
+            manifest,
+            name,
+            skip,
+            require_digest,
+            allow_open_ports,
+            output,
+        } => {
+            let opts = codeproof::accept::manifests::ManifestOptions {
+                skip: skip.into_iter().collect(),
+                require_digest,
+                allow_open_ports: allow_open_ports.into_iter().collect(),
+            };
+            let report = codeproof::accept::manifests::check(&manifest, name.as_deref(), &opts)?;
+            finish(&report, output.as_deref())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// attest
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, clap::Subcommand)]
+pub enum AttestCommand {
+    /// Sign a file's exact bytes for a purpose (detached Ed25519 attestation)
+    Sign {
+        /// The file to attest
+        file: PathBuf,
+        /// What the signature vouches for: `human-labels`, `golden-additions`, …
+        #[arg(long)]
+        purpose: String,
+        /// Ed25519 private key PEM
+        #[arg(long)]
+        key: PathBuf,
+        /// Who is signing (recorded, not verified)
+        #[arg(long)]
+        signer: Option<String>,
+        /// Where to write the attestation (default: `<file>.att.json`)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Verify an attestation against a file and a public key (exit 0 valid, 1 not)
+    Verify {
+        file: PathBuf,
+        #[arg(long)]
+        purpose: String,
+        /// Ed25519 public key PEM
+        #[arg(long)]
+        key: PathBuf,
+        /// The attestation (default: `<file>.att.json`)
+        #[arg(long)]
+        attestation: Option<PathBuf>,
+    },
+}
+
+fn default_att(file: &Path) -> PathBuf {
+    let mut s = file.as_os_str().to_owned();
+    s.push(".att.json");
+    PathBuf::from(s)
+}
+
+pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
+    match cmd {
+        AttestCommand::Sign {
+            file,
+            purpose,
+            key,
+            signer,
+            output,
+        } => {
+            let att = attest::sign(&file, &purpose, &key, signer)?;
+            let out = output.unwrap_or_else(|| default_att(&file));
+            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))
+                .with_context(|| format!("Failed to write {}", out.display()))?;
+            eprintln!(
+                "attested {} ({}) for {purpose} with key {} in {}",
+                file.display(),
+                att.file_digest,
+                att.key_id,
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AttestCommand::Verify {
+            file,
+            purpose,
+            key,
+            attestation,
+        } => {
+            let att = attest::load(&attestation.unwrap_or_else(|| default_att(&file)))?;
+            match attest::verify(&att, &file, &purpose, &key)? {
+                Ok(()) => {
+                    println!(
+                        "VALID: {} attested for {purpose} by key {}{}",
+                        file.display(),
+                        att.key_id,
+                        att.signer.map(|s| format!(" ({s})")).unwrap_or_default()
+                    );
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(why) => {
+                    println!("INVALID: {why}");
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// remediation
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Args)]
+pub struct RemediationArgs {
+    /// The decision that blocked or escalated the original change
+    #[arg(long)]
+    pub original: PathBuf,
+    /// The fresh decision about the fix
+    #[arg(long)]
+    pub fresh: PathBuf,
+    /// Public key the gate signs decisions with
+    #[arg(long)]
+    pub gate_key: PathBuf,
+    /// Public key of whoever proposed the fix; repeatable
+    #[arg(long = "proposer-key")]
+    pub proposer_keys: Vec<PathBuf>,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
+}
+
+pub fn run_remediation(a: RemediationArgs) -> Result<ExitCode> {
+    let load = |p: &Path| -> Result<Decision> {
+        let raw =
+            fs::read_to_string(p).with_context(|| format!("Failed to read {}", p.display()))?;
+        serde_json::from_str(&raw)
+            .with_context(|| format!("{} is not a decision record", p.display()))
+    };
+    let (o, f) = (load(&a.original)?, load(&a.fresh)?);
+    let report = codeproof::accept::remediation::reevaluate(
+        &codeproof::accept::remediation::RemediationInput {
+            original: &o,
+            original_path: &a.original,
+            fresh: &f,
+            fresh_path: &a.fresh,
+            gate_key: &a.gate_key,
+            proposer_keys: &a.proposer_keys,
+        },
+    )?;
+    finish(&report, a.output.as_deref())
 }

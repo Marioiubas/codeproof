@@ -1,0 +1,227 @@
+//! Remediation re-evaluation: does a fresh gate decision show that a fix
+//! for a blocked change, or for an incident, is acceptable?
+//!
+//! A remediation is often proposed by the same automation whose change was
+//! blocked. Its claim "the fix passes" is only worth something when the
+//! evidence was produced the same way as before and was not approved by the
+//! proposer itself. Given the original decision and the fresh one, this
+//! checks that:
+//!
+//! - both records are intact and signed by the trusted gate key;
+//! - the original did not accept (there was something to remediate);
+//! - the fresh decision is newer than the original;
+//! - it was made under the same policy bytes (same digest), so the bar was
+//!   not lowered to let the fix through;
+//! - it covers the same subjects;
+//! - it accepts;
+//! - neither its gate signature nor any protected-path approval in it was
+//!   made with a key belonging to the proposer.
+//!
+//! A decision made before v0.13 does not record the approver's key id; if
+//! such a decision used an approval, independence cannot be shown and the
+//! check is inconclusive.
+
+use crate::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
+};
+use crate::accept::gate::{Decision, Outcome};
+use anyhow::{Context, Result};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+pub struct RemediationInput<'a> {
+    pub original: &'a Decision,
+    pub original_path: &'a Path,
+    pub fresh: &'a Decision,
+    pub fresh_path: &'a Path,
+    /// Public key the gate signs decisions with.
+    pub gate_key: &'a Path,
+    /// Public keys of whoever proposed the fix.
+    pub proposer_keys: &'a [std::path::PathBuf],
+}
+
+fn key_id(path: &Path) -> Result<String> {
+    let pem = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    Ok(crate::artifact::compute_public_key_id(&pem))
+}
+
+fn check(id: &str, title: &str) -> Check {
+    Check::new(format!("remediation.{id}"), title, EvidenceKind::Static)
+}
+
+fn pass_or_fail(c: Check, ok: bool, why: impl Into<String>) -> Check {
+    if ok {
+        c.verdict(CheckVerdict::Pass)
+    } else {
+        c.verdict(CheckVerdict::Fail).reason(why)
+    }
+}
+
+pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
+    let (o, f) = (input.original, input.fresh);
+    let proposer: BTreeSet<String> = input
+        .proposer_keys
+        .iter()
+        .map(|p| key_id(p))
+        .collect::<Result<_>>()?;
+    let gate_id = key_id(input.gate_key)?;
+    let mut checks = Vec::new();
+
+    let o_ok = o.verify(Some(input.gate_key))?;
+    let f_ok = f.verify(Some(input.gate_key))?;
+    checks.push(
+        pass_or_fail(
+            check(
+                "integrity",
+                "Both decisions are intact and signed by the gate key",
+            ),
+            o_ok && f_ok,
+            match (o_ok, f_ok) {
+                (false, false) => "neither decision verifies against the gate key",
+                (false, true) => "the original decision does not verify against the gate key",
+                _ => "the fresh decision does not verify against the gate key",
+            },
+        )
+        .attr("gate_key_id", gate_id.clone()),
+    );
+
+    let c = check(
+        "original_not_accepted",
+        "The original decision did not accept",
+    )
+    .attr("original_outcome", o.outcome.label());
+    checks.push(if o.outcome == Outcome::Accept {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason("the original decision accepted; there is nothing this remediation fixes")
+    } else {
+        c.verdict(CheckVerdict::Pass)
+    });
+
+    checks.push(pass_or_fail(
+        check("newer", "The fresh decision was made after the original"),
+        f.decided_at > o.decided_at,
+        format!(
+            "the fresh decision ({}) is not newer than the original ({}); an old ACCEPT cannot stand in for a re-run",
+            f.decided_at, o.decided_at
+        ),
+    ));
+
+    checks.push(
+        pass_or_fail(
+            check(
+                "same_policy",
+                "The fresh decision used the same policy bytes",
+            ),
+            f.policy.digest == o.policy.digest,
+            format!(
+                "the policy changed: {} {} ({}) → {} {} ({})",
+                o.policy.name,
+                o.policy.version,
+                o.policy.digest,
+                f.policy.name,
+                f.policy.version,
+                f.policy.digest
+            ),
+        )
+        .attr("policy_digest", f.policy.digest.clone()),
+    );
+
+    let names = |d: &Decision| -> BTreeSet<(String, String)> {
+        d.subjects
+            .iter()
+            .map(|s| (s.kind.label().to_string(), s.name.clone()))
+            .collect()
+    };
+    let missing: Vec<String> = names(o)
+        .difference(&names(f))
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect();
+    checks.push(pass_or_fail(
+        check(
+            "same_subjects",
+            "The fresh decision covers the original subjects",
+        ),
+        missing.is_empty(),
+        format!("not evaluated again: {}", missing.join(", ")),
+    ));
+
+    let c = check("outcome", "The fresh decision accepts").attr("fresh_outcome", f.outcome.label());
+    checks.push(match f.outcome {
+        Outcome::Accept => c.verdict(CheckVerdict::Pass),
+        Outcome::Block => c
+            .verdict(CheckVerdict::Fail)
+            .reason("the fix is still blocked"),
+        Outcome::Escalate => c
+            .verdict(CheckVerdict::Inconclusive)
+            .reason("the fresh decision escalated to a person"),
+    });
+
+    let mut c = check(
+        "independent",
+        "Neither the gate signature nor an approval was made by the proposer",
+    )
+    .measure("proposer_keys", proposer.len() as f64);
+    let mut bad = Vec::new();
+    let mut unknown = Vec::new();
+    if let Some(sig) = &f.signature
+        && proposer.contains(&sig.key_id)
+    {
+        bad.push(format!(
+            "the decision is signed by proposer key {}",
+            sig.key_id
+        ));
+    }
+    if gate_id.is_empty() || proposer.contains(&gate_id) {
+        bad.push("the trusted gate key is one of the proposer's keys".to_string());
+    }
+    match (&f.protection.approved_by, &f.protection.approver_key_id) {
+        (Some(_), Some(k)) if proposer.contains(k) => {
+            bad.push(format!("protected changes were approved with proposer key {k}"))
+        }
+        (Some(by), Some(k)) => {
+            c = c.attr("approver_key_id", k.clone()).attr("approved_by", by.clone());
+        }
+        (Some(by), None) => unknown.push(format!(
+            "protected changes were approved by {by:?}, but the decision does not record the approver's key"
+        )),
+        (None, _) => {}
+    }
+    if proposer.is_empty() {
+        unknown.push("no proposer key was given, so independence was not checked".to_string());
+    }
+    c = if !bad.is_empty() {
+        c.verdict(CheckVerdict::Fail)
+    } else if !unknown.is_empty() {
+        c.verdict(CheckVerdict::Inconclusive)
+    } else {
+        c.verdict(CheckVerdict::Pass)
+    };
+    for r in bad.into_iter().chain(unknown) {
+        c = c.reason(r);
+    }
+    checks.push(c);
+
+    let subject = f.subjects.first().cloned().unwrap_or(Subject {
+        kind: SubjectKind::Software,
+        name: "remediation".into(),
+        version: None,
+        digest: None,
+    });
+    let mut report = AcceptanceReport::new(subject, checks);
+    for (kind, path, d) in [
+        ("original-decision", input.original_path, o),
+        ("fresh-decision", input.fresh_path, f),
+    ] {
+        report.sources.push(SourceRef {
+            kind: kind.into(),
+            path: path.to_string_lossy().into_owned(),
+            digest: d.decision_digest.clone(),
+        });
+    }
+    report.limitations = vec![
+        "Shows the fix was judged by the same policy and gate; it does not re-run the evidence".into(),
+        "Key ids identify keys, not people: independence holds only if the proposer's keys are all listed".into(),
+    ];
+    report.refresh_verdict();
+    Ok(report)
+}

@@ -23,6 +23,7 @@ fn cfg(min: Option<f64>) -> JudgeConfig {
         prompt_sha256: None,
         pass_label: "pass".into(),
         min_agreement: min,
+        human_labels_signed_by: None,
     }
 }
 
