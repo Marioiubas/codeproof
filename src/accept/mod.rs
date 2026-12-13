@@ -15,6 +15,7 @@ pub mod infra;
 pub mod intelos;
 pub mod manifests;
 pub mod monitor;
+pub mod pack;
 pub mod policy;
 pub mod remediation;
 pub mod remote;

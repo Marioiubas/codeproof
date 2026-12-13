@@ -101,6 +101,8 @@ verification report ──evidence──▶ acceptance report (subject + checks)
 - `import`: other tools' output as evidence (`aegisq`; `formal` for Kani,
   Dafny, TLC and SMT results, the only source of `formal` evidence).
 - `attest`: purpose-bound Ed25519 attestations over a file's bytes.
+- `pack`: the evaluation marketplace: reproducible bundles, publisher
+  attestations, catalogues, checked installs and pack verification.
 - `manifests`: static checks of Kubernetes objects and Terraform plans.
 - `remediation`: re-evaluation of a fix from two signed gate decisions
   (same policy, newer, accepting, independent of the proposer's keys).

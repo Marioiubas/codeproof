@@ -1320,3 +1320,182 @@ pub fn run_remediation(a: RemediationArgs) -> Result<ExitCode> {
     )?;
     finish(&report, a.output.as_deref())
 }
+
+// ---------------------------------------------------------------------------
+// pack (evaluation marketplace)
+// ---------------------------------------------------------------------------
+
+use codeproof::accept::pack;
+
+#[derive(Debug, clap::Subcommand)]
+pub enum PackCommand {
+    /// Build a bundle from a pack directory (with codeproof-pack.toml)
+    Build {
+        dir: PathBuf,
+        /// Where to write the bundle (default: `<name>-<version>.cpack.json` in the current directory)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Sign a bundle as its publisher (writes `<bundle>.att.json`)
+    Sign {
+        bundle: PathBuf,
+        /// Ed25519 private key PEM
+        #[arg(long)]
+        key: PathBuf,
+        /// Publisher name (recorded, not verified)
+        #[arg(long)]
+        publisher: Option<String>,
+    },
+    /// Write a catalogue of the signed bundles in a directory
+    Index {
+        dir: PathBuf,
+        /// Catalogue name
+        #[arg(long)]
+        name: Option<String>,
+        /// Where to write it (default: `<dir>/index.json`)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// List packs in a catalogue (local path or https URL)
+    Search {
+        #[arg(long)]
+        index: String,
+        /// Text to match in names and summaries, or a kind
+        query: Option<String>,
+    },
+    /// Install a pack from a catalogue after checking digest, signature and licence
+    Install {
+        /// `name` (newest release) or `name@version`
+        spec: String,
+        #[arg(long)]
+        index: String,
+        /// Trusted publisher public key, or a directory of them; repeatable
+        #[arg(long = "trust", required = true)]
+        trust: Vec<PathBuf>,
+        /// Licence (SPDX) you accept; repeatable
+        #[arg(long = "allow-licence")]
+        allow_licence: Vec<String>,
+        /// Accept any licence (still recorded in the lock)
+        #[arg(long)]
+        accept_any_licence: bool,
+        /// Project root (default: current directory)
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
+    /// Re-check installed packs as acceptance evidence (`pack.<name>@<version>.*`)
+    Verify {
+        #[arg(long = "trust")]
+        trust: Vec<PathBuf>,
+        #[arg(long = "allow-licence")]
+        allow_licence: Vec<String>,
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Write the acceptance report here (default: stdout)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+}
+
+pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
+    match cmd {
+        PackCommand::Build { dir, output } => {
+            let b = pack::build(&dir)?;
+            let out = output.unwrap_or_else(|| PathBuf::from(pack::bundle_file_name(&b)));
+            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&b)?))
+                .with_context(|| format!("Failed to write {}", out.display()))?;
+            eprintln!(
+                "built {} {} ({} file(s), {}) in {}; sign it with `codeproof pack sign`",
+                b.manifest.pack.name,
+                b.manifest.pack.version,
+                b.files.len(),
+                b.content_digest,
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        PackCommand::Sign {
+            bundle,
+            key,
+            publisher,
+        } => {
+            pack::load_bundle_bytes(
+                &fs::read(&bundle)
+                    .with_context(|| format!("Failed to read {}", bundle.display()))?,
+            )?;
+            let att = attest::sign(&bundle, pack::PURPOSE, &key, publisher)?;
+            let out = pack::att_path(&bundle);
+            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))?;
+            eprintln!(
+                "signed {} with key {} in {}",
+                bundle.display(),
+                att.key_id,
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        PackCommand::Index { dir, name, output } => {
+            let idx = pack::index(&dir, name)?;
+            let out = output.unwrap_or_else(|| dir.join("index.json"));
+            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&idx)?))?;
+            eprintln!("indexed {} pack(s) in {}", idx.packs.len(), out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        PackCommand::Search { index, query } => {
+            let idx = pack::load_index(&index)?;
+            let hits = pack::search(&idx, query.as_deref());
+            for e in &hits {
+                println!(
+                    "{:<32} {:<10} {:<24} {:<14} {}",
+                    e.name,
+                    e.version,
+                    e.kinds.join(","),
+                    e.licence,
+                    e.summary.as_deref().unwrap_or("")
+                );
+            }
+            eprintln!("{} pack(s)", hits.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        PackCommand::Install {
+            spec,
+            index,
+            trust,
+            allow_licence,
+            accept_any_licence,
+            root,
+        } => {
+            let trusted = pack::trusted_keys(&trust)?;
+            let lic = pack::LicencePolicy {
+                allowed: allow_licence.into_iter().collect(),
+                any: accept_any_licence,
+            };
+            let i = pack::install(&root, &index, &spec, &trusted, &lic)?;
+            eprintln!(
+                "installed {} {} ({}, key {}) in {}; recorded in {}",
+                i.entry.name,
+                i.entry.version,
+                i.entry.licence,
+                i.entry.publisher_key_id,
+                i.dir.display(),
+                pack::LOCK_FILE
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        PackCommand::Verify {
+            trust,
+            allow_licence,
+            root,
+            output,
+        } => {
+            let trusted = pack::trusted_keys(&trust)?;
+            let lic = (!allow_licence.is_empty()).then(|| pack::LicencePolicy {
+                allowed: allow_licence.into_iter().collect(),
+                any: false,
+            });
+            finish(
+                &pack::verify(&root, &trusted, lic.as_ref())?,
+                output.as_deref(),
+            )
+        }
+    }
+}
