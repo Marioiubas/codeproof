@@ -23,6 +23,14 @@
 //!   files share only their `macro_rules!` macros, which Rust makes visible
 //!   crate-wide, so a production function that panics is never taken for
 //!   an assertion helper.
+//! - **Java**: the test classes of one directory (one package).
+//! - **Python**: the test modules and `conftest.py` files of one directory.
+//! - **JavaScript/TypeScript**: every file of a test tree (`test/`,
+//!   `tests/`, `__tests__/`, `spec/`), and elsewhere the test files of one
+//!   directory.
+//!
+//! A helper that calls an asserting helper asserts too
+//! ([`FileHelpers::resolve`]).
 
 use super::*;
 
@@ -34,6 +42,13 @@ pub struct FileHelpers {
     pub no_return: BTreeSet<String>,
     /// `macro_rules!` macros whose body asserts or panics (Rust).
     pub asserting_macros: BTreeSet<String>,
+    /// Functions declared with a return value. A name declared both ways
+    /// (overloads, or methods of different classes) is never treated as
+    /// returning nothing.
+    pub returns_value: BTreeSet<String>,
+    /// For helpers not yet known to assert: the names they call. A helper
+    /// that calls an asserting helper asserts too ([`FileHelpers::resolve`]).
+    pub calls: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl FileHelpers {
@@ -43,6 +58,34 @@ impl FileHelpers {
         self.no_return.extend(other.no_return.iter().cloned());
         self.asserting_macros
             .extend(other.asserting_macros.iter().cloned());
+        self.returns_value
+            .extend(other.returns_value.iter().cloned());
+        for (name, callees) in &other.calls {
+            self.calls
+                .entry(name.clone())
+                .or_default()
+                .extend(callees.iter().cloned());
+        }
+    }
+
+    /// Marks as asserting every helper that calls an asserting helper,
+    /// directly or through other helpers.
+    pub fn resolve(&mut self) {
+        loop {
+            let newly: Vec<String> = self
+                .calls
+                .iter()
+                .filter(|(name, callees)| {
+                    !self.asserting.contains(*name)
+                        && callees.iter().any(|c| self.asserting.contains(c))
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            if newly.is_empty() {
+                break;
+            }
+            self.asserting.extend(newly);
+        }
     }
 
     /// These helpers plus the package's, if any.
@@ -50,11 +93,16 @@ impl FileHelpers {
         if let Some(p) = package {
             self.extend(p);
         }
+        self.resolve();
         self
     }
 
     pub fn is_empty(&self) -> bool {
-        self.asserting.is_empty() && self.no_return.is_empty() && self.asserting_macros.is_empty()
+        self.asserting.is_empty()
+            && self.no_return.is_empty()
+            && self.asserting_macros.is_empty()
+            && self.returns_value.is_empty()
+            && self.calls.is_empty()
     }
 
     pub fn is_asserting_call(&self, callee: &str) -> bool {
@@ -63,7 +111,19 @@ impl FileHelpers {
     }
     pub fn returns_nothing(&self, callee: &str) -> bool {
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
-        self.no_return.contains(base) && !self.asserting.contains(base)
+        self.no_return.contains(base)
+            && !self.asserting.contains(base)
+            && !self.returns_value.contains(base)
+    }
+
+    /// Records `name`'s callees, for [`FileHelpers::resolve`].
+    fn record_calls(&mut self, name: &str, callees: BTreeSet<String>) {
+        if !callees.is_empty() && !self.asserting.contains(name) {
+            self.calls
+                .entry(name.to_string())
+                .or_default()
+                .extend(callees);
+        }
     }
 }
 
@@ -172,6 +232,8 @@ pub fn package_scope(
 ) -> Option<(String, Share)> {
     use crate::language::Language;
     let (dir, name) = rel_path.rsplit_once('/').unwrap_or(("", rel_path));
+    let is_test = crate::language::Language::is_test_file(std::path::Path::new(rel_path));
+    let shares_if = |cond: bool| if cond { Share::All } else { Share::Nothing };
     match language {
         Language::Go => rel_path
             .ends_with("_test.go")
@@ -195,6 +257,308 @@ pub fn package_scope(
                 Some((format!("rust:{scope}"), share))
             }
         }
-        _ => None,
+        // One Java package is one directory; only test classes share.
+        Language::Java => Some((format!("java:{dir}"), shares_if(is_test))),
+        // Test modules and `conftest.py` files of one directory.
+        Language::Python => Some((
+            format!("py:{dir}"),
+            shares_if(is_test || name == "conftest.py"),
+        )),
+        // Every file of a test tree (`test/app.js` sees
+        // `test/support/utils.js`); elsewhere, the test files of one
+        // directory.
+        Language::TypeScript | Language::Tsx | Language::JavaScript => {
+            let parts: Vec<&str> = dir.split('/').collect();
+            let test_root = parts.iter().position(|d| {
+                matches!(
+                    d.to_ascii_lowercase().as_str(),
+                    "test" | "tests" | "__tests__" | "spec" | "specs"
+                )
+            });
+            match test_root {
+                Some(i) => Some((format!("js:{}", parts[..=i].join("/")), Share::All)),
+                None => Some((format!("js:{dir}"), shares_if(is_test))),
+            }
+        }
+    }
+}
+
+fn base_name(callee: &str) -> &str {
+    callee.rsplit(['.', ':']).next().unwrap_or(callee).trim()
+}
+
+/// Collects Java helpers: non-`@Test` methods that assert (by the same rule
+/// as a test's assertions), what each calls, and which names are declared
+/// `void` or with a return type.
+pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let mut h = FileHelpers::default();
+    let none = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "method_declaration"
+            && let Some(name) = n.child_by_field_name("name")
+        {
+            let name = node_text(name, source).trim().to_string();
+            match n
+                .child_by_field_name("type")
+                .map(|t| node_text(t, source).trim())
+            {
+                Some("void") => h.no_return.insert(name.clone()),
+                _ => h.returns_value.insert(name.clone()),
+            };
+            let is_test = collect_java_method_annotations(n, source)
+                .iter()
+                .any(|a| a.starts_with("@Test"));
+            if !is_test && let Some(body) = n.child_by_field_name("body") {
+                let mut asserts = false;
+                let mut callees = BTreeSet::new();
+                let mut inner = vec![body];
+                while let Some(c) = inner.pop() {
+                    if c.kind() == "method_invocation" {
+                        if is_java_assertion_call(c, source, &none) {
+                            asserts = true;
+                        }
+                        if let Some(m) = c.child_by_field_name("name") {
+                            callees.insert(node_text(m, source).trim().to_string());
+                        }
+                    }
+                    let mut w = c.walk();
+                    inner.extend(c.children(&mut w));
+                }
+                if asserts {
+                    h.asserting.insert(name);
+                } else {
+                    h.record_calls(&name, callees);
+                }
+            }
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    h
+}
+
+/// True for a Java call that asserts: see [`is_java_assertion_call`].
+pub fn java_counts_as_assertion(call: Node<'_>, source: &str, helpers: &BTreeSet<String>) -> bool {
+    is_java_assertion_call(call, source, helpers)
+}
+
+/// True if pytest or unittest would collect this `function_definition` as
+/// a test: named `test_*`, not a fixture, not in `conftest.py`, not nested
+/// in another function, and, for a method, inside a test class (named
+/// `Test*`, or deriving from a `*TestCase`/`Test*` base). This keeps
+/// `Flask.test_client()` or a `test_apps` fixture from counting as tests.
+pub fn python_is_test_function(node: Node<'_>, source: &str, file: &str) -> bool {
+    let Some(name) = node.child_by_field_name("name") else {
+        return false;
+    };
+    if !node_text(name, source).trim().starts_with("test_") {
+        return false;
+    }
+    if file.rsplit('/').next() == Some("conftest.py") {
+        return false;
+    }
+    let mut outer = node.parent();
+    if let Some(p) = outer.filter(|p| p.kind() == "decorated_definition") {
+        let mut w = p.walk();
+        let is_fixture = p
+            .children(&mut w)
+            .filter(|c| c.kind() == "decorator")
+            .any(|d| node_text(d, source).contains("fixture"));
+        if is_fixture {
+            return false;
+        }
+    }
+    while let Some(p) = outer {
+        match p.kind() {
+            "function_definition" => return false,
+            "class_definition" => {
+                let class_name = p
+                    .child_by_field_name("name")
+                    .map(|n| node_text(n, source).trim())
+                    .unwrap_or("");
+                let bases = p
+                    .child_by_field_name("superclasses")
+                    .map(|n| node_text(n, source))
+                    .unwrap_or("");
+                return class_name.starts_with("Test")
+                    || class_name.ends_with("Test")
+                    || class_name.ends_with("Tests")
+                    || bases.contains("TestCase")
+                    || bases.contains("Test");
+            }
+            _ => outer = p.parent(),
+        }
+    }
+    true
+}
+
+/// True for a Python call that asserts: unittest's `self.assert*` and
+/// `self.fail`, `pytest.raises`, `pytest.fail`.
+pub fn python_call_asserts(call_text: &str) -> bool {
+    call_text.starts_with("self.assert")
+        || call_text.starts_with("self.fail(")
+        || call_text.starts_with("pytest.raises")
+        || call_text.starts_with("pytest.fail(")
+}
+
+/// Collects Python helpers: functions not named `test_*` whose body asserts
+/// (`assert`, `raise AssertionError`, [`python_call_asserts`]), and what
+/// each calls.
+pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let mut h = FileHelpers::default();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "function_definition"
+            && let (Some(name), Some(body)) =
+                (n.child_by_field_name("name"), n.child_by_field_name("body"))
+        {
+            let name = node_text(name, source).trim().to_string();
+            if !python_is_test_function(n, source, "") {
+                let mut asserts = false;
+                let mut callees = BTreeSet::new();
+                let mut inner = vec![body];
+                while let Some(c) = inner.pop() {
+                    match c.kind() {
+                        "assert_statement" => asserts = true,
+                        "raise_statement" if node_text(c, source).contains("AssertionError") => {
+                            asserts = true
+                        }
+                        "call" => {
+                            if python_call_asserts(node_text(c, source)) {
+                                asserts = true;
+                            }
+                            if let Some(f) = c.child_by_field_name("function") {
+                                callees.insert(base_name(node_text(f, source)).to_string());
+                            }
+                        }
+                        // A nested function is a helper of its own.
+                        "function_definition" => continue,
+                        _ => {}
+                    }
+                    let mut w = c.walk();
+                    inner.extend(c.children(&mut w));
+                }
+                if asserts {
+                    h.asserting.insert(name);
+                } else {
+                    h.record_calls(&name, callees);
+                }
+            }
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    h
+}
+
+/// True for a JavaScript/TypeScript callee that asserts: `expect(...)`,
+/// `assert`/`assert.*`, `expect.assertions`, a supertest-style
+/// `request(app)...expect(...)` chain, or a should.js chain.
+pub fn js_callee_asserts(fn_text: &str) -> bool {
+    fn_text.starts_with("expect(")
+        || fn_text == "assert"
+        || fn_text.starts_with("assert.")
+        || fn_text.starts_with("expect.") && fn_text.contains("assertions")
+        || fn_text.ends_with(".expect") && fn_text.contains(')')
+        || fn_text.contains(".should.")
+}
+
+/// The body of a function or arrow expression.
+fn js_function_body(v: Node<'_>) -> Option<Node<'_>> {
+    if matches!(
+        v.kind(),
+        "arrow_function" | "function_expression" | "function"
+    ) {
+        v.child_by_field_name("body")
+    } else {
+        None
+    }
+}
+
+/// Collects JavaScript/TypeScript helpers: named functions (declarations,
+/// and function or arrow expressions bound to a variable) whose body
+/// asserts, and what each calls.
+pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let mut h = FileHelpers::default();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let named_body = match n.kind() {
+            // `function f() {}`, and a named function expression.
+            "function_declaration"
+            | "generator_function_declaration"
+            | "function_expression"
+            | "function" => n
+                .child_by_field_name("name")
+                .zip(n.child_by_field_name("body")),
+            // `const f = () => {}`
+            "variable_declarator" => n
+                .child_by_field_name("name")
+                .zip(n.child_by_field_name("value").and_then(js_function_body)),
+            // `exports.f = function () {}`, `module.exports.f = () => {}`
+            "assignment_expression" => n
+                .child_by_field_name("left")
+                .filter(|l| l.kind() == "member_expression")
+                .and_then(|l| l.child_by_field_name("property"))
+                .zip(n.child_by_field_name("right").and_then(js_function_body)),
+            // `{ f: function () {} }`, `{ f() {} }`
+            "pair" => n
+                .child_by_field_name("key")
+                .zip(n.child_by_field_name("value").and_then(js_function_body)),
+            "method_definition" => n
+                .child_by_field_name("name")
+                .zip(n.child_by_field_name("body")),
+            _ => None,
+        };
+        if let Some((name, body)) = named_body
+            && matches!(
+                name.kind(),
+                "identifier" | "property_identifier" | "shorthand_property_identifier"
+            )
+        {
+            let name = node_text(name, source).trim().to_string();
+            let mut asserts = false;
+            let mut callees = BTreeSet::new();
+            let mut inner = vec![body];
+            while let Some(c) = inner.pop() {
+                if c.kind() == "call_expression"
+                    && let Some(f) = c.child_by_field_name("function")
+                {
+                    let text = node_text(f, source).trim();
+                    if js_callee_asserts(text) {
+                        asserts = true;
+                    }
+                    callees.insert(base_name(text).to_string());
+                }
+                let mut w = c.walk();
+                inner.extend(c.children(&mut w));
+            }
+            if asserts {
+                h.asserting.insert(name);
+            } else {
+                h.record_calls(&name, callees);
+            }
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    h
+}
+
+/// The helpers a file defines, by language.
+pub fn file_helpers(
+    language: crate::language::Language,
+    root: Node<'_>,
+    source: &str,
+) -> FileHelpers {
+    use crate::language::Language;
+    match language {
+        Language::Go => go_file_helpers(root, source),
+        Language::Rust => rust_file_helpers(root, source),
+        Language::Java => java_file_helpers(root, source),
+        Language::Python => python_file_helpers(root, source),
+        Language::TypeScript | Language::Tsx | Language::JavaScript => {
+            js_file_helpers(root, source)
+        }
     }
 }

@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use tree_sitter::Node;
 
@@ -7,9 +8,11 @@ pub fn analyze(
     source: &str,
     file: &str,
     is_test_file: bool,
+    package: Option<&FileHelpers>,
     out: &mut FileAnalysis,
 ) {
-    walk(root, source, file, is_test_file, false, out);
+    let h = &crate::dataflow::helpers::java_file_helpers(root, source).with_package(package);
+    walk(root, source, file, is_test_file, false, h, out);
 }
 
 fn walk(
@@ -18,13 +21,14 @@ fn walk(
     file: &str,
     is_test_file: bool,
     in_interface: bool,
+    h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
     match node.kind() {
         "interface_declaration" => {
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                walk(child, source, file, is_test_file, true, out);
+                walk(child, source, file, is_test_file, true, h, out);
             }
             return;
         }
@@ -70,7 +74,7 @@ fn walk(
                 }
 
                 let assertions = if let Some(body) = node.child_by_field_name("body") {
-                    count_java_assertions(body, source, file, &method_name, out)
+                    count_java_assertions(body, source, file, &method_name, h, out)
                 } else {
                     0
                 };
@@ -145,7 +149,7 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, in_interface, out);
+        walk(child, source, file, is_test_file, in_interface, h, out);
     }
 }
 
@@ -195,53 +199,52 @@ fn walk_prod_body(
     }
 }
 
+/// Counts the assertions in a test body: library assertions (any
+/// `assert*`, `fail`, Mockito-style `verify`, fluent chains rooted in one),
+/// and calls to helpers that assert, from this file or its package. A
+/// fluent chain (`assertThat(x).isEqualTo(y)`) counts once.
 fn count_java_assertions(
     node: Node<'_>,
     source: &str,
     file: &str,
     method_name: &str,
+    h: &FileHelpers,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
 
+    let is_chain_inner = node.parent().is_some_and(|p| {
+        p.kind() == "method_invocation"
+            && p.child_by_field_name("object")
+                .is_some_and(|o| o.id() == node.id())
+    });
     if node.kind() == "method_invocation"
-        && let Some(name_node) = node.child_by_field_name("name")
+        && !is_chain_inner
+        && crate::dataflow::helpers::java_counts_as_assertion(node, source, &h.asserting)
     {
-        let call_name = node_text(name_node, source).trim();
-        let is_assert = matches!(
-            call_name,
-            "assertEquals"
-                | "assertNotEquals"
-                | "assertTrue"
-                | "assertFalse"
-                | "assertNotNull"
-                | "assertNull"
-                | "assertThrows"
-                | "assertDoesNotThrow"
-                | "assertArrayEquals"
-                | "assertThat"
-        );
-        if is_assert {
-            let full = node_text(node, source);
-            if is_tautological_java_assert(call_name, full) {
-                out.findings.push(make_finding(
-                    FindingKind::TautologicalAssertion,
-                    Severity::High,
-                    file,
-                    node,
-                    method_name,
-                    format!("Tautological assertion `{full}` in `{method_name}`"),
-                    source,
-                ));
-            } else {
-                count += 1;
-            }
+        let call_name = node
+            .child_by_field_name("name")
+            .map(|n| node_text(n, source).trim())
+            .unwrap_or("");
+        let full = node_text(node, source);
+        if is_tautological_java_assert(call_name, full) {
+            out.findings.push(make_finding(
+                FindingKind::TautologicalAssertion,
+                Severity::High,
+                file,
+                node,
+                method_name,
+                format!("Tautological assertion `{full}` in `{method_name}`"),
+                source,
+            ));
+        } else {
+            count += 1;
         }
     }
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        count += count_java_assertions(child, source, file, method_name, out);
+        count += count_java_assertions(child, source, file, method_name, h, out);
     }
     count
 }

@@ -4,9 +4,31 @@ use super::*;
 
 /// Runs conservative intraprocedural assertion data-flow analysis on Java `@Test` methods.
 pub fn analyze_java_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    let mut helpers = BTreeSet::new();
-    collect_java_assertion_helpers(root, source, &mut helpers);
-    visit_java_tests(root, source, file, false, &helpers, out);
+    analyze_java_dataflow_with_package(root, source, file, None, out);
+}
+
+/// [`analyze_java_dataflow`] with the helpers of the file's package (see
+/// [`helpers::package_scope`]): assertion helpers from sibling test
+/// classes, and the repository's `void` methods, whose calls discard
+/// nothing.
+pub fn analyze_java_dataflow_with_package(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    package: Option<&helpers::FileHelpers>,
+    out: &mut FileAnalysis,
+) {
+    let resolved = helpers::java_file_helpers(root, source).with_package(package);
+    let mut asserting = BTreeSet::new();
+    collect_java_assertion_helpers(root, source, &mut asserting);
+    asserting.extend(resolved.asserting.iter().cloned());
+    let void_methods: BTreeSet<String> = resolved
+        .no_return
+        .iter()
+        .filter(|n| resolved.returns_nothing(n))
+        .cloned()
+        .collect();
+    visit_java_tests(root, source, file, false, &asserting, &void_methods, out);
 }
 
 /// Names of non-test methods in this file whose body asserts. A test that
@@ -211,12 +233,13 @@ pub(super) fn visit_java_tests(
     file: &str,
     in_interface: bool,
     helpers: &BTreeSet<String>,
+    void_methods: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
     if node.kind() == "interface_declaration" {
         let mut w = node.walk();
         for ch in node.children(&mut w) {
-            visit_java_tests(ch, source, file, true, helpers, out);
+            visit_java_tests(ch, source, file, true, helpers, void_methods, out);
         }
         return;
     }
@@ -232,7 +255,7 @@ pub(super) fn visit_java_tests(
                 .map(|n| node_text(n, source).trim())
                 .unwrap_or("<anonymous>");
             if let Some(body) = node.child_by_field_name("body") {
-                analyze_java_test_body(body, source, file, method_name, helpers, out);
+                analyze_java_test_body(body, source, file, method_name, helpers, void_methods, out);
             }
             return;
         }
@@ -240,7 +263,7 @@ pub(super) fn visit_java_tests(
 
     let mut w = node.walk();
     for ch in node.children(&mut w) {
-        visit_java_tests(ch, source, file, in_interface, helpers, out);
+        visit_java_tests(ch, source, file, in_interface, helpers, void_methods, out);
     }
 }
 
@@ -278,6 +301,7 @@ pub(super) fn analyze_java_test_body<'a>(
     file: &str,
     method_name: &str,
     helpers: &'a BTreeSet<String>,
+    void_methods: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
     let mut escaped = BTreeSet::new();
@@ -291,6 +315,11 @@ pub(super) fn analyze_java_test_body<'a>(
         ignored_calls: Vec::new(),
     };
     analyze_java_block(body, source, &mut state);
+    // A `void` method returns nothing to discard.
+    state.ignored_calls.retain(|(_, sym, _)| {
+        let base = sym.rsplit('.').next().unwrap_or(sym);
+        !void_methods.contains(base)
+    });
 
     let mut emitted_disconnected = false;
     let mut has_non_pure_assertion = false;

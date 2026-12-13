@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use tree_sitter::Node;
 
@@ -7,12 +8,21 @@ pub fn analyze(
     source: &str,
     file: &str,
     is_test_file: bool,
+    package: Option<&FileHelpers>,
     out: &mut FileAnalysis,
 ) {
-    walk(root, source, file, is_test_file, out);
+    let h = &crate::dataflow::helpers::python_file_helpers(root, source).with_package(package);
+    walk(root, source, file, is_test_file, h, out);
 }
 
-fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut FileAnalysis) {
+fn walk(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) {
     match node.kind() {
         "function_definition" => {
             let fn_name = node
@@ -21,7 +31,7 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
             let decorators = collect_python_decorators(node, source);
-            let is_test_fn = fn_name.starts_with("test_");
+            let is_test_fn = crate::dataflow::helpers::python_is_test_function(node, source, file);
             let is_skipped = decorators
                 .iter()
                 .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"));
@@ -53,7 +63,7 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
                 }
 
                 let assertions = if let Some(body) = node.child_by_field_name("body") {
-                    let count = count_python_assertions(body, source, file, &fn_name, out);
+                    let count = count_python_assertions(body, source, file, &fn_name, h, out);
                     let decorator_mocks = decorators.iter().filter(|d| d.contains("patch")).count();
                     let body_mocks = count_python_mocks(body, source);
                     let total_mocks = decorator_mocks + body_mocks;
@@ -155,7 +165,7 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, out);
+        walk(child, source, file, is_test_file, h, out);
     }
 }
 
@@ -164,6 +174,7 @@ fn count_python_assertions(
     source: &str,
     file: &str,
     fn_name: &str,
+    h: &FileHelpers,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -193,7 +204,10 @@ fn count_python_assertions(
         }
         "call" => {
             let text = node_text(node, source);
-            if text.starts_with("self.assert") || text.starts_with("pytest.raises") {
+            let helper = node
+                .child_by_field_name("function")
+                .is_some_and(|f| h.is_asserting_call(node_text(f, source).trim()));
+            if crate::dataflow::helpers::python_call_asserts(text) || helper {
                 count += 1;
             }
         }
@@ -202,7 +216,7 @@ fn count_python_assertions(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        count += count_python_assertions(child, source, file, fn_name, out);
+        count += count_python_assertions(child, source, file, fn_name, h, out);
     }
     count
 }

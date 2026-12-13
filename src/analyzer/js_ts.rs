@@ -1,21 +1,69 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use std::collections::BTreeSet;
 use tree_sitter::Node;
+
+/// What a file's tests can assert through.
+struct Ctx {
+    helpers: FileHelpers,
+    /// `test`/`it` declared as a local function: calls to it are not tests.
+    shadowed: BTreeSet<String>,
+}
 
 pub fn analyze(
     root: Node<'_>,
     source: &str,
     file: &str,
     is_test_file: bool,
+    package: Option<&FileHelpers>,
     out: &mut FileAnalysis,
 ) {
-    walk(root, source, file, is_test_file, out);
+    let helpers = crate::dataflow::helpers::js_file_helpers(root, source).with_package(package);
+    let mut shadowed = BTreeSet::new();
+    collect_local_functions(root, source, &mut shadowed);
+    shadowed.retain(|n| matches!(n.as_str(), "test" | "it"));
+    let ctx = Ctx { helpers, shadowed };
+    walk(root, source, file, is_test_file, &ctx, out);
 }
 
-fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut FileAnalysis) {
+/// Names of functions declared in the file (declarations, and function or
+/// arrow expressions bound to a variable).
+fn collect_local_functions(node: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+    let name = match node.kind() {
+        "function_declaration" | "generator_function_declaration" => {
+            node.child_by_field_name("name")
+        }
+        "variable_declarator" => node.child_by_field_name("name").filter(|_| {
+            node.child_by_field_name("value").is_some_and(|v| {
+                matches!(
+                    v.kind(),
+                    "arrow_function" | "function_expression" | "function"
+                )
+            })
+        }),
+        _ => None,
+    };
+    if let Some(n) = name {
+        out.insert(node_text(n, source).trim().to_string());
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_local_functions(child, source, out);
+    }
+}
+
+fn walk(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    ctx: &Ctx,
+    out: &mut FileAnalysis,
+) {
     match node.kind() {
         "call_expression" => {
-            if let Some(test_case) = try_extract_js_test(node, source, file, out) {
+            if let Some(test_case) = try_extract_js_test(node, source, file, ctx, out) {
                 out.tests.push(test_case);
                 return;
             }
@@ -96,7 +144,7 @@ fn walk(node: Node<'_>, source: &str, file: &str, is_test_file: bool, out: &mut 
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, out);
+        walk(child, source, file, is_test_file, ctx, out);
     }
 }
 
@@ -104,10 +152,15 @@ fn try_extract_js_test(
     node: Node<'_>,
     source: &str,
     file: &str,
+    ctx: &Ctx,
     out: &mut FileAnalysis,
 ) -> Option<TestCase> {
     let callee = node.child_by_field_name("function")?;
     let callee_text = node_text(callee, source).trim();
+    let root_name = callee_text.split('.').next().unwrap_or(callee_text);
+    if ctx.shadowed.contains(root_name) {
+        return None;
+    }
 
     let (is_test_call, skipped) = match callee_text {
         "test" | "it" | "test.only" | "it.only" => (true, false),
@@ -199,7 +252,9 @@ fn try_extract_js_test(
                 req_ids.push(id);
             }
         }
-        assertions = count_js_assertions(*callback, source, file, &test_name, out);
+        let mut builders = BTreeSet::new();
+        collect_request_builders(*callback, source, &mut builders);
+        assertions = count_js_assertions(*callback, source, file, &test_name, ctx, &builders, out);
         let mock_calls = count_js_mock_calls(*callback, source);
         if !skipped && mock_calls >= 2 && mock_calls >= assertions {
             out.findings.push(make_finding(
@@ -239,11 +294,36 @@ fn try_extract_js_test(
     })
 }
 
+/// Locals bound to a supertest-style request builder
+/// (`var test = request(app).post('/')`), whose `.expect(...)` asserts.
+fn collect_request_builders(node: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+    if node.kind() == "variable_declarator"
+        && let (Some(name), Some(value)) = (
+            node.child_by_field_name("name"),
+            node.child_by_field_name("value"),
+        )
+    {
+        let value = node_text(value, source).trim_start();
+        if ["request(", "supertest(", "request.agent(", "chai.request("]
+            .iter()
+            .any(|p| value.starts_with(p))
+        {
+            out.insert(node_text(name, source).trim().to_string());
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_request_builders(child, source, out);
+    }
+}
+
 fn count_js_assertions(
     node: Node<'_>,
     source: &str,
     file: &str,
     test_name: &str,
+    ctx: &Ctx,
+    builders: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -253,13 +333,15 @@ fn count_js_assertions(
     {
         let fn_text = node_text(func, source).trim();
         let is_expect_chain = fn_text.starts_with("expect(");
-        let is_assert_call = fn_text == "assert"
-            || fn_text.starts_with("assert.")
-            || fn_text.starts_with("expect.") && fn_text.contains("assertions")
-            // supertest / chai-http response chains: request(app).get('/').expect(200)
-            || fn_text.ends_with(".expect") && fn_text.contains(')')
-            // should.js: res.body.should.equal(...), (x).should.be.ok()
-            || fn_text.contains(".should.");
+        let is_builder_expect = fn_text
+            .strip_suffix(".expect")
+            .is_some_and(|recv| builders.contains(recv));
+        // A helper from this file or its test directory that asserts. Only
+        // a plain or `this.`-qualified name, or a module-qualified one
+        // (`utils.shouldHaveBody`): a method of some other object is not.
+        let is_helper_call = matches!(func.kind(), "identifier" | "member_expression")
+            && ctx.helpers.is_asserting_call(fn_text);
+        let is_assert_call = js_callee_asserts(fn_text) || is_builder_expect || is_helper_call;
 
         if is_expect_chain {
             let full = node_text(node, source);
@@ -298,7 +380,7 @@ fn count_js_assertions(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        count += count_js_assertions(child, source, file, test_name, out);
+        count += count_js_assertions(child, source, file, test_name, ctx, builders, out);
     }
     count
 }

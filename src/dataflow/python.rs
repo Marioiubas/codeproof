@@ -110,7 +110,7 @@ pub(super) fn visit_python_tests(
             .child_by_field_name("name")
             .map(|n| node_text(n, source).trim().to_string())
             .unwrap_or_default();
-        if fn_name.starts_with("test_")
+        if helpers::python_is_test_function(node, source, file)
             && let Some(body) = node.child_by_field_name("body")
         {
             let mut decorators = Vec::new();
