@@ -1,0 +1,549 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AegisQ policy check, schema_version 1",
+  "description": "The JSON written by `aegisq policy check --format json`. Generated from the Rust types; adding a field keeps schema_version 1, renaming or removing one raises it.",
+  "type": "object",
+  "properties": {
+    "as_of": {
+      "description": "The evaluation date, YYYY-MM-DD.",
+      "type": "string"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Entry"
+      }
+    },
+    "fail_on": {
+      "description": "`--fail-on`; null means any violation fails.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Priority"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "format": {
+      "type": "string",
+      "const": "aegisq-policy-check"
+    },
+    "passed": {
+      "description": "No violation at or above `fail_on`.",
+      "type": "boolean"
+    },
+    "policy": {
+      "$ref": "#/$defs/PolicyInfo"
+    },
+    "report": {
+      "$ref": "#/$defs/ReportInfo"
+    },
+    "schema_version": {
+      "description": "Major version of the format: \"1\". Adding a field keeps it; renaming or removing one raises it.",
+      "type": "string",
+      "const": "1"
+    },
+    "summary": {
+      "$ref": "#/$defs/Summary"
+    },
+    "tool": {
+      "type": "string",
+      "const": "aegisq"
+    },
+    "version": {
+      "description": "Version of AegisQ that ran the check.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool",
+    "schema_version",
+    "format",
+    "version",
+    "policy",
+    "report",
+    "as_of",
+    "fail_on",
+    "passed",
+    "summary",
+    "entries"
+  ],
+  "$defs": {
+    "Action": {
+      "description": "What a rule does with the findings it matches.",
+      "oneOf": [
+        {
+          "description": "Matching findings are violations (after the deadline, if any).",
+          "type": "string",
+          "const": "deny"
+        },
+        {
+          "description": "Matching findings are exempt from deny rules (until the expiry, if any).",
+          "type": "string",
+          "const": "waive"
+        }
+      ]
+    },
+    "Entry": {
+      "description": "One rule matching one finding.",
+      "type": "object",
+      "properties": {
+        "deadline": {
+          "description": "The rule's deadline (`after`), YYYY-MM-DD.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "finding": {
+          "$ref": "#/$defs/FindingRef"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Priority"
+        },
+        "source": {
+          "description": "The rule's source link.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/State"
+        },
+        "suppression_reason": {
+          "description": "The `aegisq:ignore` reason, for suppressed findings (control characters replaced, capped at 200 characters).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waived_by": {
+          "description": "The waive rule that exempts the finding.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "rule_id",
+        "severity",
+        "description",
+        "source",
+        "deadline",
+        "waived_by",
+        "suppression_reason",
+        "finding"
+      ]
+    },
+    "Family": {
+      "description": "Algorithm family. Parameters (key size, curve, mode) live on [`Algorithm`].",
+      "type": "string",
+      "enum": [
+        "rsa",
+        "dsa",
+        "dh",
+        "ecdsa",
+        "ecdh",
+        "ed-dsa",
+        "xdh",
+        "ml-kem",
+        "ml-dsa",
+        "slh-dsa",
+        "fn-dsa",
+        "hybrid-kem",
+        "aes",
+        "cha-cha20",
+        "des",
+        "triple-des",
+        "rc4",
+        "blowfish",
+        "md5",
+        "sha1",
+        "sha2",
+        "sha3",
+        "blake",
+        "hmac",
+        "kdf",
+        "other"
+      ]
+    },
+    "FindingRef": {
+      "description": "The finding a rule matched, without its evidence or notes.",
+      "type": "object",
+      "properties": {
+        "algorithm": {
+          "description": "Name of the primary algorithm.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset": {
+          "description": "Display name of the asset.",
+          "type": "string"
+        },
+        "asset_type": {
+          "description": "`algorithm`, `certificate`, `protocol`, `key-material` or `library`.",
+          "type": "string"
+        },
+        "family": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Family"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fingerprint": {
+          "description": "The finding's fingerprint, as in the report.",
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string"
+        },
+        "priority": {
+          "description": "Priority, as assessed in the report.",
+          "$ref": "#/$defs/Priority"
+        },
+        "scope": {
+          "description": "Policy scope the finding fell into in the scan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "Effective status, as assessed in the report.",
+          "$ref": "#/$defs/QuantumStatus"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "path",
+        "line",
+        "asset",
+        "asset_type",
+        "algorithm",
+        "family",
+        "usage",
+        "status",
+        "priority",
+        "scope"
+      ]
+    },
+    "PolicyInfo": {
+      "description": "The rule file that was evaluated.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The path given on the command line.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rules": {
+          "description": "The rules of the file. The built-in `aegisq.private-key` rule always applies too.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuleInfo"
+          }
+        },
+        "schema_version": {
+          "description": "The rule file's schema_version.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sha256": {
+          "description": "SHA-256 of the exact bytes of the rule file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "name",
+        "description",
+        "schema_version",
+        "rules"
+      ]
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ]
+    },
+    "QuantumStatus": {
+      "description": "What a CRQC (or today's classical cryptanalysis) does to an algorithm.\n\nOrdered from most to least urgent so that sorting puts the worst first.",
+      "oneOf": [
+        {
+          "description": "Broken or deprecated under *classical* attack today (MD5, SHA-1, DES,\nRC4, RSA-1024, AES-ECB...). Fix regardless of quantum timelines.",
+          "type": "string",
+          "const": "classically-broken"
+        },
+        {
+          "description": "Broken in polynomial time by Shor's algorithm on a CRQC\n(RSA, finite-field DH/DSA, all elliptic-curve schemes).",
+          "type": "string",
+          "const": "quantum-vulnerable"
+        },
+        {
+          "description": "Survives known quantum attacks but with a reduced margin; review\nagainst policy (e.g. AES-128 where CNSA 2.0-style AES-256 is required).",
+          "type": "string",
+          "const": "reduced-margin"
+        },
+        {
+          "description": "Classical + post-quantum hybrid (e.g. X25519MLKEM768).",
+          "type": "string",
+          "const": "hybrid"
+        },
+        {
+          "description": "Standardised post-quantum algorithm, or symmetric/hash primitive with\nadequate margin against Grover-type attacks.",
+          "type": "string",
+          "const": "quantum-resistant"
+        },
+        {
+          "description": "Not enough information to classify.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "ReportInfo": {
+      "description": "The report that was evaluated.",
+      "type": "object",
+      "properties": {
+        "generated": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "version": {
+          "description": "Version of AegisQ that wrote the report.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "generated",
+        "version"
+      ]
+    },
+    "RuleInfo": {
+      "description": "A rule as listed in the output.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/Action"
+        },
+        "after": {
+          "description": "YYYY-MM-DD.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Priority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "description": "YYYY-MM-DD.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "severity",
+        "description",
+        "scope",
+        "paths",
+        "after",
+        "until",
+        "source"
+      ]
+    },
+    "State": {
+      "description": "What a rule match amounts to on the evaluation date.",
+      "oneOf": [
+        {
+          "description": "The rule applies and its deadline (if any) has passed.",
+          "type": "string",
+          "const": "violation"
+        },
+        {
+          "description": "The rule matches, but its deadline has not passed yet.",
+          "type": "string",
+          "const": "pending"
+        },
+        {
+          "description": "A waive rule exempts the finding.",
+          "type": "string",
+          "const": "waived"
+        },
+        {
+          "description": "The finding is suppressed with `aegisq:ignore` (never for private keys).",
+          "type": "string",
+          "const": "suppressed"
+        }
+      ]
+    },
+    "Summary": {
+      "description": "Counts over the entries.",
+      "type": "object",
+      "properties": {
+        "by_severity": {
+          "description": "Violations per severity, every severity present.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "pending": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "violations": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "waived": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "violations",
+        "by_severity",
+        "pending",
+        "waived",
+        "suppressed"
+      ]
+    },
+    "Usage": {
+      "description": "What the cryptography is *used for*. This, not the algorithm alone,\ndecides which quantum threat applies:\n\n* confidentiality uses (key establishment, encryption) are exposed to\n  *harvest now, decrypt later*: traffic recorded today is broken later;\n* authentication uses (signatures) are exposed only while a vulnerable key\n  is still trusted after a CRQC exists.",
+      "oneOf": [
+        {
+          "description": "Key agreement / key transport (TLS, SSH, VPN handshakes, key wrapping).",
+          "type": "string",
+          "const": "key-establishment"
+        },
+        {
+          "description": "Encryption of data at rest or in transit.",
+          "type": "string",
+          "const": "data-encryption"
+        },
+        {
+          "description": "Digital signatures for authentication (certificates, tokens, mTLS).",
+          "type": "string",
+          "const": "authentication"
+        },
+        {
+          "description": "Signatures that authorise value transfer (payments, blockchain transactions).",
+          "type": "string",
+          "const": "transaction-signing"
+        },
+        {
+          "description": "Code, firmware or document signing with long-lived verification needs.",
+          "type": "string",
+          "const": "code-or-document-signing"
+        },
+        {
+          "description": "Hashing / integrity.",
+          "type": "string",
+          "const": "integrity"
+        },
+        {
+          "description": "Not determinable from the evidence.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    }
+  }
+}
