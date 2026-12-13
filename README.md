@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.14.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.15.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.14.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.15.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.14.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.15.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.14.0`)
+## Core Capabilities (`v0.15.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP014`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
@@ -122,8 +122,8 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 - **Model, Agent and Dataset Evaluation (`codeproof eval`)**:
   - `eval model --model M --task T --dataset ds.jsonl --predictions p.jsonl --min-score 0.85 --min-samples 100` scores predictions (`exact`, `normalized`, `contains`, `json`, `numeric` scorers) and reports a Wilson interval. It passes only when `n` meets the minimum and the interval's lower bound clears the score, fails when the upper bound is below, and is inconclusive otherwise. Missing or errored predictions count as failures and are reported. `--runner CMD` produces the predictions first. Latency percentiles and cost per request and per success are recorded when predictions carry them.
   - `eval compare --predictions cand.jsonl --baseline prod.jsonl --max-regression 0.02` compares a candidate with production on the same items: a paired-bootstrap interval on the score difference (seeded, reproducible) and an exact McNemar test.
-  - `eval agent --contracts agent.toml --traces runs.jsonl` checks recorded runs against contracts: forbidden or undeclared tool calls, argument scopes (`..` cannot escape a prefix), tool order, output schema, completion and canary disclosure. Zero violations is reported with a 95% upper bound on the violation rate, not as zero risk; a harness error or too few trials is inconclusive.
-  - `eval dataset --dataset ds.jsonl --manifest m.toml --against train.txt` checks the digest against the provenance manifest, well-formedness, duplicates and word n-gram contamination against declared corpora. Contamination above `--max-overlap` is inconclusive: the dataset cannot show the model is good.
+  - `eval agent --contracts agent.toml --traces runs.jsonl` checks recorded runs against contracts: forbidden or undeclared tool calls, argument scopes (`..` cannot escape a prefix), tool order, output schema, completion and canary disclosure. Zero violations is reported with a 95% upper bound on the violation rate, not as zero risk; a harness error or too few trials is inconclusive. `--traces` also accepts OpenTelemetry OTLP/JSON spans (GenAI or OpenInference conventions); `import otel spans.json -o runs.jsonl` writes the converted traces.
+  - `eval dataset --dataset ds.jsonl --manifest m.toml --against train.txt` checks the digest against the provenance manifest, well-formedness, duplicates and word n-gram contamination against declared corpora. Contamination above `--max-overlap` is inconclusive: the dataset cannot show the model is good. With `--embeddings items.jsonl --corpus-embeddings corpus.jsonl`, it also compares precomputed embeddings to catch paraphrases (`dataset.semantic_contamination`). Mixed models, mismatched dimensions or stale vectors make it inconclusive.
   - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
   - `eval judge --judge judge.jsonl --human human.jsonl --min-agreement 0.6 --queue review.jsonl` calibrates an LLM judge against human labels (Cohen's κ, rubric and prompt digests recorded). A judge below the threshold is inconclusive and its items go to the review queue, together with every item where the judge and the reviewers, or the reviewers themselves, disagree.
 
@@ -139,7 +139,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - `attest sign --purpose human-labels --key reviewer.pem human.jsonl` signs a file's exact bytes for one purpose. `eval judge … --human-attestation human.jsonl.att.json --reviewer-key reviewer.pub.pem` then records the signing key instead of "human labels are not signed".
   - `remediation --original blocked.json --fresh fix.json --gate-key gate.pub.pem --proposer-key agent.pub.pem` accepts a fix only if the fresh decision is newer, intact, signed by the gate, made under the same policy digest, accepting, and not signed or approved with a proposer key.
   - `eval perturb --dataset ds.jsonl --predictions p.jsonl -o candidates.jsonl` turns failing and near-miss items into deterministic perturbations, all `pending_review`. A reviewer marks each `approved` or `rejected` and signs the file (`--purpose golden-additions`); `eval promote` adds only the approved items to the golden set.
-  - `import formal --tool kani|dafny|tlc|smt output.txt --spec harness.rs` imports formal verification results. These are the only checks that say "proven", always with their scope: bounded harness, annotated specification, finite model, or SMT encoding.
+  - `import formal --tool kani|prusti|dafny|tlc|smt output.txt --spec harness.rs` imports formal verification results. These are the only checks that say "proven", always with their scope: bounded harness, annotated specification, finite model, or SMT encoding.
 
 - **Evaluation Marketplace (`pack`)**:
   - `pack build bench/ && pack sign orders-1.0.0.cpack.json --key publisher.pem && pack index market/` publishes benchmarks, contracts and policies as signed bundles with provenance and a required licence, listed in a catalogue.
@@ -202,7 +202,8 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof remediation --original … --fresh …` | Check that a fix's fresh gate decision is comparable and independent of its proposer |
 | `codeproof pack build\|sign\|index\|search\|install\|verify` | Evaluation marketplace: signed packs of benchmarks, contracts and policies |
 | `codeproof import aegisq <FILE>` | Import AegisQ output as acceptance evidence |
-| `codeproof import formal --tool <T> <FILE>` | Import Kani, Dafny, TLC or SMT results as formal evidence (proven within scope) |
+| `codeproof import formal --tool <T> <FILE>` | Import Kani, Prusti, Dafny, TLC or SMT results as formal evidence (proven within scope) |
+| `codeproof import otel <FILE>` | Convert OpenTelemetry OTLP/JSON spans into agent-trace JSONL |
 | `codeproof remote [PATH]` | Run the test command on a ComputeMesh worker (pinned coordinator) |
 | `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server; read-only by default (`--allow-root`, `--allow-exec`) |
 
@@ -264,7 +265,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.14.0
+- uses: Marioiubas/codeproof@v0.15.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

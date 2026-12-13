@@ -10,3 +10,4 @@ pub mod agent;
 pub mod dataset;
 pub mod judge;
 pub mod model;
+pub mod otel;

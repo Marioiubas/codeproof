@@ -15,6 +15,16 @@
 //! such as training data or few-shot prompts. Overlap above the limit makes
 //! the evaluation untrustworthy, so the check is inconclusive, not failed:
 //! the model may be fine, but this dataset cannot show it.
+//!
+//! Paraphrases slip past n-grams, so a second, semantic check compares
+//! embeddings. CodeProof does not run an embedding model: the vectors are
+//! produced beforehand with one model for both sides and passed as JSONL,
+//! `{"id", "vector", "model"?, "text_sha256"?}` per line. Items match their
+//! vectors by `id`; `text_sha256` (SHA-256 of the item's text as CodeProof
+//! reads it: `input`, `prompt`, `question`, `expected`, `answer` joined by
+//! newlines) binds a vector to the text it was computed from, so a stale
+//! vector is caught. An item whose cosine similarity to any corpus vector
+//! reaches the threshold counts as semantically contaminated.
 
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
@@ -48,6 +58,14 @@ pub struct DatasetCheckOptions {
     pub ngram: usize,
     /// Largest acceptable share of contaminated items, e.g. 0.01.
     pub max_overlap: f64,
+    /// Embeddings of the dataset items (JSONL), for the semantic check.
+    pub item_embeddings: Option<PathBuf>,
+    /// Embeddings of the declared corpora (JSONL).
+    pub corpus_embeddings: Vec<PathBuf>,
+    /// Cosine similarity at or above which an item counts as contaminated.
+    pub similarity: f64,
+    /// Largest acceptable share of semantically contaminated items.
+    pub max_semantic_overlap: f64,
 }
 
 impl Default for DatasetCheckOptions {
@@ -56,6 +74,10 @@ impl Default for DatasetCheckOptions {
             corpora: vec![],
             ngram: 8,
             max_overlap: 0.0,
+            item_embeddings: None,
+            corpus_embeddings: vec![],
+            similarity: 0.95,
+            max_semantic_overlap: 0.0,
         }
     }
 }
@@ -85,6 +107,252 @@ fn item_text(v: &Value) -> String {
         parts.push(v.to_string());
     }
     parts.join("\n")
+}
+
+/// One embedding line.
+#[derive(Debug, Clone)]
+struct Embedding {
+    id: Option<String>,
+    vector: Vec<f64>,
+    model: Option<String>,
+    text_sha256: Option<String>,
+}
+
+/// Reads an embeddings JSONL file; returns the lines and the file digest.
+fn load_embeddings(path: &Path) -> Result<(Vec<Embedding>, String)> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let text = String::from_utf8(bytes.clone())
+        .with_context(|| format!("{} is not UTF-8", path.display()))?;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(line)
+            .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
+        let raw = v
+            .get("vector")
+            .or_else(|| v.get("embedding"))
+            .and_then(Value::as_array)
+            .with_context(|| format!("{}:{}: no `vector` array", path.display(), i + 1))?;
+        let mut vector = Vec::with_capacity(raw.len());
+        for x in raw {
+            let f = x.as_f64().filter(|f| f.is_finite()).with_context(|| {
+                format!("{}:{}: non-numeric vector value", path.display(), i + 1)
+            })?;
+            vector.push(f);
+        }
+        out.push(Embedding {
+            id: v.get("id").map(|x| x.to_string()),
+            vector,
+            model: v.get("model").and_then(Value::as_str).map(str::to_string),
+            text_sha256: v
+                .get("text_sha256")
+                .and_then(Value::as_str)
+                .map(|s| s.trim_start_matches("sha256:").to_ascii_lowercase()),
+        });
+    }
+    Ok((out, sha256_hex(&bytes)))
+}
+
+fn normalised(v: &[f64]) -> Option<Vec<f64>> {
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    (norm > 0.0).then(|| v.iter().map(|x| x / norm).collect())
+}
+
+/// The semantic-contamination check.
+fn semantic_check(
+    items: &[Value],
+    opts: &DatasetCheckOptions,
+    item_path: &Path,
+    sources: &mut Vec<SourceRef>,
+) -> Result<Check> {
+    let (item_vecs, item_digest) = load_embeddings(item_path)?;
+    sources.push(SourceRef {
+        kind: "item_embeddings".into(),
+        path: item_path.to_string_lossy().into_owned(),
+        digest: format!("sha256:{item_digest}"),
+    });
+    let mut corpus = Vec::new();
+    for p in &opts.corpus_embeddings {
+        let (vs, d) = load_embeddings(p)?;
+        sources.push(SourceRef {
+            kind: "corpus_embeddings".into(),
+            path: p.to_string_lossy().into_owned(),
+            digest: format!("sha256:{d}"),
+        });
+        corpus.extend(vs);
+    }
+    let threshold = opts.similarity;
+    let mut c = Check::new(
+        "dataset.semantic_contamination",
+        format!("Embedding similarity to declared corpora (cosine >= {threshold})"),
+        EvidenceKind::Observed,
+    )
+    .measure("items", items.len() as f64)
+    .measure("corpus_vectors", corpus.len() as f64)
+    .measure("similarity_threshold", threshold)
+    .measure("max_semantic_overlap", opts.max_semantic_overlap);
+
+    // One model, one dimension, or the comparison means nothing.
+    let models: std::collections::BTreeSet<&str> = item_vecs
+        .iter()
+        .chain(&corpus)
+        .filter_map(|e| e.model.as_deref())
+        .collect();
+    let unlabelled = item_vecs
+        .iter()
+        .chain(&corpus)
+        .filter(|e| e.model.is_none())
+        .count();
+    let dims: std::collections::BTreeSet<usize> = item_vecs
+        .iter()
+        .chain(&corpus)
+        .map(|e| e.vector.len())
+        .collect();
+    if models.len() > 1 {
+        return Ok(c
+            .reason(format!(
+                "vectors come from different embedding models ({}); their similarities are not comparable",
+                models.iter().copied().collect::<Vec<_>>().join(", ")
+            ))
+            .verdict(CheckVerdict::Inconclusive));
+    }
+    if let Some(m) = models.iter().next() {
+        c = c.attr("embedding_model", *m);
+        if unlabelled > 0 {
+            c = c.reason(format!(
+                "{unlabelled} vector(s) do not name their model; assumed to be {m}"
+            ));
+        }
+    } else {
+        c = c.reason(
+            "no vector names its embedding model; both sides are assumed to use the same one",
+        );
+    }
+    if dims.len() > 1 || dims.contains(&0) {
+        return Ok(c
+            .reason(format!("vector dimensions differ or are empty: {dims:?}"))
+            .verdict(CheckVerdict::Inconclusive));
+    }
+    if corpus.is_empty() {
+        return Ok(c
+            .reason("no corpus vectors to compare against")
+            .verdict(CheckVerdict::Inconclusive));
+    }
+    let corpus_n: Vec<(Option<&str>, Vec<f64>)> = corpus
+        .iter()
+        .filter_map(|e| normalised(&e.vector).map(|v| (e.id.as_deref(), v)))
+        .collect();
+
+    let mut by_id: BTreeMap<String, &Embedding> = BTreeMap::new();
+    let mut dup_vectors = 0usize;
+    for e in &item_vecs {
+        match &e.id {
+            Some(id) => {
+                if by_id.insert(id.clone(), e).is_some() {
+                    dup_vectors += 1;
+                }
+            }
+            None => dup_vectors += 1,
+        }
+    }
+    let mut missing = 0usize;
+    let mut stale = 0usize;
+    let mut unbound = 0usize;
+    let mut contaminated = Vec::new();
+    let mut highest = f64::NEG_INFINITY;
+    let mut matched_ids = HashSet::new();
+    for item in items {
+        let Some(id) = item.get("id").map(|x| x.to_string()) else {
+            missing += 1;
+            continue;
+        };
+        let Some(e) = by_id.get(&id) else {
+            missing += 1;
+            continue;
+        };
+        matched_ids.insert(id.clone());
+        match &e.text_sha256 {
+            Some(d) if *d != sha256_hex(item_text(item).as_bytes()) => {
+                stale += 1;
+                continue;
+            }
+            Some(_) => {}
+            None => unbound += 1,
+        }
+        let Some(v) = normalised(&e.vector) else {
+            missing += 1;
+            continue;
+        };
+        let (best, best_id) = corpus_n
+            .iter()
+            .map(|(cid, cv)| (v.iter().zip(cv).map(|(a, b)| a * b).sum::<f64>(), *cid))
+            .fold(
+                (f64::NEG_INFINITY, None),
+                |acc, x| if x.0 > acc.0 { x } else { acc },
+            );
+        highest = highest.max(best);
+        if best >= threshold {
+            contaminated.push((id, best_id.map(str::to_string), best));
+        }
+    }
+    let extra = by_id.keys().filter(|k| !matched_ids.contains(*k)).count();
+    let checked = items.len() - missing - stale;
+    let share = if items.is_empty() {
+        0.0
+    } else {
+        contaminated.len() as f64 / items.len() as f64
+    };
+    c = c
+        .measure("checked_items", checked as f64)
+        .measure("items_without_vector", missing as f64)
+        .measure("stale_vectors", stale as f64)
+        .measure("contaminated_items", contaminated.len() as f64)
+        .measure("contaminated_share", share);
+    if highest.is_finite() {
+        c = c.measure("highest_similarity", highest);
+    }
+    if dup_vectors > 0 {
+        c = c.reason(format!(
+            "{dup_vectors} item vector(s) repeat an id or have none and were ignored"
+        ));
+    }
+    if extra > 0 {
+        c = c.reason(format!(
+            "{extra} item vector(s) match no dataset id: the embeddings may come from another version of the dataset"
+        ));
+    }
+    if unbound > 0 {
+        c = c.reason(format!(
+            "{unbound} vector(s) carry no text_sha256, so they are not bound to the item text"
+        ));
+    }
+    for (id, cid, sim) in contaminated.iter().take(5) {
+        c = c.reason(format!(
+            "item {id} is {sim:.3} similar to corpus vector {}",
+            cid.as_deref().unwrap_or("(no id)")
+        ));
+    }
+    let mut verdict = CheckVerdict::Pass;
+    if missing + stale > 0 {
+        c = c.reason(format!(
+            "{missing} item(s) have no usable vector and {stale} vector(s) were computed from different text: those items were not checked"
+        ));
+        verdict = CheckVerdict::Inconclusive;
+    }
+    if share > opts.max_semantic_overlap {
+        c = c.reason(format!(
+            "{} of {} item(s) ({:.1}%) are semantically close to the declared corpora, above the {:.1}% limit: scores on this set may reflect memorisation",
+            contaminated.len(),
+            items.len(),
+            share * 100.0,
+            opts.max_semantic_overlap * 100.0
+        ));
+        verdict = CheckVerdict::Inconclusive;
+    }
+    Ok(c.verdict(verdict))
 }
 
 /// Checks a JSONL dataset against its manifest and the declared corpora.
@@ -285,6 +553,9 @@ pub fn check_dataset(
         };
         checks.push(c);
     }
+    if let Some(p) = &opts.item_embeddings {
+        checks.push(semantic_check(&items, opts, p, &mut sources)?);
+    }
 
     let mut report = AcceptanceReport::new(
         Subject {
@@ -298,9 +569,11 @@ pub fn check_dataset(
         checks,
     );
     report.sources = sources;
-    report.limitations = vec![
-        "contamination is checked by exact word n-gram overlap against the declared corpora only; paraphrased or undeclared overlap is not detected".into(),
-    ];
+    report.limitations = vec![if opts.item_embeddings.is_some() {
+        "contamination is checked against the declared corpora only, by word n-gram overlap and by embedding similarity from vectors computed outside CodeProof; overlap with undeclared data is not detected".into()
+    } else {
+        "contamination is checked by exact word n-gram overlap against the declared corpora only; paraphrased or undeclared overlap is not detected".into()
+    }];
     Ok(report)
 }
 

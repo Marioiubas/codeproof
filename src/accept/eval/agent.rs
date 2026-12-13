@@ -236,6 +236,18 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
         std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     let text = String::from_utf8(bytes.clone()).context("traces are not UTF-8")?;
     let mut runs = Vec::new();
+    if super::otel::is_otlp(&text) {
+        let converted = super::otel::convert(&text)
+            .with_context(|| format!("{}: invalid OTLP/JSON", path.display()))?;
+        for v in converted.runs {
+            runs.push(serde_json::from_value(v).context("converted OTLP span is not a trace")?);
+        }
+        return Ok(Traces {
+            path: path.to_path_buf(),
+            sha256: sha256_hex(&bytes),
+            runs,
+        });
+    }
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;

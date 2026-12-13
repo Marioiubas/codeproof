@@ -94,12 +94,13 @@ verification report ──evidence──▶ acceptance report (subject + checks)
   `binds`, never-fake-a-pass status mapping).
 - `eval`: adapters that turn recorded artifacts into evidence: `model`
   (scores, Wilson intervals, paired regression), `agent` (trace
-  contracts), `dataset` (provenance, integrity, contamination), `judge`
+  contracts), `otel` (OpenTelemetry spans as agent traces), `dataset`
+  (provenance, integrity, n-gram and embedding contamination), `judge`
   (LLM-judge calibration against human labels, review queue),
   `adversarial` (deterministic perturbations of failures and near misses,
   promoted to a golden set only with a signed review).
 - `import`: other tools' output as evidence (`aegisq`; `formal` for Kani,
-  Dafny, TLC and SMT results, the only source of `formal` evidence).
+  Prusti, Dafny, TLC and SMT results, the only source of `formal` evidence).
 - `attest`: purpose-bound Ed25519 attestations over a file's bytes.
 - `pack`: the evaluation marketplace: reproducible bundles, publisher
   attestations, catalogues, checked installs and pack verification.

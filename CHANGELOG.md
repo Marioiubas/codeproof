@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.15.0] - 2026-12-13
+
+Closes the open items left on the roadmap after the evaluation work: agent traces from OpenTelemetry, contamination checks that catch paraphrases, and Prusti as a formal-evidence source.
+
+### Added
+- **OpenTelemetry traces for `eval agent`**: `--traces` now also accepts OTLP/JSON (one export document, or one per line as the collector's file exporter writes them). It is detected by content, and the digest recorded is that of the raw file. `codeproof import otel <FILE> -o runs.jsonl` writes the converted trace JSONL so it can be inspected or kept. The conversion:
+  - Each trace id is one run.
+  - Tool calls are the spans that name a tool, in start-time order. Both the GenAI semantic conventions (`gen_ai.tool.name`, `gen_ai.tool.call.arguments`) and OpenInference (`openinference.span.kind = TOOL`, `tool.name`, `input.value`) are understood.
+  - The root span gives the scenario (`codeproof.scenario`, else its name), the trial, the attack category and the output.
+  - The root status decides completion. `OK` means completed. `ERROR` makes the run a harness error, excluded rather than scored. An unset status is unknown unless `codeproof.completed` says otherwise.
+  - A broken parent chain is reported, not hidden.
+- **Embedding-based contamination in `eval dataset`**: `--embeddings items.jsonl --corpus-embeddings corpus.jsonl` adds `dataset.semantic_contamination`. An item counts as contaminated when its cosine similarity to any corpus vector reaches `--similarity` (default 0.95). A share above `--max-semantic-overlap` is inconclusive.
+  - CodeProof does not run an embedding model: vectors are computed beforehand and passed as JSONL.
+  - Vectors from different models, or with mismatched dimensions, cannot be compared, so the check is inconclusive.
+  - Items without a vector, or whose `text_sha256` no longer matches the item text, are counted as unchecked and make the check inconclusive.
+  - Both vector files are recorded in the report's sources with their digests.
+- **Prusti in `import formal --tool prusti`**: no `[Prusti: verification error]` and a successful verification of at least one item is proven within scope. A verification error fails. Unsupported features, internal errors or invalid specifications leave items unchecked and are inconclusive. The scope states that `#[trusted]` functions and external specifications are assumed.
+- Requirement CP-42 and `tests/v150_open_items_tests.rs`.
+
+### Known limitations
+- Semantic contamination is only as good as the embedding model and the threshold, and still only covers the declared corpora.
+- OpenTelemetry attributes outside the GenAI and OpenInference conventions are not mapped. Set `codeproof.*` attributes on the root span to name scenarios, trials and outputs.
+- Reference adapters for specific model servers remain open: `eval model --runner` takes any command.
+
 ## [0.14.0] - 2026-12-13
 
 The evaluation marketplace, the last item on the roadmap: benchmarks, agent contracts and release policies as signed, shareable packs. They carry provenance and licence metadata, and are installed only after their digest, signature and licence are checked.

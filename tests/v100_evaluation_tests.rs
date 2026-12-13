@@ -292,6 +292,7 @@ fn dataset_digest_mismatch_and_contamination() {
         corpora: vec![corpus.clone()],
         ngram: 8,
         max_overlap: max,
+        ..Default::default()
     };
     let r = dataset::check_dataset(&ds, Some((&manifest_path, &m)), &opts(0.05)).unwrap();
     let c = r

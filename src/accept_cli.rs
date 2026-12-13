@@ -586,6 +586,18 @@ pub struct EvalDatasetArgs {
     /// Largest acceptable share of overlapping items
     #[arg(long, default_value_t = 0.0)]
     pub max_overlap: f64,
+    /// Embeddings of the dataset items (JSONL: id, vector, model?, text_sha256?)
+    #[arg(long, requires = "corpus_embeddings")]
+    pub embeddings: Option<PathBuf>,
+    /// Embeddings of a declared corpus, from the same model; repeatable
+    #[arg(long = "corpus-embeddings", requires = "embeddings")]
+    pub corpus_embeddings: Vec<PathBuf>,
+    /// Cosine similarity at or above which an item counts as contaminated
+    #[arg(long, default_value_t = 0.95)]
+    pub similarity: f64,
+    /// Largest acceptable share of semantically contaminated items
+    #[arg(long, default_value_t = 0.0)]
+    pub max_semantic_overlap: f64,
     #[arg(long)]
     pub output: Option<PathBuf>,
 }
@@ -709,6 +721,10 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     corpora: a.against,
                     ngram: a.ngram,
                     max_overlap: a.max_overlap,
+                    item_embeddings: a.embeddings,
+                    corpus_embeddings: a.corpus_embeddings,
+                    similarity: a.similarity,
+                    max_semantic_overlap: a.max_semantic_overlap,
                 },
             )?;
             finish(&report, a.output.as_deref())
@@ -876,20 +892,31 @@ pub enum ImportSource {
     /// AegisQ scan, probe, policy-check, bench or diff JSON (cryptographic
     /// inventory and post-quantum readiness)
     Aegisq(AegisqArgs),
-    /// Kani, Dafny, TLC or SMT solver output (formal evidence, within its scope)
+    /// Kani, Prusti, Dafny, TLC or SMT solver output (formal evidence, within its scope)
     Formal(FormalArgs),
+    /// OpenTelemetry spans (OTLP/JSON) as agent-trace JSONL for `eval agent`
+    Otel(OtelArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct OtelArgs {
+    /// OTLP/JSON file (one export document, or one per line)
+    pub file: PathBuf,
+    /// Write the trace JSONL here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 pub struct FormalArgs {
-    /// The tool's text output (`cargo kani`, `dafny verify`, `tlc`, `z3`/`cvc5`)
+    /// The tool's text output (`cargo kani`, `cargo prusti`, `dafny verify`, `tlc`, `z3`/`cvc5`)
     pub file: PathBuf,
     #[arg(long, value_enum)]
     pub tool: formal::Tool,
     /// Subject the result is about (default: the file name)
     #[arg(long)]
     pub subject: Option<String>,
-    /// Name in check ids for Dafny, TLC and SMT (default: the subject)
+    /// Name in check ids for Prusti, Dafny, TLC and SMT (default: the subject)
     #[arg(long)]
     pub name: Option<String>,
     /// Specification, harness or model file the result is about; repeatable
@@ -921,6 +948,30 @@ pub struct AegisqArgs {
 pub fn run_import(src: ImportSource) -> Result<ExitCode> {
     let a = match src {
         ImportSource::Aegisq(a) => a,
+        ImportSource::Otel(o) => {
+            let text = std::fs::read_to_string(&o.file)
+                .with_context(|| format!("Failed to read {}", o.file.display()))?;
+            let converted = codeproof::accept::eval::otel::convert(&text)?;
+            let mut out = String::new();
+            for r in &converted.runs {
+                out.push_str(&serde_json::to_string(r)?);
+                out.push('\n');
+            }
+            match &o.output {
+                Some(p) => std::fs::write(p, out)
+                    .with_context(|| format!("Failed to write {}", p.display()))?,
+                None => print!("{out}"),
+            }
+            eprintln!(
+                "{} span(s) -> {} run(s)",
+                converted.spans,
+                converted.runs.len()
+            );
+            for n in &converted.notes {
+                eprintln!("note: {n}");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         ImportSource::Formal(f) => {
             let report = formal::import(
                 &f.file,

@@ -41,7 +41,7 @@ These make CodeProof something a deployment pipeline can depend on. Shipped: the
 
 ### v0.10: Model and agent evaluation (P0) — shipped in 0.10.0
 
-Shipped: `codeproof eval model | compare | agent | dataset` and the Intelligence OS `model_evaluation` and `agent_contract` records. Still open: OpenTelemetry trace import, embedding-based contamination, and reference adapters for specific model servers.
+Shipped: `codeproof eval model | compare | agent | dataset` and the Intelligence OS `model_evaluation` and `agent_contract` records. OpenTelemetry trace import and embedding-based contamination followed in 0.15.0. Still open: reference adapters for specific model servers.
 
 | Feature | Deliverable |
 | --- | --- |
@@ -104,7 +104,7 @@ Shipped in 0.13.0:
 
 ### Later (P3) — shipped in 0.13.0 and 0.14.0
 
-`import formal --tool kani|dafny|tlc|smt` shipped in 0.13.0, and the evaluation marketplace (`codeproof pack`) in 0.14.0.
+`import formal --tool kani|dafny|tlc|smt` shipped in 0.13.0, the evaluation marketplace (`codeproof pack`) in 0.14.0, and Prusti in 0.15.0.
 
 | Feature | Deliverable |
 | --- | --- |
