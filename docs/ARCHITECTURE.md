@@ -94,7 +94,8 @@ verification report ──evidence──▶ acceptance report (subject + checks)
   `binds`, never-fake-a-pass status mapping).
 - `eval`: adapters that turn recorded artifacts into evidence: `model`
   (scores, Wilson intervals, paired regression), `agent` (trace
-  contracts), `otel` (OpenTelemetry spans as agent traces), `dataset`
+  contracts), `otel` (OpenTelemetry spans as agent traces), `serving`
+  (OpenAI-compatible model-server adapter), `dataset`
   (provenance, integrity, n-gram and embedding contamination), `judge`
   (LLM-judge calibration against human labels, review queue),
   `adversarial` (deterministic perturbations of failures and near misses,
@@ -123,7 +124,7 @@ verification report ──evidence──▶ acceptance report (subject + checks)
 | CLI | `src/main.rs` (clap) |
 | GitHub Action | `action.yml` (composite; runs the CLI) |
 | MCP server | `mcp::serve_stdio_with_config` |
-| JSON API | `api::serve` (JSON Lines, API version 1) |
+| JSON API | `api::serve` (JSON Lines, API version 1) and `api_http::serve` (HTTP, same requests) |
 | Intelligence OS | `codeproof export intelos` (evidence envelope v1) |
 | Library | `verifier::verify_project` (see the crate docs for the supported API) |
 

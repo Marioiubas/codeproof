@@ -28,7 +28,7 @@ Rules that follow from this:
 
 ### v0.9: Acceptance core (P0, software-first) — shipped in 0.9.0
 
-These make CodeProof something a deployment pipeline can depend on. Shipped: the unified report, release policies, the protected gate with signed approvals and decisions, the JSON Lines API and the Intelligence OS envelope export. Still open: the HTTP transport and `cargo-semver-checks` for the API, and a package-level helper index for the remaining false positives (see CHANGELOG).
+These make CodeProof something a deployment pipeline can depend on. Shipped: the unified report, release policies, the protected gate with signed approvals and decisions, the JSON Lines API and the Intelligence OS envelope export. The HTTP transport followed in 0.16.0. Still open: `cargo-semver-checks` for the API, and a package-level helper index for the remaining false positives (see CHANGELOG).
 
 | Feature | Deliverable |
 | --- | --- |
@@ -41,7 +41,7 @@ These make CodeProof something a deployment pipeline can depend on. Shipped: the
 
 ### v0.10: Model and agent evaluation (P0) — shipped in 0.10.0
 
-Shipped: `codeproof eval model | compare | agent | dataset` and the Intelligence OS `model_evaluation` and `agent_contract` records. OpenTelemetry trace import and embedding-based contamination followed in 0.15.0. Still open: reference adapters for specific model servers.
+Shipped: `codeproof eval model | compare | agent | dataset` and the Intelligence OS `model_evaluation` and `agent_contract` records. OpenTelemetry trace import and embedding-based contamination followed in 0.15.0. The reference adapter for OpenAI-compatible model servers (`eval model --endpoint`) followed in 0.16.0.
 
 | Feature | Deliverable |
 | --- | --- |
