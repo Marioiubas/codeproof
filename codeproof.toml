@@ -342,3 +342,11 @@ criticality = "critical"
 files = ["src/accept/pack.rs"]
 tests = ["CP-41"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-42"
+title = "Open evaluation items: OpenTelemetry spans read as agent traces, embedding-similarity contamination that refuses mixed models, mismatched dimensions and stale or missing vectors, and Prusti results proven only without errors or unchecked items"
+criticality = "high"
+files = ["src/accept/eval/otel.rs", "src/accept/eval/dataset.rs", "src/accept/import/formal.rs"]
+tests = ["CP-42"]
+min_assertions = 20

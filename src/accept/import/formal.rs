@@ -1,5 +1,5 @@
-//! Formal verification results as `formal` evidence: Kani, Dafny, TLC and
-//! SMT solvers (Z3, cvc5).
+//! Formal verification results as `formal` evidence: Kani, Prusti, Dafny,
+//! TLC and SMT solvers (Z3, cvc5).
 //!
 //! This is the only source in CodeProof whose checks may say "proven", and
 //! only within a stated scope, which every check carries in its `scope`
@@ -9,6 +9,10 @@
 //!   input the harness admits, up to the loop bounds; a failed unwinding
 //!   assertion means the bound was too small, so the result is
 //!   inconclusive, not a defect.
+//! - **Prusti**: deductive verification of Rust functions against their
+//!   Prusti specifications. `#[trusted]` functions and external
+//!   specifications are assumed, not proven, and unsupported features
+//!   leave items unchecked, so they make the result inconclusive.
 //! - **Dafny**: deductive verification of the program's annotated
 //!   specifications. It is only as strong as the specifications, and
 //!   `assume` statements weaken it.
@@ -33,6 +37,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Tool {
     Kani,
+    Prusti,
     Dafny,
     Tlc,
     Smt,
@@ -42,6 +47,7 @@ impl Tool {
     fn label(&self) -> &'static str {
         match self {
             Self::Kani => "kani",
+            Self::Prusti => "prusti",
             Self::Dafny => "dafny",
             Self::Tlc => "tlc",
             Self::Smt => "smt",
@@ -181,6 +187,74 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
         checks.push(c);
     }
     Ok(checks)
+}
+
+fn prusti(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
+    const SCOPE: &str = "deductive verification of Rust functions against their Prusti specifications; #[trusted] functions and external specifications are assumed";
+    let errors: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("[Prusti: verification error]"))
+        .collect();
+    let unchecked: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            l.contains("[Prusti: unsupported feature]")
+                || l.contains("[Prusti: internal error]")
+                || l.contains("[Prusti: invalid specification]")
+        })
+        .collect();
+    let success = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Successful verification of "))
+        .and_then(first_number);
+    let attempted = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Verification of "))
+        .and_then(first_number);
+    let failed_summary = text.lines().any(|l| l.trim() == "Verification failed");
+    if errors.is_empty() && unchecked.is_empty() && success.is_none() && attempted.is_none() {
+        bail!("no Prusti verification lines: is this `cargo prusti` output?");
+    }
+    let mut c = formal(
+        format!("formal.prusti.{}", safe(name)),
+        format!("Prusti verification of `{name}`"),
+        SCOPE,
+    )
+    .measure("verification_errors", errors.len() as f64)
+    .measure("unchecked", unchecked.len() as f64);
+    if let Some(n) = attempted {
+        c = c.measure("items", n);
+    }
+    if let Some(n) = success {
+        c = c.measure("verified_items", n);
+    }
+    if let Some(v) = version {
+        c = c.attr("tool_version", v);
+    }
+    c = if !errors.is_empty() {
+        let mut c = c.verdict(CheckVerdict::Fail);
+        for l in errors.iter().take(5) {
+            c = c.reason(l.trim().to_string());
+        }
+        c
+    } else if !unchecked.is_empty() {
+        let mut c = c.verdict(CheckVerdict::Inconclusive);
+        for l in unchecked.iter().take(5) {
+            c = c.reason(l.trim().to_string());
+        }
+        c
+    } else if failed_summary {
+        c.verdict(CheckVerdict::Fail)
+            .reason("Prusti reported `Verification failed`")
+    } else {
+        match success {
+            Some(n) if n > 0.0 => proven(c),
+            _ => c
+                .verdict(CheckVerdict::Inconclusive)
+                .reason("no successful verification was reported"),
+        }
+    };
+    Ok(vec![c])
 }
 
 fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
@@ -387,6 +461,7 @@ fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
 fn version_line(tool: Tool, text: &str) -> Option<String> {
     let needle = match tool {
         Tool::Kani => "Kani Rust Verifier",
+        Tool::Prusti => "Prusti version",
         Tool::Dafny => "Dafny ",
         Tool::Tlc => "TLC2 Version",
         Tool::Smt => return None,
@@ -409,6 +484,7 @@ pub fn import(output: &Path, opts: &FormalOptions) -> Result<AcceptanceReport> {
     let version = version_line(opts.tool, &text);
     let mut checks = match opts.tool {
         Tool::Kani => kani(&text, version.as_deref())?,
+        Tool::Prusti => prusti(&text, &name, version.as_deref())?,
         Tool::Dafny => dafny(&text, &name, version.as_deref())?,
         Tool::Tlc => tlc(&text, &name, version.as_deref())?,
         Tool::Smt => smt(&text, &name, version.as_deref())?,
