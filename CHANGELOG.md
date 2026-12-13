@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.17.0] - 2026-12-13
+
+The last two open roadmap items: test helpers resolved across a package instead of one file, which removes most of the remaining Go and Rust false positives on the corpus, and API compatibility checks in CI.
+
+### Changed (false positives)
+- **Package-level helper index**: an assertion helper or assertion macro defined in another file of the same package now counts, as same-file helpers already did. A helper with no return value still cannot discard a return value. Scopes:
+  - **Go**: the `_test.go` files of one directory. Non-test files never contribute, so a production function that panics is not mistaken for an assertion.
+  - **Rust integration tests**: every file under a `tests/` directory (`tests/util.rs`, `tests/common/mod.rs`).
+  - **Rust source trees**: the crate's `src` tree. Files named like `testutil.rs` or `test_helpers.rs` share their helper functions. Every file shares its `macro_rules!` macros, which Rust makes visible crate-wide.
+- Corpus:
+  - cobra: CP003 15 → 2, CP012 49 → 15. Helpers such as `assertNoErr` live in `cobra_test.go`.
+  - ripgrep: CP003 86 → 3, CP012 58 → 3. The printer's `assert_eq_printed!` lives in `macros.rs`, and the searcher's `SearcherTester::test()` in `testutil.rs`.
+  - No rule's count rose; the regression (30/30) and dev (41/39) benches are unchanged. `corpus/baseline.json` is lowered accordingly.
+
+### Added
+- **API compatibility in CI**: a `cargo-semver-checks` job compares the supported library API (items not marked `#[doc(hidden)]`) with the pull request's base and fails on a breaking change that the version in `Cargo.toml` does not allow.
+- Requirement CP-44 and `tests/v170_package_helpers_tests.rs`.
+
+### Known limitations
+- Rust helper functions are shared only from test-named files. A helper in an arbitrarily named module (`src/fixtures.rs`) is still resolved only within its own file.
+- Python, JavaScript/TypeScript and Java keep their existing helper resolution (cross-file exports for TS/JS, same-file for the others).
+- Before 1.0, any minor version bump allows breaking changes, so the semver check mainly guards patch releases.
+
 ## [0.16.0] - 2026-12-13
 
 The last open roadmap items for model evaluation and the API: a built-in adapter for OpenAI-compatible model servers, and an HTTP transport for the verification API.

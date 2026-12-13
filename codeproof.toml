@@ -358,3 +358,11 @@ criticality = "critical"
 files = ["src/accept/eval/serving.rs", "src/api_http.rs"]
 tests = ["CP-43"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-44"
+title = "Package-level test helpers: assertion helpers from sibling Go test files, Rust integration-test trees and crate macros count as assertions, while production functions that panic and helpers from other packages do not"
+criticality = "high"
+files = ["src/dataflow/helpers.rs", "src/analyzer/mod.rs"]
+tests = ["CP-44"]
+min_assertions = 8
