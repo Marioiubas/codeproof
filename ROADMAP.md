@@ -28,7 +28,7 @@ Rules that follow from this:
 
 ### v0.9: Acceptance core (P0, software-first) — shipped in 0.9.0
 
-These make CodeProof something a deployment pipeline can depend on. Shipped: the unified report, release policies, the protected gate with signed approvals and decisions, the JSON Lines API and the Intelligence OS envelope export. The HTTP transport followed in 0.16.0; `cargo-semver-checks` in CI and the package-level helper index in 0.17.0.
+These make CodeProof something a deployment pipeline can depend on. Shipped: the unified report, release policies, the protected gate with signed approvals and decisions, the JSON Lines API and the Intelligence OS envelope export. The HTTP transport followed in 0.16.0; `cargo-semver-checks` in CI and the package-level helper index in 0.17.0, extended to Java, Python and JavaScript/TypeScript in 0.18.0.
 
 | Feature | Deliverable |
 | --- | --- |

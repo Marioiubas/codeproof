@@ -366,3 +366,11 @@ criticality = "high"
 files = ["src/dataflow/helpers.rs", "src/analyzer/mod.rs"]
 tests = ["CP-44"]
 min_assertions = 8
+
+[[requirements]]
+id = "CP-45"
+title = "Assertion helpers for Java, Python and JavaScript/TypeScript: helpers from the same file, the same package or test tree, and helpers reached through other helpers count as assertions; Java calls to methods declared void everywhere discard nothing; pytest-style collection excludes fixtures and methods of non-test classes; non-asserting helpers, production files and other packages contribute nothing"
+criticality = "high"
+files = ["src/dataflow/helpers.rs", "src/analyzer/java.rs", "src/analyzer/python.rs", "src/analyzer/js_ts.rs"]
+tests = ["CP-45"]
+min_assertions = 10

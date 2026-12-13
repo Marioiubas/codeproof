@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.18.0] - 2026-12-13
+
+Assertion helpers for Java, Python and JavaScript/TypeScript, which had none, and the test-collection mistakes behind most of the remaining false positives on the corpus.
+
+### Changed (false positives)
+- **Assertion helpers for Java, Python and JavaScript/TypeScript**, as Go and Rust have had since 0.17.0:
+  - **Same file**: a helper (a method not annotated `@Test`, a Python function not collected as a test, a named JS function, function expression, exported function or object method) whose body asserts counts as an assertion where a test calls it.
+  - **Through other helpers**: a helper that calls an asserting helper asserts too (`assertNullSafe` → `testNullSerializationAndDeserialization` → `assertThat`). This also applies to Go and Rust.
+  - **Package scope**: a Java package's test classes, a Python directory's test modules and `conftest.py`, every file of a JavaScript/TypeScript test tree (`test/support/utils.js`). Production files never share helpers.
+- **Java assertions**: the assertionless-test rule now recognises what the data-flow rules already did. That means any `assert*` call, `fail`, Mockito-style `verify` and fluent chains rooted in one (Truth, AssertJ). A chain counts once.
+- **Java `void` methods** (CP012): a call to a method that every declaration in the repository declares `void` (`reader.nextNull()`) no longer counts as a discarded return value. A name declared with a return type anywhere, even in another class, is still treated as possibly discarding one.
+- **Supertest builders in a variable**: `var test = request(app).post('/')` followed by `test.expect(413, done)` is an assertion.
+- **Test collection**:
+  - **JavaScript**: a call to a local function named `test` or `it` (a helper that registers tests) is no longer a test.
+  - **Python**: tests are what pytest or unittest would collect. Methods of non-test classes (`Flask.test_client()`), fixtures (`@pytest.fixture def test_apps`), functions in `conftest.py` and functions nested in other functions are no longer tests.
+- Corpus:
+  - express: CP003 125 → 11.
+  - gson: CP003 109 → 15, CP012 42 → 32.
+  - flask: CP003 14 → 2.
+  - requests: CP003 14 → 12.
+  - Test counts: express 1164 → 1159 and flask 395 → 391; the removed entries were not tests.
+  - No rule's count rose; the regression (30/30) and dev (41/39) benches are unchanged. `corpus/baseline.json` is lowered accordingly.
+
+### Added
+- Requirement CP-45 and `tests/v180_language_helpers_tests.rs`.
+
+### Known limitations
+- Helpers are matched by name, not by resolved symbol. A method of another class with the same name as an asserting helper counts too.
+- A Java helper in another package is not visible, even when called qualified (`DefaultTypeAdaptersTest.helper(...)` from `internal/sql`).
+- The `void` index is by method name across the repository, so `beginArray()` stays a possible discarded return in gson because `JsonWriter.beginArray()` returns a value.
+- JavaScript tests that finish only by calling `done()` (express's router tests) are still reported as assertionless; completion is not treated as an assertion.
+
 ## [0.17.0] - 2026-12-13
 
 The last two open roadmap items: test helpers resolved across a package instead of one file, which removes most of the remaining Go and Rust false positives on the corpus, and API compatibility checks in CI.

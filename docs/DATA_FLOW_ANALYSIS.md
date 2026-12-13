@@ -9,6 +9,20 @@
 - **`CP013` (`CriticalBehaviorHiddenBehindMocks`)**: Test mocks or patches the target module (`vi.mock`, `jest.mock`, `@patch`, `monkeypatch.setattr`) and asserts mocked outputs (`ValueOrigin::MockedProduction`) with zero unmocked `ProductionDerived` assertions.
 - **Test C (Clean Behavioral Assertion)**: Asserts production-derived outputs, destructured async values, `.rejects`/`.toThrow()`, `with pytest.raises(...)`, `&mut`/receiver-mutated Rust buffers, callback-captured state, Go `if got := Fn(); got != want { t.Fatal(...) }` / `assert.*`, or Java `new Service()` / `assertThrows(...)`.
 
+## Assertion Helpers (all languages)
+
+A call to a helper that asserts counts as an assertion (CP003) and as an assertion of unknown subject (CP009, CP012). `dataflow::helpers` collects, per file, the non-test functions whose body asserts and the names each other function calls; a helper that calls an asserting helper, directly or through others, asserts too. Helpers are visible within the file and across its package (`package_scope`):
+
+| Language | Package | Files that share helpers |
+| --- | --- | --- |
+| Go | one directory | `_test.go` files |
+| Rust | a `tests/` tree; else the crate's `src` tree | every file of a `tests/` tree; test-named source files (functions) and every source file (`macro_rules!` macros) |
+| Java | one directory (one package) | test classes (under `src/test/` or named `*Test`, `*Tests`, `*IT`) |
+| Python | one directory | test modules and `conftest.py` |
+| JavaScript/TypeScript | a test tree (`test/`, `tests/`, `__tests__/`, `spec/`); else one directory | every file of a test tree; elsewhere, test files only |
+
+Production files never share helpers, so a production function that throws or panics is not taken for an assertion. Java also gets a repository-wide index of method names: a call to a name that every declaration in the repository declares `void` discards nothing; a name declared with a return type anywhere stays a possible discarded return.
+
 ## Cross-File TS/JS Test-Helper Resolution
 
 `resolve_ts_helper_exports` summarizes exported helper functions in test-helper modules (`tests/helpers.ts`, `*helper*`, `*fixture*`, `*support*`):

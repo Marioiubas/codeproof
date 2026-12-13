@@ -12,27 +12,27 @@
   "express": {
     "files": 142,
     "findings": {
-      "assertionless_test": 125
+      "assertionless_test": 11
     },
-    "tests": 1164
+    "tests": 1159
   },
   "flask": {
     "files": 83,
     "findings": {
-      "assertionless_test": 14,
+      "assertionless_test": 2,
       "disconnected_assertion": 64,
       "ignored_production_return": 11,
       "placeholder_impl": 12,
       "swallowed_error": 3
     },
-    "tests": 395
+    "tests": 391
   },
   "gson": {
     "files": 271,
     "findings": {
-      "assertionless_test": 109,
+      "assertionless_test": 15,
       "disconnected_assertion": 1,
-      "ignored_production_return": 42,
+      "ignored_production_return": 32,
       "placeholder_impl": 26,
       "skipped_test": 18,
       "swallowed_error": 8,
@@ -43,7 +43,7 @@
   "requests": {
     "files": 37,
     "findings": {
-      "assertionless_test": 14,
+      "assertionless_test": 12,
       "disconnected_assertion": 18,
       "excessive_mocking": 1,
       "ignored_production_return": 4,

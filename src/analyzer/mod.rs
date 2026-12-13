@@ -141,14 +141,18 @@ pub fn package_helpers(
     files: &[ScannedFile],
 ) -> std::collections::BTreeMap<String, crate::dataflow::helpers::FileHelpers> {
     use crate::dataflow::helpers::{self, FileHelpers, Share, package_scope};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     // Helpers per peer file, grouped by scope.
     let mut peers: BTreeMap<String, Vec<(&str, FileHelpers)>> = BTreeMap::new();
+    // Java return types, repository-wide: a call to a method that every
+    // declaration of that name declares `void` discards nothing.
+    let mut java_void = BTreeSet::new();
+    let mut java_value = BTreeSet::new();
     for f in files {
         let Some((scope, share)) = package_scope(f.language, &f.rel_path) else {
             continue;
         };
-        if share == Share::Nothing {
+        if share == Share::Nothing && f.language != Language::Java {
             continue;
         }
         let mut parser = Parser::new();
@@ -158,14 +162,23 @@ pub fn package_helpers(
         let Some(tree) = parser.parse(&f.source, None) else {
             continue;
         };
-        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match f.language {
-            Language::Go => helpers::go_file_helpers(tree.root_node(), &f.source),
-            _ => helpers::rust_file_helpers(tree.root_node(), &f.source),
+        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            helpers::file_helpers(f.language, tree.root_node(), &f.source)
         }));
         if let Ok(mut h) = parsed {
-            if share == Share::Macros {
-                h.asserting.clear();
-                h.no_return.clear();
+            if f.language == Language::Java {
+                java_void.extend(h.no_return.iter().cloned());
+                java_value.extend(h.returns_value.iter().cloned());
+            }
+            match share {
+                Share::Nothing => continue,
+                Share::Macros => {
+                    h.asserting.clear();
+                    h.no_return.clear();
+                    h.returns_value.clear();
+                    h.calls.clear();
+                }
+                Share::All => {}
             }
             if h.is_empty() {
                 continue;
@@ -192,6 +205,13 @@ pub fn package_helpers(
         }
         if !merged.is_empty() {
             out.insert(f.rel_path.clone(), merged);
+        }
+    }
+    if !java_void.is_empty() || !java_value.is_empty() {
+        for f in files.iter().filter(|f| f.language == Language::Java) {
+            let entry = out.entry(f.rel_path.clone()).or_default();
+            entry.no_return.extend(java_void.iter().cloned());
+            entry.returns_value.extend(java_value.iter().cloned());
         }
     }
     out
@@ -240,7 +260,7 @@ fn analyze_source_with_helpers(
             );
         }
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
-            js_ts::analyze(root, source, rel_path, is_test_file, &mut analysis);
+            js_ts::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
             if is_test_file {
                 if let Some(helpers) = ts_helpers {
                     crate::dataflow::analyze_ts_dataflow_with_helpers(
@@ -256,7 +276,7 @@ fn analyze_source_with_helpers(
             }
         }
         Language::Python => {
-            python::analyze(root, source, rel_path, is_test_file, &mut analysis);
+            python::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
             if is_test_file {
                 crate::dataflow::analyze_python_dataflow(root, source, rel_path, &mut analysis);
             }
@@ -274,8 +294,14 @@ fn analyze_source_with_helpers(
             }
         }
         Language::Java => {
-            java::analyze(root, source, rel_path, is_test_file, &mut analysis);
-            crate::dataflow::analyze_java_dataflow(root, source, rel_path, &mut analysis);
+            java::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            crate::dataflow::analyze_java_dataflow_with_package(
+                root,
+                source,
+                rel_path,
+                package,
+                &mut analysis,
+            );
         }
     }
 
