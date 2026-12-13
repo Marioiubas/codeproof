@@ -334,3 +334,11 @@ criticality = "critical"
 files = ["src/accept/manifests.rs", "src/accept/attest.rs", "src/accept/remediation.rs", "src/accept/eval/adversarial.rs", "src/accept/import/formal.rs", "src/accept/eval/judge.rs", "src/accept/gate.rs"]
 tests = ["CP-40"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-41"
+title = "Evaluation marketplace: reproducible signed packs of benchmarks, contracts and policies with provenance and licence metadata, a catalogue, installs that refuse digest mismatches, untrusted publishers, disallowed licences and unsafe paths, and pack verification as gate evidence"
+criticality = "critical"
+files = ["src/accept/pack.rs"]
+tests = ["CP-41"]
+min_assertions = 20

@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.14.0] - 2026-12-13
+
+The evaluation marketplace, the last item on the roadmap: benchmarks, agent contracts and release policies as signed, shareable packs. They carry provenance and licence metadata, and are installed only after their digest, signature and licence are checked.
+
+### Added
+- **`codeproof pack build <DIR>`**: turns a directory with `codeproof-pack.toml` into one bundle file (`codeproof-pack/1`).
+  - The manifest states the name, a `MAJOR.MINOR.PATCH` version, kinds (`benchmark`, `dataset`, `contract`, `policy`, `rubric`, `probe`), a required SPDX licence, a summary and authors, and provenance: source, method, collection date, and the corpora the content must not appear in.
+  - The bundle holds every non-hidden text file with its SHA-256 and a content digest, and the same inputs always give the same bundle. Binary files and symlinks are refused.
+- **`codeproof pack sign <BUNDLE> --key <KEY>`**: the publisher's attestation over the bundle's exact bytes, for the purpose `pack`.
+- **`codeproof pack index <DIR>`**: a catalogue (`codeproof-pack-index/1`) of the signed bundles in a directory, with each bundle's digest and publisher key id. Unsigned or tampered bundles are refused.
+- **`codeproof pack search --index <PATH|URL> [QUERY]`**: lists packs by name, summary or kind.
+- **`codeproof pack install <NAME[@VERSION]> --index <PATH|URL> --trust <KEY|DIR> --allow-licence <SPDX>`**: installs a pack under `.codeproof/packs/<name>/<version>/` and records it in `codeproof.packs.lock`. Without a version it takes the newest release, never a pre-release. It refuses the pack unless:
+  - its licence is allowed (or `--accept-any-licence` is given);
+  - the publisher key is trusted;
+  - the downloaded bundle matches the catalogue's digest;
+  - the attestation verifies;
+  - the manifest matches the catalogue entry;
+  - every path is a plain relative path.
+
+  Catalogues and bundles are read from local paths or `https://` URLs (through `curl`, https only, capped at 64 MiB). Transport is not trusted: everything is checked after download.
+- **`codeproof pack verify`**: re-checks installed packs as acceptance evidence. For each pack it reports `pack.<name>@<version>.integrity` (installed files and the stored bundle unchanged), `.signature` (from a trusted key; inconclusive with no keys given) and `.licence` (on the allow-list; informational without one). A release policy can require, for example, `checks = "pack.*.signature"`.
+- Requirement CP-41 and `tests/v140_marketplace_tests.rs`.
+
+### Known limitations
+- A signature shows who published a pack, not that its benchmark is sound or uncontaminated; check a pack's datasets with `eval dataset`.
+- Key ids identify keys, not organisations: obtain publishers' keys out of band.
+- There is no hosted catalogue: any directory or https location serving `index.json` and its bundles is one.
+- Packs hold text files only.
+
 ## [0.13.1] - 2026-12-13
 
 The AegisQ policy-check importer, checked against real AegisQ output.

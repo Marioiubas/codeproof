@@ -102,9 +102,9 @@ Shipped in 0.13.0:
 | Automated remediation | Proposes fixes. Each fix is re-evaluated independently by a fresh gate run under the same protected policy; the proposer can never approve its own fix. |
 | Infrastructure verification | Checks deployment configuration (manifests, IaC policy) as `static` evidence and runtime health probes as `observed` evidence. |
 
-### Later (P3) — formal adapters shipped in 0.13.0
+### Later (P3) — shipped in 0.13.0 and 0.14.0
 
-`import formal --tool kani|dafny|tlc|smt` shipped in 0.13.0. The evaluation marketplace is still planned.
+`import formal --tool kani|dafny|tlc|smt` shipped in 0.13.0, and the evaluation marketplace (`codeproof pack`) in 0.14.0.
 
 | Feature | Deliverable |
 | --- | --- |

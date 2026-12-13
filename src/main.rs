@@ -445,6 +445,12 @@ enum Commands {
     /// Check that a fresh gate decision about a fix is independent and
     /// comparable to the decision it remediates
     Remediation(accept_cli::RemediationArgs),
+    /// Evaluation marketplace: build, sign, index, search, install and verify
+    /// packs of benchmarks, contracts and policies
+    Pack {
+        #[command(subcommand)]
+        command: accept_cli::PackCommand,
+    },
     /// Sign or verify a file for a purpose (reviewer labels, golden-set additions)
     Attest {
         #[command(subcommand)]
@@ -1061,6 +1067,7 @@ fn run() -> Result<ExitCode> {
         Commands::Import { source } => accept_cli::run_import(source),
         Commands::Attest { command } => accept_cli::run_attest(command),
         Commands::Remediation(a) => accept_cli::run_remediation(a),
+        Commands::Pack { command } => accept_cli::run_pack(command),
         Commands::Remote(a) => accept_cli::run_remote(a),
         Commands::Monitor(a) => accept_cli::run_monitor(a),
         Commands::Golden { command } => accept_cli::run_golden(command),
