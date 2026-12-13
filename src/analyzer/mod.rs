@@ -148,11 +148,13 @@ pub fn package_helpers(
     // declaration of that name declares `void` discards nothing.
     let mut java_void = BTreeSet::new();
     let mut java_value = BTreeSet::new();
+    // Python classes, repository-wide, to find overridden base methods.
+    let mut py_classes = Vec::new();
     for f in files {
         let Some((scope, share)) = package_scope(f.language, &f.rel_path) else {
             continue;
         };
-        if share == Share::Nothing && f.language != Language::Java {
+        if share == Share::Nothing && !matches!(f.language, Language::Java | Language::Python) {
             continue;
         }
         let mut parser = Parser::new();
@@ -169,6 +171,13 @@ pub fn package_helpers(
             if f.language == Language::Java {
                 java_void.extend(h.no_return.iter().cloned());
                 java_value.extend(h.returns_value.iter().cloned());
+            }
+            if f.language == Language::Python
+                && let Ok(classes) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    helpers::python_classes(tree.root_node(), &f.source)
+                }))
+            {
+                py_classes.extend(classes);
             }
             match share {
                 Share::Nothing => continue,
@@ -205,6 +214,13 @@ pub fn package_helpers(
         }
         if !merged.is_empty() {
             out.insert(f.rel_path.clone(), merged);
+        }
+    }
+    let py_overridden = helpers::python_overridden(&py_classes);
+    if !py_overridden.is_empty() {
+        for f in files.iter().filter(|f| f.language == Language::Python) {
+            let entry = out.entry(f.rel_path.clone()).or_default();
+            entry.overridden.extend(py_overridden.iter().cloned());
         }
     }
     if !java_void.is_empty() || !java_value.is_empty() {

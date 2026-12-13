@@ -51,6 +51,10 @@ pub(super) fn visit_go_tests(
 
 pub(super) struct GoTestState<'a> {
     helpers: &'a helpers::FileHelpers,
+    /// Locals whose address is taken (`&v`, as `flags.IntVar(&v, ...)`
+    /// does) or that a closure assigns: production code may set them, so
+    /// a literal initialiser says nothing about their final value.
+    escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
@@ -65,8 +69,11 @@ pub(super) fn analyze_go_test_body<'a>(
     helpers: &'a helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let mut escaped = BTreeSet::new();
+    collect_go_escaped(body, source, false, &mut escaped);
     let mut state = GoTestState {
         helpers,
+        escaped,
         env: BTreeMap::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
@@ -420,7 +427,13 @@ pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>
         }
         "identifier" => {
             let name = node_text(node, source).trim();
-            state.env.get(name).copied().unwrap_or(ValueOrigin::Unknown)
+            match state.env.get(name).copied() {
+                Some(ValueOrigin::LocalPure) if state.escaped.contains(name) => {
+                    ValueOrigin::Unknown
+                }
+                Some(o) => o,
+                None => ValueOrigin::Unknown,
+            }
         }
         "selector_expression" | "index_expression" => {
             if let Some(op) = node
@@ -543,6 +556,64 @@ pub(super) fn go_ignored_prod_symbol(
         return None;
     }
     Some(fn_txt.to_string())
+}
+
+/// Collects locals that may be set outside the test's straight-line code:
+/// operands of `&`, and anything assigned or incremented inside a function
+/// literal (`in_closure`).
+pub(super) fn collect_go_escaped(
+    node: Node<'_>,
+    source: &str,
+    in_closure: bool,
+    out: &mut BTreeSet<String>,
+) {
+    let root_ident = |n: Node<'_>| {
+        let mut cur = n;
+        while matches!(
+            cur.kind(),
+            "selector_expression" | "index_expression" | "parenthesized_expression"
+        ) {
+            match cur
+                .child_by_field_name("operand")
+                .or_else(|| cur.named_child(0))
+            {
+                Some(c) => cur = c,
+                None => break,
+            }
+        }
+        (cur.kind() == "identifier").then(|| node_text(cur, source).trim().to_string())
+    };
+    match node.kind() {
+        "unary_expression"
+            if node
+                .child_by_field_name("operator")
+                .is_some_and(|o| node_text(o, source) == "&") =>
+        {
+            if let Some(id) = node.child_by_field_name("operand").and_then(root_ident) {
+                out.insert(id);
+            }
+        }
+        "assignment_statement" | "inc_statement" | "dec_statement" if in_closure => {
+            let target = node
+                .child_by_field_name("left")
+                .or_else(|| node.named_child(0));
+            if let Some(t) = target {
+                let mut w = t.walk();
+                let targets: Vec<Node<'_>> = if t.kind() == "expression_list" {
+                    t.named_children(&mut w).collect()
+                } else {
+                    vec![t]
+                };
+                out.extend(targets.into_iter().filter_map(root_ident));
+            }
+        }
+        _ => {}
+    }
+    let in_closure = in_closure || node.kind() == "func_literal";
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_go_escaped(ch, source, in_closure, out);
+    }
 }
 
 pub(super) fn collect_go_lhs_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {

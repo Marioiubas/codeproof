@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.19.0] - 2026-12-13
+
+Locals that escape a test's straight-line code, and deliberate default implementations: the two causes behind most of the remaining disconnected-assertion and placeholder findings on the corpus.
+
+### Changed (false positives)
+- **Escaping locals (CP009)**: a local set from a constant is no longer treated as local and pure when something else can change it:
+  - **Go**: its address is taken (`cmd.Flags().BoolVar(&flag, ...)`), or a closure assigns, increments or decrements it (`total++` inside a callback passed to `VisitParents`).
+  - **Python**: a nested function or lambda changes it (`nonlocal`, `global`), or it is changed inside a nested function, loop, `if`, `try` or `match` body (a teardown callback appending to a list, a dict filled in a loop).
+- **Python attributes and in-place changes**: assigning to an attribute or item (`r.max_form_memory_size = 5`, `app.config["X"] = 1`) or calling a mutating method (`append`, `update`, `setdefault`, ...) joins the value's origin into the object, rather than replacing it. An object derived from production code stays production-derived.
+- **Java deliberate defaults (CP001)**: an `@Override` method with an empty body or a bare `UnsupportedOperationException()` (`flush()`, `close()`, `write()` on a read-only stream), and a refusal with an explanatory message (`"Cannot serialize " + getClass().getSimpleName()`), are no longer placeholders. A bare refusal outside an override, an empty non-override method, and a message such as `"Not implemented yet"` still are.
+- **Python base-class defaults (CP001)**: a method with a placeholder body that a subclass anywhere in the repository overrides, directly or through intermediate classes (`JSONProvider.dumps`, `BaseAdapter.send`), is no longer a placeholder.
+- Corpus:
+  - cobra: CP009 19 → 1, CP012 15 → 12.
+  - flask: CP009 64 → 0, CP001 12 → 1.
+  - gson: CP001 26 → 0.
+  - requests: CP009 18 → 0, CP001 6 → 2, CP012 4 → 3.
+  - Compared finding by finding with 0.18.0: 145 findings removed, none added. The removed findings were reviewed by hand.
+  - No rule's count rose; the regression (30/30) and dev (41/39) benches are unchanged. `corpus/baseline.json` is lowered accordingly.
+
+### Added
+- Requirement CP-46 and `tests/v190_escapes_and_defaults_tests.rs`.
+
+### Known limitations
+- Escape analysis is per name within one test, not per value: a local that escapes anywhere in the test is `Unknown` everywhere in it, including before it escapes.
+- Python escape detection covers `nonlocal`/`global` and nested scopes; a local passed to a function that mutates it (`fill(items)`) is still local unless the call is a known mutating method.
+- Python overrides are matched by class name, not resolved symbol; two classes with the same name in different modules share overrides.
+- A Java refusal is judged by its message text; a placeholder phrase this rule does not know is not reported.
+
 ## [0.18.0] - 2026-12-13
 
 Assertion helpers for Java, Python and JavaScript/TypeScript, which had none, and the test-collection mistakes behind most of the remaining false positives on the corpus.

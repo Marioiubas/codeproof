@@ -3,8 +3,8 @@
     "files": 36,
     "findings": {
       "assertionless_test": 2,
-      "disconnected_assertion": 19,
-      "ignored_production_return": 15,
+      "disconnected_assertion": 1,
+      "ignored_production_return": 12,
       "skipped_test": 1
     },
     "tests": 279
@@ -20,9 +20,8 @@
     "files": 83,
     "findings": {
       "assertionless_test": 2,
-      "disconnected_assertion": 64,
       "ignored_production_return": 11,
-      "placeholder_impl": 12,
+      "placeholder_impl": 1,
       "swallowed_error": 3
     },
     "tests": 391
@@ -33,7 +32,6 @@
       "assertionless_test": 15,
       "disconnected_assertion": 1,
       "ignored_production_return": 32,
-      "placeholder_impl": 26,
       "skipped_test": 18,
       "swallowed_error": 8,
       "weak_oracle": 6
@@ -44,10 +42,9 @@
     "files": 37,
     "findings": {
       "assertionless_test": 12,
-      "disconnected_assertion": 18,
       "excessive_mocking": 1,
-      "ignored_production_return": 4,
-      "placeholder_impl": 6,
+      "ignored_production_return": 3,
+      "placeholder_impl": 2,
       "skipped_test": 7,
       "swallowed_error": 6,
       "tautological_assertion": 3

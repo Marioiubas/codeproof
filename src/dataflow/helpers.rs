@@ -49,6 +49,10 @@ pub struct FileHelpers {
     /// For helpers not yet known to assert: the names they call. A helper
     /// that calls an asserting helper asserts too ([`FileHelpers::resolve`]).
     pub calls: BTreeMap<String, BTreeSet<String>>,
+    /// `Class.method` pairs that a subclass somewhere in the repository
+    /// overrides (Python): such a method is a default meant to be replaced,
+    /// so a `raise NotImplementedError` body is not a placeholder.
+    pub overridden: BTreeSet<String>,
 }
 
 impl FileHelpers {
@@ -60,6 +64,7 @@ impl FileHelpers {
             .extend(other.asserting_macros.iter().cloned());
         self.returns_value
             .extend(other.returns_value.iter().cloned());
+        self.overridden.extend(other.overridden.iter().cloned());
         for (name, callees) in &other.calls {
             self.calls
                 .entry(name.clone())
@@ -103,6 +108,7 @@ impl FileHelpers {
             && self.asserting_macros.is_empty()
             && self.returns_value.is_empty()
             && self.calls.is_empty()
+            && self.overridden.is_empty()
     }
 
     pub fn is_asserting_call(&self, callee: &str) -> bool {
@@ -391,6 +397,101 @@ pub fn python_is_test_function(node: Node<'_>, source: &str, file: &str) -> bool
         }
     }
     true
+}
+
+/// The classes a Python file defines: name, base-class names (last dotted
+/// segment) and method names.
+pub fn python_classes(root: Node<'_>, source: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "class_definition"
+            && let Some(name) = n.child_by_field_name("name")
+        {
+            let mut bases = Vec::new();
+            if let Some(sup) = n.child_by_field_name("superclasses") {
+                let mut w = sup.walk();
+                for b in sup.named_children(&mut w) {
+                    if matches!(b.kind(), "identifier" | "attribute") {
+                        let t = node_text(b, source).trim();
+                        bases.push(t.rsplit('.').next().unwrap_or(t).to_string());
+                    }
+                }
+            }
+            let mut methods = Vec::new();
+            if let Some(body) = n.child_by_field_name("body") {
+                let mut w = body.walk();
+                for item in body.named_children(&mut w) {
+                    let def = if item.kind() == "decorated_definition" {
+                        item.child_by_field_name("definition")
+                    } else {
+                        Some(item)
+                    };
+                    if let Some(d) = def.filter(|d| d.kind() == "function_definition")
+                        && let Some(m) = d.child_by_field_name("name")
+                    {
+                        methods.push(node_text(m, source).trim().to_string());
+                    }
+                }
+            }
+            out.push((node_text(name, source).trim().to_string(), bases, methods));
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    out
+}
+
+/// `Base.method` for every method a class overrides from any ancestor
+/// (by class name, across the repository).
+pub fn python_overridden(classes: &[(String, Vec<String>, Vec<String>)]) -> BTreeSet<String> {
+    let mut bases_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (name, bases, _) in classes {
+        bases_of
+            .entry(name.as_str())
+            .or_default()
+            .extend(bases.iter().map(String::as_str));
+    }
+    let mut out = BTreeSet::new();
+    for (name, _, methods) in classes {
+        // Every ancestor, once, guarding against cycles.
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut todo: Vec<&str> = bases_of
+            .get(name.as_str())
+            .map(|b| b.iter().copied().collect())
+            .unwrap_or_default();
+        while let Some(a) = todo.pop() {
+            if a == name || !seen.insert(a) {
+                continue;
+            }
+            if let Some(b) = bases_of.get(a) {
+                todo.extend(b.iter().copied());
+            }
+        }
+        for a in seen {
+            for m in methods {
+                out.insert(format!("{a}.{m}"));
+            }
+        }
+    }
+    out
+}
+
+/// The name of the class a function is a method of, if any.
+pub fn python_enclosing_class(node: Node<'_>, source: &str) -> Option<String> {
+    let mut cur = node.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            "class_definition" => {
+                return p
+                    .child_by_field_name("name")
+                    .map(|n| node_text(n, source).trim().to_string());
+            }
+            "function_definition" => return None,
+            _ => cur = p.parent(),
+        }
+    }
+    None
 }
 
 /// True for a Python call that asserts: unittest's `self.assert*` and

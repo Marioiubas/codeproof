@@ -11,7 +11,12 @@ pub fn analyze(
     package: Option<&FileHelpers>,
     out: &mut FileAnalysis,
 ) {
-    let h = &crate::dataflow::helpers::python_file_helpers(root, source).with_package(package);
+    use crate::dataflow::helpers as hp;
+    let mut h = hp::python_file_helpers(root, source).with_package(package);
+    // Overrides within this file (the package index has the rest).
+    h.overridden
+        .extend(hp::python_overridden(&hp::python_classes(root, source)));
+    let h = &h;
     walk(root, source, file, is_test_file, h, out);
 }
 
@@ -125,9 +130,14 @@ fn walk(
                         source,
                     ));
                 }
+                // A base-class default that a subclass overrides is meant
+                // to be replaced (`JSONProvider.dumps`, `BaseAdapter.send`).
+                let overridden = crate::dataflow::helpers::python_enclosing_class(node, source)
+                    .is_some_and(|c| h.overridden.contains(&format!("{c}.{fn_name}")));
                 if let Some(body) = node.child_by_field_name("body")
                     && is_placeholder_python_block(body, source)
                     && !is_interface_declaration(node, source)
+                    && !overridden
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
