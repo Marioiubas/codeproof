@@ -698,6 +698,14 @@ fn policy_check(v: &Value, opts: &ImportOptions) -> AcceptanceReport {
         } else {
             CheckVerdict::Pass
         };
+        let pending = count("pending");
+        if stale.is_none() && pending > 0 {
+            let when = rule
+                .and_then(|r| s(r, "/after"))
+                .map(|d| format!("after {d}"))
+                .unwrap_or_else(|| "when the rule's deadline passes".into());
+            c = c.reason(format!("{pending} match(es) become violations {when}"));
+        }
         checks.push(c.verdict(verdict));
     }
 

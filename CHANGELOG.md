@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.13.1] - 2026-12-13
+
+The AegisQ policy-check importer, checked against real AegisQ output.
+
+### Added
+- **Real AegisQ fixtures**: `fixtures/aegisq/` holds `aegisq policy check --format json` output from AegisQ 1.1.0-dev, with its v1 JSON schema. It shows a simulated bank under the example NIST IR 8547 policy, evaluated on 2026-12-13 and again on 2036-01-01.
+  - The importer reproduces AegisQ's verdict on both. On 2026-12-13, only the private-key rule fails, with 64 matches pending under the NIST rules. On 2036-01-01, every NIST rule fails on its own count: 65 violations, of which 32 are high and 32 medium.
+  - A second test fails if the fixtures stop carrying a field the schema requires.
+
+### Changed
+- **Pending matches are stated**: a policy rule with pending matches now says when they turn into violations, for example "15 match(es) become violations after 2030-12-31". Until now that was only in the `pending` measurement.
+
 ## [0.13.0] - 2026-12-09
 
 Assurance: the remaining P2 items and the first P3 item. Deployment manifests are checked before they are applied. Human judgments are signed. A fix is accepted only on a fresh decision the proposer did not approve. Hard cases are generated, but join a golden set only with a reviewer's signature. Formal tools are imported as the one source that may say "proven", always within a stated scope.

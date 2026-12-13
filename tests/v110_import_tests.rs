@@ -497,3 +497,120 @@ max = 0
     let rule = res.iter().find(|x| x.rule == "no-critical-crypto").unwrap();
     assert_eq!(rule.outcome, RuleOutcome::Unresolved);
 }
+
+/// Real `aegisq policy check --format json` output (AegisQ 1.1.0-dev, a
+/// simulated bank, the example NIST IR 8547 policy), evaluated on
+/// 2026-12-13 and again on 2036-01-01.
+fn real_policy_check(name: &str) -> AcceptanceReport {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/aegisq")
+        .join(name);
+    aegisq::import(&p, &opts()).unwrap()
+}
+
+// @req(CP-38)
+#[test]
+fn real_policy_check_output_imports_as_aegisq_decided() {
+    // 2026: only the private key is a violation; the NIST rules have 64
+    // matches whose deadlines have not passed.
+    let r = real_policy_check("policy-check-2026.json");
+    assert_eq!(r.verdict, CheckVerdict::Fail);
+    assert_eq!(r.subject.name, "simulated-bank");
+    let policy = check(&r, "aegisq.policy");
+    assert_eq!(policy.verdict, CheckVerdict::Fail);
+    assert_eq!(policy.measurements["violations"], 1.0);
+    assert_eq!(policy.measurements["violations.critical"], 1.0);
+    assert_eq!(policy.measurements["pending"], 64.0);
+    assert_eq!(policy.attributes["fail_on"], "any");
+    assert_eq!(policy.attributes["policy_unreviewed"], "true");
+    assert_eq!(
+        policy.attributes["policy_sha256"],
+        "6631c2f823ef3b73b4a427603747df501c279c6e4a74c0c31edc2ea0d65febf9"
+    );
+    assert!(r.limitations.iter().any(|l| l.contains("UNREVIEWED")));
+    let key = check(&r, "aegisq.policy.rule.aegisq.private-key");
+    assert_eq!(key.verdict, CheckVerdict::Fail);
+    assert_eq!(key.measurements["violation"], 1.0);
+    let sig = check(&r, "aegisq.policy.rule.nist-ir8547-signatures-deprecated");
+    assert_eq!(sig.verdict, CheckVerdict::Pass);
+    assert_eq!(sig.measurements["pending"], 15.0);
+    assert_eq!(sig.attributes["deadline"], "2030-12-31");
+    assert!(
+        sig.reasons
+            .iter()
+            .any(|x| x == "15 match(es) become violations after 2030-12-31"),
+        "{:?}",
+        sig.reasons
+    );
+    let pending_total: f64 = r
+        .checks
+        .iter()
+        .filter(|c| c.id.starts_with("aegisq.policy.rule.nist-"))
+        .map(|c| c.measurements["pending"])
+        .sum();
+    assert_eq!(pending_total, 64.0);
+
+    // 2036: every deadline has passed; each NIST rule fails on its own count.
+    let r = real_policy_check("policy-check-2036.json");
+    assert_eq!(r.verdict, CheckVerdict::Fail);
+    let policy = check(&r, "aegisq.policy");
+    assert_eq!(policy.measurements["violations"], 65.0);
+    assert_eq!(policy.measurements["violations.high"], 32.0);
+    assert_eq!(policy.measurements["violations.medium"], 32.0);
+    assert_eq!(policy.measurements["pending"], 0.0);
+    for (rule, n) in [
+        ("nist-ir8547-signatures-deprecated", 15.0),
+        ("nist-ir8547-signatures-disallowed", 15.0),
+        ("nist-ir8547-key-establishment-deprecated", 14.0),
+        ("nist-ir8547-key-establishment-disallowed", 14.0),
+        ("nist-ir8547-other-deprecated", 3.0),
+        ("nist-ir8547-other-disallowed", 3.0),
+    ] {
+        let c = check(&r, &format!("aegisq.policy.rule.{rule}"));
+        assert_eq!(c.verdict, CheckVerdict::Fail, "{rule}");
+        assert_eq!(c.measurements["violation"], n, "{rule}");
+        assert!(!c.reasons.iter().any(|x| x.contains("become violations")));
+    }
+}
+
+// @req(CP-38)
+#[test]
+fn real_policy_check_fixtures_carry_every_schema_required_field() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aegisq");
+    let read = |n: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(dir.join(n)).unwrap()).unwrap()
+    };
+    let schema = read("policy-check.v1.schema.json");
+    let required = |ptr: &str| -> Vec<String> {
+        schema
+            .pointer(ptr)
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    for name in ["policy-check-2026.json", "policy-check-2036.json"] {
+        let doc = read(name);
+        assert_eq!(doc["schema_version"], "1");
+        assert_eq!(doc["format"], "aegisq-policy-check");
+        let mut objects = vec![("/required", doc.clone())];
+        objects.push(("/$defs/PolicyInfo/required", doc["policy"].clone()));
+        objects.push(("/$defs/ReportInfo/required", doc["report"].clone()));
+        objects.push(("/$defs/Summary/required", doc["summary"].clone()));
+        for r in doc["policy"]["rules"].as_array().unwrap() {
+            objects.push(("/$defs/RuleInfo/required", r.clone()));
+        }
+        let entries = doc["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 65);
+        for e in entries {
+            objects.push(("/$defs/Entry/required", e.clone()));
+            objects.push(("/$defs/FindingRef/required", e["finding"].clone()));
+        }
+        for (ptr, obj) in objects {
+            for key in required(ptr) {
+                assert!(obj.get(&key).is_some(), "{name}: {ptr} field {key} missing");
+            }
+        }
+    }
+}
