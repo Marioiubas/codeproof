@@ -350,3 +350,11 @@ criticality = "high"
 files = ["src/accept/eval/otel.rs", "src/accept/eval/dataset.rs", "src/accept/import/formal.rs"]
 tests = ["CP-42"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-43"
+title = "Model-server adapter and HTTP API: OpenAI-compatible endpoints produce recorded predictions with pinned sampling, keys never reach arguments, files or reports, a server answering as another model cannot pass, and the HTTP API refuses browsers, rebinding, missing tokens and paths outside its root"
+criticality = "critical"
+files = ["src/accept/eval/serving.rs", "src/api_http.rs"]
+tests = ["CP-43"]
+min_assertions = 20

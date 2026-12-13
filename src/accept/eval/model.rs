@@ -106,6 +106,8 @@ fn id_key(v: Option<&Value>) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub id: String,
+    /// What the model is given (`input`, else `prompt`, else `question`).
+    pub input: Value,
     pub expected: Value,
 }
 
@@ -144,8 +146,14 @@ pub fn load_dataset(path: &Path) -> Result<Dataset> {
         if !seen.insert(id.clone()) {
             bail!("{}:{}: duplicate id {id:?}", path.display(), i + 1);
         }
+        let input = ["input", "prompt", "question"]
+            .iter()
+            .find_map(|k| v.get(*k))
+            .cloned()
+            .unwrap_or(Value::Null);
         items.push(Item {
             id,
+            input,
             expected: expected.clone(),
         });
     }

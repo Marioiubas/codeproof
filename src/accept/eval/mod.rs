@@ -11,3 +11,4 @@ pub mod dataset;
 pub mod judge;
 pub mod model;
 pub mod otel;
+pub mod serving;

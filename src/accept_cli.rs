@@ -139,6 +139,19 @@ pub struct ApiArgs {
     /// Allow requests that run repository commands (verify with tests)
     #[arg(long)]
     pub allow_exec: bool,
+    /// Serve over HTTP on IP:PORT instead of JSON Lines on stdin
+    /// (POST /v1, GET /v1/version)
+    #[arg(long)]
+    pub listen: Option<String>,
+    /// Environment variable holding the bearer token every HTTP request must carry
+    #[arg(long, requires = "listen")]
+    pub token_env: Option<String>,
+    /// Paths in HTTP requests must resolve inside this directory
+    #[arg(long, requires = "listen")]
+    pub root: Option<PathBuf>,
+    /// Allow a non-loopback listen address (needs --token-env and --root)
+    #[arg(long, requires = "listen")]
+    pub allow_remote: bool,
 }
 
 fn write_or_print(content: &str, output: Option<&Path>) -> Result<()> {
@@ -307,6 +320,39 @@ pub fn run_export(t: ExportTarget) -> Result<ExitCode> {
 }
 
 pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
+    if let Some(addr) = &a.listen {
+        let token = match &a.token_env {
+            Some(var) => {
+                let t = std::env::var(var)
+                    .with_context(|| format!("environment variable {var} (token) is not set"))?;
+                if t.len() < 16 {
+                    anyhow::bail!("the token in {var} is shorter than 16 characters");
+                }
+                Some(t)
+            }
+            None => None,
+        };
+        let cfg = codeproof::api_http::HttpConfig {
+            api: ApiConfig {
+                allow_exec: a.allow_exec,
+            },
+            token,
+            root: a.root.clone(),
+            allow_remote: a.allow_remote,
+        };
+        let listener = codeproof::api_http::bind(addr, &cfg)?;
+        eprintln!(
+            "codeproof api listening on http://{}{}",
+            listener.local_addr()?,
+            if cfg.token.is_none() {
+                " (no token: loopback clients only)"
+            } else {
+                ""
+            }
+        );
+        codeproof::api_http::serve(listener, &cfg, None)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     api::serve(
@@ -323,13 +369,13 @@ pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
 // eval
 // ---------------------------------------------------------------------------
 
-use codeproof::accept::eval::{adversarial, agent, dataset, judge, model};
+use codeproof::accept::eval::{adversarial, agent, dataset, judge, model, serving};
 use codeproof::accept::evidence::{AcceptanceReport, CheckVerdict};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum EvalCommand {
     /// Score a model's predictions on a dataset (statistical evidence, Wilson interval)
-    Model(EvalModelArgs),
+    Model(Box<EvalModelArgs>),
     /// Compare a candidate model with a baseline on the same dataset (paired)
     Compare(EvalCompareArgs),
     /// Check recorded agent runs against contracts (observed evidence)
@@ -502,12 +548,14 @@ pub struct EvalModelArgs {
     #[arg(long)]
     pub dataset: PathBuf,
     /// Predictions JSONL: {"id", "output", "error"?, "latency_ms"?, "cost_usd"?}
-    #[arg(long, required_unless_present = "runner")]
+    #[arg(long, required_unless_present_any = ["runner", "endpoint"])]
     pub predictions: Option<PathBuf>,
     /// Command that writes predictions: run with `sh -c`, with CODEPROOF_DATASET
     /// and CODEPROOF_PREDICTIONS set
     #[arg(long, conflicts_with = "predictions")]
     pub runner: Option<String>,
+    #[command(flatten)]
+    pub endpoint: EndpointArgs,
     #[arg(long, value_enum, default_value = "exact")]
     pub scorer: model::Scorer,
     /// Absolute tolerance for the numeric scorer
@@ -524,6 +572,40 @@ pub struct EvalModelArgs {
     /// Write the acceptance report here instead of stdout
     #[arg(long)]
     pub output: Option<PathBuf>,
+}
+
+/// Built-in adapter for OpenAI-compatible servers (vLLM, Ollama, llama.cpp, TGI, …).
+#[derive(Debug, Args)]
+pub struct EndpointArgs {
+    /// Base URL of an OpenAI-compatible API, e.g. http://127.0.0.1:8000/v1
+    /// (http only for loopback hosts)
+    #[arg(long, conflicts_with_all = ["predictions", "runner"], requires = "endpoint_model")]
+    pub endpoint: Option<String>,
+    /// Model name to request from the endpoint
+    #[arg(long, requires = "endpoint")]
+    pub endpoint_model: Option<String>,
+    /// Environment variable that holds the API key (never passed on the command line)
+    #[arg(long, requires = "endpoint")]
+    pub api_key_env: Option<String>,
+    /// System prompt sent before each item
+    #[arg(long, requires = "endpoint")]
+    pub system: Option<String>,
+    #[arg(long, default_value_t = 0.0)]
+    pub temperature: f64,
+    #[arg(long)]
+    pub max_tokens: Option<u64>,
+    /// Sampling seed sent with every request
+    #[arg(long = "sampling-seed")]
+    pub sampling_seed: Option<u64>,
+    /// Per-request timeout in seconds
+    #[arg(long, default_value_t = 120)]
+    pub request_timeout: u64,
+    /// Price per million input tokens, to fill cost_usd
+    #[arg(long, requires = "usd_per_mtok_out")]
+    pub usd_per_mtok_in: Option<f64>,
+    /// Price per million output tokens
+    #[arg(long, requires = "usd_per_mtok_in")]
+    pub usd_per_mtok_out: Option<f64>,
 }
 
 #[derive(Debug, Args)]
@@ -641,7 +723,44 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Model(a) => {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
+            let preds_out = || {
+                a.output
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .unwrap_or(Path::new("."))
+                    .join(format!("{}.predictions.jsonl", a.id.model))
+            };
+            let mut endpoint_run = None;
             let (preds_path, runner_completed) = match (&a.predictions, &a.runner) {
+                (None, None) if a.endpoint.endpoint.is_some() => {
+                    let e = &a.endpoint;
+                    let out = preds_out();
+                    let run = serving::run_endpoint(
+                        &ds,
+                        &serving::EndpointOptions {
+                            base_url: e.endpoint.clone().unwrap_or_default(),
+                            model: e.endpoint_model.clone().unwrap_or_default(),
+                            api_key_env: e.api_key_env.clone(),
+                            system: e.system.clone(),
+                            temperature: e.temperature,
+                            max_tokens: e.max_tokens,
+                            seed: e.sampling_seed,
+                            timeout_secs: e.request_timeout,
+                            usd_per_mtok_in: e.usd_per_mtok_in,
+                            usd_per_mtok_out: e.usd_per_mtok_out,
+                        },
+                        &out,
+                    )?;
+                    eprintln!(
+                        "{} request(s) to {}, {} error(s); predictions in {}",
+                        run.requests,
+                        run.url,
+                        run.errors,
+                        out.display()
+                    );
+                    endpoint_run = Some(run);
+                    (out, true)
+                }
                 (Some(p), _) => (p.clone(), true),
                 (None, Some(cmd)) => {
                     let out = a
@@ -679,6 +798,14 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     runner_completed,
                 },
             );
+            let report = match endpoint_run {
+                Some(run) => serving::annotate(
+                    report,
+                    &run,
+                    a.endpoint.endpoint_model.as_deref().unwrap_or_default(),
+                ),
+                None => report,
+            };
             finish(&report, a.output.as_deref())
         }
         EvalCommand::Compare(a) => {

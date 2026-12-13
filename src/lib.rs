@@ -17,7 +17,7 @@
 //!   deployment gates for software, model, agent, dataset and
 //!   infrastructure evidence.
 //! * [`api`]: the JSON request/response verification API used by
-//!   `codeproof api`.
+//!   `codeproof api`, and [`api_http`], its HTTP transport.
 //!
 //! Every other module is public so the integration tests and the binary can
 //! reach it, but it is an implementation detail and may change in any
@@ -27,6 +27,7 @@
 
 pub mod accept;
 pub mod api;
+pub mod api_http;
 pub mod config;
 pub mod html;
 pub mod mcp;

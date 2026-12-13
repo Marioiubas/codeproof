@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.16.0] - 2026-12-13
+
+The last open roadmap items for model evaluation and the API: a built-in adapter for OpenAI-compatible model servers, and an HTTP transport for the verification API.
+
+### Added
+- **`eval model --endpoint <URL> --endpoint-model <NAME>`**: generates the predictions by calling an OpenAI-compatible `chat/completions` API (vLLM, Ollama, llama.cpp's server, TGI, LM Studio or a hosted service), then scores them like any other.
+  - Each item's `input` becomes the user message. An input that is already a list of `{role, content}` messages is sent as is.
+  - `--system` adds a system prompt.
+  - Sampling is pinned: `--temperature` defaults to 0, and `--sampling-seed` is sent with every request.
+  - The predictions are written next to the report, with latency, errors and (with `--usd-per-mtok-in/out`) cost, and recorded with their digest.
+  - The API key is read from the variable named by `--api-key-env` and handed to `curl` on its standard input. It never appears in arguments, files or reports.
+  - Plain `http://` is accepted only for loopback hosts, and credentials in the URL are refused.
+  - Every response's `model` is recorded as `served_model`. If the server answers as a model other than the one requested (dated variants such as `name-2026-11-01` are accepted), or does not say, no check can pass.
+- **`codeproof api --listen 127.0.0.1:8787`**: the verification API over HTTP, with `POST /v1` (same requests and responses as the JSON Lines transport) and `GET /v1/version`.
+  - It listens on loopback unless `--allow-remote` is given. A remote address also needs a bearer token (`--token-env`, at least 16 characters, compared in constant time) and `--root`.
+  - With `--root`, every path in a request must resolve inside that directory.
+  - Browsers are refused: no `Origin` header, `Content-Type: application/json` required. Without a token the `Host` must be a loopback name, which defeats DNS rebinding.
+  - Bodies are capped at 1 MiB and headers at 16 KiB, `Content-Length` is required and I/O times out after 30 seconds.
+- Requirement CP-43 and `tests/v160_serving_tests.rs`.
+
+### Known limitations
+- The adapter speaks the OpenAI chat-completions dialect only; other APIs still go through `--runner`.
+- A server's `model` field is its own claim; CodeProof cannot see which weights answered. Pin weights with `--model-file` where you control the server.
+- The HTTP server handles one connection at a time and serves plain HTTP; put it behind a TLS-terminating proxy for anything beyond the local machine.
+
 ## [0.15.0] - 2026-12-13
 
 Closes the open items left on the roadmap after the evaluation work: agent traces from OpenTelemetry, contamination checks that catch paraphrases, and Prusti as a formal-evidence source.
