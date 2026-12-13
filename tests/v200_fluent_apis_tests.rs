@@ -107,18 +107,18 @@ fn go_functions_declared_without_results_in_production_discard_nothing() {
     write(
         root,
         "opts/opts.go",
-        "package opts\n\ntype Opts struct{ mode int }\n\nfunc (o *Opts) SetMode(m int) { o.mode = m }\n\nfunc (o *Opts) Mode() int { return o.mode }\n\nfunc (o *Opts) Clone() *Opts { c := *o; return &c }\n",
+        "package opts\n\ntype Opts struct{ mode int }\n\nfunc (o *Opts) Apply(m int) { o.mode = m }\n\nfunc (o *Opts) Mode() int { return o.mode }\n\nfunc (o *Opts) Clone() *Opts { c := *o; return &c }\n",
     );
     write(
         root,
         "opts/opts_test.go",
-        "package opts\n\nimport \"testing\"\n\nfunc TestMode(t *testing.T) {\n\to := &Opts{}\n\to.SetMode(2)\n\to.Clone()\n}\n",
+        "package opts\n\nimport \"testing\"\n\nfunc TestMode(t *testing.T) {\n\to := &Opts{}\n\to.Apply(2)\n\to.Clone()\n}\n",
     );
 
     let found = flagged(root, FindingKind::IgnoredProductionReturn);
     let file = "opts/opts_test.go";
     assert!(
-        !mentions(&found, file, "o.SetMode"),
+        !mentions(&found, file, "o.Apply"),
         "declared with no result in a production file: {found:?}"
     );
     assert!(

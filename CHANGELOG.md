@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.20.0] - 2026-12-13
+
+Fluent APIs: builder and chaining methods whose return value is the object itself, Truth's `Expect` rule, and assertions passed in lambdas. Together they removed every remaining discarded-return finding in gson.
+
+### Changed (false positives)
+- **Fluent Java methods (CP012)**: a method whose every `return` gives back `this`, directly or through another fluent method of the same object (`beginArray() { return openScope(...); }`, where `openScope` ends in `return this;`), no longer counts as discarding a return value. As with `void` methods, a name declared anywhere in the repository with a real return value is still treated as possibly discarding one.
+- **Rust builders (CP012)**: a method taking `&mut self` and returning `&mut Self`, or `&mut` its `impl` type (`WalkBuilder::min_depth`), hands back its receiver, so discarding the result discards nothing. A builder taken and returned by value (`fn with_depth(self, ..) -> Self`) is still reported when its result is dropped.
+- **Return types, repository-wide, for Go and Rust**: Java has had this since 0.18.0. A call to a function that every declaration in the repository declares with no result discards nothing, including declarations in Go production files (`CompletionOptions.SetDefaultShellCompDirective`), which were not indexed before. A name declared with a result anywhere stays a possible discarded return.
+- **Truth's `Expect` rule**: `expect.that(x).isTrue()` and `expect.withMessage(m).that(x)...` are assertions, for the assertionless-test rule (CP003) and the data-flow rules.
+- **Asserting lambdas (Java)**: a call whose lambda asserts (`outputs.forEach((k, v) -> assertThat(...))`) is not a discarded return value.
+- Corpus:
+  - gson: CP012 32 → 0, CP003 15 → 12.
+  - cobra: CP012 12 → 10.
+  - ripgrep: CP012 3 → 1.
+  - Compared finding by finding with 0.19.0: 39 findings removed, none added.
+  - No rule's count rose; the regression (30/30) and dev (41/39) benches are unchanged. `corpus/baseline.json` is lowered accordingly.
+
+### Added
+- Requirement CP-47 and `tests/v200_fluent_apis_tests.rs`.
+
+### Known limitations
+- The `Expect` rule is recognised by its conventional field name, `expect`, not by its declared type.
+- Fluent and `void` methods are matched by name across the repository, not by resolved symbol.
+- Calls into libraries outside the repository (pflag's `Flags().String`, blinker's `signal.connect`) cannot be resolved, so discarding their results is still reported.
+- Asserting lambdas are recognised in Java only.
+
 ## [0.19.0] - 2026-12-13
 
 Locals that escape a test's straight-line code, and deliberate default implementations: the two causes behind most of the remaining disconnected-assertion and placeholder findings on the corpus.

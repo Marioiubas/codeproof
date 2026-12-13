@@ -21,7 +21,19 @@ A call to a helper that asserts counts as an assertion (CP003) and as an asserti
 | Python | one directory | test modules and `conftest.py` |
 | JavaScript/TypeScript | a test tree (`test/`, `tests/`, `__tests__/`, `spec/`); else one directory | every file of a test tree; elsewhere, test files only |
 
-Production files never share helpers, so a production function that throws or panics is not taken for an assertion. Java also gets a repository-wide index of method names: a call to a name that every declaration in the repository declares `void` discards nothing; a name declared with a return type anywhere stays a possible discarded return.
+Production files never share helpers, so a production function that throws or panics is not taken for an assertion.
+
+Java, Go and Rust also get a repository-wide index of function names, built from production and test files alike. A call to a name that every declaration in the repository declares with no return value discards nothing (CP012). The same holds for a name that only returns its receiver:
+
+- **Java**: a fluent method, every `return` of which gives back `this` or the result of another fluent method of the same object.
+- **Rust**: a method taking `&mut self` and returning `&mut Self` or `&mut` its `impl` type.
+
+A name declared with a real return value anywhere stays a possible discarded return. A Rust builder taken and returned by value (`fn with(self) -> Self`) is not fluent: dropping its result loses the configured value.
+
+Two Java constructs count as assertions:
+
+- **Truth's `Expect` rule**: `expect.that(x)...` and `expect.withMessage(m).that(x)...` are assertions.
+- **Asserting lambdas**: a call whose lambda asserts (`forEach(x -> assertThat(...))`) is not a discarded return.
 
 ## Escaping Locals (Go, Python)
 
