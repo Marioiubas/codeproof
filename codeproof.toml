@@ -382,3 +382,11 @@ criticality = "high"
 files = ["src/dataflow/go.rs", "src/dataflow/python.rs", "src/analyzer/java.rs", "src/analyzer/python.rs", "src/dataflow/helpers.rs"]
 tests = ["CP-46"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-47"
+title = "Fluent APIs: Java methods returning this (directly or through other fluent methods), Rust &mut Self builders and Go functions declared without results anywhere in the repository discard no return value, while new objects, owned builders and real results still do; Truth's Expect rule and calls whose lambda asserts are assertions, while that() on other objects is not"
+criticality = "high"
+files = ["src/dataflow/helpers.rs", "src/dataflow/java.rs", "src/analyzer/mod.rs"]
+tests = ["CP-47"]
+min_assertions = 10
