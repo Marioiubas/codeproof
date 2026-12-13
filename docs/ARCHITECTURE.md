@@ -46,7 +46,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    helpers (`FileHelpers::resolve`), indexed once per run by
    `analyzer::package_helpers`. The same pass records which Java methods
    are declared `void` everywhere in the repository, so calling one is not
-   a discarded return (CP012).
+   a discarded return (CP012). It also records which Python methods a subclass
+   overrides anywhere in the repository, so a base-class default with a
+   placeholder body is not reported (CP001).
 4. **Diff scope** (`git_diff`, through the hardened `git` helper): limits
    analysis to changed files and invalidates stale requirement evidence
    (CP014).

@@ -23,6 +23,22 @@ A call to a helper that asserts counts as an assertion (CP003) and as an asserti
 
 Production files never share helpers, so a production function that throws or panics is not taken for an assertion. Java also gets a repository-wide index of method names: a call to a name that every declaration in the repository declares `void` discards nothing; a name declared with a return type anywhere stays a possible discarded return.
 
+## Escaping Locals (Go, Python)
+
+A local initialised from a constant is `LocalPure` only while nothing outside the test's straight-line code can change it. A local that escapes becomes `Unknown`, so asserting it is no longer a disconnected assertion (CP009):
+
+- **Go**: its address is taken (`&flag`, `cmd.Flags().BoolVar(&flag, ...)`), or a closure assigns, increments or decrements it.
+- **Python**: a nested function or lambda changes it through `nonlocal` or `global`, or it is assigned or mutated inside a nested function, loop, `if`, `try` or `match` body.
+
+In Python, assigning to an attribute or item (`r.limit = 5`, `config["k"] = v`) or calling a mutating method (`items.append(v)`, `d.update(...)`) joins the value's origin into the root object instead of replacing it, so `app.config["X"] = 1` leaves a production-derived `app` production-derived.
+
+## Deliberate Default Implementations (Java, Python)
+
+CP001 does not report a method that exists to be overridden or to refuse an operation on purpose:
+
+- **Java**: an `@Override` method with an empty body or one that throws `UnsupportedOperationException()`, and any refusal that carries a message other than a placeholder phrase (`"Not implemented yet"`, `"TODO"`). A bare `throw new UnsupportedOperationException()` outside an override, and an empty non-override method, remain placeholders.
+- **Python**: a method whose body is only a placeholder (`pass`, `...`, `raise NotImplementedError`) is a default when a subclass anywhere in the repository (through any number of levels) overrides it. Classes are matched by name.
+
 ## Cross-File TS/JS Test-Helper Resolution
 
 `resolve_ts_helper_exports` summarizes exported helper functions in test-helper modules (`tests/helpers.ts`, `*helper*`, `*fixture*`, `*support*`):
