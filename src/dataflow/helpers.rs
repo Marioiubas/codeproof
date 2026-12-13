@@ -38,7 +38,8 @@ use super::*;
 pub struct FileHelpers {
     /// Non-test functions whose body asserts or fails the test.
     pub asserting: BTreeSet<String>,
-    /// Functions declared with no return value.
+    /// Functions declared with no return value, or that return only their
+    /// own receiver (fluent Java methods, Rust `&mut Self` builders).
     pub no_return: BTreeSet<String>,
     /// `macro_rules!` macros whose body asserts or panics (Rust).
     pub asserting_macros: BTreeSet<String>,
@@ -161,6 +162,8 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if !name.starts_with("Test") {
                 if n.child_by_field_name("result").is_none() {
                     h.no_return.insert(name.clone());
+                } else {
+                    h.returns_value.insert(name.clone());
                 }
                 if let Some(body) = n.child_by_field_name("body")
                     && go_text_asserts(node_text(body, source))
@@ -173,6 +176,36 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         stack.extend(n.children(&mut w));
     }
     h
+}
+
+/// True for a method taking `&mut self` whose return type is `&mut Self`
+/// or `&mut` the type of its `impl` block.
+fn rust_returns_receiver(func: Node<'_>, ret: Node<'_>, source: &str) -> bool {
+    let compact = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let ret = compact(node_text(ret, source));
+    let Some(target) = ret.strip_prefix("&mut") else {
+        return false;
+    };
+    let takes_mut_self = func
+        .child_by_field_name("parameters")
+        .is_some_and(|p| compact(node_text(p, source)).starts_with("(&mutself"));
+    if !takes_mut_self {
+        return false;
+    }
+    if target == "Self" {
+        return true;
+    }
+    let mut p = func.parent();
+    while let Some(n) = p {
+        if n.kind() == "impl_item" {
+            return n.child_by_field_name("type").is_some_and(|t| {
+                let ty = compact(node_text(t, source));
+                ty == target || ty.split('<').next() == Some(target)
+            });
+        }
+        p = n.parent();
+    }
+    false
 }
 
 fn rust_text_asserts(text: &str) -> bool {
@@ -191,8 +224,19 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     let attrs = rust_preceding_attrs(n, source);
                     let is_test = attrs.iter().any(|a| a.contains("test"));
                     if !is_test {
-                        if n.child_by_field_name("return_type").is_none() {
-                            h.no_return.insert(name.clone());
+                        match n.child_by_field_name("return_type") {
+                            None => {
+                                h.no_return.insert(name.clone());
+                            }
+                            // A builder method (`fn min_depth(&mut self, ..)
+                            // -> &mut WalkBuilder`) hands back its receiver:
+                            // discarding that discards nothing.
+                            Some(t) if rust_returns_receiver(n, t, source) => {
+                                h.no_return.insert(name.clone());
+                            }
+                            Some(_) => {
+                                h.returns_value.insert(name.clone());
+                            }
                         }
                         if let Some(body) = n.child_by_field_name("body")
                             && rust_text_asserts(node_text(body, source))
@@ -299,6 +343,9 @@ fn base_name(callee: &str) -> &str {
 pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers::default();
     let none = BTreeSet::new();
+    // Non-`void` methods and what each `return` gives back, to find the
+    // fluent ones (see [`java_fluent`]).
+    let mut fluent_candidates: Vec<(String, Vec<JavaReturn>)> = Vec::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "method_declaration"
@@ -309,9 +356,17 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 .child_by_field_name("type")
                 .map(|t| node_text(t, source).trim())
             {
-                Some("void") => h.no_return.insert(name.clone()),
-                _ => h.returns_value.insert(name.clone()),
-            };
+                Some("void") => {
+                    h.no_return.insert(name.clone());
+                }
+                _ => {
+                    let returns = n
+                        .child_by_field_name("body")
+                        .map(|b| java_returns(b, source))
+                        .unwrap_or_default();
+                    fluent_candidates.push((name.clone(), returns));
+                }
+            }
             let is_test = collect_java_method_annotations(n, source)
                 .iter()
                 .any(|a| a.starts_with("@Test"));
@@ -341,7 +396,103 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
+    let fluent = java_fluent(&fluent_candidates);
+    for (name, _) in fluent_candidates {
+        if fluent.contains(&name) {
+            h.no_return.insert(name);
+        } else {
+            h.returns_value.insert(name);
+        }
+    }
     h
+}
+
+/// What a Java `return` statement gives back.
+#[derive(Debug, Clone, PartialEq)]
+enum JavaReturn {
+    /// `return this;`
+    This,
+    /// `return name(...);` or `return this.name(...);`: a method of the
+    /// same object.
+    Call(String),
+    /// Anything else.
+    Other,
+}
+
+/// The `return` statements of a method body, not counting those of
+/// lambdas, anonymous classes or local classes inside it.
+fn java_returns(body: Node<'_>, source: &str) -> Vec<JavaReturn> {
+    let mut out = Vec::new();
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "lambda_expression" | "class_body" | "method_declaration" if n.id() != body.id() => {
+                continue;
+            }
+            "return_statement" => {
+                let mut w = n.walk();
+                let value = n.named_children(&mut w).next();
+                out.push(match value {
+                    Some(v) if v.kind() == "this" => JavaReturn::This,
+                    Some(v)
+                        if v.kind() == "method_invocation"
+                            && v.child_by_field_name("object")
+                                .is_none_or(|o| o.kind() == "this") =>
+                    {
+                        match v.child_by_field_name("name") {
+                            Some(m) => JavaReturn::Call(node_text(m, source).trim().to_string()),
+                            None => JavaReturn::Other,
+                        }
+                    }
+                    _ => JavaReturn::Other,
+                });
+                continue;
+            }
+            _ => {}
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    out
+}
+
+/// Names of fluent methods: every `return` gives back `this`, or the
+/// result of another fluent method of the same object
+/// (`beginArray() { return openScope(...); }` with
+/// `openScope(...) { ...; return this; }`). Discarding what such a call
+/// returns discards nothing new. A name declared more than once is fluent
+/// only if every declaration is.
+fn java_fluent(candidates: &[(String, Vec<JavaReturn>)]) -> BTreeSet<String> {
+    let mut fluent: BTreeSet<String> = candidates
+        .iter()
+        .filter(|(_, r)| !r.is_empty() && r.iter().all(|x| *x != JavaReturn::Other))
+        .map(|(n, _)| n.clone())
+        .collect();
+    // Drop names any declaration of which is not a candidate, then, until
+    // nothing changes, names returning a call to a non-fluent method.
+    for (name, r) in candidates {
+        if r.is_empty() || r.contains(&JavaReturn::Other) {
+            fluent.remove(name);
+        }
+    }
+    loop {
+        let drop: Vec<String> = candidates
+            .iter()
+            .filter(|(n, r)| {
+                fluent.contains(n)
+                    && r.iter()
+                        .any(|x| matches!(x, JavaReturn::Call(c) if !fluent.contains(c)))
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        if drop.is_empty() {
+            break;
+        }
+        for n in drop {
+            fluent.remove(&n);
+        }
+    }
+    fluent
 }
 
 /// True for a Java call that asserts: see [`is_java_assertion_call`].

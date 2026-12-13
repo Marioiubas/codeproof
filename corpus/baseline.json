@@ -4,7 +4,7 @@
     "findings": {
       "assertionless_test": 2,
       "disconnected_assertion": 1,
-      "ignored_production_return": 12,
+      "ignored_production_return": 10,
       "skipped_test": 1
     },
     "tests": 279
@@ -29,9 +29,8 @@
   "gson": {
     "files": 271,
     "findings": {
-      "assertionless_test": 15,
+      "assertionless_test": 12,
       "disconnected_assertion": 1,
-      "ignored_production_return": 32,
       "skipped_test": 18,
       "swallowed_error": 8,
       "weak_oracle": 6
@@ -56,7 +55,7 @@
     "findings": {
       "assertionless_test": 3,
       "disconnected_assertion": 5,
-      "ignored_production_return": 3,
+      "ignored_production_return": 1,
       "placeholder_impl": 1,
       "skipped_test": 1,
       "weak_oracle": 2

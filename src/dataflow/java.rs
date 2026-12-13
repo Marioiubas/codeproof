@@ -65,7 +65,8 @@ pub(super) fn collect_java_assertion_helpers(
 /// True for a call that is an assertion: a JUnit/TestNG/Hamcrest assert, a
 /// custom `assert*`/`fail` helper, a same-file helper that asserts, or a
 /// fluent chain rooted in `assertThat`/`assertWithMessage`/`verify`/`expect`
-/// (Truth, AssertJ, Mockito).
+/// (Truth, AssertJ, Mockito), or in `expect.that(...)` (Truth's `Expect`
+/// rule).
 pub(super) fn is_java_assertion_call(
     call: Node<'_>,
     source: &str,
@@ -84,7 +85,14 @@ pub(super) fn is_java_assertion_call(
                 Some(o) if o.kind() == "method_invocation" => true,
                 Some(o) => is_java_assertion_library(node_text(o, source).trim()),
             };
+            // Truth's `Expect` rule: `expect.that(x).isTrue()`,
+            // `expect.withMessage(m).that(x)...`.
+            let on_expect_rule = matches!(name, "that" | "withMessage" | "about")
+                && c.child_by_field_name("object").is_some_and(|o| {
+                    o.kind() == "identifier" && node_text(o, source).trim() == "expect"
+                });
             if is_java_assertion_name(name)
+                || on_expect_rule
                 || name.starts_with("assert")
                 || name == "fail"
                 || ((name.starts_with("verify") || name.starts_with("expect"))
@@ -95,6 +103,28 @@ pub(super) fn is_java_assertion_call(
             }
         }
         cur = c.child_by_field_name("object");
+    }
+    false
+}
+
+/// True if a lambda passed to this call (or to any call of its chain)
+/// asserts.
+fn java_lambda_asserts(call: Node<'_>, source: &str, helpers: &BTreeSet<String>) -> bool {
+    let mut stack = vec![call];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "lambda_expression" {
+            let mut inner = vec![n];
+            while let Some(m) = inner.pop() {
+                if m.kind() == "method_invocation" && is_java_assertion_call(m, source, helpers) {
+                    return true;
+                }
+                let mut w = m.walk();
+                inner.extend(m.children(&mut w));
+            }
+            continue;
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
     }
     false
 }
@@ -448,6 +478,10 @@ pub(super) fn analyze_java_stmt<'a>(
                                 origin,
                                 text: node_text(expr, source).trim(),
                             });
+                        } else if java_lambda_asserts(expr, source, state.helpers) {
+                            // `outputs.forEach((k, v) -> assertThat(...))`:
+                            // the call exists to run the assertions in its
+                            // lambda, not for a return value.
                         } else if let Some(sym) = java_ignored_prod_call(expr, source) {
                             let mut captures = Vec::new();
                             collect_java_identifiers(expr, source, &mut captures);

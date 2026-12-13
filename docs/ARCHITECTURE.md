@@ -44,9 +44,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    a Java package's test classes, a Python directory's test modules and
    `conftest.py`, a JavaScript/TypeScript test tree), and through other
    helpers (`FileHelpers::resolve`), indexed once per run by
-   `analyzer::package_helpers`. The same pass records which Java methods
-   are declared `void` everywhere in the repository, so calling one is not
-   a discarded return (CP012). It also records which Python methods a subclass
+   `analyzer::package_helpers`. The same pass records, for Java, Go and Rust,
+   which functions are declared with no return value (or, in Java and
+   Rust, return only their receiver) everywhere in the repository, so
+   calling one is not a discarded return (CP012). It also records which Python methods a subclass
    overrides anywhere in the repository, so a base-class default with a
    placeholder body is not reported (CP001).
 4. **Diff scope** (`git_diff`, through the hardened `git` helper): limits

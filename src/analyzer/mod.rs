@@ -144,17 +144,28 @@ pub fn package_helpers(
     use std::collections::{BTreeMap, BTreeSet};
     // Helpers per peer file, grouped by scope.
     let mut peers: BTreeMap<String, Vec<(&str, FileHelpers)>> = BTreeMap::new();
-    // Java return types, repository-wide: a call to a method that every
-    // declaration of that name declares `void` discards nothing.
-    let mut java_void = BTreeSet::new();
-    let mut java_value = BTreeSet::new();
+    // Return types, repository-wide, for the typed languages: a call to a
+    // function that every declaration of that name declares with no
+    // return value (or as returning its receiver) discards nothing.
+    let mut typed_void: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+    let mut typed_value: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+    let typed_key = |l: Language| match l {
+        Language::Java => Some("java"),
+        Language::Go => Some("go"),
+        Language::Rust => Some("rust"),
+        _ => None,
+    };
     // Python classes, repository-wide, to find overridden base methods.
     let mut py_classes = Vec::new();
     for f in files {
-        let Some((scope, share)) = package_scope(f.language, &f.rel_path) else {
-            continue;
+        let typed = typed_key(f.language);
+        let (scope, share) = match package_scope(f.language, &f.rel_path) {
+            Some(s) => s,
+            // Go production files: only their return types are indexed.
+            None if typed.is_some() => (String::new(), Share::Nothing),
+            None => continue,
         };
-        if share == Share::Nothing && !matches!(f.language, Language::Java | Language::Python) {
+        if share == Share::Nothing && typed.is_none() && f.language != Language::Python {
             continue;
         }
         let mut parser = Parser::new();
@@ -168,9 +179,15 @@ pub fn package_helpers(
             helpers::file_helpers(f.language, tree.root_node(), &f.source)
         }));
         if let Ok(mut h) = parsed {
-            if f.language == Language::Java {
-                java_void.extend(h.no_return.iter().cloned());
-                java_value.extend(h.returns_value.iter().cloned());
+            if let Some(k) = typed {
+                typed_void
+                    .entry(k)
+                    .or_default()
+                    .extend(h.no_return.iter().cloned());
+                typed_value
+                    .entry(k)
+                    .or_default()
+                    .extend(h.returns_value.iter().cloned());
             }
             if f.language == Language::Python
                 && let Ok(classes) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -223,11 +240,21 @@ pub fn package_helpers(
             entry.overridden.extend(py_overridden.iter().cloned());
         }
     }
-    if !java_void.is_empty() || !java_value.is_empty() {
-        for f in files.iter().filter(|f| f.language == Language::Java) {
-            let entry = out.entry(f.rel_path.clone()).or_default();
-            entry.no_return.extend(java_void.iter().cloned());
-            entry.returns_value.extend(java_value.iter().cloned());
+    for f in files {
+        let Some(k) = typed_key(f.language) else {
+            continue;
+        };
+        let void = typed_void.get(k);
+        let value = typed_value.get(k);
+        if void.is_none_or(|v| v.is_empty()) && value.is_none_or(|v| v.is_empty()) {
+            continue;
+        }
+        let entry = out.entry(f.rel_path.clone()).or_default();
+        if let Some(v) = void {
+            entry.no_return.extend(v.iter().cloned());
+        }
+        if let Some(v) = value {
+            entry.returns_value.extend(v.iter().cloned());
         }
     }
     out
