@@ -2,9 +2,9 @@
   "cobra": {
     "files": 36,
     "findings": {
-      "assertionless_test": 15,
+      "assertionless_test": 2,
       "disconnected_assertion": 19,
-      "ignored_production_return": 49,
+      "ignored_production_return": 15,
       "skipped_test": 1
     },
     "tests": 279
@@ -57,9 +57,9 @@
   "ripgrep": {
     "files": 105,
     "findings": {
-      "assertionless_test": 86,
+      "assertionless_test": 3,
       "disconnected_assertion": 5,
-      "ignored_production_return": 58,
+      "ignored_production_return": 3,
       "placeholder_impl": 1,
       "skipped_test": 1,
       "weak_oracle": 2

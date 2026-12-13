@@ -95,6 +95,7 @@ pub fn analyze_repo(
 ) -> Result<(Vec<ScannedFile>, Vec<FileAnalysis>)> {
     let files = collect_source_files(root, config)?;
     let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
+    let packages = package_helpers(&files);
     let mut analyses = Vec::with_capacity(files.len());
     for file in &files {
         // Contain analyzer panics to the file that caused them, so one
@@ -106,6 +107,7 @@ pub fn analyze_repo(
                 file.language,
                 &file.source,
                 Some(&ts_helpers),
+                packages.get(&file.rel_path),
             )
         }));
         let analysis = match outcome {
@@ -129,7 +131,70 @@ pub fn analyze_repo(
 
 /// Parses and analyzes a single source file using its tree-sitter grammar.
 pub fn analyze_source(rel_path: &str, language: Language, source: &str) -> Result<FileAnalysis> {
-    analyze_source_with_helpers(rel_path, language, source, None)
+    analyze_source_with_helpers(rel_path, language, source, None, None)
+}
+
+/// Helpers each file can see from the other files of its package (see
+/// [`crate::dataflow::helpers::package_scope`]), keyed by relative path.
+/// A file's own helpers are not included; the analyzers add them.
+pub fn package_helpers(
+    files: &[ScannedFile],
+) -> std::collections::BTreeMap<String, crate::dataflow::helpers::FileHelpers> {
+    use crate::dataflow::helpers::{self, FileHelpers, Share, package_scope};
+    use std::collections::BTreeMap;
+    // Helpers per peer file, grouped by scope.
+    let mut peers: BTreeMap<String, Vec<(&str, FileHelpers)>> = BTreeMap::new();
+    for f in files {
+        let Some((scope, share)) = package_scope(f.language, &f.rel_path) else {
+            continue;
+        };
+        if share == Share::Nothing {
+            continue;
+        }
+        let mut parser = Parser::new();
+        if parser.set_language(&f.language.ts_language()).is_err() {
+            continue;
+        }
+        let Some(tree) = parser.parse(&f.source, None) else {
+            continue;
+        };
+        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match f.language {
+            Language::Go => helpers::go_file_helpers(tree.root_node(), &f.source),
+            _ => helpers::rust_file_helpers(tree.root_node(), &f.source),
+        }));
+        if let Ok(mut h) = parsed {
+            if share == Share::Macros {
+                h.asserting.clear();
+                h.no_return.clear();
+            }
+            if h.is_empty() {
+                continue;
+            }
+            peers
+                .entry(scope)
+                .or_default()
+                .push((f.rel_path.as_str(), h));
+        }
+    }
+    let mut out = BTreeMap::new();
+    for f in files {
+        let Some((scope, _)) = package_scope(f.language, &f.rel_path) else {
+            continue;
+        };
+        let Some(list) = peers.get(&scope) else {
+            continue;
+        };
+        let mut merged = FileHelpers::default();
+        for (path, h) in list {
+            if *path != f.rel_path {
+                merged.extend(h);
+            }
+        }
+        if !merged.is_empty() {
+            out.insert(f.rel_path.clone(), merged);
+        }
+    }
+    out
 }
 
 fn analyze_source_with_helpers(
@@ -137,6 +202,7 @@ fn analyze_source_with_helpers(
     language: Language,
     source: &str,
     ts_helpers: Option<&std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>>,
+    package: Option<&crate::dataflow::helpers::FileHelpers>,
 ) -> Result<FileAnalysis> {
     let mut parser = Parser::new();
     parser
@@ -164,8 +230,14 @@ fn analyze_source_with_helpers(
     let root = tree.root_node();
     match language {
         Language::Rust => {
-            rust::analyze(root, source, rel_path, is_test_file, &mut analysis);
-            crate::dataflow::analyze_rust_dataflow(root, source, rel_path, &mut analysis);
+            rust::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+            crate::dataflow::analyze_rust_dataflow_with_package(
+                root,
+                source,
+                rel_path,
+                package,
+                &mut analysis,
+            );
         }
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_ts::analyze(root, source, rel_path, is_test_file, &mut analysis);
@@ -190,9 +262,15 @@ fn analyze_source_with_helpers(
             }
         }
         Language::Go => {
-            go::analyze(root, source, rel_path, is_test_file, &mut analysis);
+            go::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
             if is_test_file || rel_path.ends_with("_test.go") {
-                crate::dataflow::analyze_go_dataflow(root, source, rel_path, &mut analysis);
+                crate::dataflow::analyze_go_dataflow_with_package(
+                    root,
+                    source,
+                    rel_path,
+                    package,
+                    &mut analysis,
+                );
             }
         }
         Language::Java => {

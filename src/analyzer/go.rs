@@ -8,9 +8,10 @@ pub fn analyze(
     source: &str,
     file: &str,
     is_test_file: bool,
+    package: Option<&FileHelpers>,
     out: &mut FileAnalysis,
 ) {
-    let h = &crate::dataflow::helpers::go_file_helpers(root, source);
+    let h = &crate::dataflow::helpers::go_file_helpers(root, source).with_package(package);
     walk(root, source, file, is_test_file, h, out);
 }
 

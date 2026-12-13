@@ -38,7 +38,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    contains per-file panics so one bad file cannot abort a run.
 3. **Data-flow** (`dataflow`, one module per language): tracks where each
    asserted value comes from inside a test (production call, local constant,
-   mock) for CP009, CP012 and CP013.
+   mock) for CP009, CP012 and CP013. Assertion helpers are resolved within
+   the file and across its package (`dataflow::helpers::package_scope`:
+   a Go package's test files, a Rust `tests/` tree, a crate's `src` tree),
+   indexed once per run by `analyzer::package_helpers`.
 4. **Diff scope** (`git_diff`, through the hardened `git` helper): limits
    analysis to changed files and invalidates stale requirement evidence
    (CP014).
