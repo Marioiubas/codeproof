@@ -155,5 +155,9 @@ fn package_scopes_follow_go_packages_and_rust_crates() {
         package_scope(Language::Rust, "crates/a/tests/it.rs"),
         Some(("rust-tests:crates/a/tests".into(), Share::All))
     );
-    assert_eq!(package_scope(Language::Python, "tests/test_a.py"), None);
+    // Since 0.18.0 Python has a scope too (one directory's test modules).
+    assert_eq!(
+        package_scope(Language::Python, "tests/test_a.py"),
+        Some(("py:tests".into(), Share::All))
+    );
 }
