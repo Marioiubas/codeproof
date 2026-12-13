@@ -104,6 +104,11 @@ fn walk(
             }
 
             if !is_test_file && !in_interface {
+                // An override fulfils a contract: an empty body is a
+                // deliberate no-op (`flush()` on an in-memory writer) and
+                // `UnsupportedOperationException` a deliberately unsupported
+                // operation (`Iterator.remove()`).
+                let is_override = annotations.iter().any(|a| a == "@Override");
                 let lower = method_name.to_ascii_lowercase();
                 if lower.starts_with("mock")
                     || lower.starts_with("fake")
@@ -124,6 +129,7 @@ fn walk(
 
                 if let Some(body) = node.child_by_field_name("body") {
                     if is_empty_java_block(body)
+                        && !is_override
                         && !node_text(body, source)
                             .to_ascii_lowercase()
                             .contains("intentionally empty")
@@ -138,7 +144,7 @@ fn walk(
                             source,
                         ));
                     } else {
-                        walk_prod_body(body, source, file, &method_name, out);
+                        walk_prod_body(body, source, file, &method_name, is_override, out);
                     }
                 }
                 return;
@@ -158,12 +164,19 @@ fn walk_prod_body(
     source: &str,
     file: &str,
     method_name: &str,
+    is_override: bool,
     out: &mut FileAnalysis,
 ) {
     match node.kind() {
         "throw_statement" => {
             let txt = node_text(node, source);
-            if txt.contains("UnsupportedOperationException") || contains_placeholder_phrase(txt) {
+            // `throw new UnsupportedOperationException()` with no message is
+            // the classic stub. With a message that says why ("String value
+            // is empty", the runtime type's name), or in an override, it is
+            // a deliberate refusal.
+            let compact: String = txt.chars().filter(|c| !c.is_whitespace()).collect();
+            let bare_unsupported = compact.contains("UnsupportedOperationException()");
+            if contains_placeholder_phrase(txt) || (bare_unsupported && !is_override) {
                 out.findings.push(make_finding(
                     FindingKind::PlaceholderImpl,
                     Severity::Critical,
@@ -195,7 +208,7 @@ fn walk_prod_body(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_prod_body(child, source, file, method_name, out);
+        walk_prod_body(child, source, file, method_name, is_override, out);
     }
 }
 

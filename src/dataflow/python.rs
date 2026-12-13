@@ -141,6 +141,11 @@ pub(super) fn visit_python_tests(
 }
 
 pub(super) struct PyTestState<'a> {
+    /// Locals assigned or mutated where this analysis does not follow
+    /// (nested functions and lambdas, loops, branches, `try`): their value
+    /// may come from production code (`cleanup.append(exc)` in a teardown
+    /// callback the app calls).
+    escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
     patched_symbols: BTreeSet<String>,
     asserted_identifiers: BTreeSet<String>,
@@ -163,7 +168,10 @@ pub(super) fn analyze_python_test_body<'a>(
     }
     extract_python_monkeypatch_targets(node_text(body, source), &mut patched_symbols);
 
+    let mut escaped = BTreeSet::new();
+    collect_py_escaped(body, source, false, &mut escaped);
     let mut state = PyTestState {
+        escaped,
         env: BTreeMap::new(),
         patched_symbols,
         asserted_identifiers: BTreeSet::new(),
@@ -313,10 +321,18 @@ pub(super) fn analyze_python_block<'a>(
                             expr.child_by_field_name("right"),
                         ) {
                             let origin = eval_py_expr(right, source, imports, state);
-                            let mut ids = Vec::new();
-                            collect_py_identifiers(left, source, &mut ids);
-                            for id in ids {
-                                state.env.insert(id, origin);
+                            if let Some(root) = py_mutated_root(left, source) {
+                                // `obj.attr = v` / `obj[k] = v` changes `obj`
+                                // in place: it keeps what it was, plus `v`.
+                                if let Some(prev) = state.env.get(&root).copied() {
+                                    state.env.insert(root, prev.join(origin));
+                                }
+                            } else {
+                                let mut ids = Vec::new();
+                                collect_py_identifiers(left, source, &mut ids);
+                                for id in ids {
+                                    state.env.insert(id, origin);
+                                }
                             }
                         }
                     } else if expr.kind() == "call" {
@@ -333,6 +349,12 @@ pub(super) fn analyze_python_block<'a>(
                                 origin,
                                 text: txt,
                             });
+                        } else if let Some(root) = py_mutating_call_root(expr, source) {
+                            // `items.append(v)`: `items` now also holds `v`.
+                            let args = eval_py_call_args_origin(expr, source, imports, state);
+                            if let Some(prev) = state.env.get(&root).copied() {
+                                state.env.insert(root, prev.join(args));
+                            }
                         } else if let Some(sym) = py_ignored_prod_call(expr, source, imports) {
                             let mut captures = Vec::new();
                             collect_py_identifiers(expr, source, &mut captures);
@@ -402,6 +424,9 @@ pub(super) fn eval_py_expr(
                 return ValueOrigin::MockedProduction;
             }
             if let Some(o) = state.env.get(name) {
+                if *o == ValueOrigin::LocalPure && state.escaped.contains(name) {
+                    return ValueOrigin::Unknown;
+                }
                 return *o;
             }
             if imports.symbols.contains_key(name) || imports.modules.contains(name) {
@@ -548,6 +573,116 @@ pub(super) fn extract_python_monkeypatch_targets(text: &str, out: &mut BTreeSet<
         } else {
             break;
         }
+    }
+}
+
+/// Methods that change their receiver in place.
+const PY_MUTATING_METHODS: &[&str] = &[
+    "append",
+    "extend",
+    "insert",
+    "add",
+    "update",
+    "setdefault",
+    "pop",
+    "popitem",
+    "remove",
+    "discard",
+    "clear",
+    "sort",
+    "reverse",
+    "appendleft",
+    "extendleft",
+    "put",
+    "put_nowait",
+    "write",
+    "set",
+];
+
+/// The local an attribute or subscript target belongs to
+/// (`s` for `s.cookies["k"]`); `None` for a plain name or pattern.
+pub(super) fn py_mutated_root(target: Node<'_>, source: &str) -> Option<String> {
+    if !matches!(target.kind(), "attribute" | "subscript") {
+        return None;
+    }
+    let mut cur = target;
+    while matches!(cur.kind(), "attribute" | "subscript") {
+        cur = cur
+            .child_by_field_name("object")
+            .or_else(|| cur.child_by_field_name("value"))?;
+    }
+    (cur.kind() == "identifier").then(|| node_text(cur, source).trim().to_string())
+}
+
+/// The receiver of an in-place mutating method call (`items` for
+/// `items.append(x)`).
+pub(super) fn py_mutating_call_root(call: Node<'_>, source: &str) -> Option<String> {
+    let func = call.child_by_field_name("function")?;
+    if func.kind() != "attribute" {
+        return None;
+    }
+    let method = node_text(func.child_by_field_name("attribute")?, source).trim();
+    if !PY_MUTATING_METHODS.contains(&method) {
+        return None;
+    }
+    let obj = func.child_by_field_name("object")?;
+    if obj.kind() == "identifier" {
+        Some(node_text(obj, source).trim().to_string())
+    } else {
+        py_mutated_root(obj, source)
+    }
+}
+
+/// Collects locals assigned or mutated where the block analysis does not
+/// follow: inside nested functions, lambdas, loops, branches and `try`
+/// (`nested`), plus names declared `nonlocal` or `global`.
+pub(super) fn collect_py_escaped(
+    node: Node<'_>,
+    source: &str,
+    nested: bool,
+    out: &mut BTreeSet<String>,
+) {
+    match node.kind() {
+        "nonlocal_statement" | "global_statement" => {
+            let mut ids = Vec::new();
+            collect_py_identifiers(node, source, &mut ids);
+            out.extend(ids);
+        }
+        "assignment" | "augmented_assignment" if nested => {
+            if let Some(left) = node.child_by_field_name("left") {
+                match py_mutated_root(left, source) {
+                    Some(root) => {
+                        out.insert(root);
+                    }
+                    None => {
+                        let mut ids = Vec::new();
+                        collect_py_identifiers(left, source, &mut ids);
+                        out.extend(ids);
+                    }
+                }
+            }
+        }
+        "call" if nested => {
+            if let Some(root) = py_mutating_call_root(node, source) {
+                out.insert(root);
+            }
+        }
+        _ => {}
+    }
+    let nested = nested
+        || matches!(
+            node.kind(),
+            "function_definition"
+                | "lambda"
+                | "for_statement"
+                | "while_statement"
+                | "if_statement"
+                | "try_statement"
+                | "match_statement"
+        );
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_py_escaped(ch, source, nested, out);
     }
 }
 
