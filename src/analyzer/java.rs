@@ -189,8 +189,25 @@ fn walk_prod_body(
             }
         }
         "catch_clause" => {
+            // An exception caught on purpose says so: in a comment (`//
+            // Fall back to parse as a double below.`) or in the name of
+            // the variable that holds it (`catch (ParseException ignored)`).
+            let named_ignored = {
+                let mut w = node.walk();
+                node.named_children(&mut w)
+                    .find(|c| c.kind() == "catch_formal_parameter")
+                    .and_then(|p| p.child_by_field_name("name"))
+                    .is_some_and(|n| {
+                        matches!(
+                            node_text(n, source).trim(),
+                            "ignored" | "ignore" | "expected" | "unused" | "_"
+                        )
+                    })
+            };
             if let Some(body) = node.child_by_field_name("body")
                 && is_empty_java_block(body)
+                && !named_ignored
+                && !super::has_explanatory_comment(body, source)
             {
                 out.findings.push(make_finding(
                     FindingKind::SwallowedError,

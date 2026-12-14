@@ -585,6 +585,36 @@ pub(crate) fn make_finding(
     }
 }
 
+/// True if a comment inside `node` explains the code (`// Fall back to
+/// parse as a double below.`) rather than marking work left to do (`//
+/// TODO`, `// FIXME`). An empty block that says why it is empty is a
+/// deliberate choice, not a swallowed error.
+pub(crate) fn has_explanatory_comment(node: Node<'_>, source: &str) -> bool {
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.kind().contains("comment") {
+            let text = node_text(n, source);
+            let words = text
+                .trim_start_matches(['/', '*', '#', '!', ' ', '\t'])
+                .trim_end_matches(['/', '*', ' ', '\t', '\r', '\n'])
+                .trim();
+            let lower = words.to_ascii_lowercase();
+            if !words.is_empty()
+                && !contains_placeholder_phrase(words)
+                && !lower.contains("fixme")
+                && !lower.contains("xxx")
+                && !lower.contains("hack")
+            {
+                return true;
+            }
+            continue;
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    false
+}
+
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("not implemented")

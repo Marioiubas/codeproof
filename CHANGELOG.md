@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.21.0] - 2026-12-14
+
+This release recognises intent that the code states: why a handler is empty, why a default does nothing, and which locals a callback sets. Together these rules removed all but two of the swallowed-error findings on the corpus and every placeholder finding.
+
+### Changed (false positives)
+- **Explained empty handlers (CP005)**: these empty handlers are no longer reported as swallowed errors:
+  - An empty `catch`, `except` or `if err != nil` block whose comment explains it (`// Fall back to parse as a double below.`, `# Keep the value as a string if loading failed.`). A comment that marks work left to do (`TODO`, `FIXME`, `XXX`, `HACK`, a placeholder phrase) explains nothing, so that block is still reported.
+  - **Java**: a caught exception held in a variable named `ignored`, `ignore`, `expected`, `unused` or `_`.
+  - **Python**: an `except` that catches only `ImportError`, `ModuleNotFoundError`, `StopIteration` or `StopAsyncIteration`. These mark an optional dependency or the end of an iterator. A tuple that also names another exception (`(ImportError, AttributeError)`) is still reported.
+- **Deliberate defaults (CP001)**: these are no longer placeholders:
+  - **Rust**: an empty method in an `impl Trait for Type` block, where the trait fixes the signature (`fn flush(&self) {}` on a logger that never buffers).
+  - **Python**: a protocol method (`__enter__`, `__init__`) that only passes.
+  - **Python**: a no-op whose docstring says so ("does nothing", "no-op", "for overriding", "subclasses").
+  - **Python**: a refusal with an explanation, such as `raise NotImplementedError("Cookie headers should be added with add_unredirected_header()")`. This is the Python counterpart of the Java rule in 0.19.0.
+  - A bare stub, a docstring that only describes the function ("Charge the card."), a placeholder message and a bare `raise NotImplementedError` are still reported.
+- **Rust escaping locals (CP009)**: a local borrowed `&mut`, or assigned inside a closure (`captures_iter(.., |_| { called = true; true })`), is no longer a local constant. This brings Rust in line with Go and Python since 0.19.0.
+- Corpus:
+  - gson: CP005 8 → 0.
+  - requests: CP005 6 → 1, CP001 2 → 0.
+  - flask: CP005 3 → 1, CP001 1 → 0.
+  - ripgrep: CP009 5 → 3, CP001 1 → 0.
+  - Compared finding by finding with 0.20.0: 21 findings removed, none added. The two remaining swallowed errors (`except ValueError: pass` in flask, `except (ImportError, AttributeError): pass` in requests) have no explanation, so they stay reported.
+  - No rule's count rose; the regression (30/30) and dev (41/39) benches are unchanged. `corpus/baseline.json` is lowered accordingly.
+
+### Added
+- Requirement CP-48 and `tests/v210_stated_intent_tests.rs`.
+
+### Known limitations
+- Any comment that is not a to-do marker counts as an explanation. A comment that restates the obvious (`// ignore`) is accepted too.
+- A documented Python no-op is recognised by phrases in its docstring, not by meaning.
+- Rust escape analysis is per name within one test, as in Go and Python: a local that escapes anywhere is unknown everywhere in the test.
+
 ## [0.20.0] - 2026-12-13
 
 Fluent APIs: builder and chaining methods whose return value is the object itself, Truth's `Expect` rule, and assertions passed in lambdas. Together they removed every remaining discarded-return finding in gson.

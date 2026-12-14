@@ -113,6 +113,9 @@ pub(super) fn visit_rust_tests(
 pub(super) struct RustTestState<'a> {
     helpers: &'a helpers::FileHelpers,
     env: BTreeMap<String, ValueOrigin>,
+    /// Locals that code outside the test's straight-line flow can change:
+    /// borrowed `&mut`, or assigned inside a closure.
+    escaped: BTreeSet<String>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
@@ -127,9 +130,12 @@ pub(super) fn analyze_rust_test_body<'a>(
     helpers: &'a helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let mut escaped = BTreeSet::new();
+    collect_rust_escaped(body, source, false, &mut escaped);
     let mut state = RustTestState {
         helpers,
         env: BTreeMap::new(),
+        escaped,
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
@@ -420,7 +426,15 @@ pub(super) fn eval_rust_expr(
         | "char_literal" | "boolean_literal" => ValueOrigin::LocalPure,
         "identifier" => {
             let name = node_text(node, source).trim();
-            state.env.get(name).copied().unwrap_or(ValueOrigin::Unknown)
+            match state.env.get(name).copied() {
+                // `let mut called = false;` set by a callback: the value
+                // asserted is whatever production code left there.
+                Some(ValueOrigin::LocalPure) if state.escaped.contains(name) => {
+                    ValueOrigin::Unknown
+                }
+                Some(o) => o,
+                None => ValueOrigin::Unknown,
+            }
         }
         "parenthesized_expression"
         | "unary_expression"
@@ -625,4 +639,49 @@ pub(super) fn is_tautological_rust_text(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Collects the locals of a Rust test that something other than the
+/// test's own statements can change: those borrowed `&mut` (passed to
+/// production code that may write through the reference) and those
+/// assigned inside a closure (a callback production code may run).
+pub(super) fn collect_rust_escaped(
+    node: Node<'_>,
+    source: &str,
+    in_closure: bool,
+    out: &mut BTreeSet<String>,
+) {
+    let root_ident = |n: Node<'_>| {
+        let mut cur = n;
+        loop {
+            let next = match cur.kind() {
+                "field_expression" => cur.child_by_field_name("value"),
+                "index_expression" | "parenthesized_expression" => cur.named_child(0),
+                _ => None,
+            };
+            match next {
+                Some(c) => cur = c,
+                None => break,
+            }
+        }
+        (cur.kind() == "identifier").then(|| node_text(cur, source).trim().to_string())
+    };
+    match node.kind() {
+        "reference_expression" if node_text(node, source).trim_start().starts_with("&mut") => {
+            if let Some(id) = node.child_by_field_name("value").and_then(root_ident) {
+                out.insert(id);
+            }
+        }
+        "assignment_expression" | "compound_assignment_expr" if in_closure => {
+            if let Some(id) = node.child_by_field_name("left").and_then(root_ident) {
+                out.insert(id);
+            }
+        }
+        _ => {}
+    }
+    let in_closure = in_closure || node.kind() == "closure_expression";
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        collect_rust_escaped(ch, source, in_closure, out);
+    }
 }
