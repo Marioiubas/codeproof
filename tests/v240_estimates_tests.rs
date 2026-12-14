@@ -1142,6 +1142,10 @@ fn debug_compare_with_errored_or_empty_predictions_is_inconclusive() {
             "{cand:?} vs {base:?}: {:?}",
             c.reasons
         );
+        // An id-only line carries no prediction: it counts as missing.
+        if base == &id_only {
+            assert_eq!(c.measurements["baseline_missing"], n as f64);
+        }
     }
 }
 
@@ -1175,6 +1179,15 @@ fn debug_kani_unreachable_cover_and_messaged_assertion_are_vacuous() {
     assert_eq!(
         formal_import(Tool::Kani, msg).verdict,
         CheckVerdict::Inconclusive
+    );
+    // The summary alone, with its `(1 unreachable)` suffix, is enough.
+    let summary_only = "Checking harness h...\nSUMMARY:\n ** 1 of 2 cover properties satisfied (1 unreachable)\n\nVERIFICATION:- SUCCESSFUL\n";
+    let c = formal_import(Tool::Kani, summary_only);
+    assert_eq!(c.verdict, CheckVerdict::Inconclusive, "{:?}", c.reasons);
+    let all_met = "Checking harness h...\nSUMMARY:\n ** 2 of 2 cover properties satisfied\n\nVERIFICATION:- SUCCESSFUL\n";
+    assert_eq!(
+        formal_import(Tool::Kani, all_met).verdict,
+        CheckVerdict::Pass
     );
     // An unreachable overflow check in dead code is not a vacuous proof.
     let arith = "Checking harness h...\nCheck 1: h.arithmetic_overflow.1\n\t - Status: UNREACHABLE\n\t - Description: \"attempt to add with overflow\"\nCheck 2: h.assertion.1\n\t - Status: SUCCESS\n\t - Description: \"x > 0\"\n\nVERIFICATION:- SUCCESSFUL\n";
