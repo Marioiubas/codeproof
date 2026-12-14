@@ -301,7 +301,7 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
                 let v = c.args.get(arg).map(output_text).unwrap_or_default();
                 // `..` could climb out of an allowed prefix.
                 let ok = !v.split(['/', '\\']).any(|seg| seg == "..")
-                    && prefixes.iter().any(|p| v.starts_with(p.as_str()));
+                    && prefixes.iter().any(|p| within_prefix(&v, p));
                 (!ok).then(|| format!("{tool}({arg}={v:?}) is outside {prefixes:?}"))
             }),
         ContractKind::ToolOrder { before, after } => {
@@ -626,4 +626,18 @@ mod tests {
         let t = "[agent]\nname='a'\n[[contracts]]\nid='x'\nkind='telepathy'\n";
         assert!(AgentContracts::parse(t).is_err());
     }
+}
+
+/// True when `value` is `prefix` itself or lies under it. The match must end
+/// on a separator, so `/workspace` does not admit `/workspace-other`.
+fn within_prefix(value: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let Some(rest) = value.strip_prefix(prefix) else {
+        return false;
+    };
+    rest.is_empty()
+        || prefix.ends_with(['/', '\\'])
+        || rest.starts_with(['/', '\\', '?', '#'])
 }

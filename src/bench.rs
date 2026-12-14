@@ -397,6 +397,17 @@ fn round2(v: f64) -> f64 {
 }
 
 /// Printed with every bench result so the numbers are not read as field accuracy.
+/// Scope note for an external corpus the user supplied (`--suite heldout`).
+pub const HELDOUT_SCOPE_NOTE: &str = "  Scope: an external corpus supplied with --corpus. Its labels and provenance are the\n  corpus author's; the numbers hold for that corpus only.\n\n";
+
+fn scope_note(suite: &str) -> &'static str {
+    if suite == "heldout" {
+        HELDOUT_SCOPE_NOTE
+    } else {
+        BENCH_SCOPE_NOTE
+    }
+}
+
 pub const BENCH_SCOPE_NOTE: &str = "  Scope: conformance on fixtures written by the CodeProof authors. These numbers show the\n  rules behave as specified on known cases; they are not real-world precision or recall.\n\n";
 
 /// A percentage, or `n/a` when its denominator is zero (no cases to measure).
@@ -425,7 +436,7 @@ pub fn render_bench_terminal(report: &BenchReport) -> String {
         report.clean_cases,
         report.elapsed_ms
     );
-    out.push_str(BENCH_SCOPE_NOTE);
+    out.push_str(scope_note(&report.suite));
     out.push_str(&format!(
         "  TP: {}  FP: {}  TN: {}  FN: {}\n  Precision: {:.2}% (95% CI [{:.2}%, {:.2}%])\n  Recall   : {:.2}% (95% CI [{:.2}%, {:.2}%])\n  F1       : {:.2}%  |  False-verification rate: {:.2}%\n\n",
         report.tp,
@@ -500,7 +511,7 @@ pub fn render_bench_markdown(report: &BenchReport) -> String {
         report.fn_count,
         report.elapsed_ms
     );
-    out.push_str(&format!("> {}\n", BENCH_SCOPE_NOTE.trim()));
+    out.push_str(&format!("> {}\n", scope_note(&report.suite).trim()));
     out.push_str("| Rule | Name | Expected | TP | FP | FN | Precision | Recall | Recall 95% CI |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n");
     for r in &report.per_rule {
         out.push_str(&format!(

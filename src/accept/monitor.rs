@@ -151,6 +151,24 @@ pub fn monitor(
             checks.push(k);
             continue;
         }
+        if b.estimate.is_some() || c.estimate.is_some() {
+            // An estimate we cannot compare must not fall through to the
+            // verdict comparison: (Info, Info) would read as "no drift".
+            let describe = |e: &Option<Estimate>| match e {
+                Some(e) => format!("{} ({})", e.metric, e.method),
+                None => "no estimate".into(),
+            };
+            checks.push(
+                Check::new(id, format!("Drift of `{}`", b.id), EvidenceKind::Statistical)
+                    .verdict(CheckVerdict::Inconclusive)
+                    .reason(format!(
+                        "the estimates are not comparable: baseline {} vs current {}",
+                        describe(&b.estimate),
+                        describe(&c.estimate)
+                    )),
+            );
+            continue;
+        }
         let mut k = Check::new(id, format!("Drift of `{}`", b.id), c.kind)
             .attr("baseline_verdict", b.verdict.label())
             .attr("current_verdict", c.verdict.label());
@@ -170,7 +188,10 @@ pub fn monitor(
             (_, CheckVerdict::Fail) => k
                 .verdict(CheckVerdict::Fail)
                 .reason("fails now (and did not pass in the baseline)"),
-            _ => k.verdict(CheckVerdict::Pass),
+            (_, CheckVerdict::Pass) => k.verdict(CheckVerdict::Pass),
+            _ => k
+                .verdict(CheckVerdict::Inconclusive)
+                .reason("no comparison was possible: the current check neither passes nor carries a comparable estimate"),
         };
         checks.push(k);
     }

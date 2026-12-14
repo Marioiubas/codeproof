@@ -354,8 +354,8 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
     let base = crate::git::resolve_commit(root, base_ref)?;
     let mut out = Vec::new();
     for args in [
-        vec!["diff", "--name-only", "--no-renames", base.as_str(), "--"],
-        vec!["ls-files", "--others", "--exclude-standard"],
+        vec!["diff", "--name-only", "-z", "--no-renames", base.as_str(), "--"],
+        vec!["ls-files", "-z", "--others", "--exclude-standard"],
     ] {
         let o = crate::git::hardened_git(root)
             .args(&args)
@@ -368,12 +368,18 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
                 String::from_utf8_lossy(&o.stderr).trim()
             );
         }
-        out.extend(
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| l.trim().to_string()),
-        );
+        for path in String::from_utf8_lossy(&o.stdout).split('\0') {
+            if path.is_empty() {
+                continue;
+            }
+            // `-z` output is never quoted. A leading quote means git quoted the
+            // path anyway, so it cannot be matched against the protect globs:
+            // fail closed rather than let it slip past them.
+            if path.starts_with('"') {
+                anyhow::bail!("git reported a quoted path that cannot be checked: {path}");
+            }
+            out.push(path.to_string());
+        }
     }
     out.sort();
     out.dedup();

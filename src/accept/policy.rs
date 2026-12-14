@@ -26,6 +26,7 @@ pub enum OnInconclusive {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyMeta {
     pub name: String,
     #[serde(default = "default_version")]
@@ -92,12 +93,14 @@ pub struct Rule {
 
 /// Paths a change under evaluation may not modify without separate approval.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Protect {
     #[serde(default)]
     pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub policy: PolicyMeta,
     #[serde(default)]

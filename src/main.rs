@@ -377,7 +377,7 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         max_cycles: usize,
     },
-    /// Explain a CodeProof rule (`CP001`..`CP014`, `CP101`, or `all`)
+    /// Explain a CodeProof rule (`CP001`..`CP015`, `CP101`, or `all`)
     Explain {
         /// Rule ID, slug, or `all`
         rule: String,

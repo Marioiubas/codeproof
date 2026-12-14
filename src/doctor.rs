@@ -29,6 +29,14 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
     let cfg_path = root.join("codeproof.toml");
     let config_opt = if cfg_path.exists() {
         match CodeProofConfig::load(root, Some(&cfg_path)) {
+            Ok((cfg, _)) if !cfg.unknown_keys.is_empty() => {
+                checks.push(DoctorCheck {
+                    name: "codeproof.toml".to_string(),
+                    ok: false,
+                    detail: format!("Unknown key(s): {}", cfg.unknown_keys.join(", ")),
+                });
+                Some(cfg)
+            }
             Ok((cfg, _)) => {
                 checks.push(DoctorCheck {
                     name: "codeproof.toml".to_string(),

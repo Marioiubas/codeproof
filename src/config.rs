@@ -18,6 +18,10 @@ pub struct CodeProofConfig {
     pub contract_config: ContractGlobalConfig,
     #[serde(default)]
     pub contracts: Vec<ContractSpec>,
+    /// Keys in the file that no setting reads, usually typos. A misspelt
+    /// threshold would otherwise silently disable its gate.
+    #[serde(skip)]
+    pub unknown_keys: Vec<String>,
 }
 
 /// Project metadata, test command, and exclusion globs.
@@ -249,8 +253,19 @@ impl CodeProofConfig {
         let mut cfg = if let Some(ref path) = candidate {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read config file {}", path.display()))?;
-            toml::from_str::<CodeProofConfig>(&raw)
-                .with_context(|| format!("Failed to parse TOML in {}", path.display()))?
+            let mut unknown = Vec::new();
+            let de = toml::Deserializer::new(&raw);
+            let mut parsed: CodeProofConfig =
+                serde_ignored::deserialize(de, |key| unknown.push(key.to_string()))
+                    .with_context(|| format!("Failed to parse TOML in {}", path.display()))?;
+            for key in &unknown {
+                eprintln!(
+                    "warning: {}: unknown key `{key}` is ignored (a typo disables the setting it meant)",
+                    path.display()
+                );
+            }
+            parsed.unknown_keys = unknown;
+            parsed
         } else {
             CodeProofConfig::default()
         };

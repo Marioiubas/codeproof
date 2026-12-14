@@ -428,7 +428,7 @@ fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
 fn has_cfg_test_attribute(node: Node<'_>, source: &str) -> bool {
     collect_preceding_attributes(node, source)
         .into_iter()
-        .any(|attr| attr.contains("cfg") && attr.contains("test"))
+        .any(|attr| crate::language::rust_cfg_is_test(&attr))
 }
 
 fn is_test_attribute(attr: &str) -> bool {

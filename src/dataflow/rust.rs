@@ -33,7 +33,7 @@ pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
                 let mut w = node.walk();
                 let is_cfg_test = rust_preceding_attrs(node, source)
                     .iter()
-                    .any(|a| a.contains("cfg") && a.contains("test"));
+                    .any(|a| crate::language::rust_cfg_is_test(a));
                 if !is_cfg_test {
                     for ch in node.children(&mut w) {
                         stack.push(ch);

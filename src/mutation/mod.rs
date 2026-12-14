@@ -149,7 +149,18 @@ pub fn run_mutation_testing(
     let mut cached_results = Vec::new();
     let mut uncached_mutants = Vec::new();
 
-    if let (Some(_), Some(tree_hash)) = (&opts.cache_path, opts.source_tree_hash) {
+    // The tree hash covers scanned source files only, but whether a mutant is
+    // killed also depends on test drivers, fixtures and golden data. Bind the
+    // cache key to every file the sandbox will see.
+    let full_tree_hash = match (&opts.cache_path, opts.source_tree_hash) {
+        (Some(_), Some(tree_hash)) => {
+            Some(format!("{tree_hash}:{}", workspace_inputs_digest(root)?))
+        }
+        _ => None,
+    };
+    let full_tree_hash = full_tree_hash.as_deref();
+
+    if let (Some(_), Some(tree_hash)) = (&opts.cache_path, full_tree_hash) {
         for m in mutants {
             let key = compute_mutant_cache_key(
                 &m,
@@ -193,7 +204,7 @@ pub fn run_mutation_testing(
             uncached_mutants,
         )?;
         fast_fail_kills = ff_kills;
-        if let (Some(cache_file), Some(tree_hash)) = (&opts.cache_path, opts.source_tree_hash) {
+        if let (Some(cache_file), Some(tree_hash)) = (&opts.cache_path, full_tree_hash) {
             for r in &fresh_results {
                 if should_cache_status(r.status) {
                     let key = compute_mutant_cache_key(
@@ -644,6 +655,54 @@ fn copy_project_to_workspace(
         }
     }
     Ok(initial)
+}
+
+/// Digest of every path `copy_project_to_workspace` would copy: relative path
+/// plus file content, or link target for symlinks.
+fn workspace_inputs_digest(src: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let excludes = build_exclude_globset(&crate::config::default_excludes())?;
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let walker = WalkBuilder::new(src)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .build();
+    for entry in walker.flatten() {
+        let path = entry.path();
+        if path == src {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(src)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with(".git/") || rel == ".git" || excludes.is_match(&rel) {
+            continue;
+        }
+        let Some(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            let target = fs::read_link(path).unwrap_or_default();
+            entries.push((format!("L:{rel}"), target.to_string_lossy().as_bytes().to_vec()));
+        } else if file_type.is_file() {
+            let mut h = Sha256::new();
+            h.update(fs::read(path).unwrap_or_default());
+            entries.push((format!("F:{rel}"), h.finalize().to_vec()));
+        }
+    }
+    entries.sort();
+    let mut h = Sha256::new();
+    for (k, v) in entries {
+        h.update(k.as_bytes());
+        h.update([0u8]);
+        h.update(&v);
+        h.update([0u8]);
+    }
+    Ok(hex::encode(h.finalize()))
 }
 
 /// Recreates `link` at `target` only when it resolves to a path inside `src_root`.
