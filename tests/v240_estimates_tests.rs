@@ -1297,3 +1297,14 @@ fn g4_too_small_calibration_routes_unlabelled_items_to_humans() {
     assert_eq!(verdicts.verdict, CheckVerdict::Inconclusive);
     assert!(!verdicts.measurements.contains_key("agreement_kappa"));
 }
+
+// @req(CP-52)
+#[test]
+fn exact_paired_interval_spends_alpha_over_four_per_bound() {
+    // b = c = 0: the upper bound is the one-sided Clopper–Pearson bound on
+    // c at α/4, i.e. 1 − (α/4)^(1/n).
+    let (_, lo, hi) = paired_difference_exact_interval(0, 0, 400, 0.95);
+    let expect = 1.0 - (0.05f64 / 4.0).powf(1.0 / 400.0);
+    assert!((hi - expect).abs() < 1e-9, "{hi} vs {expect}");
+    assert!((lo + expect).abs() < 1e-9);
+}
