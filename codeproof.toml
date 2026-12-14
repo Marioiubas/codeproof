@@ -398,3 +398,11 @@ criticality = "high"
 files = ["src/analyzer/mod.rs", "src/analyzer/java.rs", "src/analyzer/python.rs", "src/analyzer/rust.rs", "src/analyzer/js_ts.rs", "src/analyzer/go.rs", "src/dataflow/rust.rs"]
 tests = ["CP-48"]
 min_assertions = 20
+
+[[requirements]]
+id = "CP-49"
+title = "Conditions and completion: conditional skips (skipif, skipIf/skipUnless, t.Skip inside if, @DisabledOnOs) are not skipped tests while unconditional skips still are; comparing a call with itself is not tautological while comparing a name with itself still is; handing mocha's done to the code under test is a completion assertion while calling it directly or passing it to a timer is not"
+criticality = "high"
+files = ["src/analyzer/mod.rs", "src/analyzer/python.rs", "src/analyzer/go.rs", "src/analyzer/java.rs", "src/analyzer/rust.rs", "src/analyzer/js_ts.rs"]
+tests = ["CP-49"]
+min_assertions = 15

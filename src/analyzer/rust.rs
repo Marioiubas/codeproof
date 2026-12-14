@@ -335,7 +335,7 @@ fn is_tautological_rust_assert(macro_name: &str, node: Node<'_>, source: &str) -
         if parts.len() >= 2 {
             let lhs = parts[0].trim();
             let rhs = parts[1].trim();
-            return !lhs.is_empty() && lhs == rhs;
+            return super::is_pure_repeat(lhs) && lhs == rhs;
         }
     }
 

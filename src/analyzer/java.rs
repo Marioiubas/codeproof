@@ -40,9 +40,18 @@ fn walk(
 
             let annotations = collect_java_annotations(node, source);
             let is_test_method = annotations.iter().any(|a| a.starts_with("@Test"));
-            let is_skipped = annotations
-                .iter()
-                .any(|a| a.starts_with("@Disabled") || a.starts_with("@Ignore"));
+            let is_skipped = annotations.iter().any(|a| {
+                // `@Disabled` and `@Ignore` always skip; `@DisabledOnOs`,
+                // `@DisabledIf...` and the like are conditions.
+                let name = a.split('(').next().unwrap_or(a).trim();
+                matches!(
+                    name.rsplit('.').next().unwrap_or(name),
+                    "Disabled" | "@Disabled" | "Ignore" | "@Ignore"
+                ) || matches!(
+                    name,
+                    "@org.junit.Ignore" | "@org.junit.jupiter.api.Disabled"
+                )
+            });
 
             if is_test_method {
                 let mut req_ids = extract_requirement_ids(&method_name);
@@ -289,7 +298,7 @@ fn is_tautological_java_assert(call_name: &str, full: &str) -> bool {
         && let Some(end) = compact.rfind(')')
     {
         let args: Vec<&str> = compact[start + 1..end].split(',').collect();
-        if args.len() == 2 && !args[0].is_empty() && args[0] == args[1] {
+        if args.len() == 2 && super::is_pure_repeat(args[0]) && args[0] == args[1] {
             return true;
         }
     }

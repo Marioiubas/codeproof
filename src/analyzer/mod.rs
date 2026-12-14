@@ -615,6 +615,16 @@ pub(crate) fn has_explanatory_comment(node: Node<'_>, source: &str) -> bool {
     false
 }
 
+/// True if asserting `operand == operand` checks nothing: the operand is
+/// non-empty and contains no call. When it contains one (`list(keys) ==
+/// list(keys)`), each side evaluates the call again, so the assertion
+/// checks that the result is repeatable (a view, not a one-shot
+/// iterator; a deterministic function), which can fail.
+pub(crate) fn is_pure_repeat(operand: &str) -> bool {
+    let op = operand.trim();
+    !op.is_empty() && !op.contains('(')
+}
+
 pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("not implemented")

@@ -37,9 +37,7 @@ fn walk(
 
             let decorators = collect_python_decorators(node, source);
             let is_test_fn = crate::dataflow::helpers::python_is_test_function(node, source, file);
-            let is_skipped = decorators
-                .iter()
-                .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"));
+            let is_skipped = decorators.iter().any(|d| is_unconditional_python_skip(d));
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
@@ -198,9 +196,9 @@ fn count_python_assertions(
             let expr = text.strip_prefix("assert").unwrap_or("").trim();
             let expr = expr.split(',').next().unwrap_or(expr).trim();
             let tautological = expr == "True"
-                || expr
-                    .split_once("==")
-                    .is_some_and(|(lhs, rhs)| !lhs.trim().is_empty() && lhs.trim() == rhs.trim());
+                || expr.split_once("==").is_some_and(|(lhs, rhs)| {
+                    super::is_pure_repeat(lhs) && lhs.trim() == rhs.trim()
+                });
             if tautological {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
@@ -309,6 +307,19 @@ fn is_interface_declaration(fn_node: Node<'_>, source: &str) -> bool {
         cur = n.parent();
     }
     false
+}
+
+/// True for a decorator that always skips the test (`@pytest.mark.skip`,
+/// `@unittest.skip`). A conditional skip (`@pytest.mark.skipif(...)`,
+/// `@unittest.skipIf(...)`, `@unittest.skipUnless(...)`) guards an
+/// environment the test cannot run in; the test runs everywhere else.
+fn is_unconditional_python_skip(decorator: &str) -> bool {
+    let d = decorator.trim().trim_start_matches('@');
+    let name = d.split('(').next().unwrap_or(d).trim();
+    matches!(
+        name,
+        "pytest.mark.skip" | "mark.skip" | "unittest.skip" | "skip"
+    )
 }
 
 /// True for a placeholder-shaped body that is a deliberate choice:
