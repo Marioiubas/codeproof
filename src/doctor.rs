@@ -29,11 +29,12 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
     let cfg_path = root.join("codeproof.toml");
     let config_opt = if cfg_path.exists() {
         match CodeProofConfig::load(root, Some(&cfg_path)) {
-            Ok((cfg, _)) if !cfg.unknown_keys.is_empty() => {
+            Ok((cfg, _)) if crate::config::unknown_keys(&cfg_path).is_ok_and(|k| !k.is_empty()) => {
+                let keys = crate::config::unknown_keys(&cfg_path).unwrap_or_default();
                 checks.push(DoctorCheck {
                     name: "codeproof.toml".to_string(),
                     ok: false,
-                    detail: format!("Unknown key(s): {}", cfg.unknown_keys.join(", ")),
+                    detail: format!("Unknown key(s): {}", keys.join(", ")),
                 });
                 Some(cfg)
             }

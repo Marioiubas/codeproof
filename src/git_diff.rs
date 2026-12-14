@@ -39,6 +39,9 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
             // Paths relative to the project root, not the git toplevel, so they
             // match scanned files when the project is a subdirectory.
             "--relative",
+            // Neutralise diff.mnemonicPrefix / diff.noprefix from any config scope.
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "-U0",
             "--no-color",
             "--no-ext-diff",

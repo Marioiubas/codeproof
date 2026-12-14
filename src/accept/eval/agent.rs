@@ -548,7 +548,7 @@ fn within_prefix(value: &str, prefix: &str) -> bool {
     let Some(rest) = value.strip_prefix(prefix) else {
         return false;
     };
-    rest.is_empty() || prefix.ends_with(['/', '\\']) || rest.starts_with(['/', '\\', '?', '#'])
+    rest.is_empty() || prefix.ends_with(['/', '\\']) || rest.starts_with(['/', '\\'])
 }
 
 #[cfg(test)]

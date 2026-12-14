@@ -76,6 +76,10 @@ fn software() -> Subject {
 // @req(CP-50)
 #[test]
 fn java_classes_named_like_test_suffixes_stay_production_code() {
+    // Under src/main/ the name never makes a file a test.
+    assert!(!Language::is_test_file(Path::new(
+        "src/main/java/com/acme/ABTest.java"
+    )));
     for name in ["Credit", "Audit", "Limit", "Latest", "Commit"] {
         let p = format!("src/main/java/com/acme/{name}.java");
         assert!(
@@ -168,6 +172,8 @@ fn diff_scope_unquotes_paths_and_is_relative_to_the_project() {
         "pub fn pay() -> i32 {\n    todo!()\n}\n",
     );
     commit_all(root, "change");
+    // A user setting that changes git's `b/` prefix must not empty the scope.
+    git(root, &["config", "diff.mnemonicPrefix", "true"]);
     let out = bin()
         .args(["--color", "never", "scan", "svc", "--diff", "HEAD~1"])
         .current_dir(root)
@@ -194,6 +200,8 @@ fn protected_paths_with_non_ascii_names_are_still_protected() {
     // Git quotes a name with `"` even with core.quotePath=false; only
     // NUL-separated output reports it as-is.
     write(root, "policy/a\"b.toml", "allow = true\n");
+    // An unprotected file whose name starts with a quote is not an error.
+    write(root, "\"ok.txt", "x\n");
     commit_all(root, "change");
     let policy = dir.path().join("gate-policy.toml");
     std::fs::write(&policy, "[policy]\nname = \"p\"\nrequire_all_checks_pass = true\n\n[protect]\npaths = [\"policy/**\"]\n").unwrap();
@@ -257,9 +265,12 @@ fn misspelt_policy_and_config_keys_are_reported() {
         "[project]\nname = \"x\"\n\n[thresholds]\nmin_mutation_scor = 80.0\n",
     )
     .unwrap();
-    let (c, _) = CodeProofConfig::load(dir.path(), Some(&cfg)).unwrap();
+    assert!(
+        CodeProofConfig::load(dir.path(), Some(&cfg)).is_ok(),
+        "a typo warns, it does not fail"
+    );
     assert_eq!(
-        c.unknown_keys,
+        codeproof::config::unknown_keys(&cfg).unwrap(),
         vec!["thresholds.min_mutation_scor".to_string()]
     );
     let doctor = codeproof::doctor::run_doctor(dir.path());
@@ -292,6 +303,13 @@ fn reports_are_trusted_only_as_far_as_their_integrity_holds() {
 
     let mut v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&original).unwrap()).unwrap();
+    // Any edit breaks the seal, but a failing check stays failing: tampering
+    // must not turn a BLOCK into an ESCALATE.
+    let mut touched = v.clone();
+    touched["generated_at"] = json!("2026-12-14T00:00:00Z");
+    let tp = dir.path().join("touched.json");
+    std::fs::write(&tp, touched.to_string()).unwrap();
+    assert_eq!(load_any_report(&tp).unwrap().verdict, CheckVerdict::Fail);
     v["verdict"] = json!("pass");
     v["threshold_failures"] = json!([]);
     for r in v["requirements"].as_array_mut().unwrap() {
@@ -415,6 +433,8 @@ fn argument_scope_matches_whole_path_components() {
     };
     assert_eq!(run("/workspace-other/secrets"), 1.0);
     assert_eq!(run("/workspacefoo"), 1.0);
+    assert_eq!(run("/workspace?evil"), 1.0);
+    assert_eq!(run("/workspace#evil"), 1.0);
     assert_eq!(run("/workspace/out.txt"), 0.0);
     assert_eq!(run("/workspace"), 0.0);
 }
@@ -449,4 +469,43 @@ fn mutant_cache_is_invalidated_when_the_test_oracle_changes() {
     // Gut the oracle: the cache must not replay the earlier kills.
     write(root, "check.sh", "python3 -c 'import lib'\n");
     assert_eq!(killed(), 0, "a changed oracle invalidates cached kills");
+}
+
+// @req(CP-50)
+#[test]
+fn untracked_protected_files_are_seen_when_the_repo_is_a_subdirectory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, "app/README.md", "x\n");
+    commit_all(root, "base");
+    write(root, "app/policy/new.toml", "allow = true\n");
+    let policy = root.join("gate-policy.toml");
+    std::fs::write(
+        &policy,
+        "[policy]\nname = \"p\"\nrequire_all_checks_pass = true\n\n[protect]\npaths = [\"app/policy/**\"]\n",
+    )
+    .unwrap();
+    let report = root.join("report.json");
+    let pass =
+        Check::new("tests.suite", "suite", EvidenceKind::Observed).verdict(CheckVerdict::Pass);
+    std::fs::write(
+        &report,
+        AcceptanceReport::new(software(), vec![pass])
+            .to_json()
+            .unwrap(),
+    )
+    .unwrap();
+    let out = bin()
+        .args(["gate", "--policy"])
+        .arg(&policy)
+        .arg("--report")
+        .arg(&report)
+        .args(["--repo", "app", "--diff", "HEAD"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_ne!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("app/policy/new.toml"), "{text}");
 }

@@ -20,9 +20,20 @@ A fail-closed patch. The 0.22 audit ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)) f
 - **Judge calibration**: when every calibration item carries one label, Cohen's κ is 0/0. It was reported as 1.0 and passed; it is now undefined and the calibration is inconclusive.
 - **`monitor`**: estimates that cannot be compared (for example `wilson` against `clustered-bootstrap+wilson`) are inconclusive instead of falling through to "no drift". A check that neither passes nor carries a comparable estimate is inconclusive.
 
+### Fixed (found by the post-release debug pass)
+- A tampered report no longer turns a failing check into an inconclusive one: tampering demotes only passing and informational checks, so a BLOCK stays a BLOCK. The integrity reason no longer prints the expected hash.
+- `--diff` ignores `diff.mnemonicPrefix` and `diff.noprefix` from any git config scope.
+- The gate lists untracked files relative to the repository (`--full-name`), so an untracked protected file is seen when `--repo` is a subdirectory. An unprotected file whose name starts with `"` is no longer an error.
+- Java files under `src/main/` are never classified as tests by name (`ABTest.java`, `JIT.java`).
+- Argument scopes accept only `/` or `\` as a boundary after the prefix.
+
+### Known gaps (scheduled)
+- `proof_hash` is an unkeyed digest: anyone who edits a report can recompute it. Signed evidence (`gate --evidence-key`, `require_signed_evidence`) is 0.23.0.
+- `monitor` skips informational checks that carry measurements but no estimate, and judge calibration has no minimum sample size. Both are 0.24.0.
+
 ### Changed
 - **Release policies** reject unknown keys in `[policy]`, `[protect]` and at the top level. Previously a typo (`on_inconclusiv`, `[protect] path`, `subject`) silently fell back to the permissive default. The error names the valid keys.
-- **`codeproof.toml`**: unknown keys print a warning, and `doctor` reports them as an error. In 0.23 they become a hard error.
+- **`codeproof.toml`**: unknown keys print a warning, and `doctor` reports them as an error (`config::unknown_keys` lists them). In 0.23 they become a hard error.
 - Help and README list rules `CP001`–`CP015`. `bench --suite heldout` prints a scope note for an external corpus.
 
 ## [0.22.0] - 2026-12-14

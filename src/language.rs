@@ -71,7 +71,7 @@ impl Language {
             || file_name.starts_with("test_") && file_name.ends_with(".py")
             || file_name.contains(".test.")
             || file_name.contains(".spec.")
-            || is_java_test_class_file(path)
+            || (is_java_test_class_file(path) && !normalized.contains("src/main/"))
     }
 
     /// Human-readable display name.

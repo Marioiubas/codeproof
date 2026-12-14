@@ -455,9 +455,9 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
             Ok(_) if vr.proof_hash.is_empty() => {
                 Some("the report carries no proof_hash seal".to_string())
             }
-            Ok(actual) => Some(format!(
-                "the report's proof_hash {} does not match its content ({actual}); it was modified after it was sealed",
-                vr.proof_hash
+            Ok(_) => Some(format!(
+                "the report's proof_hash does not match its content: it was modified after it was sealed, or written under another schema (this one says {})",
+                vr.schema_version
             )),
             Err(e) => Some(format!("the report's seal could not be recomputed: {e}")),
         };
@@ -466,10 +466,7 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
             // Evidence that cannot be shown to be the report CodeProof wrote
             // proves nothing: no check from it may pass.
             for c in &mut r.checks {
-                if matches!(
-                    c.verdict,
-                    CheckVerdict::Pass | CheckVerdict::Fail | CheckVerdict::Info
-                ) {
+                if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
                     c.verdict = CheckVerdict::Inconclusive;
                 }
                 c.reasons.push(format!("integrity: {reason}"));

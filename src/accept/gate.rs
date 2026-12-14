@@ -362,7 +362,13 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
             base.as_str(),
             "--",
         ],
-        vec!["ls-files", "-z", "--others", "--exclude-standard"],
+        vec![
+            "ls-files",
+            "-z",
+            "--full-name",
+            "--others",
+            "--exclude-standard",
+        ],
     ] {
         let o = crate::git::hardened_git(root)
             .args(&args)
@@ -378,12 +384,6 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
         for path in String::from_utf8_lossy(&o.stdout).split('\0') {
             if path.is_empty() {
                 continue;
-            }
-            // `-z` output is never quoted. A leading quote means git quoted the
-            // path anyway, so it cannot be matched against the protect globs:
-            // fail closed rather than let it slip past them.
-            if path.starts_with('"') {
-                anyhow::bail!("git reported a quoted path that cannot be checked: {path}");
             }
             out.push(path.to_string());
         }
