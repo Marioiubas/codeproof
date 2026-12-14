@@ -119,7 +119,7 @@ fn collect_node_mutants(
         while let Some(p) = prev {
             if p.kind() == "attribute_item" {
                 let txt = p.utf8_text(source.as_bytes()).unwrap_or("");
-                if (txt.contains("cfg") && txt.contains("test")) || txt.contains("test]") {
+                if crate::language::rust_cfg_is_test(txt) || txt.contains("test]") {
                     return;
                 }
             } else if p.kind() != "line_comment" && p.kind() != "block_comment" {

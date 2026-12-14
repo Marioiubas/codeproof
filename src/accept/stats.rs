@@ -189,9 +189,10 @@ pub fn cohen_kappa(pairs: &[(String, String)]) -> Option<f64> {
         .map(|(label, count)| count / n * cb.get(label).copied().unwrap_or(0.0) / n)
         .sum();
     if (1.0 - expected).abs() < 1e-12 {
-        // Both raters used one identical label throughout: agreement is
-        // perfect but kappa is undefined; report 1.0 only if they agree.
-        return Some(if observed >= 1.0 { 1.0 } else { 0.0 });
+        // Both raters used one identical label throughout. Kappa is 0/0:
+        // nothing was measured about the judge's ability to discriminate,
+        // so agreement is undefined, never "perfect".
+        return None;
     }
     Some((observed - expected) / (1.0 - expected))
 }

@@ -438,8 +438,11 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
     let digest = format!("sha256:{}", sha256_hex(raw.as_bytes()));
     let mut report = if value.get("checks").is_some() && value.get("subject").is_some() {
-        serde_json::from_value::<AcceptanceReport>(value)
-            .with_context(|| format!("{} is not a valid acceptance report", path.display()))?
+        let mut r = serde_json::from_value::<AcceptanceReport>(value)
+            .with_context(|| format!("{} is not a valid acceptance report", path.display()))?;
+        // The stored verdict is a summary; the checks are the evidence.
+        r.refresh_verdict();
+        r
     } else {
         let vr: VerificationReport = serde_json::from_value(value).with_context(|| {
             format!(
@@ -447,7 +450,30 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
                 path.display()
             )
         })?;
-        from_verification_report(&vr)
+        let seal = match crate::artifact::compute_canonical_proof_hash(&vr) {
+            Ok(actual) if !vr.proof_hash.is_empty() && actual == vr.proof_hash => None,
+            Ok(_) if vr.proof_hash.is_empty() => {
+                Some("the report carries no proof_hash seal".to_string())
+            }
+            Ok(_) => Some(format!(
+                "the report's proof_hash does not match its content: it was modified after it was sealed, or written under another schema (this one says {})",
+                vr.schema_version
+            )),
+            Err(e) => Some(format!("the report's seal could not be recomputed: {e}")),
+        };
+        let mut r = from_verification_report(&vr);
+        if let Some(reason) = seal {
+            // Evidence that cannot be shown to be the report CodeProof wrote
+            // proves nothing: no check from it may pass.
+            for c in &mut r.checks {
+                if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
+                    c.verdict = CheckVerdict::Inconclusive;
+                }
+                c.reasons.push(format!("integrity: {reason}"));
+            }
+            r.refresh_verdict();
+        }
+        r
     };
     report.sources.push(SourceRef {
         kind: "report".into(),

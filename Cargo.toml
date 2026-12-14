@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "0.22.0"
+version = "0.22.1"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -43,6 +43,7 @@ tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
 wait-timeout = "0.2"
+serde_ignored = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

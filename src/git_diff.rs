@@ -36,6 +36,12 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
     let output = crate::git::hardened_git(root)
         .args([
             "diff",
+            // Paths relative to the project root, not the git toplevel, so they
+            // match scanned files when the project is a subdirectory.
+            "--relative",
+            // Neutralise diff.mnemonicPrefix / diff.noprefix from any config scope.
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "-U0",
             "--no-color",
             "--no-ext-diff",
@@ -60,6 +66,45 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
     Ok(parse_unified_diff(base_ref, &diff_text))
 }
 
+/// Undoes git's C-style quoting (`"b/caf\\303\\251.py"`). Unquoted paths are returned as-is.
+fn unquote_c_path(path: &str) -> String {
+    let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
+        return path.to_string();
+    };
+    let bytes = inner.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' || i + 1 >= bytes.len() {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        let c = bytes[i + 1];
+        let octal = |b: u8| (b'0'..=b'7').contains(&b);
+        if octal(c) && i + 3 < bytes.len() && octal(bytes[i + 2]) && octal(bytes[i + 3]) {
+            let v = (c - b'0') as u32 * 64
+                + (bytes[i + 2] - b'0') as u32 * 8
+                + (bytes[i + 3] - b'0') as u32;
+            out.push(v as u8);
+            i += 4;
+            continue;
+        }
+        out.push(match c {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b'f' => 0x0c,
+            b'v' => 0x0b,
+            b'r' => b'\r',
+            other => other,
+        });
+        i += 2;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Parses standard unified diff output (`+++ b/...` and `@@ ... +start,count @@`) into a `DiffScope`.
 pub fn parse_unified_diff(base_ref: &str, diff_text: &str) -> DiffScope {
     let mut changed_lines: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
@@ -71,6 +116,8 @@ pub fn parse_unified_diff(base_ref: &str, diff_text: &str) -> DiffScope {
             if trimmed == "/dev/null" {
                 current_file = None;
             } else {
+                let unquoted = unquote_c_path(trimmed);
+                let trimmed = unquoted.as_str();
                 let rel = trimmed
                     .strip_prefix("b/")
                     .unwrap_or(trimmed)

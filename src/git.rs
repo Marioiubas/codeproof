@@ -18,6 +18,7 @@ const BASE_OVERRIDES: &[&str] = &[
     "core.pager=cat",
     "protocol.allow=never",
     "diff.external=",
+    "core.quotePath=false",
 ];
 
 /// Builds a `git` command for `root` with repository-controlled execution hooks disabled.

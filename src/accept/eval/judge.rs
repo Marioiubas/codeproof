@@ -255,7 +255,11 @@ pub fn calibrate(
         (None, _) => cal.verdict(CheckVerdict::Info),
         (Some(_), None) => cal
             .verdict(CheckVerdict::Inconclusive)
-            .reason("no item was labelled by both the judge and a clear human majority"),
+            .reason(if pairs.is_empty() {
+                "no item was labelled by both the judge and a clear human majority"
+            } else {
+                "κ is undefined: every calibration item carries the same label, so the judge's ability to tell labels apart was never measured"
+            }),
         (Some(min), Some(k)) if k < min => cal.verdict(CheckVerdict::Inconclusive).reason(format!(
             "κ={k:.3} is below {min}: the judge's results are routed to humans"
         )),

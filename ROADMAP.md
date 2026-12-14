@@ -4,6 +4,8 @@
 
 **Governing rule.** CodeProof expands beyond software testing without confusing statistical AI evaluation with mathematical proof of correctness. Every piece of evidence states what kind it is, and each kind has its own verdict rules.
 
+See [docs/SCALING_ROADMAP.md](docs/SCALING_ROADMAP.md) for the versioned plan from 0.22.1 to 1.0.0, and [docs/AUDIT_0.22.md](docs/AUDIT_0.22.md) for the audit findings it schedules.
+
 ## 1. Evidence kinds
 
 Every check result carries an `evidence_kind`. Kinds are never ranked against each other, and no kind can stand in for another in a policy.
@@ -28,7 +30,7 @@ Rules that follow from this:
 
 ### v0.9: Acceptance core (P0, software-first) — shipped in 0.9.0
 
-These make CodeProof something a deployment pipeline can depend on. Shipped: the unified report, release policies, the protected gate with signed approvals and decisions, the JSON Lines API and the Intelligence OS envelope export. The HTTP transport followed in 0.16.0; `cargo-semver-checks` in CI and the package-level helper index in 0.17.0, extended to Java, Python and JavaScript/TypeScript in 0.18.0. 0.19.0 follows values that escape a test's local scope and recognises deliberate default implementations. 0.20.0 recognises fluent APIs: methods that return their own receiver, Truth's `Expect` rule and assertions passed in lambdas. 0.21.0 recognises intent the code states: explained empty handlers, deliberate defaults, and Rust locals set by closures. 0.22.0 recognises conditions and completion: skips that apply only in some environments, comparisons that evaluate a call twice, and mocha `done` callbacks handed to the code under test.
+These make CodeProof something a deployment pipeline can depend on. Shipped: the unified report, release policies, the protected gate with signed approvals and decisions, the JSON Lines API and the Intelligence OS envelope export. The HTTP transport followed in 0.16.0; `cargo-semver-checks` in CI and the package-level helper index in 0.17.0, extended to Java, Python and JavaScript/TypeScript in 0.18.0. 0.19.0 follows values that escape a test's local scope and recognises deliberate default implementations. 0.20.0 recognises fluent APIs: methods that return their own receiver, Truth's `Expect` rule and assertions passed in lambdas. 0.21.0 recognises intent the code states: explained empty handlers, deliberate defaults, and Rust locals set by closures. 0.22.0 recognises conditions and completion: skips that apply only in some environments, comparisons that evaluate a call twice, and mocha `done` callbacks handed to the code under test. 0.22.1 is a fail-closed patch for the 0.22 audit; the plan from there to 1.0 is in docs/SCALING_ROADMAP.md.
 
 | Feature | Deliverable |
 | --- | --- |

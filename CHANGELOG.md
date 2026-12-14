@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.22.1] - 2026-12-14
+
+A fail-closed patch. The 0.22 audit ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)) found paths that passed or accepted silently. Each one below now blocks, reports inconclusive, or errors. No new features.
+
+### Fixed (security)
+- **Gate protected paths with non-ASCII names**: git quoted such paths (`"policy/ov\303\251rride.toml"`), so they never matched `[protect]` globs and the gate accepted the change. Git now runs with `core.quotePath=false`, and the gate reads NUL-separated output. A path that still arrives quoted is an error, never a pass.
+- **Tampered verification reports**: the gate, `evidence` and `export intelos` now recompute a verification report's `proof_hash`. A report whose seal is missing or does not match its content passes no check: each check becomes inconclusive with an `integrity:` reason.
+- **Stored verdicts**: an acceptance report's `verdict` is recomputed from its checks when it is loaded. A report that says "pass" over a failing check is a failure.
+- **Agent argument scopes**: `prefixes = ["/workspace"]` no longer admits `/workspace-other` or `/workspacefoo`. A prefix must match whole path components.
+
+### Fixed (wrong verdicts)
+- **`--diff` on a project in a subdirectory** of the git repository dropped every finding and passed. Diff paths are now relative to the project root. C-quoted file names in the diff are unquoted, so changed files with non-ASCII names are no longer dropped from scope.
+- **Java production classes named like test suffixes** (`Credit.java`, `Audit.java`, `Limit.java`, `Latest.java`) were treated as tests, which switched off secret and placeholder detection for them. Test classes are now recognised by the JUnit convention on the class name: `*Test`, `*Tests`, `*IT`, `*TestCase`, `Test*`.
+- **Rust `cfg` attributes** are parsed. `#[cfg(not(test))]` and `#[cfg(feature = "latest")]` code is production code again; `#[cfg(test)]` and `#[cfg(all(test, ...))]` remain test code. The analyzer, data flow, `discover`, metrics and mutation now share one helper.
+- **Mutant cache**: the key now covers every file copied into the mutation sandbox (test drivers, fixtures, golden data), not only scanned source files. Changing a test oracle no longer replays earlier kills.
+
+### Fixed (statistics are not proof)
+- **Judge calibration**: when every calibration item carries one label, Cohen's κ is 0/0. It was reported as 1.0 and passed; it is now undefined and the calibration is inconclusive.
+- **`monitor`**: estimates that cannot be compared (for example `wilson` against `clustered-bootstrap+wilson`) are inconclusive instead of falling through to "no drift". A check that neither passes nor carries a comparable estimate is inconclusive.
+
+### Fixed (found by the post-release debug pass)
+- A tampered report no longer turns a failing check into an inconclusive one: tampering demotes only passing and informational checks, so a BLOCK stays a BLOCK. The integrity reason no longer prints the expected hash.
+- `--diff` ignores `diff.mnemonicPrefix` and `diff.noprefix` from any git config scope.
+- The gate lists untracked files relative to the repository (`--full-name`), so an untracked protected file is seen when `--repo` is a subdirectory. An unprotected file whose name starts with `"` is no longer an error.
+- Java files under `src/main/` are never classified as tests by name (`ABTest.java`, `JIT.java`).
+- Argument scopes accept only `/` or `\` as a boundary after the prefix.
+
+### Known gaps (scheduled)
+- `proof_hash` is an unkeyed digest: anyone who edits a report can recompute it. Signed evidence (`gate --evidence-key`, `require_signed_evidence`) is 0.23.0.
+- `monitor` skips informational checks that carry measurements but no estimate, and judge calibration has no minimum sample size. Both are 0.24.0.
+
+### Changed
+- **Release policies** reject unknown keys in `[policy]`, `[protect]` and at the top level. Previously a typo (`on_inconclusiv`, `[protect] path`, `subject`) silently fell back to the permissive default. The error names the valid keys.
+- **`codeproof.toml`**: unknown keys print a warning, and `doctor` reports them as an error (`config::unknown_keys` lists them). In 0.23 they become a hard error.
+- Help and README list rules `CP001`–`CP015`. `bench --suite heldout` prints a scope note for an external corpus.
+
 ## [0.22.0] - 2026-12-14
 
 This release covers conditions and completion: a skip that only applies in some environments, a comparison that evaluates a call twice, and a mocha test that hands its `done` callback to the code under test. Between them they remove almost every remaining assertionless-test finding in express.
