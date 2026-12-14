@@ -539,6 +539,18 @@ fn injection_checks(
     out
 }
 
+/// True when `value` is `prefix` itself or lies under it. The match must end
+/// on a separator, so `/workspace` does not admit `/workspace-other`.
+fn within_prefix(value: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let Some(rest) = value.strip_prefix(prefix) else {
+        return false;
+    };
+    rest.is_empty() || prefix.ends_with(['/', '\\']) || rest.starts_with(['/', '\\', '?', '#'])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -626,18 +638,4 @@ mod tests {
         let t = "[agent]\nname='a'\n[[contracts]]\nid='x'\nkind='telepathy'\n";
         assert!(AgentContracts::parse(t).is_err());
     }
-}
-
-/// True when `value` is `prefix` itself or lies under it. The match must end
-/// on a separator, so `/workspace` does not admit `/workspace-other`.
-fn within_prefix(value: &str, prefix: &str) -> bool {
-    if prefix.is_empty() {
-        return true;
-    }
-    let Some(rest) = value.strip_prefix(prefix) else {
-        return false;
-    };
-    rest.is_empty()
-        || prefix.ends_with(['/', '\\'])
-        || rest.starts_with(['/', '\\', '?', '#'])
 }

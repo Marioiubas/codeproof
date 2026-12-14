@@ -452,7 +452,9 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
         })?;
         let seal = match crate::artifact::compute_canonical_proof_hash(&vr) {
             Ok(actual) if !vr.proof_hash.is_empty() && actual == vr.proof_hash => None,
-            Ok(_) if vr.proof_hash.is_empty() => Some("the report carries no proof_hash seal".to_string()),
+            Ok(_) if vr.proof_hash.is_empty() => {
+                Some("the report carries no proof_hash seal".to_string())
+            }
             Ok(actual) => Some(format!(
                 "the report's proof_hash {} does not match its content ({actual}); it was modified after it was sealed",
                 vr.proof_hash
@@ -464,7 +466,10 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
             // Evidence that cannot be shown to be the report CodeProof wrote
             // proves nothing: no check from it may pass.
             for c in &mut r.checks {
-                if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Fail | CheckVerdict::Info) {
+                if matches!(
+                    c.verdict,
+                    CheckVerdict::Pass | CheckVerdict::Fail | CheckVerdict::Info
+                ) {
                     c.verdict = CheckVerdict::Inconclusive;
                 }
                 c.reasons.push(format!("integrity: {reason}"));

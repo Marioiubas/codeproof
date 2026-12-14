@@ -196,6 +196,10 @@ fn parse_cfg(t: &[String], pos: &mut usize) -> Option<CfgPred> {
             *pos += 2;
             Some(CfgPred::Other)
         }
-        _ => Some(if name == "test" { CfgPred::Test } else { CfgPred::Other }),
+        _ => Some(if name == "test" {
+            CfgPred::Test
+        } else {
+            CfgPred::Other
+        }),
     }
 }

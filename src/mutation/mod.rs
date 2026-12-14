@@ -687,7 +687,10 @@ fn workspace_inputs_digest(src: &Path) -> Result<String> {
         };
         if file_type.is_symlink() {
             let target = fs::read_link(path).unwrap_or_default();
-            entries.push((format!("L:{rel}"), target.to_string_lossy().as_bytes().to_vec()));
+            entries.push((
+                format!("L:{rel}"),
+                target.to_string_lossy().as_bytes().to_vec(),
+            ));
         } else if file_type.is_file() {
             let mut h = Sha256::new();
             h.update(fs::read(path).unwrap_or_default());

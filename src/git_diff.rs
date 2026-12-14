@@ -80,7 +80,9 @@ fn unquote_c_path(path: &str) -> String {
         let c = bytes[i + 1];
         let octal = |b: u8| (b'0'..=b'7').contains(&b);
         if octal(c) && i + 3 < bytes.len() && octal(bytes[i + 2]) && octal(bytes[i + 3]) {
-            let v = (c - b'0') as u32 * 64 + (bytes[i + 2] - b'0') as u32 * 8 + (bytes[i + 3] - b'0') as u32;
+            let v = (c - b'0') as u32 * 64
+                + (bytes[i + 2] - b'0') as u32 * 8
+                + (bytes[i + 3] - b'0') as u32;
             out.push(v as u8);
             i += 4;
             continue;

@@ -159,13 +159,17 @@ pub fn monitor(
                 None => "no estimate".into(),
             };
             checks.push(
-                Check::new(id, format!("Drift of `{}`", b.id), EvidenceKind::Statistical)
-                    .verdict(CheckVerdict::Inconclusive)
-                    .reason(format!(
-                        "the estimates are not comparable: baseline {} vs current {}",
-                        describe(&b.estimate),
-                        describe(&c.estimate)
-                    )),
+                Check::new(
+                    id,
+                    format!("Drift of `{}`", b.id),
+                    EvidenceKind::Statistical,
+                )
+                .verdict(CheckVerdict::Inconclusive)
+                .reason(format!(
+                    "the estimates are not comparable: baseline {} vs current {}",
+                    describe(&b.estimate),
+                    describe(&c.estimate)
+                )),
             );
             continue;
         }

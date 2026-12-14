@@ -354,7 +354,14 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
     let base = crate::git::resolve_commit(root, base_ref)?;
     let mut out = Vec::new();
     for args in [
-        vec!["diff", "--name-only", "-z", "--no-renames", base.as_str(), "--"],
+        vec![
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            base.as_str(),
+            "--",
+        ],
         vec!["ls-files", "-z", "--others", "--exclude-standard"],
     ] {
         let o = crate::git::hardened_git(root)
