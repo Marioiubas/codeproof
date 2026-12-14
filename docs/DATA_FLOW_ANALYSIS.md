@@ -35,21 +35,34 @@ Two Java constructs count as assertions:
 - **Truth's `Expect` rule**: `expect.that(x)...` and `expect.withMessage(m).that(x)...` are assertions.
 - **Asserting lambdas**: a call whose lambda asserts (`forEach(x -> assertThat(...))`) is not a discarded return.
 
-## Escaping Locals (Go, Python)
+## Escaping Locals (Go, Python, Rust)
 
 A local initialised from a constant is `LocalPure` only while nothing outside the test's straight-line code can change it. A local that escapes becomes `Unknown`, so asserting it is no longer a disconnected assertion (CP009):
 
 - **Go**: its address is taken (`&flag`, `cmd.Flags().BoolVar(&flag, ...)`), or a closure assigns, increments or decrements it.
+- **Rust**: it is borrowed `&mut` (`fill(&mut n)`), or a closure assigns to it (`|_| { called = true; true }`).
 - **Python**: a nested function or lambda changes it through `nonlocal` or `global`, or it is assigned or mutated inside a nested function, loop, `if`, `try` or `match` body.
 
 In Python, assigning to an attribute or item (`r.limit = 5`, `config["k"] = v`) or calling a mutating method (`items.append(v)`, `d.update(...)`) joins the value's origin into the root object instead of replacing it, so `app.config["X"] = 1` leaves a production-derived `app` production-derived.
 
-## Deliberate Default Implementations (Java, Python)
+## Deliberate Default Implementations (Java, Python, Rust)
 
 CP001 does not report a method that exists to be overridden or to refuse an operation on purpose:
 
 - **Java**: an `@Override` method with an empty body or one that throws `UnsupportedOperationException()`, and any refusal that carries a message other than a placeholder phrase (`"Not implemented yet"`, `"TODO"`). A bare `throw new UnsupportedOperationException()` outside an override, and an empty non-override method, remain placeholders.
 - **Python**: a method whose body is only a placeholder (`pass`, `...`, `raise NotImplementedError`) is a default when a subclass anywhere in the repository (through any number of levels) overrides it. Classes are matched by name.
+
+## Stated Intent (CP001, CP005)
+
+Some placeholder-shaped code says why it is that way. In those cases it is not reported:
+
+- **Explained empty handlers (CP005)**: an empty `catch`, `except` or `if err != nil` block whose comment explains it. A comment that marks work left to do (`TODO`, `FIXME`, `XXX`, `HACK`, a placeholder phrase) explains nothing, so that block is still reported.
+- **Java `ignored` variables**: a caught exception held in a variable named `ignored`, `ignore`, `expected`, `unused` or `_`.
+- **Python expected conditions**: an `except` catching only `ImportError`, `ModuleNotFoundError`, `StopIteration` or `StopAsyncIteration`.
+- **Rust trait implementations (CP001)**: an empty method in an `impl Trait for Type` block.
+- **Python protocol methods**: a dunder method that only passes.
+- **Python documented no-ops**: a docstring saying the method does nothing or is meant for overriding.
+- **Python explained refusals**: `raise NotImplementedError("...")` with a message that is not itself a placeholder phrase.
 
 ## Cross-File TS/JS Test-Helper Resolution
 
