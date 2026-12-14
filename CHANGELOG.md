@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.22.0] - 2026-12-14
+
+This release covers conditions and completion: a skip that only applies in some environments, a comparison that evaluates a call twice, and a mocha test that hands its `done` callback to the code under test. Between them they remove almost every remaining assertionless-test finding in express.
+
+### Changed (false positives)
+- **Conditional skips (CP002)**: a skip that applies only under a condition guards an environment the test cannot run in. The test runs everywhere else, so it is no longer a skipped test. This covers:
+  - `@pytest.mark.skipif(...)`, `@unittest.skipIf(...)` and `@unittest.skipUnless(...)`;
+  - a Go `t.Skip` inside an `if`, `switch` or `select` (`if runtime.GOOS == "windows" { t.Skip(...) }`);
+  - JUnit's conditional annotations (`@DisabledOnOs`, `@DisabledIf...`).
+
+  `@pytest.mark.skip`, `@unittest.skip`, a top-level `t.Skip`, `@Disabled` and `@Ignore` are still reported.
+- **Comparing a call with itself (CP004)**: `assert list(keys) == list(keys)`, `assert_eq!(f(), f())` and `expect(f()).toBe(f())` evaluate the call twice. They check that the result is repeatable (a view rather than a one-shot iterator, a deterministic function), which can fail, so they are no longer tautological. Comparing a name with itself (`assert k == k`) still is. This applies to Python, Rust, JavaScript/TypeScript, Java and Go.
+- **Completion handoffs (CP003)**: a mocha test that passes its `done` callback to the code under test fails if that code reports an error through the callback or never calls it. That counts as an assertion. Examples are `route.dispatch(req, {}, done)`, `{ end: done }`, `server.close(done)` and `app.on('foo', done)`. Calling `done()` directly, or passing it to a timer (`setTimeout(done, 1)`), asserts nothing.
+- Corpus:
+  - express: CP003 11 → 1.
+  - requests: CP002 7 → 1, CP004 3 → 0.
+  - cobra: CP002 1 → 0.
+  - Compared finding by finding with 0.21.0: 22 findings removed, 3 added.
+  - The 3 added are requests' Windows-registry tests (`test_should_bypass_proxies_win_registry*`, CP008 excessive mocking 1 → 4). They were reported as skipped because of `@pytest.mark.skipif(os.name != "nt")`. Now that they count as live tests, they are analysed like any other: each patches two `winreg` functions and asserts once, which meets the excessive-mocking threshold. `corpus/baseline.json` records this rise.
+  - The regression (30/30) and dev (41/39) benches are unchanged.
+
+### Added
+- Requirement CP-49 and `tests/v220_conditions_and_completion_tests.rs`.
+
+### Known limitations
+- A call compared with itself is accepted whatever the call is, including a pure function of constants (`assert len("ab") == len("ab")`).
+- A completion handoff is recognised by the callback's name (the test function's first parameter), not by what the receiving code does with it.
+- JavaScript conditional skips (`(cond ? it : it.skip)(...)`) are not yet distinguished from unconditional ones.
+
 ## [0.21.0] - 2026-12-14
 
 This release recognises intent that the code states: why a handler is empty, why a default does nothing, and which locals a callback sets. Together these rules removed all but two of the swallowed-error findings on the corpus and every placeholder finding.

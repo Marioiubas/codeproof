@@ -188,7 +188,19 @@ fn walk_prod_body(node: Node<'_>, source: &str, file: &str, fn_name: &str, out: 
     }
 }
 
+/// True if the test body always skips. A skip inside an `if`, `switch` or
+/// `select` (`if runtime.GOOS == "windows" { t.Skip(...) }`) guards an
+/// environment; the test runs everywhere else.
 fn has_go_skip_call(node: Node<'_>, source: &str) -> bool {
+    if matches!(
+        node.kind(),
+        "if_statement"
+            | "expression_switch_statement"
+            | "type_switch_statement"
+            | "select_statement"
+    ) {
+        return false;
+    }
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
     {
@@ -259,7 +271,7 @@ fn is_tautological_go_assert(fn_txt: &str, full_call: &str) -> bool {
         && let Some(end) = compact.rfind(')')
     {
         let args: Vec<&str> = compact[start + 1..end].split(',').collect();
-        if args.len() >= 3 && !args[1].is_empty() && args[1] == args[2] {
+        if args.len() >= 3 && super::is_pure_repeat(args[1]) && args[1] == args[2] {
             return true;
         }
     }

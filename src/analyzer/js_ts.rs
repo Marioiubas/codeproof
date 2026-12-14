@@ -256,6 +256,7 @@ fn try_extract_js_test(
         let mut builders = BTreeSet::new();
         collect_request_builders(*callback, source, &mut builders);
         assertions = count_js_assertions(*callback, source, file, &test_name, ctx, &builders, out);
+        assertions += count_completion_handoffs(*callback, source);
         let mock_calls = count_js_mock_calls(*callback, source);
         if !skipped && mock_calls >= 2 && mock_calls >= assertions {
             out.findings.push(make_finding(
@@ -293,6 +294,73 @@ fn try_extract_js_test(
         skipped,
         requirement_ids: req_ids,
     })
+}
+
+/// Places where a test hands its completion callback (mocha's `done`) to
+/// the code under test: `router.handle(req, res, done)`, `{ end: done }`,
+/// `server.close(done)`. The test then fails if that code reports an error
+/// through the callback, or never calls it. Calling `done()` directly, or
+/// passing it to a timer, asserts nothing.
+fn count_completion_handoffs(callback: Node<'_>, source: &str) -> usize {
+    if !matches!(
+        callback.kind(),
+        "function_expression" | "function" | "arrow_function"
+    ) {
+        return 0;
+    }
+    let param = callback
+        .child_by_field_name("parameters")
+        .and_then(|p| {
+            let mut w = p.walk();
+            p.named_children(&mut w).next()
+        })
+        .or_else(|| callback.child_by_field_name("parameter"))
+        .map(|p| node_text(p, source).trim().to_string());
+    let Some(param) = param.filter(|p| !p.is_empty() && !p.contains(['{', '[', '='])) else {
+        return 0;
+    };
+    let Some(body) = callback.child_by_field_name("body") else {
+        return 0;
+    };
+    let mut count = 0;
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "arguments"
+            && let Some(call) = n.parent()
+            && let Some(func) = call.child_by_field_name("function")
+        {
+            let callee = node_text(func, source).trim();
+            let timer = matches!(
+                callee,
+                "setTimeout" | "setImmediate" | "process.nextTick" | "queueMicrotask"
+            );
+            if callee != param && !timer {
+                let mut w = n.walk();
+                for arg in n.named_children(&mut w) {
+                    let hands_off = match arg.kind() {
+                        "identifier" => node_text(arg, source).trim() == param,
+                        // `{ end: done }`
+                        "object" => {
+                            let mut w2 = arg.walk();
+                            arg.named_children(&mut w2).any(|pair| {
+                                pair.kind() == "pair"
+                                    && pair
+                                        .child_by_field_name("value")
+                                        .is_some_and(|v| node_text(v, source).trim() == param)
+                            })
+                        }
+                        _ => false,
+                    };
+                    if hands_off {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    count
 }
 
 /// Locals bound to a supertest-style request builder
@@ -395,7 +463,8 @@ fn is_tautological_expect(expr: &str) -> bool {
             if let Some(m_rest) = rest.strip_prefix(matcher)
                 && let Some(expected) = m_rest.strip_suffix(')')
             {
-                return actual == expected || (actual == "true" && expected == "true");
+                return (super::is_pure_repeat(actual) && actual == expected)
+                    || (actual == "true" && expected == "true");
             }
         }
     }

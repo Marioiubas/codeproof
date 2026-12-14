@@ -64,6 +64,12 @@ Some placeholder-shaped code says why it is that way. In those cases it is not r
 - **Python documented no-ops**: a docstring saying the method does nothing or is meant for overriding.
 - **Python explained refusals**: `raise NotImplementedError("...")` with a message that is not itself a placeholder phrase.
 
+## Conditions and Completion (CP002, CP003, CP004)
+
+- **Conditional skips (CP002)**: a skip that applies only under a condition is not a skipped test. Examples: `@pytest.mark.skipif(...)`, a Go `t.Skip()` inside an `if`, `switch` or `select`, and Java's `@DisabledOnOs` or `@DisabledIf`. Only an unconditional `@pytest.mark.skip`, `@unittest.skip`, a top-level `t.Skip()`, `@Disabled` or `@Ignore` is reported.
+- **Repeated calls (CP004)**: comparing an expression with itself is tautological only when the expression contains no call. `f() == f()` evaluates `f` twice and checks that its result is repeatable, so it is not reported.
+- **Completion handoffs (CP003)**: in a mocha test that takes a `done` callback, passing `done` to another call (`server.close(done)`) or as an object value (`{ end: done }`) counts as an assertion. Calling `done()` directly, or passing it to `setTimeout`, `setImmediate`, `process.nextTick` or `queueMicrotask`, does not count.
+
 ## Cross-File TS/JS Test-Helper Resolution
 
 `resolve_ts_helper_exports` summarizes exported helper functions in test-helper modules (`tests/helpers.ts`, `*helper*`, `*fixture*`, `*support*`):
