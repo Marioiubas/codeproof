@@ -48,6 +48,8 @@ const PATH_KEYS: &[&str] = &[
     "policy",
     "approval",
     "approver_key",
+    "repo_root",
+    "evidence_key",
 ];
 
 #[derive(Debug, Clone, Default)]

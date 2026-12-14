@@ -12,7 +12,9 @@
 //!   block unless an approval signed by a separate key covers exactly those
 //!   changes.
 
-use super::evidence::{AcceptanceReport, SourceRef, Subject, sha256_hex};
+use super::evidence::{
+    AcceptanceReport, EvidenceIntegrity, Integrity, SourceRef, Subject, sha256_hex,
+};
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSetBuilder};
@@ -49,22 +51,80 @@ impl Outcome {
 }
 
 /// A signed approval for changes to protected paths.
+///
+/// Version 2 (v0.23) binds the approval to the content of every protected
+/// file it covers, to the approver's name and to an expiry, so it can be
+/// replayed neither for different bytes at the same paths nor after it
+/// lapses. Version 1 approvals bind path names only and are refused unless
+/// the policy sets `[protect] accept_v1_approvals = true`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Approval {
+    /// Format version; approvals written before v0.23 carry none and are v1.
+    #[serde(default = "approval_v1")]
+    pub version: u32,
     pub policy_digest: String,
-    /// `sha256:` over the sorted protected paths the approval covers, one per line.
+    /// v1: `sha256:` over the sorted protected paths. v2: `sha256:` over one
+    /// `path<TAB>sha256:<hex>` (or `path<TAB>deleted`) line per protected path.
     pub changes_digest: String,
     pub approved_by: String,
+    /// The approval is void after this instant (v2 only; required there).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
     pub key_id: String,
     pub signature_hex: String,
 }
 
+fn approval_v1() -> u32 {
+    1
+}
+
+pub const APPROVAL_VERSION: u32 = 2;
+
 impl Approval {
+    /// The v1 signed message: policy and path names only.
     pub fn message(policy_digest: &str, changes_digest: &str) -> String {
         format!("codeproof-approval:v1:{policy_digest}:{changes_digest}")
     }
+
+    /// The v2 signed message. A JSON array, so no field can forge a
+    /// separator inside another.
+    pub fn message_v2(
+        policy_digest: &str,
+        changes_digest: &str,
+        approved_by: &str,
+        expires_at: &Timestamp,
+    ) -> String {
+        serde_json::json!([
+            "codeproof-approval:v2",
+            policy_digest,
+            changes_digest,
+            approved_by,
+            expires_at.to_string()
+        ])
+        .to_string()
+    }
+
+    /// The message this approval's signature must cover, by its version.
+    pub fn signed_message(&self) -> std::result::Result<String, String> {
+        match self.version {
+            1 => Ok(Self::message(&self.policy_digest, &self.changes_digest)),
+            2 => {
+                let Some(exp) = &self.expires_at else {
+                    return Err("the v2 approval has no expiry".into());
+                };
+                Ok(Self::message_v2(
+                    &self.policy_digest,
+                    &self.changes_digest,
+                    &self.approved_by,
+                    exp,
+                ))
+            }
+            v => Err(format!("approval format version {v} is not supported")),
+        }
+    }
 }
 
+/// v1 changes digest: the sorted path names only.
 pub fn changes_digest(paths: &[String]) -> String {
     let mut sorted = paths.to_vec();
     sorted.sort();
@@ -72,16 +132,123 @@ pub fn changes_digest(paths: &[String]) -> String {
     format!("sha256:{}", sha256_hex(sorted.join("\n").as_bytes()))
 }
 
+/// v2 changes digest: each protected path with the digest of its content
+/// under `root` after the change (`deleted` when it no longer exists; a
+/// symlink is bound by its target, never followed).
+pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
+    // Paths are hashed exactly as git names them: rewriting `\` to `/`
+    // would hash a different (absent) file than the one changed.
+    let mut sorted: Vec<String> = paths
+        .iter()
+        .map(|p| p.trim_start_matches("./").to_string())
+        .collect();
+    sorted.sort();
+    sorted.dedup();
+    let mut lines = Vec::with_capacity(sorted.len());
+    for p in &sorted {
+        let rel = Path::new(p);
+        if rel.is_absolute()
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            anyhow::bail!("changed path `{p}` is not inside the repository");
+        }
+        let full = root.join(rel);
+        let state = match std::fs::symlink_metadata(&full) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "deleted".to_string(),
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to inspect {}", full.display()));
+            }
+            Ok(m) if m.file_type().is_symlink() => {
+                let target = std::fs::read_link(&full)
+                    .with_context(|| format!("Failed to read link {}", full.display()))?;
+                format!(
+                    "symlink:sha256:{}",
+                    sha256_hex(target.to_string_lossy().as_bytes())
+                )
+            }
+            Ok(m) if m.is_dir() => format!("gitlink:{}", submodule_head(&full)?),
+            Ok(_) => {
+                let bytes = std::fs::read(&full)
+                    .with_context(|| format!("Failed to read {}", full.display()))?;
+                format!("sha256:{}", sha256_hex(&bytes))
+            }
+        };
+        lines.push(format!("{p}\t{state}"));
+    }
+    Ok(format!(
+        "sha256:{}",
+        sha256_hex(lines.join("\n").as_bytes())
+    ))
+}
+
+/// The checked-out commit of the submodule at `dir`. A changed path that is
+/// a directory but not a submodule's work tree cannot be bound to content,
+/// so it is an error rather than a constant.
+fn submodule_head(dir: &Path) -> Result<String> {
+    let top = repo_toplevel(dir)?;
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same(&top, dir) {
+        anyhow::bail!(
+            "changed path {} is a directory that is not a submodule; it cannot be bound to content",
+            dir.display()
+        );
+    }
+    let o = crate::git::hardened_git(dir)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .context("failed to run git rev-parse HEAD in a submodule")?;
+    if !o.status.success() {
+        anyhow::bail!("submodule {} has no checked-out commit", dir.display());
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// The top level of the git work tree containing `dir`.
+pub fn repo_toplevel(dir: &Path) -> Result<PathBuf> {
+    let o = crate::git::hardened_git(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .context("failed to run git rev-parse --show-toplevel")?;
+    if !o.status.success() {
+        anyhow::bail!(
+            "{} is not inside a git work tree: {}",
+            dir.display(),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&o.stdout).trim_end_matches(['\n', '\r']),
+    ))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GateOptions {
     pub expected_policy_digest: Option<String>,
     /// Repository-relative paths the change modifies, when known.
     pub changed_paths: Option<Vec<String>>,
+    /// Where `changed_paths` came from: `diff:<base>` when the gate computed
+    /// them from git, `list` when a caller supplied them (the default).
+    pub changed_paths_from: Option<String>,
     /// Repository-relative path of the policy file, so editing it counts as
     /// a protected change.
     pub policy_repo_path: Option<String>,
     pub approval: Option<Approval>,
     pub approver_key: Option<PathBuf>,
+    /// Work-tree root the changed paths are relative to; v2 approvals are
+    /// checked against the content found here.
+    pub repo_root: Option<PathBuf>,
+    /// Integrity of each evidence report, in the order of the reports.
+    pub evidence: Vec<EvidenceIntegrity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +256,9 @@ pub struct Protection {
     pub outcome: RuleOutcome,
     pub policy_digest_pinned: bool,
     pub changed_paths_checked: bool,
+    /// `diff:<base>` or `list` (v0.23; absent in older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_paths_from: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +297,9 @@ pub struct Decision {
     pub policy: PolicyRef,
     pub subjects: Vec<Subject>,
     pub sources: Vec<SourceRef>,
+    /// Integrity of each evidence report (v0.23; absent in older records).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<EvidenceIntegrity>,
     pub protection: Protection,
     pub rules: Vec<RuleResult>,
     pub reasons: Vec<String>,
@@ -190,6 +363,11 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         outcome: RuleOutcome::Satisfied,
         policy_digest_pinned: opts.expected_policy_digest.is_some(),
         changed_paths_checked: opts.changed_paths.is_some(),
+        changed_paths_from: opts.changed_paths.as_ref().map(|_| {
+            opts.changed_paths_from
+                .clone()
+                .unwrap_or_else(|| "list".to_string())
+        }),
         protected_changes: vec![],
         approved_by: None,
         approver_key_id: None,
@@ -218,8 +396,13 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         let policy_path = opts.policy_repo_path.as_deref().map(normalise);
         let hits: Vec<String> = changed
             .iter()
-            .map(|c| normalise(c))
-            .filter(|c| set.is_match(c) || policy_path.as_deref() == Some(c.as_str()))
+            .map(|c| c.trim_start_matches("./").to_string())
+            .filter(|c| {
+                let slash = normalise(c);
+                set.is_match(c)
+                    || set.is_match(&slash)
+                    || policy_path.as_deref() == Some(slash.as_str())
+            })
             .collect();
         if !hits.is_empty() {
             p.protected_changes = hits.clone();
@@ -257,13 +440,38 @@ fn approval_status(
     if a.policy_digest != policy.digest {
         return Ok(Err("the approval is for a different policy".into()));
     }
-    let want = changes_digest(hits);
+    let want = match a.version {
+        1 => {
+            if !policy.policy.protect.accept_v1_approvals {
+                return Ok(Err("the approval is v1, which binds path names but not content, approver or expiry; re-approve with this version (or set [protect] accept_v1_approvals = true)".into()));
+            }
+            changes_digest(hits)
+        }
+        2 => {
+            let Some(exp) = &a.expires_at else {
+                return Ok(Err("the v2 approval has no expiry".into()));
+            };
+            if Timestamp::now() >= *exp {
+                return Ok(Err(format!("the approval expired at {exp}")));
+            }
+            let Some(root) = &opts.repo_root else {
+                return Ok(Err(
+                    "no repository root was supplied to bind the approval to file content".into(),
+                ));
+            };
+            content_changes_digest(root, hits)?
+        }
+        v => return Ok(Err(format!("approval format version {v} is not supported"))),
+    };
     if a.changes_digest != want {
         return Ok(Err(
             "the approval does not cover exactly these protected changes".into(),
         ));
     }
-    let msg = Approval::message(&a.policy_digest, &a.changes_digest);
+    let msg = match a.signed_message() {
+        Ok(m) => m,
+        Err(why) => return Ok(Err(why)),
+    };
     if !crate::artifact::verify_message_ed25519(msg.as_bytes(), &a.key_id, &a.signature_hex, key)? {
         return Ok(Err("the approval signature does not verify".into()));
     }
@@ -301,6 +509,52 @@ pub fn decide(
         );
     }
     reasons.extend(protection.reasons.iter().cloned());
+
+    // Evidence integrity. Broken seals already demoted their checks; here
+    // the policy can demand that every report be signed by the evidence key.
+    let mut evidence_violated = false;
+    let unsigned: Vec<&EvidenceIntegrity> = opts
+        .evidence
+        .iter()
+        .filter(|e| e.integrity != Integrity::Signed)
+        .collect();
+    if policy.policy.policy.require_signed_evidence {
+        if opts.evidence.len() != reports.len() {
+            evidence_violated = true;
+            reasons.push(format!(
+                "the policy requires signed evidence but the integrity of {} of {} report(s) was not established",
+                reports.len().saturating_sub(opts.evidence.len()),
+                reports.len()
+            ));
+        }
+        for e in &unsigned {
+            evidence_violated = true;
+            reasons.push(format!(
+                "the policy requires signed evidence but {} is {}{}",
+                e.path,
+                e.integrity.label(),
+                e.note
+                    .as_deref()
+                    .map(|n| format!(": {n}"))
+                    .unwrap_or_default()
+            ));
+        }
+    } else {
+        for e in &opts.evidence {
+            match e.integrity {
+                Integrity::Unverified => warnings.push(format!(
+                    "{} is unverified: {}",
+                    e.path,
+                    e.note.as_deref().unwrap_or("it carries no seal")
+                )),
+                Integrity::Broken => warnings.push(format!(
+                    "{} has a broken seal; its checks were demoted",
+                    e.path
+                )),
+                _ => {}
+            }
+        }
+    }
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
             for why in &r.reasons {
@@ -310,6 +564,7 @@ pub fn decide(
     }
 
     let any_violated = protection.outcome == RuleOutcome::Violated
+        || evidence_violated
         || rules.iter().any(|r| r.outcome == RuleOutcome::Violated);
     let any_unresolved =
         reports.is_empty() || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
@@ -337,6 +592,7 @@ pub fn decide(
         },
         subjects: reports.iter().map(|r| r.subject.clone()).collect(),
         sources: reports.iter().flat_map(|r| r.sources.clone()).collect(),
+        evidence: opts.evidence.clone(),
         protection,
         rules,
         reasons,
@@ -351,6 +607,10 @@ pub fn decide(
 /// Repository-relative paths changed since `base_ref`, including committed,
 /// staged, unstaged and untracked files.
 pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
+    // Run at the top level: from a subdirectory, `ls-files --others` only
+    // lists that subdirectory and the policy could sit outside it.
+    let top = repo_toplevel(root)?;
+    let root = top.as_path();
     let base = crate::git::resolve_commit(root, base_ref)?;
     let mut out = Vec::new();
     for args in [
@@ -423,6 +683,17 @@ pub fn render_decision(d: &Decision) -> String {
             .map(|a| format!(" (protected changes approved by {a})"))
             .unwrap_or_default()
     ));
+    for e in &d.evidence {
+        s.push_str(&format!(
+            "  evidence: {} [{}]{}\n",
+            e.path,
+            e.integrity.label(),
+            e.key_id
+                .as_deref()
+                .map(|k| format!(" key {k}"))
+                .unwrap_or_default()
+        ));
+    }
     for r in &d.rules {
         let mark = match r.outcome {
             RuleOutcome::Satisfied => "ok  ",

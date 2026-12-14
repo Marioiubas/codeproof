@@ -19,7 +19,26 @@ pub struct ReportDiff {
     pub improved_requirements: Vec<String>,
     #[serde(default)]
     pub invalidated_requirements: Vec<String>,
+    /// Requirements in the baseline that the current report no longer has
+    /// (v0.23): deleting a requirement is a regression, not a clean diff.
+    #[serde(default)]
+    pub removed_requirements: Vec<String>,
+    /// `PASS -> FAIL` and the like, when the overall verdict got worse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict_downgrade: Option<String>,
+    /// The configuration (requirements, thresholds) changed between the
+    /// reports, so the current one was judged by a different bar.
+    #[serde(default)]
+    pub config_changed: bool,
     pub has_regressions: bool,
+}
+
+fn verdict_rank(v: crate::model::Verdict) -> u8 {
+    match v {
+        crate::model::Verdict::Fail => 0,
+        crate::model::Verdict::Inconclusive => 1,
+        crate::model::Verdict::Pass => 2,
+    }
 }
 
 fn finding_key(f: &Finding) -> (String, usize, String, String) {
@@ -111,12 +130,27 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
                 invalidated_requirements.push(format!(
                     "{} (was Verified at source {}; now {})",
                     req.id,
-                    &baseline.source_tree_hash[..baseline.source_tree_hash.len().min(12)],
+                    baseline
+                        .source_tree_hash
+                        .chars()
+                        .take(12)
+                        .collect::<String>(),
                     req.status.label()
                 ));
             }
         }
     }
+
+    let current_ids: HashSet<&str> = current.requirements.iter().map(|r| r.id.as_str()).collect();
+    let removed_requirements: Vec<String> = baseline
+        .requirements
+        .iter()
+        .filter(|r| !current_ids.contains(r.id.as_str()))
+        .map(|r| format!("{} (was {})", r.id, r.status.label()))
+        .collect();
+    let verdict_downgrade = (verdict_rank(current.verdict) < verdict_rank(baseline.verdict))
+        .then(|| format!("{:?} -> {:?}", baseline.verdict, current.verdict).to_uppercase());
+    let config_changed = baseline.manifest.config_digest != current.manifest.config_digest;
 
     let has_new_blocker = new_findings
         .iter()
@@ -125,6 +159,9 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
 
     let has_regressions = !regressed_requirements.is_empty()
         || !invalidated_requirements.is_empty()
+        || !removed_requirements.is_empty()
+        || verdict_downgrade.is_some()
+        || config_changed
         || has_new_blocker
         || trust_score_delta < 0
         || mut_regressed;
@@ -139,6 +176,9 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         regressed_requirements,
         improved_requirements,
         invalidated_requirements,
+        removed_requirements,
+        verdict_downgrade,
+        config_changed,
         has_regressions,
     }
 }
@@ -174,6 +214,23 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
     if !diff.regressed_requirements.is_empty() {
         out.push_str(&format!("{}\n", "Regressed Requirements".red().bold()));
         for r in &diff.regressed_requirements {
+            out.push_str(&format!("  ✗ {r}\n"));
+        }
+        out.push('\n');
+    }
+
+    if let Some(v) = &diff.verdict_downgrade {
+        out.push_str(&format!("{} {v}\n\n", "Verdict Downgraded:".red().bold()));
+    }
+    if diff.config_changed {
+        out.push_str(&format!(
+            "{} the current report was judged under a different codeproof.toml\n\n",
+            "Configuration Changed:".yellow().bold()
+        ));
+    }
+    if !diff.removed_requirements.is_empty() {
+        out.push_str(&format!("{}\n", "Removed Requirements".red().bold()));
+        for r in &diff.removed_requirements {
             out.push_str(&format!("  ✗ {r}\n"));
         }
         out.push('\n');
@@ -240,6 +297,19 @@ pub fn render_diff_markdown(diff: &ReportDiff) -> String {
     if !diff.regressed_requirements.is_empty() {
         out.push_str("### Regressed Requirements\n");
         for r in &diff.regressed_requirements {
+            out.push_str(&format!("- {r}\n"));
+        }
+        out.push('\n');
+    }
+    if let Some(v) = &diff.verdict_downgrade {
+        out.push_str(&format!("**Verdict downgraded:** `{v}`\n\n"));
+    }
+    if diff.config_changed {
+        out.push_str("**Configuration changed:** the current report was judged under a different `codeproof.toml`.\n\n");
+    }
+    if !diff.removed_requirements.is_empty() {
+        out.push_str("### Removed Requirements\n");
+        for r in &diff.removed_requirements {
             out.push_str(&format!("- {r}\n"));
         }
         out.push('\n');

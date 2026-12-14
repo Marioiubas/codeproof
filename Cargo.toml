@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "0.22.1"
+version = "0.23.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -30,7 +30,7 @@ hex = "0.4"
 ignore = "0.4"
 owo-colors = "4"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"

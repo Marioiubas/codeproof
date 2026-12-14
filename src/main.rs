@@ -414,6 +414,9 @@ enum Commands {
     Approve(accept_cli::ApproveArgs),
     /// Check the integrity (and optionally the signature) of a gate decision record
     CheckDecision(accept_cli::CheckDecisionArgs),
+    /// Seal (and optionally sign) an acceptance report so a gate can tell
+    /// whether it was altered after it was written
+    Seal(accept_cli::SealArgs),
     /// Serve the versioned JSON verification API (one request per line on stdin)
     Api(accept_cli::ApiArgs),
     /// Evaluate models, agents and datasets into acceptance reports
@@ -809,7 +812,7 @@ fn run() -> Result<ExitCode> {
                         &check.actual_proof_hash[..check.actual_proof_hash.len().min(16)]
                     );
                     println!(
-                        "Source Tree Fresh     : {} ({})",
+                        "Source Tree Fresh     : {} ({}; scanned source files only)",
                         if check.source_tree_fresh {
                             "YES"
                         } else {
@@ -827,6 +830,14 @@ fn run() -> Result<ExitCode> {
                             "YES"
                         } else {
                             "NO"
+                        }
+                    );
+                    println!(
+                        "Input Tree Fresh      : {}",
+                        match check.inputs_fresh {
+                            Some(true) => "YES (every non-ignored file, test data included)",
+                            Some(false) => "NO (a test input, fixture or config file changed)",
+                            None => "UNKNOWN (report predates the input digest; re-run verify)",
                         }
                     );
                     if check.signature_present || check.signature_valid.is_some() {
@@ -864,6 +875,7 @@ fn run() -> Result<ExitCode> {
                     && check.source_tree_fresh
                     && check.config_fresh
                     && check.dependencies_fresh
+                    && check.inputs_fresh != Some(false)
                     && sig_ok
                     && verdict_ok
                 {
@@ -1075,6 +1087,7 @@ fn run() -> Result<ExitCode> {
         Commands::Gate(a) => accept_cli::run_gate(a),
         Commands::Approve(a) => accept_cli::run_approve(a),
         Commands::CheckDecision(a) => accept_cli::run_check_decision(a),
+        Commands::Seal(a) => accept_cli::run_seal(a),
         Commands::Api(a) => accept_cli::run_api(a),
         Commands::Mcp {
             allow_root,

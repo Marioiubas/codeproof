@@ -40,6 +40,10 @@ pub struct PolicyMeta {
     /// rules select.
     #[serde(default)]
     pub require_all_checks_pass: bool,
+    /// Every evidence report must carry a seal signed by the key the gate
+    /// is given with `--evidence-key`; anything else blocks.
+    #[serde(default)]
+    pub require_signed_evidence: bool,
 }
 
 fn default_version() -> String {
@@ -97,6 +101,10 @@ pub struct Rule {
 pub struct Protect {
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Accept pre-v0.23 approvals, which bind path names but not content,
+    /// approver or expiry. Off by default.
+    #[serde(default)]
+    pub accept_v1_approvals: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

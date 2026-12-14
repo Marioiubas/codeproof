@@ -167,6 +167,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         opts.container_runtime.as_deref(),
     )?;
 
+    // Taken before the tests run, so it describes the inputs the evidence
+    // was produced from.
+    let input_tree_digest = crate::artifact::input_tree_digest(&root).ok();
     let test_run = if opts.run_tests {
         run_baseline_tests(&root, &config, &policy)?
     } else {
@@ -181,7 +184,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .and_then(|c| c.runtime.map(|r| r.label().to_string()))
         .or_else(|| opts.container_runtime.clone());
     let container_img_label = policy.isolation.as_ref().map(|c| c.image.clone());
-    let manifest = build_artifact_manifest_with_isolation(
+    let mut manifest = build_artifact_manifest_with_isolation(
         &root,
         resolved_config_path.as_deref(),
         &source_tree_hash,
@@ -189,6 +192,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         container_rt_label.as_deref(),
         container_img_label.as_deref(),
     );
+    manifest.input_tree_digest = input_tree_digest;
 
     let loaded_coverage = if let Some(ref p) = opts.coverage_path {
         Some(load_runtime_coverage(&root, p)?)

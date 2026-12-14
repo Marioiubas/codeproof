@@ -145,6 +145,91 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
         format!("not evaluated again: {}", missing.join(", ")),
     ));
 
+    // The fresh decision must have been made at least as strictly: a fix
+    // re-gated without the protected-path check or the policy pin could
+    // have edited golden data or the gate itself unseen.
+    let mut c = check(
+        "protection_as_strict",
+        "The fresh decision checked protection at least as strictly",
+    );
+    let mut weaker = Vec::new();
+    let mut unchecked = Vec::new();
+    for (what, orig, fresh) in [
+        (
+            "changed paths were checked against [protect]",
+            o.protection.changed_paths_checked,
+            f.protection.changed_paths_checked,
+        ),
+        (
+            "the policy digest was pinned",
+            o.protection.policy_digest_pinned,
+            f.protection.policy_digest_pinned,
+        ),
+    ] {
+        match (orig, fresh) {
+            (true, false) => {
+                weaker.push(format!("the original decision {what}, the fresh one not"))
+            }
+            (false, false) => unchecked.push(format!("in neither decision {what}")),
+            _ => {}
+        }
+    }
+    // A list of changed paths is a claim by whoever ran the gate; only a
+    // diff the gate computed from git shows what the change touched.
+    let from_git = |d: &Decision| {
+        d.protection
+            .changed_paths_from
+            .as_deref()
+            .is_some_and(|f| f.starts_with("diff:"))
+    };
+    if f.protection.changed_paths_checked && !from_git(f) {
+        if from_git(o) {
+            weaker.push(
+                "the original decision computed the changed paths from git, the fresh one took a supplied list".into(),
+            );
+        } else {
+            unchecked.push(
+                "the fresh decision's changed paths were a supplied list, not computed from git"
+                    .into(),
+            );
+        }
+    }
+    c = if !weaker.is_empty() {
+        c.verdict(CheckVerdict::Fail)
+    } else if !unchecked.is_empty() {
+        c.verdict(CheckVerdict::Inconclusive)
+    } else {
+        c.verdict(CheckVerdict::Pass)
+    };
+    for r in weaker.into_iter().chain(unchecked) {
+        c = c.reason(r);
+    }
+    checks.push(c);
+
+    // Re-gating the same evidence is not a fix.
+    let versions = |d: &Decision| -> BTreeSet<(String, Option<String>, Option<String>)> {
+        d.subjects
+            .iter()
+            .map(|s| (s.name.clone(), s.version.clone(), s.digest.clone()))
+            .collect()
+    };
+    let digests =
+        |d: &Decision| -> BTreeSet<String> { d.sources.iter().map(|s| s.digest.clone()).collect() };
+    let same_subject = versions(o) == versions(f);
+    let same_sources = digests(o) == digests(f);
+    checks.push(
+        pass_or_fail(
+            check(
+                "evidence_changed",
+                "The fresh decision judged new evidence",
+            ),
+            !(same_subject && same_sources),
+            "the fresh decision judged the same subject version and the same evidence bytes as the original",
+        )
+        .measure("original_sources", digests(o).len() as f64)
+        .measure("fresh_sources", digests(f).len() as f64),
+    );
+
     let c = check("outcome", "The fresh decision accepts").attr("fresh_outcome", f.outcome.label());
     checks.push(match f.outcome {
         Outcome::Accept => c.verdict(CheckVerdict::Pass),

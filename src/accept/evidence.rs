@@ -221,6 +221,63 @@ pub struct AcceptanceReport {
     pub sources: Vec<SourceRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
+    /// Digest of the report as written, and optionally a signature over it
+    /// (`codeproof accept seal`). Reports without one are unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<ReportSeal>,
+}
+
+/// Seal of an acceptance report: `digest` covers the report with `seal`
+/// removed; `signature` signs the digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportSeal {
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SealSignature>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealSignature {
+    pub algorithm: String,
+    pub key_id: String,
+    pub signature_hex: String,
+}
+
+/// How far an evidence report can be shown to be the one its producer wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Integrity {
+    /// The seal holds and its signature verifies against the evidence key.
+    Signed,
+    /// The seal holds; no signature was checked (or none verified).
+    Sealed,
+    /// The report carries no seal: anything could have written it.
+    Unverified,
+    /// The seal does not match the content; no check from it may pass.
+    Broken,
+}
+
+impl Integrity {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Signed => "signed",
+            Self::Sealed => "sealed",
+            Self::Unverified => "unverified",
+            Self::Broken => "broken",
+        }
+    }
+}
+
+/// Integrity of one evidence file, as recorded in a gate decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceIntegrity {
+    pub path: String,
+    pub digest: String,
+    pub integrity: Integrity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl AcceptanceReport {
@@ -235,7 +292,37 @@ impl AcceptanceReport {
             checks,
             sources: Vec::new(),
             limitations: Vec::new(),
+            seal: None,
         }
+    }
+
+    /// Digest of the report with its seal removed.
+    pub fn content_digest(&self) -> Result<String> {
+        let mut copy = self.clone();
+        copy.seal = None;
+        Ok(format!(
+            "sha256:{}",
+            sha256_hex(serde_json::to_string(&copy)?.as_bytes())
+        ))
+    }
+
+    /// Seals the report and, with a key, signs the seal.
+    pub fn seal(&mut self, key: Option<&Path>) -> Result<()> {
+        self.seal = None;
+        let digest = self.content_digest()?;
+        let signature = match key {
+            Some(k) => {
+                let (key_id, sig) = crate::artifact::sign_message_ed25519(digest.as_bytes(), k)?;
+                Some(SealSignature {
+                    algorithm: "ed25519".into(),
+                    key_id,
+                    signature_hex: sig,
+                })
+            }
+            None => None,
+        };
+        self.seal = Some(ReportSeal { digest, signature });
+        Ok(())
     }
 
     /// Recomputes `verdict` from the checks.
@@ -432,14 +519,94 @@ fn level_rank(level: EvidenceLevel) -> u8 {
 /// Loads an acceptance report, converting a software `VerificationReport`
 /// when that is what the file holds.
 pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
+    Ok(load_report_checked(path, None)?.0)
+}
+
+/// Demotes every passing or informational check: evidence that cannot be
+/// shown to be the report its producer wrote proves nothing.
+fn demote(r: &mut AcceptanceReport, reason: &str) {
+    for c in &mut r.checks {
+        if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
+            c.verdict = CheckVerdict::Inconclusive;
+        }
+        c.reasons.push(format!("integrity: {reason}"));
+    }
+    r.refresh_verdict();
+}
+
+fn signature_verifies(
+    message: &str,
+    key_id: &str,
+    signature_hex: &str,
+    key: &Path,
+) -> Result<bool> {
+    crate::artifact::verify_message_ed25519(message.as_bytes(), key_id, signature_hex, key)
+}
+
+/// Loads a report and establishes its integrity. With `evidence_key`, a
+/// signature over the seal (an acceptance report's `seal`, a verification
+/// report's `proof_hash`) is checked against that public key.
+pub fn load_report_checked(
+    path: &Path,
+    evidence_key: Option<&Path>,
+) -> Result<(AcceptanceReport, EvidenceIntegrity)> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read report {}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
-    let digest = format!("sha256:{}", sha256_hex(raw.as_bytes()));
+    // Digest of the canonical JSON (sorted keys, no whitespace), so the
+    // same report re-indented or re-ordered is recognisably the same
+    // evidence (v0.23).
+    let digest = format!(
+        "sha256:{}",
+        sha256_hex(serde_json::to_string(&value)?.as_bytes())
+    );
+    let mut integrity = EvidenceIntegrity {
+        path: path.display().to_string(),
+        digest: digest.clone(),
+        integrity: Integrity::Unverified,
+        key_id: None,
+        note: None,
+    };
     let mut report = if value.get("checks").is_some() && value.get("subject").is_some() {
         let mut r = serde_json::from_value::<AcceptanceReport>(value)
             .with_context(|| format!("{} is not a valid acceptance report", path.display()))?;
+        match r.seal.clone() {
+            None => {
+                integrity.note =
+                    Some("the acceptance report carries no seal (`codeproof accept seal`)".into());
+            }
+            Some(seal) => {
+                if r.content_digest()? != seal.digest {
+                    integrity.integrity = Integrity::Broken;
+                    let why = "the report's seal does not match its content: it was modified after it was sealed";
+                    integrity.note = Some(why.into());
+                    demote(&mut r, why);
+                } else {
+                    integrity.integrity = Integrity::Sealed;
+                    if let (Some(key), Some(sig)) = (evidence_key, &seal.signature) {
+                        integrity.key_id = Some(sig.key_id.clone());
+                        if sig.algorithm == "ed25519"
+                            && signature_verifies(
+                                &seal.digest,
+                                &sig.key_id,
+                                &sig.signature_hex,
+                                key,
+                            )?
+                        {
+                            integrity.integrity = Integrity::Signed;
+                        } else {
+                            integrity.note = Some(
+                                "the seal's signature does not verify against the evidence key"
+                                    .into(),
+                            );
+                        }
+                    } else if evidence_key.is_some() {
+                        integrity.note = Some("the seal is not signed".into());
+                    }
+                }
+            }
+        }
         // The stored verdict is a summary; the checks are the evidence.
         r.refresh_verdict();
         r
@@ -462,16 +629,42 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
             Err(e) => Some(format!("the report's seal could not be recomputed: {e}")),
         };
         let mut r = from_verification_report(&vr);
-        if let Some(reason) = seal {
-            // Evidence that cannot be shown to be the report CodeProof wrote
-            // proves nothing: no check from it may pass.
-            for c in &mut r.checks {
-                if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
-                    c.verdict = CheckVerdict::Inconclusive;
-                }
-                c.reasons.push(format!("integrity: {reason}"));
+        match seal {
+            Some(reason) => {
+                integrity.integrity = if vr.proof_hash.is_empty() {
+                    Integrity::Unverified
+                } else {
+                    Integrity::Broken
+                };
+                integrity.note = Some(reason.clone());
+                demote(&mut r, &reason);
             }
-            r.refresh_verdict();
+            None => {
+                integrity.integrity = Integrity::Sealed;
+                if let Some(key) = evidence_key {
+                    match &vr.signature {
+                        Some(sig) => {
+                            integrity.key_id = Some(sig.key_id.clone());
+                            if sig.algorithm == "ed25519"
+                                && signature_verifies(
+                                    &vr.proof_hash,
+                                    &sig.key_id,
+                                    &sig.signature_hex,
+                                    key,
+                                )?
+                            {
+                                integrity.integrity = Integrity::Signed;
+                            } else {
+                                integrity.note = Some(
+                                    "the report's signature does not verify against the evidence key"
+                                        .into(),
+                                );
+                            }
+                        }
+                        None => integrity.note = Some("the report is not signed".into()),
+                    }
+                }
+            }
         }
         r
     };
@@ -480,5 +673,5 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
         path: path.display().to_string(),
         digest,
     });
-    Ok(report)
+    Ok((report, integrity))
 }

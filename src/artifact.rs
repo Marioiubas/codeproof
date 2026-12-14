@@ -25,6 +25,10 @@ pub struct ProofCheckResult {
     pub source_tree_fresh: bool,
     pub config_fresh: bool,
     pub dependencies_fresh: bool,
+    /// Every non-ignored input file is unchanged (v0.23). `None` when the
+    /// report predates the input digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs_fresh: Option<bool>,
     #[serde(default)]
     pub signature_present: bool,
     #[serde(default)]
@@ -204,6 +208,7 @@ pub fn build_artifact_manifest_with_isolation(
         dependency_digest: compute_dependency_digest(root),
         git_commit: current_git_commit(root),
         git_dirty: is_git_dirty(root),
+        input_tree_digest: None,
         authenticity: AUTHENTICITY_UNSIGNED.to_string(),
         environment: build_environment_manifest_with_isolation(
             execution_mode,
@@ -211,6 +216,94 @@ pub fn build_artifact_manifest_with_isolation(
             container_image,
         ),
     }
+}
+
+/// Digest of every input file under `src`: each non-ignored path (honouring
+/// `.gitignore`, skipping `.git/` and the default excludes such as
+/// `target/` and `.codeproof/`) with its content, or its target for a
+/// symlink. Unlike the source tree hash it covers test data, fixtures,
+/// build configuration and every other file the tests could read; it is the
+/// same set the mutation sandbox copies.
+pub fn input_tree_digest(src: &Path) -> Result<String> {
+    use ignore::WalkBuilder;
+    use std::collections::BTreeSet;
+    let excludes = crate::analyzer::build_exclude_globset(&crate::config::default_excludes())?;
+    // The union of what the mutation sandbox copies (the walker) and, inside
+    // a git work tree, every tracked or unignored file git lists. A file git
+    // tracks is an input even when a `.gitignore` or `.ignore` pattern
+    // matches it.
+    let mut paths: BTreeSet<String> = BTreeSet::new();
+    let walker = WalkBuilder::new(src)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .build();
+    for entry in walker.flatten() {
+        let path = entry.path();
+        if path == src {
+            continue;
+        }
+        if entry
+            .file_type()
+            .is_some_and(|t| t.is_file() || t.is_symlink())
+        {
+            paths.insert(
+                path.strip_prefix(src)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    if let Ok(o) = crate::git::hardened_git(src)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .output()
+        && o.status.success()
+    {
+        for p in String::from_utf8_lossy(&o.stdout).split('\0') {
+            if !p.is_empty() {
+                paths.insert(p.to_string());
+            }
+        }
+    }
+    let mut h = Sha256::new();
+    for rel in paths {
+        if rel.starts_with(".git/") || rel == ".git" || excludes.is_match(&rel) {
+            continue;
+        }
+        let path = src.join(&rel);
+        let (key, value) = match fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() => (
+                format!("L:{rel}"),
+                fs::read_link(&path)
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            Ok(m) if m.is_file() => {
+                let mut fh = Sha256::new();
+                fh.update(fs::read(&path).unwrap_or_default());
+                (format!("F:{rel}"), fh.finalize().to_vec())
+            }
+            // Submodule work trees and other directories are not files.
+            Ok(_) => continue,
+            // Tracked but deleted from the work tree.
+            Err(_) => (format!("D:{rel}"), Vec::new()),
+        };
+        h.update(key.as_bytes());
+        h.update([0u8]);
+        h.update(&value);
+        h.update([0u8]);
+    }
+    Ok(hex::encode(h.finalize()))
 }
 
 /// Computes the canonical SHA-256 integrity digest of `report` without mutating it.
@@ -398,6 +491,11 @@ pub fn verify_proof_artifact_with_key(
     let live_dep_digest = compute_dependency_digest(&root);
     let dependencies_fresh = live_dep_digest == report.manifest.dependency_digest;
 
+    let inputs_fresh = match &report.manifest.input_tree_digest {
+        Some(recorded) => Some(input_tree_digest(&root)? == *recorded),
+        None => None,
+    };
+
     let signature_present = report.signature.is_some();
     let signature_valid = match verify_key {
         None => None,
@@ -431,6 +529,7 @@ pub fn verify_proof_artifact_with_key(
         source_tree_fresh,
         config_fresh,
         dependencies_fresh,
+        inputs_fresh,
         signature_present,
         signature_valid,
         expected_proof_hash: report.proof_hash,
