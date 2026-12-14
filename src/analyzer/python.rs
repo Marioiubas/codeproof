@@ -138,6 +138,7 @@ fn walk(
                     && is_placeholder_python_block(body, source)
                     && !is_interface_declaration(node, source)
                     && !overridden
+                    && !is_deliberate_python_default(&fn_name, body, source)
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -158,6 +159,8 @@ fn walk(
                 .or_else(|| node.children(&mut cursor).find(|c| c.kind() == "block"));
             if let Some(body) = body
                 && is_only_pass(body)
+                && !super::has_explanatory_comment(node, source)
+                && !catches_only_expected_python_exceptions(node, source)
             {
                 out.findings.push(make_finding(
                     FindingKind::SwallowedError,
@@ -306,6 +309,87 @@ fn is_interface_declaration(fn_node: Node<'_>, source: &str) -> bool {
         cur = n.parent();
     }
     false
+}
+
+/// True for a placeholder-shaped body that is a deliberate choice:
+/// - a protocol method (`__enter__`, `__init__`) that has nothing to do;
+/// - a no-op whose docstring says so (`"""As of v2.0 this does nothing by
+///   default, but is left for overriding"""`);
+/// - a refusal with an explanation (`raise NotImplementedError("Cookie
+///   headers should be added with add_unredirected_header()")`).
+fn is_deliberate_python_default(fn_name: &str, body: Node<'_>, source: &str) -> bool {
+    let mut w = body.walk();
+    let stmts: Vec<Node<'_>> = body
+        .named_children(&mut w)
+        .filter(|n| n.kind() != "comment")
+        .collect();
+    let docstring = stmts
+        .iter()
+        .find(|s| {
+            s.kind() == "expression_statement"
+                && s.named_child(0).is_some_and(|c| c.kind() == "string")
+        })
+        .map(|s| node_text(*s, source).to_ascii_lowercase());
+    let Some(last) = stmts.last() else {
+        return false;
+    };
+    match last.kind() {
+        "pass_statement" | "expression_statement" => {
+            let is_dunder =
+                fn_name.len() > 4 && fn_name.starts_with("__") && fn_name.ends_with("__");
+            let documented = docstring.is_some_and(|d| {
+                !contains_placeholder_phrase(&d)
+                    && [
+                        "does nothing",
+                        "do nothing",
+                        "no-op",
+                        "noop",
+                        "for overriding",
+                        "subclasses",
+                        "override",
+                    ]
+                    .iter()
+                    .any(|p| d.contains(p))
+            });
+            is_dunder || documented
+        }
+        "raise_statement" => {
+            let txt = node_text(*last, source);
+            // `raise NotImplementedError("...")` with a message that is not
+            // itself a placeholder phrase.
+            txt.contains("NotImplementedError(")
+                && txt.contains(['"', '\''])
+                && !contains_placeholder_phrase(txt.replace("NotImplementedError", "").as_str())
+        }
+        _ => false,
+    }
+}
+
+/// True for an `except` clause that catches only exceptions that signal
+/// an expected condition rather than a failure: an optional dependency
+/// that is not installed (`ImportError`, `ModuleNotFoundError`) or the end
+/// of an iterator (`StopIteration`).
+fn catches_only_expected_python_exceptions(clause: Node<'_>, source: &str) -> bool {
+    let text = node_text(clause, source);
+    let Some(header) = text
+        .strip_prefix("except")
+        .and_then(|rest| rest.split(':').next())
+    else {
+        return false;
+    };
+    let header = header.split(" as ").next().unwrap_or(header);
+    let names: Vec<&str> = header
+        .split([',', '(', ')', ' ', '\t', '\n', '\r', '\\'])
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    !names.is_empty()
+        && names.iter().all(|n| {
+            matches!(
+                n.rsplit('.').next().unwrap_or(n),
+                "ImportError" | "ModuleNotFoundError" | "StopIteration" | "StopAsyncIteration"
+            )
+        })
 }
 
 fn is_only_pass(block: Node<'_>) -> bool {

@@ -135,6 +135,7 @@ fn walk(
 
                 // Check empty function block outside trait default methods
                 if !in_trait_item
+                    && !in_trait_impl(node)
                     && fn_name != "drop"
                     && let Some(body) = node.child_by_field_name("body")
                     && is_empty_block(body, source)
@@ -441,4 +442,19 @@ fn is_test_attribute(attr: &str) -> bool {
 fn is_ignore_attribute(attr: &str) -> bool {
     let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
     compact == "#[ignore]" || compact.starts_with("#[ignore=")
+}
+
+/// True for a function in an `impl Trait for Type` block. The trait fixes
+/// the method's signature, so an empty body is a choice the trait allows
+/// (`fn flush(&self) {}` on a logger that never buffers), not a stub.
+fn in_trait_impl(func: Node<'_>) -> bool {
+    let mut p = func.parent();
+    while let Some(n) = p {
+        match n.kind() {
+            "impl_item" => return n.child_by_field_name("trait").is_some(),
+            "function_item" | "source_file" => return false,
+            _ => p = n.parent(),
+        }
+    }
+    false
 }

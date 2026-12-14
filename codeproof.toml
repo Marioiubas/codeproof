@@ -390,3 +390,11 @@ criticality = "high"
 files = ["src/dataflow/helpers.rs", "src/dataflow/java.rs", "src/analyzer/mod.rs"]
 tests = ["CP-47"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-48"
+title = "Stated intent: empty handlers explained by a comment, an ignored variable, an optional import or the end of an iterator are not swallowed errors, while silent and TODO handlers still are; Rust trait impls, Python protocol methods, documented no-ops and explained refusals are not placeholders, while bare stubs still are; Rust locals set by closures or through &mut are not local constants"
+criticality = "high"
+files = ["src/analyzer/mod.rs", "src/analyzer/java.rs", "src/analyzer/python.rs", "src/analyzer/rust.rs", "src/analyzer/js_ts.rs", "src/analyzer/go.rs", "src/dataflow/rust.rs"]
+tests = ["CP-48"]
+min_assertions = 20

@@ -127,6 +127,7 @@ fn walk(
             if !is_test_file
                 && let Some(body) = node.child_by_field_name("body")
                 && is_empty_statement_block(body)
+                && !super::has_explanatory_comment(body, source)
             {
                 out.findings.push(make_finding(
                     FindingKind::SwallowedError,

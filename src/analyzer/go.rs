@@ -166,6 +166,7 @@ fn walk_prod_body(node: Node<'_>, source: &str, file: &str, fn_name: &str, out: 
                     .contains("err!=nil")
                 && let Some(consequence) = node.child_by_field_name("consequence")
                 && is_empty_go_block(consequence)
+                && !super::has_explanatory_comment(consequence, source)
             {
                 out.findings.push(make_finding(
                     FindingKind::SwallowedError,
