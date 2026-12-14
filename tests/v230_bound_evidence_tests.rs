@@ -583,3 +583,180 @@ fn check_proof_notices_a_changed_test_input() {
     assert!(t.contains("Source Tree Fresh     : YES"), "{t}");
     assert!(t.contains("Input Tree Fresh      : NO"), "{t}");
 }
+
+// @req(CP-51)
+#[test]
+fn a_deletion_can_be_approved_and_recreating_the_file_voids_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (key, pubkey) = keypair(root, "approver");
+    let touched = vec!["golden/data.jsonl".to_string()];
+    let pp = write(root, "policy.toml", POLICY);
+    let policy = Policy::load(&pp).unwrap();
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    let cd = content_changes_digest(root, &touched).unwrap();
+    let msg = Approval::message_v2(&policy.digest, &cd, "reviewer", &exp);
+    let (key_id, signature_hex) =
+        codeproof::artifact::sign_message_ed25519(msg.as_bytes(), &key).unwrap();
+    let approval = Approval {
+        version: 2,
+        policy_digest: policy.digest.clone(),
+        changes_digest: cd,
+        approved_by: "reviewer".into(),
+        expires_at: Some(exp),
+        key_id,
+        signature_hex,
+    };
+    let run = || {
+        decide(
+            &policy,
+            &[passing("1")],
+            &GateOptions {
+                changed_paths: Some(touched.clone()),
+                approval: Some(approval.clone()),
+                approver_key: Some(pubkey.clone()),
+                repo_root: Some(root.to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(run().outcome, Outcome::Accept, "{:?}", run().reasons);
+    write(root, "golden/data.jsonl", "");
+    assert_eq!(
+        run().outcome,
+        Outcome::Block,
+        "an empty file is not a deletion"
+    );
+}
+
+// @req(CP-51)
+#[test]
+fn any_single_byte_change_to_any_input_changes_the_input_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = [
+        ("src/lib.rs", "pub fn f() {}\n"),
+        ("tests/data/expected.json", "{\"a\": 1}\n"),
+        ("scripts/check.sh", "#!/bin/sh\nexit 0\n"),
+        (".cargo/config.toml", "[build]\n"),
+        ("assets/blob.bin", "\u{0}\u{1}\u{2}"),
+    ];
+    for (rel, text) in files {
+        write(root, rel, text);
+    }
+    let base = codeproof::artifact::input_tree_digest(root).unwrap();
+    assert_eq!(base, codeproof::artifact::input_tree_digest(root).unwrap());
+    for (rel, text) in files {
+        let bytes = text.as_bytes();
+        for i in 0..bytes.len() {
+            let mut changed = bytes.to_vec();
+            changed[i] ^= 0x01;
+            std::fs::write(root.join(rel), &changed).unwrap();
+            assert_ne!(
+                codeproof::artifact::input_tree_digest(root).unwrap(),
+                base,
+                "{rel} byte {i}"
+            );
+        }
+        std::fs::write(root.join(rel), bytes).unwrap();
+    }
+    assert_eq!(codeproof::artifact::input_tree_digest(root).unwrap(), base);
+    // Renaming a file is a change too; excluded output directories are not.
+    std::fs::rename(root.join("assets/blob.bin"), root.join("assets/blob2.bin")).unwrap();
+    assert_ne!(codeproof::artifact::input_tree_digest(root).unwrap(), base);
+    std::fs::rename(root.join("assets/blob2.bin"), root.join("assets/blob.bin")).unwrap();
+    write(root, "target/debug/out", "x");
+    write(root, ".codeproof/report.json", "{}");
+    assert_eq!(codeproof::artifact::input_tree_digest(root).unwrap(), base);
+}
+
+// @req(CP-51)
+#[test]
+fn every_mutated_approval_field_fails_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (key, pubkey) = keypair(root, "approver");
+    let (other, _) = keypair(root, "other");
+    write(root, "golden/data.jsonl", "v2\n");
+    let touched = vec!["golden/data.jsonl".to_string()];
+    let pp = write(root, "policy.toml", POLICY);
+    let policy = Policy::load(&pp).unwrap();
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    let cd = content_changes_digest(root, &touched).unwrap();
+    let msg = Approval::message_v2(&policy.digest, &cd, "reviewer", &exp);
+    let (key_id, signature_hex) =
+        codeproof::artifact::sign_message_ed25519(msg.as_bytes(), &key).unwrap();
+    let good = Approval {
+        version: 2,
+        policy_digest: policy.digest.clone(),
+        changes_digest: cd,
+        approved_by: "reviewer".into(),
+        expires_at: Some(exp),
+        key_id,
+        signature_hex,
+    };
+    let outcome = |a: &Approval| {
+        decide(
+            &policy,
+            &[passing("1")],
+            &GateOptions {
+                changed_paths: Some(touched.clone()),
+                approval: Some(a.clone()),
+                approver_key: Some(pubkey.clone()),
+                repo_root: Some(root.to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .outcome
+    };
+    assert_eq!(outcome(&good), Outcome::Accept);
+
+    let flip = |s: &str| {
+        let mut b = s.as_bytes().to_vec();
+        let last = b.len() - 1;
+        b[last] = if b[last] == b'0' { b'1' } else { b'0' };
+        String::from_utf8(b).unwrap()
+    };
+    let mut variants: Vec<(&str, Approval)> = Vec::new();
+    let mut a = good.clone();
+    a.version = 3;
+    variants.push(("version", a));
+    let mut a = good.clone();
+    a.version = 1;
+    variants.push(("version downgrade", a));
+    let mut a = good.clone();
+    a.policy_digest = flip(&a.policy_digest);
+    variants.push(("policy_digest", a));
+    let mut a = good.clone();
+    a.changes_digest = flip(&a.changes_digest);
+    variants.push(("changes_digest", a));
+    let mut a = good.clone();
+    a.approved_by.push('x');
+    variants.push(("approved_by", a));
+    let mut a = good.clone();
+    a.expires_at = Some(exp.checked_add(jiff::SignedDuration::from_secs(1)).unwrap());
+    variants.push(("expires_at", a));
+    let mut a = good.clone();
+    a.expires_at = None;
+    variants.push(("no expiry", a));
+    let mut a = good.clone();
+    a.key_id = flip(&a.key_id);
+    variants.push(("key_id", a));
+    let mut a = good.clone();
+    a.signature_hex = flip(&a.signature_hex);
+    variants.push(("signature", a));
+    let mut a = good.clone();
+    let (kid, sig) = codeproof::artifact::sign_message_ed25519(msg.as_bytes(), &other).unwrap();
+    a.key_id = kid;
+    a.signature_hex = sig;
+    variants.push(("signed by another key", a));
+    for (what, a) in &variants {
+        assert_eq!(outcome(a), Outcome::Block, "mutated {what} still accepted");
+    }
+}

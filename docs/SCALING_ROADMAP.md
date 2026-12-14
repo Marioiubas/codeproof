@@ -105,6 +105,8 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 
 ## v0.23.0: Bound evidence (content-addressed inputs and gate provenance)
 
+**Status: shipped.** Deviations: approvals bind content rather than base/head commits (a rebase with unchanged protected content stays approved), and carry no nonce (expiry bounds replay; content binding makes a replay approve only the approved bytes). Integrity grades are recorded in a new `Decision.evidence` list rather than inside `Decision.sources`.
+
 **Theme.** Everything the gate, `check-proof`, `compare`, `remediation` and the caches trust is bound to content by digest and, where it matters, by signature.
 
 **Why now.** This is the foundation for scaling. Incremental analysis (0.28) and fleet-wide gates (0.32) are unsafe while freshness and caches only see scanned source files and evidence can be edited in place.

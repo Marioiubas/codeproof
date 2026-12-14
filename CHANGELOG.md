@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.23.0] - 2026-12-14
+
+Bound evidence. What the gate, `check-proof`, `compare` and `remediation` trust is now tied to content by digest and, where it matters, by signature. See [docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md). This closes audit findings G1, G2, G7, O2, O3 and S7 ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)).
+
+### Added
+- **Signed evidence**: `codeproof seal <report> [--sign-key <key>]` seals an acceptance report (a digest of its content) and optionally signs the seal. `gate --evidence-key <pub>` checks every report's seal (a verification report's `proof_hash` and `verify --sign-key` signature) against that key. Each report is graded `signed`, `sealed`, `unverified` or `broken`; the grades are recorded in the decision's new `evidence` list and printed by the gate. A policy with `require_signed_evidence = true` blocks unless every report is `signed`. The JSON API's `gate` method takes `evidence_key` and `repo_root`.
+- **`check-proof` covers every input file**: reports record `manifest.input_tree_digest`, taken before the tests run, over every non-ignored file under the root: test data, fixtures and build configuration that the source tree hash never covered. `check-proof` prints it as "Input Tree Fresh" next to "Source Tree Fresh (scanned source files only)" and exits 1 when it is stale. Older reports show "UNKNOWN" and are not failed for it.
+- `docs/EVIDENCE_INTEGRITY.md`: what each digest and signature covers, and what it does not.
+
+### Changed (breaking)
+- **Approvals v2**: `codeproof approve` signs the policy digest, the content of every protected file the change touches (or `deleted`), the approver's name and an expiry (`--valid-for`, default 168 hours). The gate recomputes the content from the work tree. An approval no longer covers later edits to the same paths, its `approved_by` cannot be renamed, and it lapses. Version 1 approvals bind path names only and are refused unless the policy sets `[protect] accept_v1_approvals = true`; re-approve to migrate.
+- **Unknown `codeproof.toml` keys are an error** (they warned in 0.22.1). A misspelt key silently disabled the setting it meant.
+- **`remediation`** requires the fresh decision to check protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`; inconclusive when neither did) and to have judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence without the protected-path check no longer counts as a fix.
+- **`compare`** iterates every baseline requirement. Requirements missing from the current report (`removed_requirements`), a worse overall verdict (`verdict_downgrade`) and a changed `codeproof.toml` (`config_changed`) are regressions. Deleting a failing requirement no longer reads "NO REGRESSIONS".
+- Library: `AcceptanceReport` gains `seal`; `Approval` gains `version` and `expires_at`; `GateOptions` gains `repo_root` and `evidence`; `Decision` gains `evidence`; `ReportDiff` gains the three fields above; `ArtifactManifest` gains `input_tree_digest`; `ProofCheckResult` gains `inputs_fresh`. Older JSON still deserialises.
+
+### Verification
+- 10 new tests (CP-51), including a property test (every single-byte change to any input file changes `input_tree_digest`) and a field-by-field mutation of a signed approval (every mutated field blocks).
+- Mutation check of the new logic: 18 of 19 mutants caught. The survivor renames the `deleted` marker to another constant that no content digest can equal (equivalent).
+- `verify --skip-tests` on a synthetic 100,000-file tree: 0.65 s on 4 cores, input digest included.
+
+### Notes
+- An output file written into the tree and not ignored (for example `mutate -o out.json` at the root) is an input to the next run: it makes `check-proof` report stale inputs and misses the mutant cache. Write outputs under `.codeproof/`, outside the tree, or add them to `.gitignore`.
+- `.gitignore` applies inside a git work tree, as for the mutation sandbox.
+
 ## [0.22.1] - 2026-12-14
 
 A fail-closed patch. The 0.22 audit ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)) found paths that passed or accepted silently. Each one below now blocks, reports inconclusive, or errors. No new features.

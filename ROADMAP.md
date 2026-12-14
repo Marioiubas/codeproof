@@ -126,3 +126,5 @@ The interface specifications for the three systems were received on 2026-12-08. 
 - Missing evidence is never a PASS. This now applies to statistical and judgment evidence too.
 - The evaluated system cannot run, configure or influence its own gate.
 - Benchmarks report what they measure, with sample sizes and intervals, and state their scope.
+
+**0.23.0 (shipped):** bound evidence. Approvals v2 bind protected-file content, approver and expiry; acceptance reports can be sealed and signed and a policy can require signed evidence; remediation and compare close the G7 and O3 gaps; `check-proof` covers every non-ignored input file; unknown config keys are errors. See [docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md).
