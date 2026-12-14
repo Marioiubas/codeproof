@@ -8,6 +8,7 @@ Each `verify` run (unless `--no-artifact`) atomically writes `.codeproof/report.
 - `source_tree_hash`: SHA-256 over sorted `(rel_path \0 source_bytes \0)` for all scanned files.
 - `config_digest`: SHA-256 of the active `codeproof.toml` (or SHA-256 of `"default"`).
 - `dependency_digest`: SHA-256 over sorted dependency manifests and lockfiles present in the root (`Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `pyproject.toml`, `poetry.lock`, `requirements.txt`, `go.mod`, `go.sum`, `pom.xml`, `build.gradle`, `build.gradle.kts`).
+- `input_tree_digest` (since v0.23, optional): SHA-256 over every non-ignored file under the root, taken before the tests run: relative path plus content digest, or link target for a symlink. `.gitignore` applies inside a git work tree; `.git/` and the default excludes (`target/`, `node_modules/`, `.codeproof/`, `dist/`, `build/`, `.venv/`, `__pycache__/`) are skipped. It covers test data, fixtures and build configuration that `source_tree_hash` does not. See [EVIDENCE_INTEGRITY.md](EVIDENCE_INTEGRITY.md).
 - `git_commit`: Full 40-character `git rev-parse HEAD` (if inside a git repository).
 - `git_dirty`: `Option<bool>` from `git status --porcelain`.
 - `authenticity`: `"unsigned_sha256_integrity_only"`.
@@ -19,6 +20,7 @@ Each `verify` run (unless `--no-artifact`) atomically writes `.codeproof/report.
 2. `source_tree_fresh` — no scanned source/test files changed since generation.
 3. `config_fresh` — `codeproof.toml` has not changed.
 4. `dependencies_fresh` — dependency manifests/lockfiles have not changed.
+5. `inputs_fresh` (since v0.23) — no non-ignored file changed (`None` for reports without `input_tree_digest`). `check-proof` exits 1 when it is `false`.
 
 > **Important:** An unsigned digest detects accidental edits and stale reports, **not** adversarial forgery by someone with write access to `.codeproof/report.json`. Cryptographic signing (e.g. Sigstore/DSSE) is planned for a later release.
 
@@ -27,6 +29,6 @@ Each `verify` run (unless `--no-artifact`) atomically writes `.codeproof/report.
 Since v0.7.2 the cache lives outside the repository, at `$XDG_CACHE_HOME/codeproof/<sha256(project path)[..16]>/mutants.json` (falling back to `~/.cache`). A cache inside the repository could be pre-seeded by the repository itself to fake mutation results.
 
 Cache keys hash:
-`SHA-256(mutant.id \0 mutant.original \0 mutant.replacement \0 source_tree_hash \0 config_digest \0 dependency_digest \0 env_fingerprint \0 test_command)`.
+`SHA-256(mutant.id \0 mutant.original \0 mutant.replacement \0 source_tree_hash:input_tree_digest \0 config_digest \0 dependency_digest \0 env_fingerprint \0 test_command)`. The input tree digest (since v0.22.1) covers every file copied into the sandbox, so changing a test oracle invalidates cached outcomes. An output file written into the tree and not ignored (for example `mutate -o out.json` at the root) is an input to the next run and causes a cache miss: write outputs under `.codeproof/`, outside the tree, or add them to `.gitignore`.
 
 Only conclusive outcomes (`Killed`, `Survived`) are persisted; `Timeout`, `CompileError`, and `InfraError` are never cached.
