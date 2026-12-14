@@ -958,6 +958,9 @@ fn compare_survives_a_non_ascii_tree_hash() {
     let mut cur = report(&["R-1"], Verdict::Pass, "sha256:a");
     cur.requirements[0].status = codeproof::model::EvidenceStatus::Failed;
     base.requirements[0].status = codeproof::model::EvidenceStatus::Verified;
+    cur.requirements[0].runtime_evidence = codeproof::model::RuntimeEvidenceStatus::NotExecuted;
     let d = compare_reports(&base, &cur);
     assert!(d.has_regressions);
+    assert_eq!(d.invalidated_requirements.len(), 1, "{d:?}");
+    assert!(d.invalidated_requirements[0].contains("aéééééééééé"));
 }
