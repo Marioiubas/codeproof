@@ -4,9 +4,9 @@
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use codeproof::accept::attest;
-use codeproof::accept::evidence::load_any_report;
+use codeproof::accept::evidence::{load_any_report, load_report_checked};
 use codeproof::accept::gate::{
-    self, Approval, Decision, GateOptions, changed_paths_since, changes_digest, render_decision,
+    self, Approval, Decision, GateOptions, changed_paths_since, render_decision,
 };
 use codeproof::accept::intelos::{self, ExportOptions};
 use codeproof::accept::policy::Policy;
@@ -94,6 +94,11 @@ pub struct GateArgs {
     /// Public key that must have signed the approval
     #[arg(long)]
     pub approver_key: Option<PathBuf>,
+    /// Public key evidence reports must be signed with: each report's seal
+    /// (or a verification report's proof_hash) is checked against it, and
+    /// recorded as signed, sealed, unverified or broken in the decision
+    #[arg(long)]
+    pub evidence_key: Option<PathBuf>,
     /// Sign the decision record with this Ed25519 private key
     #[arg(long)]
     pub sign_key: Option<PathBuf>,
@@ -121,8 +126,23 @@ pub struct ApproveArgs {
     /// Approver's Ed25519 private key (must not be the gate's signing key)
     #[arg(long)]
     pub sign_key: PathBuf,
+    /// Hours until the approval expires
+    #[arg(long, default_value_t = 168)]
+    pub valid_for: u32,
     #[arg(long)]
     pub output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct SealArgs {
+    /// Acceptance report JSON to seal
+    pub report: PathBuf,
+    /// Sign the seal with this Ed25519 private key
+    #[arg(long)]
+    pub sign_key: Option<PathBuf>,
+    /// Write the sealed report here (default: overwrite the input)
+    #[arg(long)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -187,11 +207,13 @@ fn repo_relative(repo: &Path, file: &Path) -> Option<String> {
 
 pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     let policy = Policy::load(&a.policy)?;
-    let reports = a
-        .reports
-        .iter()
-        .map(|r| load_any_report(r))
-        .collect::<Result<Vec<_>>>()?;
+    let mut reports = Vec::with_capacity(a.reports.len());
+    let mut evidence = Vec::with_capacity(a.reports.len());
+    for r in &a.reports {
+        let (report, integrity) = load_report_checked(r, a.evidence_key.as_deref())?;
+        reports.push(report);
+        evidence.push(integrity);
+    }
     let changed_paths = match (&a.diff, &a.changed_files) {
         (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
         (None, Some(f)) => Some(
@@ -218,6 +240,8 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             policy_repo_path: repo_relative(&a.repo, &a.policy),
             approval,
             approver_key: a.approver_key.clone(),
+            repo_root: Some(gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone())),
+            evidence,
         },
     )?;
     if let Some(key) = &a.sign_key {
@@ -250,13 +274,22 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
     if hits.is_empty() {
         anyhow::bail!("the change does not modify any protected path; nothing to approve");
     }
-    let cd = changes_digest(&hits);
-    let msg = Approval::message(&policy.digest, &cd);
+    if a.valid_for == 0 {
+        anyhow::bail!("--valid-for must be at least 1 hour");
+    }
+    let root = gate::repo_toplevel(&a.repo)?;
+    let cd = gate::content_changes_digest(&root, &hits)?;
+    let expires_at = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(i64::from(a.valid_for)))
+        .context("--valid-for is out of range")?;
+    let msg = Approval::message_v2(&policy.digest, &cd, &a.approved_by, &expires_at);
     let (key_id, sig) = codeproof::artifact::sign_message_ed25519(msg.as_bytes(), &a.sign_key)?;
     let approval = Approval {
+        version: gate::APPROVAL_VERSION,
         policy_digest: policy.digest.clone(),
         changes_digest: cd,
         approved_by: a.approved_by,
+        expires_at: Some(expires_at),
         key_id,
         signature_hex: sig,
     };
@@ -265,9 +298,35 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
         Some(&a.output),
     )?;
     eprintln!(
-        "Approved {} protected change(s): {}",
+        "Approved {} protected change(s) until {expires_at}: {}",
         hits.len(),
         hits.join(", ")
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn run_seal(a: SealArgs) -> Result<ExitCode> {
+    let raw = fs::read_to_string(&a.report)
+        .with_context(|| format!("Failed to read {}", a.report.display()))?;
+    let mut report: codeproof::accept::evidence::AcceptanceReport = serde_json::from_str(&raw)
+        .with_context(|| {
+            format!(
+                "{} is not an acceptance report (verification reports are sealed by `verify` and signed with `verify --sign-key`)",
+                a.report.display()
+            )
+        })?;
+    report.seal(a.sign_key.as_deref())?;
+    let out = a.output.as_ref().unwrap_or(&a.report);
+    write_or_print(&format!("{}\n", report.to_json()?), Some(out))?;
+    let seal = report.seal.as_ref().expect("sealed above");
+    eprintln!(
+        "Sealed {} ({}){}",
+        out.display(),
+        seal.digest,
+        seal.signature
+            .as_ref()
+            .map(|s| format!(", signed by key {}", s.key_id))
+            .unwrap_or_default()
     );
     Ok(ExitCode::SUCCESS)
 }

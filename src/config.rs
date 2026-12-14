@@ -251,10 +251,17 @@ impl CodeProofConfig {
                 .with_context(|| format!("Failed to read config file {}", path.display()))?;
             let (parsed, unknown) = parse_with_unknown_keys(&raw)
                 .with_context(|| format!("Failed to parse TOML in {}", path.display()))?;
-            for key in &unknown {
-                eprintln!(
-                    "warning: {}: unknown key `{key}` is ignored (a typo disables the setting it meant)",
-                    path.display()
+            // A misspelt key silently disables the setting it meant (a
+            // threshold, a requirement's tests), so it is an error (v0.23).
+            if !unknown.is_empty() {
+                anyhow::bail!(
+                    "{}: unknown key(s) {}: a typo would silently disable the setting it meant; fix or remove them",
+                    path.display(),
+                    unknown
+                        .iter()
+                        .map(|k| format!("`{k}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
             }
             parsed

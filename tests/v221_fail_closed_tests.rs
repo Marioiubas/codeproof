@@ -265,10 +265,9 @@ fn misspelt_policy_and_config_keys_are_reported() {
         "[project]\nname = \"x\"\n\n[thresholds]\nmin_mutation_scor = 80.0\n",
     )
     .unwrap();
-    assert!(
-        CodeProofConfig::load(dir.path(), Some(&cfg)).is_ok(),
-        "a typo warns, it does not fail"
-    );
+    // v0.23: a typo is an error, naming the key.
+    let err = CodeProofConfig::load(dir.path(), Some(&cfg)).unwrap_err();
+    assert!(format!("{err:#}").contains("min_mutation_scor"), "{err:#}");
     assert_eq!(
         codeproof::config::unknown_keys(&cfg).unwrap(),
         vec!["thresholds.min_mutation_scor".to_string()]

@@ -8,7 +8,9 @@ use codeproof::accept::eval::model::Scorer;
 use codeproof::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, Subject, SubjectKind,
 };
-use codeproof::accept::gate::{Approval, Decision, GateOptions, Outcome, changes_digest, decide};
+use codeproof::accept::gate::{
+    Approval, Decision, GateOptions, Outcome, content_changes_digest, decide,
+};
 use codeproof::accept::import::formal::{self, FormalOptions, Tool};
 use codeproof::accept::manifests::{self, ManifestOptions};
 use codeproof::accept::policy::Policy;
@@ -389,7 +391,8 @@ fn sw(verdict: CheckVerdict) -> AcceptanceReport {
         Subject {
             kind: SubjectKind::Software,
             name: "svc".into(),
-            version: None,
+            // A different build per verdict: a fix is new evidence (v0.23).
+            version: Some(format!("build-{verdict:?}")),
             digest: None,
         },
         vec![Check::new("tests.suite", "t", EvidenceKind::Observed).verdict(verdict)],
@@ -475,17 +478,25 @@ fn remediation_needs_same_policy_a_newer_accept_and_an_independent_approver() {
     // The proposer approving its own change to protected paths is refused;
     // a separate reviewer's approval is accepted.
     let touched = vec!["tests/a_test.rs".to_string()];
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    std::fs::write(repo.join("tests/a_test.rs"), "// changed\n").unwrap();
     let approve = |key: &Path, by: &str| {
-        let cd = changes_digest(&touched);
+        let cd = content_changes_digest(&repo, &touched).unwrap();
+        let exp = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .unwrap();
         let (key_id, sig) = codeproof::artifact::sign_message_ed25519(
-            Approval::message(&policy.digest, &cd).as_bytes(),
+            Approval::message_v2(&policy.digest, &cd, by, &exp).as_bytes(),
             key,
         )
         .unwrap();
         Approval {
+            version: 2,
             policy_digest: policy.digest.clone(),
             changes_digest: cd,
             approved_by: by.into(),
+            expires_at: Some(exp),
             key_id,
             signature_hex: sig,
         }
@@ -500,6 +511,7 @@ fn remediation_needs_same_policy_a_newer_accept_and_an_independent_approver() {
             changed_paths: Some(touched.clone()),
             approval: Some(approve(key, by)),
             approver_key: Some(approver_pub),
+            repo_root: Some(repo.clone()),
             ..Default::default()
         };
         let d = signed(&policy, CheckVerdict::Pass, &opts, &gate_key);

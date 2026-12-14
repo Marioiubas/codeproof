@@ -774,6 +774,11 @@ pub struct ArtifactManifest {
     pub dependency_digest: String,
     pub git_commit: Option<String>,
     pub git_dirty: Option<bool>,
+    /// Digest of every non-ignored input file before the tests ran (v0.23):
+    /// test data, fixtures and build configuration included, which the
+    /// source tree hash does not cover. See `artifact::input_tree_digest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tree_digest: Option<String>,
     /// Explicit note on authenticity (e.g. `"unsigned_sha256_integrity_only"`).
     pub authenticity: String,
     pub environment: EnvironmentManifest,

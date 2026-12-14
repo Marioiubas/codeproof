@@ -15,7 +15,7 @@
 //! `skip_tests`) are refused unless the server was started with
 //! `--allow-exec`.
 
-use crate::accept::evidence::{from_verification_report, load_any_report};
+use crate::accept::evidence::{from_verification_report, load_any_report, load_report_checked};
 use crate::accept::gate::{self, Approval, GateOptions};
 use crate::accept::policy::Policy;
 use crate::verifier::{VerifyOptions, scan_only, verify_project};
@@ -98,6 +98,12 @@ struct GateParams {
     approval: Option<PathBuf>,
     #[serde(default)]
     approver_key: Option<PathBuf>,
+    /// Work-tree root the changed paths are relative to (for v2 approvals)
+    #[serde(default)]
+    repo_root: Option<PathBuf>,
+    /// Public key evidence reports must be signed with
+    #[serde(default)]
+    evidence_key: Option<PathBuf>,
 }
 
 fn params<T: for<'de> Deserialize<'de>>(v: &Value) -> std::result::Result<T, ApiError> {
@@ -196,11 +202,13 @@ fn dispatch(req: &ApiRequest, cfg: &ApiConfig) -> std::result::Result<Value, Api
 
 fn run_gate(p: GateParams) -> Result<gate::Decision> {
     let policy = Policy::load(&p.policy)?;
-    let reports = p
-        .reports
-        .iter()
-        .map(|r| load_any_report(r))
-        .collect::<Result<Vec<_>>>()?;
+    let mut reports = Vec::with_capacity(p.reports.len());
+    let mut evidence = Vec::with_capacity(p.reports.len());
+    for r in &p.reports {
+        let (report, integrity) = load_report_checked(r, p.evidence_key.as_deref())?;
+        reports.push(report);
+        evidence.push(integrity);
+    }
     let approval = match &p.approval {
         Some(a) => Some(read_approval(a)?),
         None => None,
@@ -214,6 +222,8 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
             policy_repo_path: p.policy_repo_path,
             approval,
             approver_key: p.approver_key,
+            repo_root: p.repo_root,
+            evidence,
         },
     )
 }
