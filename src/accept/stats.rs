@@ -416,6 +416,10 @@ pub fn required_sample_size(p: f64, margin: f64, confidence: f64) -> usize {
         return usize::MAX;
     }
     let z = z_for_confidence(confidence);
+    if !z.is_finite() || !margin.is_finite() || p.is_nan() {
+        // No sample size achieves an invalid confidence level.
+        return usize::MAX;
+    }
     let p = p.clamp(0.0, 1.0);
     ((z * z * p * (1.0 - p)) / (margin * margin))
         .ceil()

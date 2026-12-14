@@ -6,8 +6,9 @@
 # 0 or 1), or when the numbers move on code that did not change:
 #   - a rule's count rises above the baseline (a new false-positive source
 #     until shown otherwise);
-#   - a rule's count drops by more than 10% and more than 2 findings (a
-#     detector that silently stopped firing);
+#   - a rule's count drops by more than 10% and more than 2 findings, or to
+#     zero, in a repository or across the corpus (a detector that silently
+#     stopped firing);
 #   - files scanned or tests found drop by more than 2% (the scanner
 #     stopped seeing code);
 #   - a baseline repository produced no result, or a scanned repository
@@ -90,7 +91,7 @@ for repo, cur in sorted(current.items()):
         cells.append(str(c) if b == c else f"{b} → **{c}**")
         if c > b:
             rises.append(f"{repo}: {r} {b} → {c}")
-        elif repo in baseline and dropped(b, c, 0.10, 2):
+        elif repo in baseline and (dropped(b, c, 0.10, 2) or (b > 0 and c == 0)):
             problems.append(f"{repo}: {r} dropped {b} → {c}")
     if repo in baseline:
         for field in ("files", "tests"):
@@ -98,6 +99,14 @@ for repo, cur in sorted(current.items()):
             if dropped(b, c, 0.02):
                 problems.append(f"{repo}: {field} dropped {b} → {c}")
     lines.append(f"| {repo} | {cur['files']} | {cur['tests']} | " + " | ".join(cells) + " |")
+# A detector can die across the corpus while every per-repository count
+# stays within tolerance; compare the totals over repositories in both.
+common = sorted(set(baseline) & set(current))
+for r in rules:
+    b = sum(baseline[x]["findings"].get(r, 0) for x in common)
+    c = sum(current[x]["findings"].get(r, 0) for x in common)
+    if dropped(b, c, 0.10, 2) or (b > 0 and c == 0):
+        problems.append(f"corpus total: {r} dropped {b} → {c}")
 report = "\n".join(lines) + "\n"
 print(report)
 summary = os.environ.get("GITHUB_STEP_SUMMARY")

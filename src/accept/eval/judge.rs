@@ -134,6 +134,21 @@ pub fn calibrate(
     humans: &[Label],
     humans_digest: &str,
 ) -> Result<JudgeOutcome> {
+    // Labels and reviewer names are compared case- and space-insensitively,
+    // so "Pass", " pass" and "pass" are one label and "Alice" and "alice"
+    // one reviewer.
+    let norm = |s: &str| s.trim().to_lowercase();
+    let normalise = |ls: &[Label]| -> Vec<Label> {
+        ls.iter()
+            .map(|l| Label {
+                id: l.id.clone(),
+                label: norm(&l.label),
+                reviewer: l.reviewer.as_deref().map(norm).filter(|r| !r.is_empty()),
+            })
+            .collect()
+    };
+    let (judge, humans) = (&normalise(judge)[..], &normalise(humans)[..]);
+    let pass_label = norm(&cfg.pass_label);
     let mut by_judge: BTreeMap<&str, &str> = BTreeMap::new();
     for l in judge {
         if by_judge.insert(&l.id, &l.label).is_some() {
@@ -148,6 +163,12 @@ pub fn calibrate(
     let mut duplicate_labels = 0usize;
     for l in humans {
         let votes = by_human.entry(&l.id).or_default();
+        // An unnamed label cannot be told apart from a repeat by the same
+        // unnamed reviewer, so identical unnamed labels on one item count once.
+        if l.reviewer.is_none() && votes.iter().any(|(pr, pl)| pr.is_none() && *pl == l.label) {
+            duplicate_labels += 1;
+            continue;
+        }
         if let Some(r) = l.reviewer.as_deref()
             && let Some((_, prev)) = votes.iter().find(|(pr, _)| *pr == Some(r))
         {
@@ -201,7 +222,14 @@ pub fn calibrate(
     let human_classes: std::collections::BTreeSet<&str> =
         pairs.iter().map(|(_, h)| h.as_str()).collect();
     let too_few = pairs.len() < min_n;
-    let one_sided = human_classes.len() < 2;
+    // The calibration must test the judge on both outcomes: at least one
+    // human majority equal to the pass label and one that is not.
+    // Each side needs a tenth of the minimum (at least one item): one odd
+    // label among forty agreeing ones does not test the judge on it.
+    let per_side = (min_n / 10).max(1);
+    let human_pass = pairs.iter().filter(|(_, h)| *h == pass_label).count();
+    let one_sided = human_pass < per_side || pairs.len() - human_pass < per_side;
+    let adequate = !too_few && !one_sided;
     let raw_agreement = if pairs.is_empty() {
         None
     } else {
@@ -307,14 +335,14 @@ pub fn calibrate(
             "κ={k:.3} cannot support the judge from so few items; its results are routed to humans"
         )),
         (Some(_), Some(k)) if one_sided => cal.verdict(CheckVerdict::Inconclusive).reason(format!(
-            "κ={k:.3}, but the human labels in the calibration set all say the same thing: the judge was never tested on the other label"
+            "κ={k:.3}, but the human majorities in the calibration set do not include both outcomes (the pass label and any other) at least {per_side} time(s) each: the judge was never really tested on one of them"
         )),
         (Some(min), Some(k)) => cal
             .verdict(CheckVerdict::Pass)
             .reason(format!("κ={k:.3} meets {min}")),
     };
 
-    let passes = judge.iter().filter(|l| l.label == cfg.pass_label).count();
+    let passes = judge.iter().filter(|l| l.label == pass_label).count();
     let mut verdicts = tag(Check::new(
         format!("{prefix}.verdicts"),
         format!("Verdicts of judge `{}`", cfg.name),
@@ -339,8 +367,19 @@ pub fn calibrate(
             dataset_digest: Some(format!("sha256:{judge_digest}")),
         });
     }
-    if let Some(k) = kappa {
-        verdicts = verdicts.measure("agreement_kappa", k);
+    // κ goes on the verdicts (where a policy's `min_agreement` reads it) only
+    // when the calibration could support it: enough items, both outcomes.
+    verdicts = verdicts
+        .measure("n_calibration", pairs.len() as f64)
+        .measure("min_calibration_n", min_n as f64);
+    match kappa {
+        Some(k) if adequate => verdicts = verdicts.measure("agreement_kappa", k),
+        Some(_) => {
+            verdicts = verdicts.reason(
+                "judge agreement is not reported: the calibration set is too small or tests only one outcome",
+            )
+        }
+        None => {}
     }
     verdicts = if below {
         verdicts

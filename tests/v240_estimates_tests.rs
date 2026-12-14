@@ -611,7 +611,7 @@ fn g4_one_sided_human_labels_are_inconclusive() {
     assert!(
         c.reasons
             .iter()
-            .any(|r| r.contains("all say the same thing"))
+            .any(|r| r.contains("do not include both outcomes"))
     );
 }
 
@@ -1055,4 +1055,244 @@ fn bootstrap_intervals_are_reproducible_per_seed_and_reject_bad_confidence() {
     assert_eq!(a, paired_bootstrap_difference(&c, &b, 0.95, 500, 11));
     let (_, lo, hi) = paired_bootstrap_difference(&c, &b, 1.0, 500, 11);
     assert!(lo.is_nan() && hi.is_nan());
+}
+
+// ---------------------------------------------------------------------------
+// Found by the pre-release debug pass
+
+// @req(CP-52)
+#[test]
+fn debug_policy_refuses_kappa_from_a_tiny_calibration_without_min_agreement() {
+    use codeproof::accept::policy::{RuleOutcome, evaluate};
+    let j: Vec<(String, String)> = (0..100)
+        .map(|i| {
+            (
+                format!("i{i}"),
+                if i == 1 { "fail" } else { "pass" }.to_string(),
+            )
+        })
+        .collect();
+    let h = vec![
+        ("i0".to_string(), "pass".to_string()),
+        ("i1".to_string(), "fail".to_string()),
+    ];
+    let out = calibrate(
+        "s",
+        &JudgeConfig {
+            min_agreement: None,
+            ..jcfg(None)
+        },
+        &as_labels(&j, None),
+        "d",
+        &as_labels(&h, Some("r1")),
+        "d",
+    )
+    .unwrap();
+    let policy = Policy::parse(
+        "[policy]\nname='p'\n[[rules]]\nid='q'\nchecks='judge.j.verdicts'\nkinds=['judgment']\nmin_agreement=0.6\nmetric='pass_rate'\nmin=0.5\n",
+    )
+    .unwrap();
+    let res = evaluate(&policy, &[out.report]);
+    let r = res.iter().find(|x| x.rule == "q").unwrap();
+    assert_ne!(r.outcome, RuleOutcome::Satisfied, "{r:?}");
+}
+
+// @req(CP-52)
+#[test]
+fn debug_compare_with_errored_or_empty_predictions_is_inconclusive() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let n = 100;
+    let ds = write_jsonl(
+        d,
+        "ds.jsonl",
+        (0..n).map(|i| json!({"id": i, "input": "q", "expected": format!("a{i}")})),
+    );
+    let errored = write_jsonl(
+        d,
+        "err.jsonl",
+        (0..n).map(|i| json!({"id": i, "error": "timeout"})),
+    );
+    let id_only = write_jsonl(d, "ids.jsonl", (0..n).map(|i| json!({"id": i})));
+    let real = write_jsonl(
+        d,
+        "real.jsonl",
+        (0..n).map(
+            |i| json!({"id": i, "output": if i % 2 == 0 { format!("a{i}") } else { "x".into() }}),
+        ),
+    );
+    for (cand, base) in [(&errored, &id_only), (&real, &errored), (&real, &id_only)] {
+        let r = model::compare_models(
+            &info(),
+            &model::load_dataset(&ds).unwrap(),
+            &model::load_predictions(cand).unwrap(),
+            &model::load_predictions(base).unwrap(),
+            "prod",
+            &model::CompareOptions {
+                max_regression: Some(0.05),
+                bootstrap_iterations: 500,
+                ..Default::default()
+            },
+        );
+        let c = &r.checks[0];
+        assert_eq!(
+            c.verdict,
+            CheckVerdict::Inconclusive,
+            "{cand:?} vs {base:?}: {:?}",
+            c.reasons
+        );
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn debug_monitor_does_not_pass_an_inconclusive_check() {
+    let base = est_report(est(0.9, 0.88, 0.92, 2000, "wilson"));
+    let mut cur = est_report(est(0.9, 0.88, 0.92, 2000, "wilson"));
+    cur.checks[0].verdict = CheckVerdict::Inconclusive;
+    cur.checks[0].reasons = vec!["the runner did not complete".into()];
+    let r = monitor(&base, &cur, "b", "c", &MonitorOptions::default());
+    let d = &r.report.checks[0];
+    assert_eq!(d.verdict, CheckVerdict::Inconclusive);
+    assert!(
+        d.reasons
+            .iter()
+            .any(|x| x.contains("runner did not complete"))
+    );
+    assert_ne!(r.report.verdict, CheckVerdict::Pass);
+}
+
+// @req(CP-52)
+#[test]
+fn debug_kani_unreachable_cover_and_messaged_assertion_are_vacuous() {
+    let cover = "Checking harness h...\nCheck 1: h.cover.1\n\t - Status: UNREACHABLE\n\t - Description: \"cover condition: len > 3\"\n\nSUMMARY:\n ** 0 of 1 cover properties satisfied (1 unreachable)\n\nVERIFICATION:- SUCCESSFUL\n";
+    assert_eq!(
+        formal_import(Tool::Kani, cover).verdict,
+        CheckVerdict::Inconclusive
+    );
+    let msg = "Checking harness h...\nCheck 1: h.assertion.1\n\t - Status: UNREACHABLE\n\t - Description: \"balance never goes negative\"\n\nVERIFICATION:- SUCCESSFUL\n";
+    assert_eq!(
+        formal_import(Tool::Kani, msg).verdict,
+        CheckVerdict::Inconclusive
+    );
+    // An unreachable overflow check in dead code is not a vacuous proof.
+    let arith = "Checking harness h...\nCheck 1: h.arithmetic_overflow.1\n\t - Status: UNREACHABLE\n\t - Description: \"attempt to add with overflow\"\nCheck 2: h.assertion.1\n\t - Status: SUCCESS\n\t - Description: \"x > 0\"\n\nVERIFICATION:- SUCCESSFUL\n";
+    assert_eq!(formal_import(Tool::Kani, arith).verdict, CheckVerdict::Pass);
+}
+
+// @req(CP-52)
+#[test]
+fn debug_judge_both_outcomes_means_pass_and_not_pass_after_normalising() {
+    // "unclear" and "Pass" are not a second outcome.
+    for odd in ["unclear", "Pass", " pass "] {
+        let mut h = agreeing(40, true);
+        h[0].1 = odd.into();
+        let out = calibrate(
+            "s",
+            &jcfg(None),
+            &as_labels(&h, None),
+            "d",
+            &as_labels(&h, Some("r")),
+            "d",
+        )
+        .unwrap();
+        assert_ne!(calibration(&out).verdict, CheckVerdict::Pass, "{odd}");
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn debug_reviewer_names_and_anonymous_repeats_are_deduplicated() {
+    let j = labels(&[("a", "pass")], None);
+    let mut h = labels(&[("a", "fail")], Some("bob"));
+    h.extend(labels(&[("a", "pass")], Some("alice")));
+    h.extend(labels(&[("a", "pass")], Some("Alice ")));
+    let out = calibrate("s", &jcfg(Some(1)), &j, "d", &h, "d").unwrap();
+    // Without the duplicate the item is a 1–1 tie: reviewers disagree.
+    assert!(out.queue.iter().any(|q| q.reason == "reviewers disagree"));
+    let mut h = labels(&[("a", "fail")], Some("bob"));
+    h.extend(labels(&[("a", "pass"), ("a", "pass")], None));
+    let out = calibrate("s", &jcfg(Some(1)), &j, "d", &h, "d").unwrap();
+    assert!(out.queue.iter().any(|q| q.reason == "reviewers disagree"));
+}
+
+// @req(CP-52)
+#[test]
+fn debug_invalid_confidence_is_refused_not_rounded() {
+    use codeproof::accept::stats::required_sample_size;
+    assert_eq!(required_sample_size(0.5, 0.01, 1.0), usize::MAX);
+    assert_eq!(required_sample_size(0.5, 0.01, f64::NAN), usize::MAX);
+    for c in ["1.0", "0", "1.5", "NaN"] {
+        let out = bin()
+            .args([
+                "eval",
+                "sample-size",
+                "--p",
+                "0.5",
+                "--margin",
+                "0.01",
+                "--confidence",
+                c,
+            ])
+            .output()
+            .unwrap();
+        assert_ne!(out.status.code(), Some(0), "{c}");
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn debug_non_finite_policy_bounds_are_errors() {
+    for b in ["min = nan", "max = nan", "min = -inf", "max = inf"] {
+        let t =
+            format!("[policy]\nname='p'\n[[rules]]\nid='a'\nchecks='model.*'\nmetric='m'\n{b}\n");
+        assert!(Policy::parse(&t).is_err(), "{b}");
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn debug_tlc_thousands_separators_are_read() {
+    let text = "TLC2 Version 2.18\nModel checking completed. No error has been found.\n4,219 states generated, 1,000 distinct states found, 0 states left on queue.\n";
+    let c = formal_import(Tool::Tlc, text);
+    assert_eq!(c.verdict, CheckVerdict::Pass, "{:?}", c.reasons);
+    assert_eq!(c.measurements["distinct_states"], 1000.0);
+    assert_eq!(c.measurements["states_generated"], 4219.0);
+    let text = "TLC2 Version 2.18\nModel checking completed. No error has been found.\n9,000 states generated, 2,345 distinct states found, 1,200 states left on queue.\n";
+    assert_eq!(
+        formal_import(Tool::Tlc, text).verdict,
+        CheckVerdict::Inconclusive
+    );
+}
+
+// @req(CP-52)
+#[test]
+fn g4_too_small_calibration_routes_unlabelled_items_to_humans() {
+    let h = agreeing(10, false);
+    let mut j = h.clone();
+    j.push(("extra".into(), "pass".into()));
+    let out = calibrate(
+        "s",
+        &jcfg(None),
+        &as_labels(&j, None),
+        "d",
+        &as_labels(&h, Some("r")),
+        "d",
+    )
+    .unwrap();
+    assert!(
+        out.queue
+            .iter()
+            .any(|q| q.id == "extra" && q.human_labels.is_empty()),
+        "{:?}",
+        out.queue
+    );
+    let verdicts = out
+        .report
+        .checks
+        .iter()
+        .find(|c| c.id == "judge.j.verdicts")
+        .unwrap();
+    assert_eq!(verdicts.verdict, CheckVerdict::Inconclusive);
+    assert!(!verdicts.measurements.contains_key("agreement_kappa"));
 }

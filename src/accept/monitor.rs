@@ -222,6 +222,22 @@ pub fn monitor(
                     opts.max_drop
                 ))
             };
+            // An estimate from a check that was itself inconclusive (a
+            // runner that did not finish, a judge below its agreement
+            // threshold) cannot show that nothing drifted, nor that
+            // something did.
+            for (side, src) in [("baseline", b), ("current", c)] {
+                if src.verdict == CheckVerdict::Inconclusive {
+                    k.verdict = CheckVerdict::Inconclusive;
+                    k = k.reason(format!(
+                        "the {side} check is inconclusive: {}",
+                        src.reasons
+                            .first()
+                            .map(String::as_str)
+                            .unwrap_or("no reason given")
+                    ));
+                }
+            }
             checks.push(k);
             continue;
         }

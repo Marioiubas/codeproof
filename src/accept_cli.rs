@@ -511,7 +511,7 @@ pub struct EvalTrialsArgs {
     pub scorer: model::Scorer,
     #[arg(long, default_value_t = 0.0)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95)]
+    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
     #[arg(long, requires = "min_samples")]
     pub min_score: Option<f64>,
@@ -532,7 +532,7 @@ pub struct SampleSizeArgs {
     /// Largest acceptable half-width of the interval
     #[arg(long)]
     pub margin: f64,
-    #[arg(long, default_value_t = 0.95)]
+    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
 }
 
@@ -628,7 +628,7 @@ pub struct EvalModelArgs {
     /// Absolute tolerance for the numeric scorer
     #[arg(long, default_value_t = 0.0)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95)]
+    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
     /// Pass only when the interval's lower bound is at least this score
     #[arg(long, requires = "min_samples")]
@@ -694,7 +694,7 @@ pub struct EvalCompareArgs {
     pub scorer: model::Scorer,
     #[arg(long, default_value_t = 0.0)]
     pub tolerance: f64,
-    #[arg(long, default_value_t = 0.95)]
+    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
     /// Largest tolerated drop in score, e.g. 0.02
     #[arg(long)]
@@ -772,6 +772,16 @@ fn model_info(id: &ModelIdArgs) -> Result<model::ModelInfo> {
         task: id.task.clone(),
         split: id.split.clone(),
     })
+}
+
+/// A confidence level strictly between 0 and 1.
+fn parse_confidence(s: &str) -> std::result::Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if v > 0.0 && v < 1.0 {
+        Ok(v)
+    } else {
+        Err(format!("{s} is not a confidence level in (0, 1)"))
+    }
 }
 
 fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> {
@@ -1288,7 +1298,7 @@ pub struct MonitorArgs {
     #[arg(long, default_value_t = 0.02)]
     pub max_drop: f64,
     /// Confidence level of the drift intervals
-    #[arg(long, default_value_t = 0.95)]
+    #[arg(long, default_value_t = 0.95, value_parser = parse_confidence)]
     pub confidence: f64,
     /// This run's 1-based index in a series of monitoring runs against the
     /// same baseline; widens the interval so the series stays at

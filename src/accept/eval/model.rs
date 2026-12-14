@@ -554,13 +554,25 @@ pub fn compare_models(
         .zip(&bv)
         .filter(|(c, b)| **c == 1.0 && **b == 0.0)
         .count();
+    // A line that carries neither an output nor an error says nothing about
+    // the item: it is as missing as an absent line.
     let missing = |p: &Predictions| -> Vec<&str> {
         ds.items
             .iter()
-            .filter(|it| !p.by_id.contains_key(&it.id))
+            .filter(|it| {
+                p.by_id.get(&it.id).is_none_or(|x| {
+                    x.error.is_none() && x.output.as_ref().is_none_or(Value::is_null)
+                })
+            })
             .map(|it| it.id.as_str())
             .collect()
     };
+    // Pairs both models actually answered (no error on either side).
+    let scored = c_out
+        .iter()
+        .zip(&b_out)
+        .filter(|(c, b)| c.is_some() && b.is_some())
+        .count();
     let cand_missing = missing(cand);
     let base_missing = missing(base);
     let exact = b + c < opts.min_discordant;
@@ -612,6 +624,7 @@ pub fn compare_models(
     .measure("candidate_missing", cand_missing.len() as f64)
     .measure("baseline_missing", base_missing.len() as f64)
     .measure("min_samples", opts.min_samples as f64)
+    .measure("scored_pairs", scored as f64)
     .attr("baseline", baseline_name.to_string());
     check.estimate = Some(Estimate {
         metric: format!("delta_{metric}"),
@@ -663,6 +676,12 @@ pub fn compare_models(
     } else if n < opts.min_samples {
         check = check.reason(format!(
             "{n} paired item(s) is below the minimum of {}: too few to decide",
+            opts.min_samples
+        ));
+        CheckVerdict::Inconclusive
+    } else if scored < opts.min_samples {
+        check = check.reason(format!(
+            "only {scored} item(s) were answered without error by both models, below the minimum of {}: errors on one side cannot show how the models compare",
             opts.min_samples
         ));
         CheckVerdict::Inconclusive

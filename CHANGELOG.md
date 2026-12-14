@@ -20,8 +20,20 @@ Statistics are estimates, never proof. Every statistical and judgment path now e
 - `stats`: `ln_gamma`, `regularized_incomplete_beta`, `beta_quantile`, `clopper_pearson_bounds`, `clopper_pearson_interval`, `paired_difference_exact_interval` and `sequential_confidence`.
 - A lint test: outside the formal importer, the word "proven" appears in the source only negated.
 
+### Fixed (found by the pre-release debug pass)
+- A judge calibrated on 2 items could still satisfy a policy's `min_agreement`: run without `--min-agreement`, the verdicts check carried κ and the policy read it. κ now appears on the verdicts check only when the calibration has enough items and both outcomes, and the policy also requires `n_calibration` of at least the rule's `min_n` (default 30), whatever the report says.
+- "Both labels present" counted any second string ("unclear", or "Pass" next to "pass"). Judge and human labels and reviewer names are now compared trimmed and case-folded, and each outcome (the pass label and any other) needs at least a tenth of the minimum, and at least one, of the calibration items.
+- Reviewer dedup was bypassed by name variants ("Alice" vs "alice") and by repeated unnamed labels. Both now count once.
+- `eval compare` passed when every prediction on either side was an error or an id-only line. A line with neither an output nor an error now counts as missing, and fewer than `--min-samples` items answered without error by both models is INCONCLUSIVE.
+- `monitor` computed a PASS from the estimate of a check that was itself INCONCLUSIVE (a runner that did not finish, a judge below threshold). Such drift checks are now INCONCLUSIVE.
+- Kani: an UNREACHABLE cover, an unreachable assertion with a custom message, or a cover summary followed by `(N unreachable)` was still imported as proven. The property class now comes from the `Check N: <harness>.<class>.K` line.
+- TLC counts with thousands separators (`4,219 states generated`) were misread, so a 1,000-state check looked vacuous.
+- `eval sample-size --confidence 1.0` printed 1. Invalid confidence levels are now refused when the eval and monitor commands parse their arguments, and `required_sample_size` returns `usize::MAX` for them.
+- A policy bound of `min = nan` satisfied every estimate. Non-finite `min`, `max` and `min_agreement` are validation errors.
+- `scripts/corpus.sh` missed a detector dying when every per-repository count was 2 or less. It now also fails when a count falls to zero, and it compares corpus-wide totals.
+
 ### Verification
-- 46 new tests (CP-52). They cover each roadmap repro (G4, G5, G6, G9, O4, O5) and include 21 statistical property tests: positive width for 0 < k < n, Clopper–Pearson reference values, incomplete-beta inversion, and antisymmetry of the exact paired interval. Coverage simulations show 95% Wilson and paired-bootstrap intervals within ±2 points of nominal over 10,000 runs each, and the Clopper–Pearson and exact paired intervals at or above nominal.
+- 56 new tests (CP-52). They cover each roadmap repro (G4, G5, G6, G9, O4, O5) and include 21 statistical property tests: positive width for 0 < k < n, Clopper–Pearson reference values, incomplete-beta inversion, and antisymmetry of the exact paired interval. Coverage simulations show 95% Wilson and paired-bootstrap intervals within ±2 points of nominal over 10,000 runs each, and the Clopper–Pearson and exact paired intervals at or above nominal.
 
 ## [0.23.0] - 2026-12-14
 
