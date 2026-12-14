@@ -16,8 +16,18 @@ Bound evidence. What the gate, `check-proof`, `compare` and `remediation` trust 
 - **`compare`** iterates every baseline requirement. Requirements missing from the current report (`removed_requirements`), a worse overall verdict (`verdict_downgrade`) and a changed `codeproof.toml` (`config_changed`) are regressions. Deleting a failing requirement no longer reads "NO REGRESSIONS".
 - Library: `AcceptanceReport` gains `seal`; `Approval` gains `version` and `expires_at`; `GateOptions` gains `repo_root` and `evidence`; `Decision` gains `evidence`; `ReportDiff` gains the three fields above; `ArtifactManifest` gains `input_tree_digest`; `ProofCheckResult` gains `inputs_fresh`. Older JSON still deserialises.
 
+### Fixed (found by the pre-release debug pass)
+- A protected file whose name contains `\` was hashed as the (absent) path with `/`, so its content was never bound; approvals now hash the exact path git reports, and paths that leave the repository are refused.
+- A protected submodule was bound by a constant; it is now bound by its checked-out commit, and any other changed directory is an error.
+- With `--repo` pointing at a subdirectory, the gate and `approve` missed untracked protected files and policy edits outside it. Both now work from the work-tree top level.
+- A sealed report holding floats such as `5.3282475796293524e-09` read as `broken` because JSON floats did not round-trip; serde_json now parses them exactly (`float_roundtrip`).
+- `check-proof` missed changes to tracked files that a `.gitignore` or `.ignore` pattern matches; the input digest now also covers every file git lists. Nested `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` and `.hypothesis` directories are excluded, so a first `verify` on a Python project no longer leaves the inputs stale.
+- Evidence digests are taken over canonical JSON, so re-indenting a report no longer counts as new evidence for `remediation`. Decisions record where changed paths came from (`diff:<base>` or `list`); a fix gated on a supplied list fails `remediation` when the original computed the diff, and is inconclusive otherwise.
+- The HTTP API confines `repo_root` and `evidence_key` to `--root`.
+- `compare` no longer panics on a non-ASCII tree hash.
+
 ### Verification
-- 10 new tests (CP-51), including a property test (every single-byte change to any input file changes `input_tree_digest`) and a field-by-field mutation of a signed approval (every mutated field blocks).
+- 17 new tests (CP-51), including a property test (every single-byte change to any input file changes `input_tree_digest`) and a field-by-field mutation of a signed approval (every mutated field blocks).
 - Mutation check of the new logic: 18 of 19 mutants caught. The survivor renames the `deleted` marker to another constant that no content digest can equal (equivalent).
 - `verify --skip-tests` on a synthetic 100,000-file tree: 0.65 s on 4 cores, input digest included.
 
