@@ -148,6 +148,13 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 
 **Theme.** Every statistical and judgment path enforces minimum n, non-degenerate intervals and coverage. The bench measures itself honestly.
 
+**Status: shipped.** Deviations:
+- Too few discordant pairs is not an `Estimate` defect. `eval compare` switches to an exact conservative interval (Bonferroni-combined one-sided Clopper–Pearson bounds on the two discordant rates), which is never zero-width, so identical models on a large set can still pass a tolerance the set can resolve.
+- `Estimate::defects` stays independent of policy. The policy's `min_n` was already enforced in rule evaluation.
+- `monitor` compares non-Wilson rate estimates through the standard errors their intervals imply, not by rebuilding counts from `value × n`. Rebuilding counts would discard the clustering a trials-based interval accounts for.
+- Prusti output carries no vacuity signal, so Prusti results are unchanged.
+- The bench JSON keeps the headline numbers when it suppresses them in text, and adds a `headline_suppressed` reason.
+
 **Why now.** G4, G5 and G6 each produced PASS from no real evidence. That violates the project's governing rule, and IntelligenceOS consumes these verdicts directly.
 
 **Deliverables**

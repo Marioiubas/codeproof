@@ -466,7 +466,9 @@ fn test_three_tier_benchmark_heldout_and_wilson_cis() {
     assert_eq!(reg.suite, "regression");
     assert_eq!(reg.total_cases, 60);
     assert_eq!(reg.tp, 30);
-    assert_eq!(reg.fp, 0);
+    // Every false positive is a second rule firing on a defective case
+    // (scored per (case, rule) since 0.24.0); no clean case is flagged.
+    assert_eq!(reg.fp, reg.wrong_rule_detections);
     assert_eq!(reg.tn, 30);
     assert_eq!(reg.fn_count, 0);
 

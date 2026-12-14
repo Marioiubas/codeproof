@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.24.0] - 2026-12-14
+
+Statistics are estimates, never proof. Every statistical and judgment path now enforces a minimum sample, a non-degenerate interval and coverage, and the bench measures itself honestly. This closes audit findings G4, G5, G6, G9, O4, O5 and O9 ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)).
+
+### Changed (breaking)
+- **`eval compare`** is INCONCLUSIVE when either predictions file leaves a dataset item uncovered. Before, missing baseline predictions counted as baseline failures and flattered the candidate. It is also INCONCLUSIVE below `--min-samples` (default 30) paired items. Below `--min-discordant` (default 10) discordant pairs the difference gets an exact conservative interval (`exact-paired-clopper-pearson`) instead of the paired bootstrap, which returns a zero-width interval when the models agree everywhere. Identical predictions on a small set no longer PASS any tolerance; on 400 items they pass ±0.02 but not ±0.01.
+- **`eval judge`**: calibration can PASS only with at least `--min-calibration-n` (default 30) judge-plus-human-majority items, and only if the human labels include both outcomes. Repeated labels from the same reviewer on the same item count once; a reviewer giving one item two different labels is an error. `judge.<name>.verdicts` carries `pass_rate` as a Wilson `Estimate`.
+- **`monitor`** compares any two rate estimates, whatever their method, through the standard errors their intervals imply (`interval-se-difference`). 0.22.1 could only call such pairs INCONCLUSIVE. An estimate with a defect on either side is INCONCLUSIVE. New `--look k` for repeated monitoring: run k spends α·6/(π²k²), so the series keeps its overall error rate.
+- **Formal imports** flag possibly vacuous proofs as INCONCLUSIVE: Kani harnesses with an UNREACHABLE assertion, an UNSATISFIABLE cover or an unsatisfied cover summary; Dafny `contradictory assumptions` warnings; TLC runs with at most one distinct state, or with no state count.
+- **Confidence levels are never clamped.** `z_for_confidence` and the interval functions return NaN outside (0, 1), and the estimate is then rejected as malformed. Before, `--confidence 1.0` silently became 0.999999 (and NaN bounds from `wilson_interval` became [0, 1]).
+- **`Estimate::defects`** rejects zero-width intervals and non-finite point estimates.
+- **Release policies**: a rule with `metric` but neither `min` nor `max` is a validation error. It compared nothing.
+- **Bench**: scored per (case, rule). A rule firing on a defective case that expects a different rule is a false positive for the rule that fired (`wrong_rule_detections`, `kind: "wrong_rule"` in `misclassified`). Undefined ratios are `null` in JSON and `n/a` in text, never 100%. The headline percentages are withheld (`headline_suppressed`) when any rule has 1 to 4 cases. `bench` exits 1 on an empty corpus or a one-sided held-out corpus. The published numbers on the authors' fixtures drop: regression precision 85.7% (5 wrong-rule detections), dev 71.9% (16); recall stays 100%.
+- **`scripts/corpus.sh`** also fails on per-rule drops beyond 10% and 2 findings, on drops in files or tests beyond 2%, and on a baseline repository with no result (or a result with no baseline).
+- Library: `CompareOptions` gains `min_samples` and `min_discordant`; `JudgeConfig` gains `min_calibration_n` and `confidence`; `MonitorOptions` gains `look`; bench ratio fields become `Option<f64>` and CI fields `Option<ConfidenceInterval>`; `BenchReport` gains `wrong_rule_detections` and `headline_suppressed`.
+
+### Added
+- `stats`: `ln_gamma`, `regularized_incomplete_beta`, `beta_quantile`, `clopper_pearson_bounds`, `clopper_pearson_interval`, `paired_difference_exact_interval` and `sequential_confidence`.
+- A lint test: outside the formal importer, the word "proven" appears in the source only negated.
+
+### Fixed (found by the pre-release debug pass)
+- A judge calibrated on 2 items could still satisfy a policy's `min_agreement`: run without `--min-agreement`, the verdicts check carried κ and the policy read it. κ now appears on the verdicts check only when the calibration has enough items and both outcomes, and the policy also requires `n_calibration` of at least the rule's `min_n` (default 30), whatever the report says.
+- "Both labels present" counted any second string ("unclear", or "Pass" next to "pass"). Judge and human labels and reviewer names are now compared trimmed and case-folded, and each outcome (the pass label and any other) needs at least a tenth of the minimum, and at least one, of the calibration items.
+- Reviewer dedup was bypassed by name variants ("Alice" vs "alice") and by repeated unnamed labels. Both now count once.
+- `eval compare` passed when every prediction on either side was an error or an id-only line. A line with neither an output nor an error now counts as missing, and fewer than `--min-samples` items answered without error by both models is INCONCLUSIVE.
+- `monitor` computed a PASS from the estimate of a check that was itself INCONCLUSIVE (a runner that did not finish, a judge below threshold). Such drift checks are now INCONCLUSIVE.
+- Kani: an UNREACHABLE cover, an unreachable assertion with a custom message, or a cover summary followed by `(N unreachable)` was still imported as proven. The property class now comes from the `Check N: <harness>.<class>.K` line.
+- TLC counts with thousands separators (`4,219 states generated`) were misread, so a 1,000-state check looked vacuous.
+- `eval sample-size --confidence 1.0` printed 1. Invalid confidence levels are now refused when the eval and monitor commands parse their arguments, and `required_sample_size` returns `usize::MAX` for them.
+- A policy bound of `min = nan` satisfied every estimate. Non-finite `min`, `max` and `min_agreement` are validation errors.
+- `scripts/corpus.sh` missed a detector dying when every per-repository count was 2 or less. It now also fails when a count falls to zero, and it compares corpus-wide totals.
+
+### Verification
+- 56 new tests (CP-52). They cover each roadmap repro (G4, G5, G6, G9, O4, O5) and include 21 statistical property tests: positive width for 0 < k < n, Clopper–Pearson reference values, incomplete-beta inversion, and antisymmetry of the exact paired interval. Coverage simulations show 95% Wilson and paired-bootstrap intervals within ±2 points of nominal over 10,000 runs each, and the Clopper–Pearson and exact paired intervals at or above nominal.
+
 ## [0.23.0] - 2026-12-14
 
 Bound evidence. What the gate, `check-proof`, `compare` and `remediation` trust is now tied to content by digest and, where it matters, by signature. See [docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md). This closes audit findings G1, G2, G7, O2, O3 and S7 ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)).

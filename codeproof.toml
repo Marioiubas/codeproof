@@ -422,3 +422,11 @@ criticality = "critical"
 files = ["src/accept/gate.rs", "src/accept/evidence.rs", "src/accept/policy.rs", "src/accept/remediation.rs", "src/compare.rs", "src/artifact.rs", "src/config.rs", "src/accept_cli.rs"]
 tests = ["CP-51"]
 min_assertions = 40
+
+[[requirements]]
+id = "CP-52"
+title = "Statistics are estimates, never proof: confidence levels are never clamped; zero-width or non-finite intervals are unusable; eval compare needs full ID coverage and a minimum sample, and uses an exact interval when discordant pairs are few; judge calibration needs a minimum n and both labels, dedups reviewers, and reports pass_rate as an estimate; monitor compares any two rate estimates and supports sequential looks; formal imports flag possibly vacuous proofs; the bench reports undefined ratios as null, scores wrong-rule detections as false positives, and refuses empty or one-sided held-out corpora"
+criticality = "critical"
+files = ["src/accept/stats.rs", "src/accept/evidence.rs", "src/accept/eval/model.rs", "src/accept/eval/judge.rs", "src/accept/monitor.rs", "src/accept/import/formal.rs", "src/accept/policy.rs", "src/bench.rs"]
+tests = ["CP-52"]
+min_assertions = 60

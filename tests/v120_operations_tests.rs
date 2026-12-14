@@ -75,6 +75,7 @@ fn drift_opens_an_incident_only_when_confirmed() {
     let o = MonitorOptions {
         max_drop: 0.02,
         confidence: 0.95,
+        look: None,
     };
     // 90% → 80%: the whole interval is below -0.02.
     let r = monitor(&base, &prop_report(800, 1000, vec![]), "b", "c", &o);

@@ -1071,6 +1071,10 @@ fn run() -> Result<ExitCode> {
                 TextFormat::Terminal => render_bench_terminal(&report),
             };
             emit_output(rendered, output.as_deref())?;
+            if let Some(why) = report.unusable() {
+                eprintln!("error: the bench run is not a measurement: {why}");
+                return Ok(ExitCode::from(1));
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Evidence(a) => accept_cli::run_evidence(a),

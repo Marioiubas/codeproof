@@ -378,6 +378,8 @@ fn test_manifest_freshness_checks_and_60_case_benchmark() {
     assert_eq!(bench.total_cases, 60);
     assert_eq!(bench.defective_cases, 30);
     assert_eq!(bench.clean_cases, 30);
-    assert!(bench.precision >= 0.90);
-    assert!(bench.recall >= 0.90);
+    // Scored per (case, rule) since 0.24.0: the five CP003 detections that
+    // co-occur with an expected CP004 count against precision.
+    assert!(bench.precision.unwrap() >= 0.85);
+    assert!(bench.recall.unwrap() >= 0.90);
 }

@@ -54,10 +54,12 @@ pub struct RuleBenchMetrics {
     pub tp: usize,
     pub fp: usize,
     pub fn_count: usize,
-    pub precision: f64,
-    pub recall: f64,
-    pub precision_ci_95: ConfidenceInterval,
-    pub recall_ci_95: ConfidenceInterval,
+    /// `None` (JSON `null`) when the rule made no detection: undefined, not 100%.
+    pub precision: Option<f64>,
+    /// `None` when the suite has no case expecting this rule.
+    pub recall: Option<f64>,
+    pub precision_ci_95: Option<ConfidenceInterval>,
+    pub recall_ci_95: Option<ConfidenceInterval>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,8 +70,8 @@ pub struct LangBenchMetrics {
     pub fp: usize,
     pub tn: usize,
     pub fn_count: usize,
-    pub precision: f64,
-    pub recall: f64,
+    pub precision: Option<f64>,
+    pub recall: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,17 +92,33 @@ pub struct BenchReport {
     pub fp: usize,
     pub tn: usize,
     pub fn_count: usize,
-    pub precision: f64,
-    pub recall: f64,
-    pub f1: f64,
-    pub false_verification_rate: f64,
-    pub precision_ci_95: ConfidenceInterval,
-    pub recall_ci_95: ConfidenceInterval,
+    /// Detections of a rule other than the one a defective case expects.
+    /// Each counts as a false positive for the rule that fired.
+    pub wrong_rule_detections: usize,
+    /// `None` (JSON `null`) when the ratio is undefined: no detections for
+    /// precision, no defective cases for recall.
+    pub precision: Option<f64>,
+    pub recall: Option<f64>,
+    pub f1: Option<f64>,
+    pub false_verification_rate: Option<f64>,
+    pub precision_ci_95: Option<ConfidenceInterval>,
+    pub recall_ci_95: Option<ConfidenceInterval>,
+    /// Set when the headline percentages are not a fair summary: some rule
+    /// in the suite has fewer than [`MIN_RULE_CASES`] cases.
+    pub headline_suppressed: Option<String>,
     pub elapsed_ms: u64,
     pub per_rule: Vec<RuleBenchMetrics>,
     pub per_language: Vec<LangBenchMetrics>,
     pub misclassified: Vec<BenchFailureDetail>,
     pub unsupported_defect_classes: Vec<String>,
+}
+
+/// A rule with fewer expected cases than this makes the suite-wide
+/// percentages a poor summary, so the headline is suppressed.
+pub const MIN_RULE_CASES: usize = 5;
+
+fn ci(successes: usize, total: usize) -> Option<ConfidenceInterval> {
+    (total > 0).then(|| wilson_ci_95(successes, total))
 }
 
 /// Computes a 95% Wilson score confidence interval (`z = 1.96`).
@@ -221,10 +239,15 @@ fn parse_finding_kind(spec: &str) -> Option<FindingKind> {
 fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     let start = Instant::now();
 
+    // Scored per (case, rule): a defective case is a true positive when its
+    // expected rule fires and a false negative when it does not; every other
+    // rule that fires on any case is a false positive for that rule. A clean
+    // case with no detection is a true negative.
     let mut tp = 0usize;
     let mut fp = 0usize;
     let mut tn = 0usize;
     let mut fn_count = 0usize;
+    let mut wrong_rule_detections = 0usize;
     let mut misclassified = Vec::new();
 
     // Per-rule counters: (expected, tp, fp, fn)
@@ -248,7 +271,31 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
 
         let analysis = analyze_source(&case.file_path, case.language, &case.source)
             .expect("benchmark fixture must parse");
-        let observed_kinds: Vec<FindingKind> = analysis.findings.iter().map(|f| f.kind).collect();
+        let mut observed_kinds: Vec<FindingKind> = Vec::new();
+        for f in &analysis.findings {
+            if !observed_kinds.contains(&f.kind) {
+                observed_kinds.push(f.kind);
+            }
+        }
+        let observed_ids = || -> Vec<String> {
+            observed_kinds
+                .iter()
+                .map(|k| k.rule_id().to_string())
+                .collect()
+        };
+
+        let extras: Vec<FindingKind> = observed_kinds
+            .iter()
+            .copied()
+            .filter(|k| Some(*k) != case.expected_defect)
+            .collect();
+        for k in &extras {
+            fp += 1;
+            lang_entry.2 += 1;
+            if let Some(entry) = rule_stats.get_mut(k.rule_id()) {
+                entry.2 += 1;
+            }
+        }
 
         match case.expected_defect {
             Some(expected) => {
@@ -272,10 +319,16 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
                         case_id: case.id.clone(),
                         kind: "false_negative".to_string(),
                         expected: Some(expected.rule_id().to_string()),
-                        observed: observed_kinds
-                            .iter()
-                            .map(|k| k.rule_id().to_string())
-                            .collect(),
+                        observed: observed_ids(),
+                    });
+                }
+                if !extras.is_empty() {
+                    wrong_rule_detections += extras.len();
+                    misclassified.push(BenchFailureDetail {
+                        case_id: case.id.clone(),
+                        kind: "wrong_rule".to_string(),
+                        expected: Some(expected.rule_id().to_string()),
+                        observed: observed_ids(),
                     });
                 }
             }
@@ -285,21 +338,11 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
                     tn += 1;
                     lang_entry.3 += 1;
                 } else {
-                    fp += 1;
-                    lang_entry.2 += 1;
-                    for k in &observed_kinds {
-                        if let Some(entry) = rule_stats.get_mut(k.rule_id()) {
-                            entry.2 += 1;
-                        }
-                    }
                     misclassified.push(BenchFailureDetail {
                         case_id: case.id.clone(),
                         kind: "false_positive".to_string(),
                         expected: None,
-                        observed: observed_kinds
-                            .iter()
-                            .map(|k| k.rule_id().to_string())
-                            .collect(),
+                        observed: observed_ids(),
                     });
                 }
             }
@@ -309,20 +352,16 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let precision = ratio(tp, tp + fp);
     let recall = ratio(tp, tp + fn_count);
-    let f1 = if precision + recall == 0.0 {
-        0.0
-    } else {
-        round2((2.0 * precision * recall) / (precision + recall))
+    let f1 = match (precision, recall) {
+        (Some(p), Some(r)) if p + r > 0.0 => Some(round2((2.0 * p * r) / (p + r))),
+        (Some(_), Some(_)) => Some(0.0),
+        _ => None,
     };
-    let false_verification_rate = if defective_cases == 0 {
-        0.0
-    } else {
-        round2(fn_count as f64 / defective_cases as f64)
-    };
-    let precision_ci_95 = wilson_ci_95(tp, tp + fp);
-    let recall_ci_95 = wilson_ci_95(tp, tp + fn_count);
+    let false_verification_rate = ratio(fn_count, defective_cases);
+    let precision_ci_95 = ci(tp, tp + fp);
+    let recall_ci_95 = ci(tp, tp + fn_count);
 
-    let per_rule = FindingKind::all()
+    let per_rule: Vec<RuleBenchMetrics> = FindingKind::all()
         .iter()
         .map(|k| {
             let (expected, r_tp, r_fp, r_fn) = rule_stats[k.rule_id()];
@@ -335,11 +374,28 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
                 fn_count: r_fn,
                 precision: ratio(r_tp, r_tp + r_fp),
                 recall: ratio(r_tp, r_tp + r_fn),
-                precision_ci_95: wilson_ci_95(r_tp, r_tp + r_fp),
-                recall_ci_95: wilson_ci_95(r_tp, r_tp + r_fn),
+                precision_ci_95: ci(r_tp, r_tp + r_fp),
+                recall_ci_95: ci(r_tp, r_tp + r_fn),
             }
         })
         .collect();
+
+    let thin: Vec<String> = per_rule
+        .iter()
+        .filter(|r| r.expected > 0 && r.expected < MIN_RULE_CASES)
+        .map(|r| format!("{} (n={})", r.rule_id, r.expected))
+        .collect();
+    let headline_suppressed = if cases.is_empty() {
+        Some("the corpus is empty".to_string())
+    } else if !thin.is_empty() {
+        Some(format!(
+            "{} rule(s) have fewer than {MIN_RULE_CASES} cases: {}; read the per-rule rows",
+            thin.len(),
+            thin.join(", ")
+        ))
+    } else {
+        None
+    };
 
     let per_language = lang_stats
         .into_iter()
@@ -364,12 +420,14 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
         fp,
         tn,
         fn_count,
+        wrong_rule_detections,
         precision,
         recall,
         f1,
         false_verification_rate,
         precision_ci_95,
         recall_ci_95,
+        headline_suppressed,
         elapsed_ms,
         per_rule,
         per_language,
@@ -384,12 +442,27 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     }
 }
 
-fn ratio(num: usize, den: usize) -> f64 {
-    if den == 0 {
-        1.0
-    } else {
-        round2(num as f64 / den as f64)
+impl BenchReport {
+    /// Why this run cannot be read as a measurement at all: an empty corpus,
+    /// or a held-out corpus with no defective or no clean cases (precision
+    /// or recall cannot be measured from one side alone).
+    pub fn unusable(&self) -> Option<String> {
+        if self.total_cases == 0 {
+            return Some("the corpus has no cases".into());
+        }
+        if self.suite == "heldout" && (self.defective_cases == 0 || self.clean_cases == 0) {
+            return Some(format!(
+                "the held-out corpus is one-sided ({} defective, {} clean): it needs both",
+                self.defective_cases, self.clean_cases
+            ));
+        }
+        None
     }
+}
+
+/// `num / den`, or `None` when `den` is zero: an undefined ratio is not 100%.
+fn ratio(num: usize, den: usize) -> Option<f64> {
+    (den > 0).then(|| round2(num as f64 / den as f64))
 }
 
 fn round2(v: f64) -> f64 {
@@ -410,20 +483,30 @@ fn scope_note(suite: &str) -> &'static str {
 
 pub const BENCH_SCOPE_NOTE: &str = "  Scope: conformance on fixtures written by the CodeProof authors. These numbers show the\n  rules behave as specified on known cases; they are not real-world precision or recall.\n\n";
 
-/// A percentage, or `n/a` when its denominator is zero (no cases to measure).
-fn ratio_pct(value: f64, denominator: usize) -> String {
-    if denominator == 0 {
-        "n/a".to_string()
-    } else {
-        format!("{:.1}%", value * 100.0)
+/// A percentage, or `n/a` when it is undefined (no cases to measure).
+fn ratio_pct(value: Option<f64>) -> String {
+    match value {
+        Some(v) => format!("{:.1}%", v * 100.0),
+        None => "n/a".to_string(),
     }
 }
 
-fn ci_range(ci: &ConfidenceInterval, n: usize) -> String {
-    if n == 0 {
-        "n/a".to_string()
-    } else {
-        format!("[{:.0}%, {:.0}%] n={n}", ci.lower * 100.0, ci.upper * 100.0)
+fn ci_range(ci: &Option<ConfidenceInterval>, n: usize) -> String {
+    match ci {
+        Some(ci) if n > 0 => format!("[{:.0}%, {:.0}%] n={n}", ci.lower * 100.0, ci.upper * 100.0),
+        _ => "n/a".to_string(),
+    }
+}
+
+fn pct_ci(value: Option<f64>, ci: &Option<ConfidenceInterval>) -> String {
+    match (value, ci) {
+        (Some(v), Some(ci)) => format!(
+            "{:.2}% (95% CI [{:.2}%, {:.2}%])",
+            v * 100.0,
+            ci.lower * 100.0,
+            ci.upper * 100.0
+        ),
+        _ => "n/a".to_string(),
     }
 }
 
@@ -438,20 +521,22 @@ pub fn render_bench_terminal(report: &BenchReport) -> String {
     );
     out.push_str(scope_note(&report.suite));
     out.push_str(&format!(
-        "  TP: {}  FP: {}  TN: {}  FN: {}\n  Precision: {:.2}% (95% CI [{:.2}%, {:.2}%])\n  Recall   : {:.2}% (95% CI [{:.2}%, {:.2}%])\n  F1       : {:.2}%  |  False-verification rate: {:.2}%\n\n",
-        report.tp,
-        report.fp,
-        report.tn,
-        report.fn_count,
-        report.precision * 100.0,
-        report.precision_ci_95.lower * 100.0,
-        report.precision_ci_95.upper * 100.0,
-        report.recall * 100.0,
-        report.recall_ci_95.lower * 100.0,
-        report.recall_ci_95.upper * 100.0,
-        report.f1 * 100.0,
-        report.false_verification_rate * 100.0
+        "  TP: {}  FP: {} (wrong-rule: {})  TN: {}  FN: {}\n",
+        report.tp, report.fp, report.wrong_rule_detections, report.tn, report.fn_count,
     ));
+    match &report.headline_suppressed {
+        Some(why) => out.push_str(&format!(
+            "  Precision/Recall/F1: not summarised: {why}\n  False-verification rate: {}\n\n",
+            ratio_pct(report.false_verification_rate)
+        )),
+        None => out.push_str(&format!(
+            "  Precision: {}\n  Recall   : {}\n  F1       : {}  |  False-verification rate: {}\n\n",
+            pct_ci(report.precision, &report.precision_ci_95),
+            pct_ci(report.recall, &report.recall_ci_95),
+            ratio_pct(report.f1),
+            ratio_pct(report.false_verification_rate)
+        )),
+    }
     out.push_str(
         "  Rule   Label                                   Exp   TP   FP   FN    Prec     Rec  Rec 95% CI\n",
     );
@@ -464,24 +549,24 @@ pub fn render_bench_terminal(report: &BenchReport) -> String {
             r.tp,
             r.fp,
             r.fn_count,
-            ratio_pct(r.precision, r.tp + r.fp),
-            ratio_pct(r.recall, r.expected),
+            ratio_pct(r.precision),
+            ratio_pct(r.recall),
             ci_range(&r.recall_ci_95, r.expected)
         ));
     }
     if !report.per_language.is_empty() {
-        out.push_str("\n  Language     Total   TP   FP   TN   FN   Prec    Rec\n");
+        out.push_str("\n  Language         n   TP   FP   TN   FN    Prec     Rec\n");
         for l in &report.per_language {
             out.push_str(&format!(
-                "  {:<12} {:>5} {:>4} {:>4} {:>4} {:>4} {:>5.1}% {:>5.1}%\n",
+                "  {:<12} {:>5} {:>4} {:>4} {:>4} {:>4} {:>7} {:>7}\n",
                 l.language,
                 l.total_cases,
                 l.tp,
                 l.fp,
                 l.tn,
                 l.fn_count,
-                l.precision * 100.0,
-                l.recall * 100.0
+                ratio_pct(l.precision),
+                ratio_pct(l.recall)
             ));
         }
     }
@@ -493,22 +578,25 @@ pub fn render_bench_terminal(report: &BenchReport) -> String {
 }
 
 pub fn render_bench_markdown(report: &BenchReport) -> String {
+    let headline = match &report.headline_suppressed {
+        Some(why) => format!("- **Precision/Recall/F1:** not summarised: {why}\n"),
+        None => format!(
+            "- **Precision:** `{}` (Wilson)\n- **Recall:** `{}` (Wilson)\n- **F1:** `{}`\n",
+            pct_ci(report.precision, &report.precision_ci_95),
+            pct_ci(report.recall, &report.recall_ci_95),
+            ratio_pct(report.f1)
+        ),
+    };
     let mut out = format!(
-        "## CodeProof Bench Results — `{}` ({} cases)\n\n- **Precision:** `{:.2}%` (95% Wilson CI `[{:.2}%, {:.2}%]`)\n- **Recall:** `{:.2}%` (95% Wilson CI `[{:.2}%, {:.2}%]`)\n- **F1:** `{:.2}%`\n- **False-Verification Rate:** `{:.2}%`\n- **TP/FP/TN/FN:** `{}/{}/{}/{}`\n- **Runtime:** `{} ms`\n\n",
+        "## CodeProof Bench Results — `{}` ({} cases)\n\n{headline}- **False-Verification Rate:** `{}`\n- **TP/FP/TN/FN:** `{}/{}/{}/{}` (wrong-rule detections: {})\n- **Runtime:** `{} ms`\n\n",
         report.suite,
         report.total_cases,
-        report.precision * 100.0,
-        report.precision_ci_95.lower * 100.0,
-        report.precision_ci_95.upper * 100.0,
-        report.recall * 100.0,
-        report.recall_ci_95.lower * 100.0,
-        report.recall_ci_95.upper * 100.0,
-        report.f1 * 100.0,
-        report.false_verification_rate * 100.0,
+        ratio_pct(report.false_verification_rate),
         report.tp,
         report.fp,
         report.tn,
         report.fn_count,
+        report.wrong_rule_detections,
         report.elapsed_ms
     );
     out.push_str(&format!("> {}\n", scope_note(&report.suite).trim()));
@@ -522,24 +610,24 @@ pub fn render_bench_markdown(report: &BenchReport) -> String {
             r.tp,
             r.fp,
             r.fn_count,
-            ratio_pct(r.precision, r.tp + r.fp),
-            ratio_pct(r.recall, r.expected),
+            ratio_pct(r.precision),
+            ratio_pct(r.recall),
             ci_range(&r.recall_ci_95, r.expected)
         ));
     }
     if !report.per_language.is_empty() {
-        out.push_str("\n| Language | Total | TP | FP | TN | FN | Precision | Recall |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+        out.push_str("\n| Language | n | TP | FP | TN | FN | Precision | Recall |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
         for l in &report.per_language {
             out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {:.1}% | {:.1}% |\n",
+                "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 l.language,
                 l.total_cases,
                 l.tp,
                 l.fp,
                 l.tn,
                 l.fn_count,
-                l.precision * 100.0,
-                l.recall * 100.0
+                ratio_pct(l.precision),
+                ratio_pct(l.recall)
             ));
         }
     }

@@ -15,8 +15,8 @@ use crate::accept::evidence::{
     sha256_hex,
 };
 use crate::accept::stats::{
-    bootstrap_mean_interval, mcnemar_exact_p, paired_bootstrap_difference, quantile,
-    wilson_interval,
+    bootstrap_mean_interval, mcnemar_exact_p, paired_bootstrap_difference,
+    paired_difference_exact_interval, quantile, wilson_interval,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -491,6 +491,13 @@ pub struct CompareOptions {
     pub max_regression: Option<f64>,
     pub bootstrap_iterations: usize,
     pub seed: u64,
+    /// Fewest paired items that can support a PASS or FAIL; below it the
+    /// comparison is INCONCLUSIVE.
+    pub min_samples: usize,
+    /// Below this many discordant pairs the paired bootstrap cannot see
+    /// the variance of the difference (with none it returns a zero-width
+    /// interval), so the exact conservative interval is used instead.
+    pub min_discordant: usize,
 }
 
 impl Default for CompareOptions {
@@ -502,14 +509,20 @@ impl Default for CompareOptions {
             max_regression: None,
             bootstrap_iterations: 10_000,
             seed: 0x000c_0de9_f00f,
+            min_samples: 30,
+            min_discordant: 10,
         }
     }
 }
 
-/// Candidate versus baseline on the same items. Errors and missing
-/// predictions count as failures for either model. The check
-/// `model.regression.<metric>` carries the paired-bootstrap interval of the
-/// difference and the exact McNemar p-value.
+/// Candidate versus baseline on the same items. A prediction that reports
+/// an error counts as a failure for its model. A dataset item that either
+/// prediction file does not cover at all makes the comparison INCONCLUSIVE:
+/// the two models were not scored on the same items. The check
+/// `model.regression.<metric>` carries the interval of the difference
+/// (paired bootstrap, or the exact conservative interval when there are
+/// fewer than `min_discordant` discordant pairs) and the exact McNemar
+/// p-value.
 pub fn compare_models(
     candidate: &ModelInfo,
     ds: &Dataset,
@@ -541,13 +554,39 @@ pub fn compare_models(
         .zip(&bv)
         .filter(|(c, b)| **c == 1.0 && **b == 0.0)
         .count();
-    let (delta, lo, hi) = paired_bootstrap_difference(
-        &cv,
-        &bv,
-        opts.confidence,
-        opts.bootstrap_iterations,
-        opts.seed,
-    );
+    // A line that carries neither an output nor an error says nothing about
+    // the item: it is as missing as an absent line.
+    let missing = |p: &Predictions| -> Vec<&str> {
+        ds.items
+            .iter()
+            .filter(|it| {
+                p.by_id.get(&it.id).is_none_or(|x| {
+                    x.error.is_none() && x.output.as_ref().is_none_or(Value::is_null)
+                })
+            })
+            .map(|it| it.id.as_str())
+            .collect()
+    };
+    // Pairs both models actually answered (no error on either side).
+    let scored = c_out
+        .iter()
+        .zip(&b_out)
+        .filter(|(c, b)| c.is_some() && b.is_some())
+        .count();
+    let cand_missing = missing(cand);
+    let base_missing = missing(base);
+    let exact = b + c < opts.min_discordant;
+    let (delta, lo, hi) = if exact {
+        paired_difference_exact_interval(b, c, n, opts.confidence)
+    } else {
+        paired_bootstrap_difference(
+            &cv,
+            &bv,
+            opts.confidence,
+            opts.bootstrap_iterations,
+            opts.seed,
+        )
+    };
     let p = mcnemar_exact_p(b, c);
     let base_score = if n == 0 {
         0.0
@@ -582,6 +621,10 @@ pub fn compare_models(
         "baseline_errors",
         b_out.iter().filter(|o| o.is_none()).count() as f64,
     )
+    .measure("candidate_missing", cand_missing.len() as f64)
+    .measure("baseline_missing", base_missing.len() as f64)
+    .measure("min_samples", opts.min_samples as f64)
+    .measure("scored_pairs", scored as f64)
     .attr("baseline", baseline_name.to_string());
     check.estimate = Some(Estimate {
         metric: format!("delta_{metric}"),
@@ -591,12 +634,59 @@ pub fn compare_models(
         confidence: opts.confidence,
         n,
         trials: 1,
-        method: "paired-bootstrap-percentile".into(),
+        method: if exact {
+            "exact-paired-clopper-pearson".into()
+        } else {
+            "paired-bootstrap-percentile".into()
+        },
         dataset_digest: Some(format!("sha256:{}", ds.sha256)),
     });
+    if exact && n > 0 {
+        check = check.reason(format!(
+            "{} discordant pair(s), fewer than {}: the paired bootstrap cannot estimate the variance, so the exact conservative interval is used",
+            b + c,
+            opts.min_discordant
+        ));
+    }
     check = model_attrs(check, candidate, ds);
+    let coverage = |who: &str, ids: &[&str]| {
+        let shown: Vec<&str> = ids.iter().take(5).copied().collect();
+        format!(
+            "the {who} predictions do not cover {} dataset item(s) (e.g. {}): the models were not scored on the same items",
+            ids.len(),
+            shown.join(", ")
+        )
+    };
+    let defects = check
+        .estimate
+        .as_ref()
+        .map(Estimate::defects)
+        .unwrap_or_default();
     let verdict = if n == 0 {
         check = check.reason("the dataset has no items");
+        CheckVerdict::Inconclusive
+    } else if !cand_missing.is_empty() || !base_missing.is_empty() {
+        if !cand_missing.is_empty() {
+            check = check.reason(coverage("candidate", &cand_missing));
+        }
+        if !base_missing.is_empty() {
+            check = check.reason(coverage("baseline", &base_missing));
+        }
+        CheckVerdict::Inconclusive
+    } else if n < opts.min_samples {
+        check = check.reason(format!(
+            "{n} paired item(s) is below the minimum of {}: too few to decide",
+            opts.min_samples
+        ));
+        CheckVerdict::Inconclusive
+    } else if scored < opts.min_samples {
+        check = check.reason(format!(
+            "only {scored} item(s) were answered without error by both models, below the minimum of {}: errors on one side cannot show how the models compare",
+            opts.min_samples
+        ));
+        CheckVerdict::Inconclusive
+    } else if !defects.is_empty() {
+        check = check.reason(format!("unusable interval: {}", defects.join("; ")));
         CheckVerdict::Inconclusive
     } else if let Some(r) = opts.max_regression {
         check = check.measure("max_regression", r).reason(format!(

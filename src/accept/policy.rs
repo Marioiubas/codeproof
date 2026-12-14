@@ -160,6 +160,23 @@ impl Policy {
             if (r.min.is_some() || r.max.is_some()) && r.metric.is_none() {
                 anyhow::bail!("rule `{}`: `min`/`max` need a `metric`", r.id);
             }
+            if r.metric.is_some() && r.min.is_none() && r.max.is_none() {
+                anyhow::bail!(
+                    "rule `{}`: `metric` without `min` or `max` compares nothing; add a bound or drop the metric",
+                    r.id
+                );
+            }
+            for (name, v) in [
+                ("min", r.min),
+                ("max", r.max),
+                ("min_agreement", r.min_agreement),
+            ] {
+                if let Some(v) = v
+                    && !v.is_finite()
+                {
+                    anyhow::bail!("rule `{}`: `{name}` must be a finite number, not {v}", r.id);
+                }
+            }
             if let Some(c) = r.min_confidence
                 && !(c > 0.0 && c < 1.0)
             {
@@ -339,6 +356,28 @@ fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
                     return (
                         Unresolved,
                         format!("judge agreement κ={k:.3} is below the required {min}"),
+                    );
+                }
+                _ => {}
+            }
+            // κ is only as good as the calibration set behind it.
+            let n_cal = check.measurements.get("n_calibration").copied();
+            // The policy sets the floor (`min_n`, default 30), not the
+            // report: `eval judge --min-calibration-n 1` must not lower it.
+            let min_cal = rule.min_n.unwrap_or(30) as f64;
+            match n_cal {
+                None => {
+                    return (
+                        Unresolved,
+                        "judge agreement has no recorded calibration size".into(),
+                    );
+                }
+                Some(n) if n < min_cal => {
+                    return (
+                        Unresolved,
+                        format!(
+                            "judge agreement rests on {n} calibration item(s), below {min_cal}"
+                        ),
                     );
                 }
                 _ => {}

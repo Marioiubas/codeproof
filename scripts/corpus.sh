@@ -3,8 +3,16 @@
 # finding counts with corpus/baseline.json.
 #
 # Fails when CodeProof crashes or errors on real code (any exit other than
-# 0 or 1), or when a rule's count rises above the baseline: on code that did
-# not change, a rise is a new false-positive source until shown otherwise.
+# 0 or 1), or when the numbers move on code that did not change:
+#   - a rule's count rises above the baseline (a new false-positive source
+#     until shown otherwise);
+#   - a rule's count drops by more than 10% and more than 2 findings, or to
+#     zero, in a repository or across the corpus (a detector that silently
+#     stopped firing);
+#   - files scanned or tests found drop by more than 2% (the scanner
+#     stopped seeing code);
+#   - a baseline repository produced no result, or a scanned repository
+#     has no baseline (the comparison would be one-sided).
 # Run with --update to rewrite the baseline after an intended change.
 #
 # Usage: scripts/corpus.sh <codeproof-binary> <work-dir> [--update]
@@ -68,6 +76,13 @@ lines = ["## CodeProof corpus scan", "",
          "| Repository | Files | Tests | " + " | ".join(rules) + " |",
          "| --- | ---: | ---: | " + " | ".join("---:" for _ in rules) + " |"]
 rises = []
+problems = []
+for repo in sorted(set(baseline) - set(current)):
+    problems.append(f"{repo}: in the baseline but produced no scan result")
+for repo in sorted(set(current) - set(baseline)):
+    problems.append(f"{repo}: scanned but has no baseline; run with --update")
+def dropped(b, c, rel, absolute=0):
+    return b > 0 and (b - c) > absolute and (b - c) / b > rel
 for repo, cur in sorted(current.items()):
     base = baseline.get(repo, {"findings": {}})
     cells = []
@@ -76,17 +91,34 @@ for repo, cur in sorted(current.items()):
         cells.append(str(c) if b == c else f"{b} → **{c}**")
         if c > b:
             rises.append(f"{repo}: {r} {b} → {c}")
+        elif repo in baseline and (dropped(b, c, 0.10, 2) or (b > 0 and c == 0)):
+            problems.append(f"{repo}: {r} dropped {b} → {c}")
+    if repo in baseline:
+        for field in ("files", "tests"):
+            b, c = base.get(field, 0), cur[field]
+            if dropped(b, c, 0.02):
+                problems.append(f"{repo}: {field} dropped {b} → {c}")
     lines.append(f"| {repo} | {cur['files']} | {cur['tests']} | " + " | ".join(cells) + " |")
+# A detector can die across the corpus while every per-repository count
+# stays within tolerance; compare the totals over repositories in both.
+common = sorted(set(baseline) & set(current))
+for r in rules:
+    b = sum(baseline[x]["findings"].get(r, 0) for x in common)
+    c = sum(current[x]["findings"].get(r, 0) for x in common)
+    if dropped(b, c, 0.10, 2) or (b > 0 and c == 0):
+        problems.append(f"corpus total: {r} dropped {b} → {c}")
 report = "\n".join(lines) + "\n"
 print(report)
 summary = os.environ.get("GITHUB_STEP_SUMMARY")
 if summary:
     with open(summary, "a") as fh:
         fh.write(report)
-if rises:
-    for r in rises:
-        print(f"::error::finding count rose on unchanged code: {r}")
-    print("If the rise is intended, run scripts/corpus.sh <bin> <dir> --update and commit corpus/baseline.json.")
+for r in rises:
+    print(f"::error::finding count rose on unchanged code: {r}")
+for p in problems:
+    print(f"::error::corpus regression: {p}")
+if rises or problems:
+    print("If the change is intended, run scripts/corpus.sh <bin> <dir> --update and commit corpus/baseline.json.")
     sys.exit(1)
 PY
 exit "$status"
