@@ -12,6 +12,19 @@
 //!   treated as independent, which holds for fresh production samples but
 //!   not when both reports scored the same items: use `eval compare` for
 //!   paired data.
+//! - Any other pair of rate estimates (values and intervals inside
+//!   [0, 1], e.g. a clustered bootstrap over repeated trials) is compared
+//!   through the uncertainty each interval reports: the standard error is
+//!   read back from the interval's half-width at its own confidence level,
+//!   and the difference gets a normal interval from the two. That keeps the
+//!   clustering a trials-based interval accounted for, which re-deriving
+//!   counts from `value × n` would throw away. Rates are read as
+//!   higher-is-better.
+//! - An estimate with a defect (zero-width interval, n = 0, …) on either
+//!   side makes the drift check INCONCLUSIVE.
+//! - With `look = Some(k)` the k-th monitoring run of a series spends only
+//!   its share of the error rate ([`sequential_confidence`]), so repeated
+//!   monitoring does not inflate false alarms.
 //! - Any other check that passed in the baseline and fails now has
 //!   regressed. One that is now inconclusive is reported as such.
 //! - A check that is missing from the current report is inconclusive: the
@@ -20,7 +33,7 @@
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject,
 };
-use crate::accept::stats::wilson_interval;
+use crate::accept::stats::{sequential_confidence, wilson_interval, z_for_confidence};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +41,9 @@ pub struct MonitorOptions {
     /// Largest tolerated drop in a proportion (0.02 = two points).
     pub max_drop: f64,
     pub confidence: f64,
+    /// 1-based index of this run in a series of repeated monitoring runs
+    /// over the same baseline. `None` treats the run as a one-off look.
+    pub look: Option<u32>,
 }
 
 impl Default for MonitorOptions {
@@ -35,8 +51,24 @@ impl Default for MonitorOptions {
         Self {
             max_drop: 0.02,
             confidence: 0.95,
+            look: None,
         }
     }
+}
+
+fn is_rate(e: &Estimate) -> bool {
+    [e.value, e.lower, e.upper]
+        .iter()
+        .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+}
+
+/// Difference `current − baseline` of two rate estimates, with a normal
+/// interval built from the standard errors their own intervals imply.
+fn se_difference(be: &Estimate, ce: &Estimate, confidence: f64) -> (f64, f64, f64) {
+    let se = |e: &Estimate| (e.upper - e.lower) / (2.0 * z_for_confidence(e.confidence));
+    let d = ce.value - be.value;
+    let half = z_for_confidence(confidence) * (se(be).powi(2) + se(ce).powi(2)).sqrt();
+    (d, d - half, d + half)
 }
 
 /// Newcombe's hybrid score interval for `p1 - p2` (method 10).
@@ -91,6 +123,10 @@ pub fn monitor(
     current_digest: &str,
     opts: &MonitorOptions,
 ) -> MonitorOutcome {
+    let confidence = match opts.look {
+        Some(k) => sequential_confidence(opts.confidence, k),
+        None => opts.confidence,
+    };
     let mut checks = Vec::new();
     for b in &baseline.checks {
         if b.verdict == CheckVerdict::Info && b.estimate.is_none() {
@@ -105,34 +141,72 @@ pub fn monitor(
             );
             continue;
         };
-        let stat = match (&b.estimate, &c.estimate) {
-            (Some(be), Some(ce)) if be.metric == ce.metric => proportion(be)
-                .zip(proportion(ce))
-                .map(|(bp, cp)| (be, cp, bp)),
-            _ => None,
+        let defects: Vec<String> = match (&b.estimate, &c.estimate) {
+            (Some(be), Some(ce)) if be.metric == ce.metric => be
+                .defects()
+                .into_iter()
+                .map(|d| format!("baseline {d}"))
+                .chain(ce.defects().into_iter().map(|d| format!("current {d}")))
+                .collect(),
+            _ => Vec::new(),
         };
-        if let Some((be, (cs, cn), (bs, bn))) = stat {
-            let (d, lo, hi) = newcombe_difference(cs, cn, bs, bn, opts.confidence);
+        if let (false, Some(be)) = (defects.is_empty(), &b.estimate) {
             let mut k = Check::new(
                 id,
                 format!("Drift of `{}` ({})", b.id, be.metric),
                 EvidenceKind::Statistical,
             )
-            .measure("baseline", bs as f64 / bn as f64)
-            .measure("current", cs as f64 / cn as f64)
-            .measure("baseline_n", bn as f64)
-            .measure("current_n", cn as f64)
+            .verdict(CheckVerdict::Inconclusive);
+            for d in defects {
+                k = k.reason(format!("unusable estimate: {d}"));
+            }
+            checks.push(k);
+            continue;
+        }
+        let stat = match (&b.estimate, &c.estimate) {
+            (Some(be), Some(ce)) if be.metric == ce.metric => {
+                if let (Some((bs, bn)), Some((cs, cn))) = (proportion(be), proportion(ce)) {
+                    let (d, lo, hi) = newcombe_difference(cs, cn, bs, bn, confidence);
+                    Some((be, ce, d, lo, hi, "newcombe"))
+                } else if is_rate(be) && is_rate(ce) {
+                    let (d, lo, hi) = se_difference(be, ce, confidence);
+                    Some((be, ce, d, lo, hi, "interval-se-difference"))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((be, ce, d, lo, hi, method)) = stat {
+            let mut k = Check::new(
+                id,
+                format!("Drift of `{}` ({})", b.id, be.metric),
+                EvidenceKind::Statistical,
+            )
+            .measure("baseline", be.value)
+            .measure("current", ce.value)
+            .measure("baseline_n", be.n as f64)
+            .measure("current_n", ce.n as f64)
             .measure("max_drop", opts.max_drop)
             .attr("metric", be.metric.clone());
+            if let Some(look) = opts.look {
+                k = k
+                    .measure("look", f64::from(look))
+                    .measure("nominal_confidence", opts.confidence)
+                    .reason(format!(
+                        "look {look} of a monitoring series: interval at {confidence:.6} so the series keeps {:.0}% overall",
+                        opts.confidence * 100.0
+                    ));
+            }
             k.estimate = Some(Estimate {
                 metric: format!("delta_{}", be.metric),
                 value: d,
-                lower: lo,
-                upper: hi,
-                confidence: opts.confidence,
-                n: cn,
-                trials: 1,
-                method: "newcombe".into(),
+                lower: lo.max(-1.0),
+                upper: hi.min(1.0),
+                confidence,
+                n: ce.n,
+                trials: ce.trials.max(1),
+                method: method.into(),
                 dataset_digest: None,
             });
             let ci = format!("Δ={d:+.4} [{lo:+.4}, {hi:+.4}]");
@@ -166,7 +240,7 @@ pub fn monitor(
                 )
                 .verdict(CheckVerdict::Inconclusive)
                 .reason(format!(
-                    "the estimates are not comparable: baseline {} vs current {}",
+                    "the estimates are not comparable rates: baseline {} vs current {}",
                     describe(&b.estimate),
                     describe(&c.estimate)
                 )),
@@ -201,7 +275,8 @@ pub fn monitor(
     }
     let mut report = AcceptanceReport::new(current.subject.clone(), checks);
     report.limitations = vec![
-        "Proportions are compared as independent samples (Newcombe); for the same items use `eval compare`".into(),
+        "Proportions are compared as independent samples (Newcombe, or the standard errors the intervals imply); for the same items use `eval compare`".into(),
+        "Rates are read as higher-is-better; a metric where lower is better is not monitored correctly".into(),
         "Only checks present in the baseline are monitored".into(),
     ];
     report.refresh_verdict();

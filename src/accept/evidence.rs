@@ -142,6 +142,11 @@ impl Estimate {
         }
         if !(self.lower.is_finite() && self.upper.is_finite()) || self.lower > self.upper {
             d.push("interval is missing or malformed".into());
+        } else if self.upper - self.lower <= 0.0 {
+            d.push("interval has zero width: the sample cannot measure its own uncertainty".into());
+        }
+        if !self.value.is_finite() {
+            d.push("point estimate is not a finite number".into());
         }
         d
     }

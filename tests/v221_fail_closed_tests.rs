@@ -376,7 +376,10 @@ fn statistics_that_measured_nothing_are_never_a_pass() {
     ];
     assert_eq!(cohen_kappa(&mixed), Some(1.0));
 
-    // A drop from 1.0 to 0.1 with estimates that cannot be compared directly.
+    // A drop from 1.0 to 0.1 between a Wilson and a clustered estimate.
+    // Since 0.24.0 rates are compared through the standard errors their
+    // intervals imply, so the drop is seen (0.22.1 could only say
+    // INCONCLUSIVE).
     let r = monitor(
         &estimate_report(1.0, 200, "wilson"),
         &estimate_report(0.1, 200, "clustered-bootstrap+wilson"),
@@ -390,8 +393,11 @@ fn statistics_that_measured_nothing_are_never_a_pass() {
         .iter()
         .find(|c| c.id == "monitor.drift.model.exact_match")
         .unwrap();
-    assert_eq!(d.verdict, CheckVerdict::Inconclusive, "{:?}", d.reasons);
-    assert!(d.reasons.iter().any(|x| x.contains("not comparable")));
+    assert_eq!(d.verdict, CheckVerdict::Fail, "{:?}", d.reasons);
+    assert_eq!(
+        d.estimate.as_ref().unwrap().method,
+        "interval-se-difference"
+    );
     assert_ne!(r.report.verdict, CheckVerdict::Pass);
     // Comparable estimates are still compared.
     let r = monitor(

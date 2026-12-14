@@ -19,10 +19,10 @@
 //! unsigned and their provenance rests on the file's own custody.
 
 use crate::accept::evidence::{
-    AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
+    AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
 };
-use crate::accept::stats::cohen_kappa;
+use crate::accept::stats::{cohen_kappa, wilson_interval};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,10 +83,20 @@ pub struct JudgeConfig {
     pub pass_label: String,
     /// Required judge–human κ; below it the judge's results go to humans.
     pub min_agreement: Option<f64>,
+    /// Fewest calibration items (judge label plus a clear human majority)
+    /// that can support a PASS; `None` means
+    /// [`DEFAULT_MIN_CALIBRATION_N`].
+    pub min_calibration_n: Option<usize>,
+    /// Confidence level of the `pass_rate` interval; `None` means 0.95.
+    pub confidence: Option<f64>,
     /// Set only after the caller verified an attestation over the human
     /// label file: `(key_id, signer)`.
     pub human_labels_signed_by: Option<(String, Option<String>)>,
 }
+
+/// Calibration items needed before κ can support a PASS. Below about 30
+/// items κ is too imprecise to tell a usable judge from a lucky one.
+pub const DEFAULT_MIN_CALIBRATION_N: usize = 30;
 
 /// One review-queue item.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -130,12 +140,28 @@ pub fn calibrate(
             bail!("the judge labelled item {} twice", l.id);
         }
     }
+    // One vote per named reviewer per item: a reviewer who labels the same
+    // item twice must not count twice towards the majority. A reviewer who
+    // gives the same item two different labels is an error in the label
+    // file, not a disagreement between reviewers.
     let mut by_human: BTreeMap<&str, Vec<(Option<&str>, String)>> = BTreeMap::new();
+    let mut duplicate_labels = 0usize;
     for l in humans {
-        by_human
-            .entry(&l.id)
-            .or_default()
-            .push((l.reviewer.as_deref(), l.label.clone()));
+        let votes = by_human.entry(&l.id).or_default();
+        if let Some(r) = l.reviewer.as_deref()
+            && let Some((_, prev)) = votes.iter().find(|(pr, _)| *pr == Some(r))
+        {
+            if *prev != l.label {
+                bail!(
+                    "reviewer {r} gave item {} two different labels ({prev:?} and {:?})",
+                    l.id,
+                    l.label
+                );
+            }
+            duplicate_labels += 1;
+            continue;
+        }
+        votes.push((l.reviewer.as_deref(), l.label.clone()));
     }
 
     // Judge versus the human majority, on items with a clear majority.
@@ -171,13 +197,18 @@ pub fn calibrate(
         }
     }
     let kappa = cohen_kappa(&pairs);
+    let min_n = cfg.min_calibration_n.unwrap_or(DEFAULT_MIN_CALIBRATION_N);
+    let human_classes: std::collections::BTreeSet<&str> =
+        pairs.iter().map(|(_, h)| h.as_str()).collect();
+    let too_few = pairs.len() < min_n;
+    let one_sided = human_classes.len() < 2;
     let raw_agreement = if pairs.is_empty() {
         None
     } else {
         Some(pairs.iter().filter(|(a, b)| a == b).count() as f64 / pairs.len() as f64)
     };
     let below = match (cfg.min_agreement, kappa) {
-        (Some(min), Some(k)) => k < min,
+        (Some(min), Some(k)) => k < min || too_few || one_sided,
         (Some(_), None) => true,
         (None, _) => false,
     };
@@ -222,7 +253,16 @@ pub fn calibrate(
         ),
         EvidenceKind::Judgment,
     ))
-    .measure("n_calibration", pairs.len() as f64);
+    .measure("n_calibration", pairs.len() as f64)
+    .measure("min_calibration_n", min_n as f64)
+    .measure("human_label_classes", human_classes.len() as f64);
+    if duplicate_labels > 0 {
+        cal = cal
+            .measure("duplicate_reviewer_labels", duplicate_labels as f64)
+            .reason(format!(
+                "{duplicate_labels} repeated label(s) from the same reviewer on the same item counted once"
+            ));
+    }
     cal = match &cfg.human_labels_signed_by {
         Some((key_id, signer)) => {
             cal = cal.attr("human_labels_key_id", key_id.clone()).reason(format!(
@@ -245,9 +285,9 @@ pub fn calibrate(
     if let Some(min) = cfg.min_agreement {
         cal = cal.measure("min_agreement", min);
     }
-    if pairs.len() < 30 {
+    if too_few {
         cal = cal.reason(format!(
-            "only {} calibration item(s); κ is imprecise below about 30",
+            "only {} calibration item(s), below the minimum of {min_n}; κ is imprecise",
             pairs.len()
         ));
     }
@@ -263,6 +303,12 @@ pub fn calibrate(
         (Some(min), Some(k)) if k < min => cal.verdict(CheckVerdict::Inconclusive).reason(format!(
             "κ={k:.3} is below {min}: the judge's results are routed to humans"
         )),
+        (Some(_), Some(k)) if too_few => cal.verdict(CheckVerdict::Inconclusive).reason(format!(
+            "κ={k:.3} cannot support the judge from so few items; its results are routed to humans"
+        )),
+        (Some(_), Some(k)) if one_sided => cal.verdict(CheckVerdict::Inconclusive).reason(format!(
+            "κ={k:.3}, but the human labels in the calibration set all say the same thing: the judge was never tested on the other label"
+        )),
         (Some(min), Some(k)) => cal
             .verdict(CheckVerdict::Pass)
             .reason(format!("κ={k:.3} meets {min}")),
@@ -277,7 +323,21 @@ pub fn calibrate(
     .measure("n", judge.len() as f64)
     .measure("passes", passes as f64);
     if !judge.is_empty() {
-        verdicts = verdicts.measure("pass_rate", passes as f64 / judge.len() as f64);
+        let confidence = cfg.confidence.unwrap_or(0.95);
+        let rate = passes as f64 / judge.len() as f64;
+        let (lo, hi) = wilson_interval(passes, judge.len(), confidence);
+        verdicts = verdicts.measure("pass_rate", rate);
+        verdicts.estimate = Some(Estimate {
+            metric: "pass_rate".into(),
+            value: rate,
+            lower: lo,
+            upper: hi,
+            confidence,
+            n: judge.len(),
+            trials: 1,
+            method: "wilson".into(),
+            dataset_digest: Some(format!("sha256:{judge_digest}")),
+        });
     }
     if let Some(k) = kappa {
         verdicts = verdicts.measure("agreement_kappa", k);

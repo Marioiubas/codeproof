@@ -160,6 +160,12 @@ impl Policy {
             if (r.min.is_some() || r.max.is_some()) && r.metric.is_none() {
                 anyhow::bail!("rule `{}`: `min`/`max` need a `metric`", r.id);
             }
+            if r.metric.is_some() && r.min.is_none() && r.max.is_none() {
+                anyhow::bail!(
+                    "rule `{}`: `metric` without `min` or `max` compares nothing; add a bound or drop the metric",
+                    r.id
+                );
+            }
             if let Some(c) = r.min_confidence
                 && !(c > 0.0 && c < 1.0)
             {

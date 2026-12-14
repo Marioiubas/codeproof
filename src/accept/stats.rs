@@ -7,9 +7,195 @@
 //! records reproducible.
 
 /// Two-sided standard-normal quantile for a confidence level, e.g. 0.95 → 1.96.
+///
+/// A level outside the open interval (0, 1) has no quantile and returns NaN,
+/// so every interval built from it is malformed and
+/// [`crate::accept::evidence::Estimate::defects`] rejects it. The level is
+/// never silently moved: an estimate records the confidence its interval
+/// was actually computed at.
 pub fn z_for_confidence(confidence: f64) -> f64 {
-    let c = confidence.clamp(0.5, 0.999_999);
-    inverse_normal_cdf(1.0 - (1.0 - c) / 2.0)
+    if !(confidence > 0.0 && confidence < 1.0) {
+        return f64::NAN;
+    }
+    inverse_normal_cdf(1.0 - (1.0 - confidence) / 2.0)
+}
+
+/// `ln Γ(x)` for `x > 0` (Lanczos approximation, g = 7, n = 9; relative
+/// error below 1e-13 for the arguments used here).
+pub fn ln_gamma(x: f64) -> f64 {
+    const G: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        // Reflection formula.
+        let pi = std::f64::consts::PI;
+        return (pi / (pi * x).sin()).ln() - ln_gamma(1.0 - x);
+    }
+    let x = x - 1.0;
+    let mut a = G[0];
+    let t = x + 7.5;
+    for (i, g) in G.iter().enumerate().skip(1) {
+        a += g / (x + i as f64);
+    }
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+}
+
+/// Regularized incomplete beta function `I_x(a, b)` (continued fraction,
+/// Lentz's method).
+pub fn regularized_incomplete_beta(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let ln_front = ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln();
+    // The continued fraction converges fast for x < (a + 1) / (a + b + 2).
+    if x > (a + 1.0) / (a + b + 2.0) {
+        return 1.0 - regularized_incomplete_beta(b, a, 1.0 - x);
+    }
+    const TINY: f64 = 1e-300;
+    let mut c = 1.0;
+    let mut d = 1.0 - (a + b) * x / (a + 1.0);
+    if d.abs() < TINY {
+        d = TINY;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=10_000 {
+        let m = m as f64;
+        let m2 = 2.0 * m;
+        let aa = m * (b - m) * x / ((a + m2 - 1.0) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < TINY {
+            d = TINY;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < TINY {
+            c = TINY;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + m) * (a + b + m) * x / ((a + m2) * (a + m2 + 1.0));
+        d = 1.0 + aa * d;
+        if d.abs() < TINY {
+            d = TINY;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < TINY {
+            c = TINY;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < 1e-15 {
+            break;
+        }
+    }
+    (ln_front.exp() * h / a).clamp(0.0, 1.0)
+}
+
+/// The `p`-quantile of Beta(a, b), by bisection on the regularized
+/// incomplete beta function.
+pub fn beta_quantile(p: f64, a: f64, b: f64) -> f64 {
+    if p <= 0.0 {
+        return 0.0;
+    }
+    if p >= 1.0 {
+        return 1.0;
+    }
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if regularized_incomplete_beta(a, b, mid) < p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo < 1e-15 {
+            break;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// One-sided exact (Clopper–Pearson) bounds for a binomial proportion:
+/// `P(p < lower) ≤ alpha` and `P(p > upper) ≤ alpha`.
+pub fn clopper_pearson_bounds(successes: usize, n: usize, alpha: f64) -> (f64, f64) {
+    if n == 0 {
+        return (0.0, 1.0);
+    }
+    let k = successes.min(n) as f64;
+    let n = n as f64;
+    let lower = if k == 0.0 {
+        0.0
+    } else {
+        beta_quantile(alpha, k, n - k + 1.0)
+    };
+    let upper = if k == n {
+        1.0
+    } else {
+        beta_quantile(1.0 - alpha, k + 1.0, n - k)
+    };
+    (lower, upper)
+}
+
+/// Two-sided exact (Clopper–Pearson) interval for a binomial proportion.
+pub fn clopper_pearson_interval(successes: usize, n: usize, confidence: f64) -> (f64, f64) {
+    if !(confidence > 0.0 && confidence < 1.0) {
+        return (f64::NAN, f64::NAN);
+    }
+    clopper_pearson_bounds(successes, n, (1.0 - confidence) / 2.0)
+}
+
+/// Exact, conservative interval for the difference of two paired
+/// proportions, `(c − b) / n`, from the discordant counts: `c` items only the
+/// candidate got right, `b` items only the baseline got right, out of `n`
+/// paired items.
+///
+/// The difference equals `p_c − p_b`, where `p_c` and `p_b` are the
+/// probabilities of the two discordant outcomes. Each bound combines
+/// one-sided Clopper–Pearson bounds on `p_c` and `p_b` at `alpha / 4`, so by
+/// the union bound the two-sided interval covers with probability at least
+/// `confidence`. It never has zero width while `n` is finite, which is what
+/// a paired bootstrap gives when there are no discordant pairs at all.
+pub fn paired_difference_exact_interval(
+    b: usize,
+    c: usize,
+    n: usize,
+    confidence: f64,
+) -> (f64, f64, f64) {
+    if n == 0 || !(confidence > 0.0 && confidence < 1.0) {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let alpha = (1.0 - confidence) / 4.0;
+    let (c_lo, c_hi) = clopper_pearson_bounds(c, n, alpha);
+    let (b_lo, b_hi) = clopper_pearson_bounds(b, n, alpha);
+    let delta = (c as f64 - b as f64) / n as f64;
+    (delta, (c_lo - b_hi).max(-1.0), (c_hi - b_lo).min(1.0))
+}
+
+/// The two-sided confidence level for the `look`-th (1-based) of an
+/// unbounded series of repeated looks at the same quantity, such that the
+/// whole series keeps an overall error rate of `1 − confidence`: look `k`
+/// spends `α · 6 / (π² k²)`, and those terms sum to `α`. Intervals built at
+/// these levels form an always-valid confidence sequence, so monitoring can
+/// look as often as it likes without inflating false alarms.
+pub fn sequential_confidence(confidence: f64, look: u32) -> f64 {
+    if !(confidence > 0.0 && confidence < 1.0) || look == 0 {
+        return f64::NAN;
+    }
+    let alpha = 1.0 - confidence;
+    let k = f64::from(look);
+    1.0 - alpha * 6.0 / (std::f64::consts::PI.powi(2) * k * k)
 }
 
 /// Inverse of the standard normal CDF (Acklam's rational approximation,
@@ -69,6 +255,10 @@ pub fn wilson_interval(successes: usize, n: usize, confidence: f64) -> (f64, f64
         return (0.0, 1.0);
     }
     let z = z_for_confidence(confidence);
+    if z.is_nan() {
+        // `f64::max`/`min` would turn NaN bounds into [0, 1] below.
+        return (f64::NAN, f64::NAN);
+    }
     let n_f = n as f64;
     let p = successes as f64 / n_f;
     let z2 = z * z;
@@ -115,6 +305,9 @@ pub fn bootstrap_mean_interval(
 ) -> (f64, f64) {
     if values.is_empty() {
         return (f64::NEG_INFINITY, f64::INFINITY);
+    }
+    if !(confidence > 0.0 && confidence < 1.0) {
+        return (f64::NAN, f64::NAN);
     }
     let mut rng = Rng::new(seed);
     let n = values.len();

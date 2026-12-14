@@ -136,21 +136,64 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
             .find_map(|l| l.trim().strip_prefix("VERIFICATION:- "))
             .map(str::trim);
         let mut failures = Vec::new();
-        let mut failing = false;
+        // Vacuity: an assertion Kani never reached, or a `kani::cover!`
+        // it could not satisfy, means the harness may admit no execution
+        // that exercises the property. SUCCESSFUL then says nothing.
+        let mut unreachable = Vec::new();
+        let mut unsatisfiable = Vec::new();
+        let mut status: Option<&str> = None;
         for l in &body {
             let t = l.trim();
-            if t.contains("Status: FAILURE") {
-                failing = true;
-            } else if failing && let Some(d) = t.strip_prefix("- Description:") {
-                failures.push(d.trim().trim_matches('"').to_string());
-                failing = false;
+            if let Some(st) = t.strip_prefix("- Status:") {
+                status = Some(st.trim());
+            } else if let Some(d) = t.strip_prefix("- Description:") {
+                let d = d.trim().trim_matches('"').to_string();
+                match status.take() {
+                    Some("FAILURE") => failures.push(d),
+                    Some("UNREACHABLE") => unreachable.push(d),
+                    Some("UNSATISFIABLE") => unsatisfiable.push(d),
+                    _ => {}
+                }
             }
         }
+        // The cover summary, e.g. `** 1 of 2 cover properties satisfied`.
+        let unsatisfied_covers = body.iter().find_map(|l| {
+            let t = l.trim().trim_start_matches('*').trim();
+            let rest = t.strip_suffix("cover properties satisfied")?.trim();
+            let (sat, total) = rest.split_once(" of ")?;
+            let (sat, total): (f64, f64) = (sat.trim().parse().ok()?, total.trim().parse().ok()?);
+            Some(total - sat)
+        });
+        let unreachable_asserts: Vec<&String> = unreachable
+            .iter()
+            .filter(|d| d.to_lowercase().contains("assert"))
+            .collect();
+        let vacuous = !unreachable_asserts.is_empty()
+            || !unsatisfiable.is_empty()
+            || unsatisfied_covers.is_some_and(|n| n > 0.0);
         let unsupported = body
             .iter()
             .any(|l| l.to_lowercase().contains("unsupported construct"));
-        c = c.measure("failed_properties", failures.len() as f64);
+        c = c
+            .measure("failed_properties", failures.len() as f64)
+            .measure("unreachable_properties", unreachable.len() as f64)
+            .measure("unsatisfiable_covers", unsatisfiable.len() as f64);
         c = match result {
+            Some(r) if r.starts_with("SUCCESSFUL") && !unsupported && vacuous => {
+                let mut c = c
+                    .verdict(CheckVerdict::Inconclusive)
+                    .reason("possibly vacuous: the harness may admit no execution that reaches the property");
+                for d in unreachable_asserts.iter().take(3) {
+                    c = c.reason(format!("unreachable: {d}"));
+                }
+                for d in unsatisfiable.iter().take(3) {
+                    c = c.reason(format!("cover never satisfied: {d}"));
+                }
+                if let Some(n) = unsatisfied_covers.filter(|n| *n > 0.0) {
+                    c = c.reason(format!("{n} cover propert(ies) not satisfied"));
+                }
+                c
+            }
             Some(r) if r.starts_with("SUCCESSFUL") && !unsupported => proven(c),
             Some(r) if r.starts_with("FAILED") => {
                 let unwind_only = !failures.is_empty()
@@ -287,8 +330,19 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     let error_lines: Vec<&str> = text.lines().filter(|l| l.contains(": Error:")).collect();
     let assumes = text
         .lines()
-        .filter(|l| l.contains("Warning") && l.contains("assume"))
+        .filter(|l| l.contains("Warning") && l.contains("assume") && !l.contains("contradictory"))
         .count();
+    // `--warn-contradictory-assumptions` / `--warn-redundant-assumptions`:
+    // a proof that goes through only because its assumptions contradict
+    // each other proves nothing.
+    let vacuous: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            let l = l.to_lowercase();
+            l.contains("warning")
+                && (l.contains("contradictory assumptions") || l.contains("vacuous"))
+        })
+        .collect();
     c = if errors > 0.0 {
         let mut c = c.verdict(CheckVerdict::Fail);
         for l in error_lines.iter().take(5) {
@@ -301,6 +355,14 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     } else if verified == 0.0 {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("nothing was verified")
+    } else if !vacuous.is_empty() {
+        let mut c = c
+            .verdict(CheckVerdict::Inconclusive)
+            .reason("possibly vacuous: Dafny proved something from contradictory assumptions");
+        for l in vacuous.iter().take(3) {
+            c = c.reason(l.trim().to_string());
+        }
+        c
     } else if assumes > 0 {
         c.verdict(CheckVerdict::Inconclusive).reason(format!(
             "{assumes} assume statement warning(s): the proof rests on unproven assumptions"
@@ -326,10 +388,12 @@ fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
         c = c.attr("tool_version", v);
     }
     let mut left_on_queue = None;
+    let mut distinct_states = None;
     for l in text.lines() {
         if l.contains("distinct states found") {
             if let Some(n) = count_before(l, "distinct") {
                 c = c.measure("distinct_states", n);
+                distinct_states = Some(n);
             }
             if let Some(n) = count_before(l, "states") {
                 c = c.measure("states_generated", n);
@@ -379,6 +443,13 @@ fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     } else if left_on_queue.is_some_and(|n| n > 0.0) {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("states were left on the queue: the state space was not exhausted")
+    } else if distinct_states.is_some_and(|n| n <= 1.0) {
+        c.verdict(CheckVerdict::Inconclusive).reason(
+            "possibly vacuous: the model has at most one reachable state, so no behaviour was explored",
+        )
+    } else if distinct_states.is_none() {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason("TLC did not report how many states it explored")
     } else {
         proven(c)
     };

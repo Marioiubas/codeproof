@@ -571,6 +571,9 @@ pub struct EvalJudgeArgs {
     /// Required judge–human agreement (Cohen's κ)
     #[arg(long)]
     pub min_agreement: Option<f64>,
+    /// Fewest calibration items that can support a PASS
+    #[arg(long, default_value_t = 30)]
+    pub min_calibration_n: usize,
     /// Write the review queue (JSONL) here
     #[arg(long)]
     pub queue: Option<PathBuf>,
@@ -696,6 +699,13 @@ pub struct EvalCompareArgs {
     /// Largest tolerated drop in score, e.g. 0.02
     #[arg(long)]
     pub max_regression: Option<f64>,
+    /// Fewest paired items that can support PASS or FAIL
+    #[arg(long, default_value_t = 30)]
+    pub min_samples: usize,
+    /// Below this many discordant pairs, use the exact interval instead of
+    /// the paired bootstrap
+    #[arg(long, default_value_t = 10)]
+    pub min_discordant: usize,
     /// Bootstrap seed (results are reproducible for a given seed)
     #[arg(long, default_value_t = 0x000c_0de9_f00f)]
     pub seed: u64,
@@ -889,6 +899,8 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     confidence: a.confidence,
                     max_regression: a.max_regression,
                     seed: a.seed,
+                    min_samples: a.min_samples,
+                    min_discordant: a.min_discordant,
                     ..Default::default()
                 },
             );
@@ -1047,6 +1059,8 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     prompt_sha256: digest(&a.prompt)?,
                     pass_label: a.pass_label,
                     min_agreement: a.min_agreement,
+                    min_calibration_n: Some(a.min_calibration_n),
+                    confidence: None,
                     human_labels_signed_by: signed_by,
                 },
                 &judge,
@@ -1276,6 +1290,11 @@ pub struct MonitorArgs {
     /// Confidence level of the drift intervals
     #[arg(long, default_value_t = 0.95)]
     pub confidence: f64,
+    /// This run's 1-based index in a series of monitoring runs against the
+    /// same baseline; widens the interval so the series stays at
+    /// `--confidence` overall
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub look: Option<u32>,
     /// Write an incident record here when a regression is confirmed
     #[arg(long)]
     pub incident: Option<PathBuf>,
@@ -1301,6 +1320,7 @@ pub fn run_monitor(a: MonitorArgs) -> Result<ExitCode> {
         &monitor::MonitorOptions {
             max_drop: a.max_drop,
             confidence: a.confidence,
+            look: a.look,
         },
     );
     if let (Some(path), Some(inc)) = (&a.incident, &out.incident) {
