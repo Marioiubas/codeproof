@@ -986,3 +986,73 @@ fn proven_is_said_only_by_formal_checks() {
         bad.join("\n")
     );
 }
+
+// @req(CP-52)
+#[test]
+fn clopper_pearson_covers_at_least_nominally() {
+    for (p, n) in [(0.05, 40usize), (0.5, 25), (0.93, 60)] {
+        let mut rng = Rng::new(n as u64 * 31);
+        let threshold = (p * u64::MAX as f64) as u64;
+        let sims = 4000;
+        let mut hit = 0;
+        for _ in 0..sims {
+            let k = (0..n).filter(|_| rng.next_u64() < threshold).count();
+            let (lo, hi) = clopper_pearson_interval(k, n, 0.95);
+            if lo <= p && p <= hi {
+                hit += 1;
+            }
+        }
+        let cov = hit as f64 / sims as f64;
+        assert!(cov >= 0.94, "p={p} n={n} coverage={cov}");
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn intervals_narrow_as_n_grows() {
+    let mut prev_w = f64::INFINITY;
+    let mut prev_c = f64::INFINITY;
+    for n in [10usize, 40, 160, 640, 2560] {
+        let (wl, wh) = wilson_interval(n * 3 / 10, n, 0.95);
+        let (cl, ch) = clopper_pearson_interval(n * 3 / 10, n, 0.95);
+        assert!(wh - wl < prev_w && ch - cl < prev_c, "n={n}");
+        prev_w = wh - wl;
+        prev_c = ch - cl;
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn exact_paired_interval_is_antisymmetric() {
+    for (b, c, n) in [(0usize, 3usize, 50usize), (4, 9, 200), (12, 1, 90)] {
+        let (d1, l1, h1) = paired_difference_exact_interval(b, c, n, 0.95);
+        let (d2, l2, h2) = paired_difference_exact_interval(c, b, n, 0.95);
+        assert!((d1 + d2).abs() < 1e-12);
+        assert!((l1 + h2).abs() < 1e-9 && (h1 + l2).abs() < 1e-9);
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn newcombe_difference_has_positive_width_for_interior_counts() {
+    use codeproof::accept::monitor::newcombe_difference;
+    for (s1, n1, s2, n2) in [
+        (1usize, 10usize, 9usize, 10usize),
+        (50, 100, 50, 100),
+        (3, 7, 4, 9),
+    ] {
+        let (d, lo, hi) = newcombe_difference(s1, n1, s2, n2, 0.95);
+        assert!(lo < d && d < hi);
+    }
+}
+
+// @req(CP-52)
+#[test]
+fn bootstrap_intervals_are_reproducible_per_seed_and_reject_bad_confidence() {
+    let c: Vec<f64> = (0..60).map(|i| f64::from(u8::from(i % 3 != 0))).collect();
+    let b: Vec<f64> = (0..60).map(|i| f64::from(u8::from(i % 4 != 0))).collect();
+    let a = paired_bootstrap_difference(&c, &b, 0.95, 500, 11);
+    assert_eq!(a, paired_bootstrap_difference(&c, &b, 0.95, 500, 11));
+    let (_, lo, hi) = paired_bootstrap_difference(&c, &b, 1.0, 500, 11);
+    assert!(lo.is_nan() && hi.is_nan());
+}

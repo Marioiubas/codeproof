@@ -127,4 +127,6 @@ The interface specifications for the three systems were received on 2026-12-08. 
 - The evaluated system cannot run, configure or influence its own gate.
 - Benchmarks report what they measure, with sample sizes and intervals, and state their scope.
 
+**0.24.0 (shipped):** statistics are estimates, never proof. `eval compare` needs full ID coverage and 30 paired items, and uses an exact interval when discordant pairs are few; judge calibration needs 30 items and both labels, and reports `pass_rate` as an estimate; `monitor` compares any two rate estimates and supports sequential looks; formal imports flag possibly vacuous proofs; the bench scores per (case, rule) and prints undefined ratios as `n/a`. See [docs/BENCHMARK_METHODOLOGY.md](docs/BENCHMARK_METHODOLOGY.md).
+
 **0.23.0 (shipped):** bound evidence. Approvals v2 bind protected-file content, approver and expiry; acceptance reports can be sealed and signed and a policy can require signed evidence; remediation and compare close the G7 and O3 gaps; `check-proof` covers every non-ignored input file; unknown config keys are errors. See [docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md).
