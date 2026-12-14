@@ -226,8 +226,13 @@ pub fn build_artifact_manifest_with_isolation(
 /// same set the mutation sandbox copies.
 pub fn input_tree_digest(src: &Path) -> Result<String> {
     use ignore::WalkBuilder;
+    use std::collections::BTreeSet;
     let excludes = crate::analyzer::build_exclude_globset(&crate::config::default_excludes())?;
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    // The union of what the mutation sandbox copies (the walker) and, inside
+    // a git work tree, every tracked or unignored file git lists. A file git
+    // tracks is an input even when a `.gitignore` or `.ignore` pattern
+    // matches it.
+    let mut paths: BTreeSet<String> = BTreeSet::new();
     let walker = WalkBuilder::new(src)
         .hidden(false)
         .git_ignore(true)
@@ -239,35 +244,63 @@ pub fn input_tree_digest(src: &Path) -> Result<String> {
         if path == src {
             continue;
         }
-        let rel = path
-            .strip_prefix(src)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        if entry
+            .file_type()
+            .is_some_and(|t| t.is_file() || t.is_symlink())
+        {
+            paths.insert(
+                path.strip_prefix(src)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    if let Ok(o) = crate::git::hardened_git(src)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .output()
+        && o.status.success()
+    {
+        for p in String::from_utf8_lossy(&o.stdout).split('\0') {
+            if !p.is_empty() {
+                paths.insert(p.to_string());
+            }
+        }
+    }
+    let mut h = Sha256::new();
+    for rel in paths {
         if rel.starts_with(".git/") || rel == ".git" || excludes.is_match(&rel) {
             continue;
         }
-        let Some(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_symlink() {
-            let target = fs::read_link(path).unwrap_or_default();
-            entries.push((
+        let path = src.join(&rel);
+        let (key, value) = match fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() => (
                 format!("L:{rel}"),
-                target.to_string_lossy().as_bytes().to_vec(),
-            ));
-        } else if file_type.is_file() {
-            let mut h = Sha256::new();
-            h.update(fs::read(path).unwrap_or_default());
-            entries.push((format!("F:{rel}"), h.finalize().to_vec()));
-        }
-    }
-    entries.sort();
-    let mut h = Sha256::new();
-    for (k, v) in entries {
-        h.update(k.as_bytes());
+                fs::read_link(&path)
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            Ok(m) if m.is_file() => {
+                let mut fh = Sha256::new();
+                fh.update(fs::read(&path).unwrap_or_default());
+                (format!("F:{rel}"), fh.finalize().to_vec())
+            }
+            // Submodule work trees and other directories are not files.
+            Ok(_) => continue,
+            // Tracked but deleted from the work tree.
+            Err(_) => (format!("D:{rel}"), Vec::new()),
+        };
+        h.update(key.as_bytes());
         h.update([0u8]);
-        h.update(&v);
+        h.update(&value);
         h.update([0u8]);
     }
     Ok(hex::encode(h.finalize()))

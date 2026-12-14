@@ -64,6 +64,13 @@ pub fn default_excludes() -> Vec<String> {
         "build/**".to_string(),
         ".venv/**".to_string(),
         "__pycache__/**".to_string(),
+        // Caches test runs write anywhere in the tree (v0.23): they are
+        // outputs, not inputs.
+        "**/__pycache__/**".to_string(),
+        "**/.pytest_cache/**".to_string(),
+        "**/.mypy_cache/**".to_string(),
+        "**/.ruff_cache/**".to_string(),
+        "**/.hypothesis/**".to_string(),
     ]
 }
 

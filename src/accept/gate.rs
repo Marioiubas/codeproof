@@ -136,12 +136,30 @@ pub fn changes_digest(paths: &[String]) -> String {
 /// under `root` after the change (`deleted` when it no longer exists; a
 /// symlink is bound by its target, never followed).
 pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
-    let mut sorted: Vec<String> = paths.iter().map(|p| normalise(p)).collect();
+    // Paths are hashed exactly as git names them: rewriting `\` to `/`
+    // would hash a different (absent) file than the one changed.
+    let mut sorted: Vec<String> = paths
+        .iter()
+        .map(|p| p.trim_start_matches("./").to_string())
+        .collect();
     sorted.sort();
     sorted.dedup();
     let mut lines = Vec::with_capacity(sorted.len());
     for p in &sorted {
-        let full = root.join(p);
+        let rel = Path::new(p);
+        if rel.is_absolute()
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            anyhow::bail!("changed path `{p}` is not inside the repository");
+        }
+        let full = root.join(rel);
         let state = match std::fs::symlink_metadata(&full) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => "deleted".to_string(),
             Err(e) => {
@@ -155,7 +173,7 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
                     sha256_hex(target.to_string_lossy().as_bytes())
                 )
             }
-            Ok(m) if m.is_dir() => "directory".to_string(),
+            Ok(m) if m.is_dir() => format!("gitlink:{}", submodule_head(&full)?),
             Ok(_) => {
                 let bytes = std::fs::read(&full)
                     .with_context(|| format!("Failed to read {}", full.display()))?;
@@ -168,6 +186,31 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
         "sha256:{}",
         sha256_hex(lines.join("\n").as_bytes())
     ))
+}
+
+/// The checked-out commit of the submodule at `dir`. A changed path that is
+/// a directory but not a submodule's work tree cannot be bound to content,
+/// so it is an error rather than a constant.
+fn submodule_head(dir: &Path) -> Result<String> {
+    let top = repo_toplevel(dir)?;
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same(&top, dir) {
+        anyhow::bail!(
+            "changed path {} is a directory that is not a submodule; it cannot be bound to content",
+            dir.display()
+        );
+    }
+    let o = crate::git::hardened_git(dir)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .context("failed to run git rev-parse HEAD in a submodule")?;
+    if !o.status.success() {
+        anyhow::bail!("submodule {} has no checked-out commit", dir.display());
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
 /// The top level of the git work tree containing `dir`.
@@ -193,6 +236,9 @@ pub struct GateOptions {
     pub expected_policy_digest: Option<String>,
     /// Repository-relative paths the change modifies, when known.
     pub changed_paths: Option<Vec<String>>,
+    /// Where `changed_paths` came from: `diff:<base>` when the gate computed
+    /// them from git, `list` when a caller supplied them (the default).
+    pub changed_paths_from: Option<String>,
     /// Repository-relative path of the policy file, so editing it counts as
     /// a protected change.
     pub policy_repo_path: Option<String>,
@@ -210,6 +256,9 @@ pub struct Protection {
     pub outcome: RuleOutcome,
     pub policy_digest_pinned: bool,
     pub changed_paths_checked: bool,
+    /// `diff:<base>` or `list` (v0.23; absent in older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_paths_from: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,6 +363,11 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         outcome: RuleOutcome::Satisfied,
         policy_digest_pinned: opts.expected_policy_digest.is_some(),
         changed_paths_checked: opts.changed_paths.is_some(),
+        changed_paths_from: opts.changed_paths.as_ref().map(|_| {
+            opts.changed_paths_from
+                .clone()
+                .unwrap_or_else(|| "list".to_string())
+        }),
         protected_changes: vec![],
         approved_by: None,
         approver_key_id: None,
@@ -342,8 +396,13 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         let policy_path = opts.policy_repo_path.as_deref().map(normalise);
         let hits: Vec<String> = changed
             .iter()
-            .map(|c| normalise(c))
-            .filter(|c| set.is_match(c) || policy_path.as_deref() == Some(c.as_str()))
+            .map(|c| c.trim_start_matches("./").to_string())
+            .filter(|c| {
+                let slash = normalise(c);
+                set.is_match(c)
+                    || set.is_match(&slash)
+                    || policy_path.as_deref() == Some(slash.as_str())
+            })
             .collect();
         if !hits.is_empty() {
             p.protected_changes = hits.clone();
@@ -548,6 +607,10 @@ pub fn decide(
 /// Repository-relative paths changed since `base_ref`, including committed,
 /// staged, unstaged and untracked files.
 pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
+    // Run at the top level: from a subdirectory, `ls-files --others` only
+    // lists that subdirectory and the policy could sit outside it.
+    let top = repo_toplevel(root)?;
+    let root = top.as_path();
     let base = crate::git::resolve_commit(root, base_ref)?;
     let mut out = Vec::new();
     for args in [

@@ -130,7 +130,11 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
                 invalidated_requirements.push(format!(
                     "{} (was Verified at source {}; now {})",
                     req.id,
-                    &baseline.source_tree_hash[..baseline.source_tree_hash.len().min(12)],
+                    baseline
+                        .source_tree_hash
+                        .chars()
+                        .take(12)
+                        .collect::<String>(),
                     req.status.label()
                 ));
             }

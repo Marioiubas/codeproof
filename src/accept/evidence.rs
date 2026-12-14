@@ -554,7 +554,13 @@ pub fn load_report_checked(
         .with_context(|| format!("Failed to read report {}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
-    let digest = format!("sha256:{}", sha256_hex(raw.as_bytes()));
+    // Digest of the canonical JSON (sorted keys, no whitespace), so the
+    // same report re-indented or re-ordered is recognisably the same
+    // evidence (v0.23).
+    let digest = format!(
+        "sha256:{}",
+        sha256_hex(serde_json::to_string(&value)?.as_bytes())
+    );
     let mut integrity = EvidenceIntegrity {
         path: path.display().to_string(),
         digest: digest.clone(),

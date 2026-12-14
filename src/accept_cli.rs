@@ -214,6 +214,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         reports.push(report);
         evidence.push(integrity);
     }
+    let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let changed_paths = match (&a.diff, &a.changed_files) {
         (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
         (None, Some(f)) => Some(
@@ -237,10 +238,11 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         &GateOptions {
             expected_policy_digest: a.policy_digest.clone(),
             changed_paths,
-            policy_repo_path: repo_relative(&a.repo, &a.policy),
+            policy_repo_path: repo_relative(&repo_top, &a.policy),
+            changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             approval,
             approver_key: a.approver_key.clone(),
-            repo_root: Some(gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone())),
+            repo_root: Some(repo_top.clone()),
             evidence,
         },
     )?;
@@ -266,10 +268,14 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
         set.add(globset::Glob::new(p)?);
     }
     let set = set.build()?;
-    let policy_rel = repo_relative(&a.repo, &a.policy);
+    let root = gate::repo_toplevel(&a.repo)?;
+    let policy_rel = repo_relative(&root, &a.policy);
     let hits: Vec<String> = changed
         .into_iter()
-        .filter(|c| set.is_match(c) || policy_rel.as_deref() == Some(c.as_str()))
+        .filter(|c| {
+            let slash = c.replace('\\', "/");
+            set.is_match(c) || set.is_match(&slash) || policy_rel.as_deref() == Some(slash.as_str())
+        })
         .collect();
     if hits.is_empty() {
         anyhow::bail!("the change does not modify any protected path; nothing to approve");
@@ -277,7 +283,6 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
     if a.valid_for == 0 {
         anyhow::bail!("--valid-for must be at least 1 hour");
     }
-    let root = gate::repo_toplevel(&a.repo)?;
     let cd = gate::content_changes_digest(&root, &hits)?;
     let expires_at = jiff::Timestamp::now()
         .checked_add(jiff::SignedDuration::from_hours(i64::from(a.valid_for)))

@@ -174,6 +174,26 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
             _ => {}
         }
     }
+    // A list of changed paths is a claim by whoever ran the gate; only a
+    // diff the gate computed from git shows what the change touched.
+    let from_git = |d: &Decision| {
+        d.protection
+            .changed_paths_from
+            .as_deref()
+            .is_some_and(|f| f.starts_with("diff:"))
+    };
+    if f.protection.changed_paths_checked && !from_git(f) {
+        if from_git(o) {
+            weaker.push(
+                "the original decision computed the changed paths from git, the fresh one took a supplied list".into(),
+            );
+        } else {
+            unchecked.push(
+                "the fresh decision's changed paths were a supplied list, not computed from git"
+                    .into(),
+            );
+        }
+    }
     c = if !weaker.is_empty() {
         c.verdict(CheckVerdict::Fail)
     } else if !unchecked.is_empty() {

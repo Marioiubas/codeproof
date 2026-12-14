@@ -421,6 +421,7 @@ fn a_remediation_must_be_judged_as_strictly_and_on_new_evidence() {
     let strict = GateOptions {
         expected_policy_digest: Some(digest),
         changed_paths: Some(vec!["src/lib.rs".into()]),
+        changed_paths_from: Some("diff:HEAD".into()),
         ..Default::default()
     };
     let failing = AcceptanceReport::new(
@@ -759,4 +760,204 @@ fn every_mutated_approval_field_fails_verification() {
     for (what, a) in &variants {
         assert_eq!(outcome(a), Outcome::Block, "mutated {what} still accepted");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Found by the v0.23 debug pass
+// ---------------------------------------------------------------------------
+
+// @req(CP-51)
+#[test]
+fn a_protected_file_is_hashed_under_its_exact_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // `a\b` is one file name on Unix; it must not be read as `a/b`.
+    let name = if cfg!(windows) { "a_b" } else { "a\\b" };
+    let rel = format!("protected/{name}");
+    write(root, &rel, "reviewed");
+    let before = content_changes_digest(root, std::slice::from_ref(&rel)).unwrap();
+    write(root, &rel, "EVIL unreviewed");
+    assert_ne!(
+        content_changes_digest(root, std::slice::from_ref(&rel)).unwrap(),
+        before
+    );
+    // Paths that leave the repository are refused, not hashed.
+    for bad in ["../outside", "/etc/hostname", "protected/../../x"] {
+        assert!(
+            content_changes_digest(root, &[bad.to_string()]).is_err(),
+            "{bad}"
+        );
+    }
+    // A changed path that is a plain directory cannot be bound to content.
+    std::fs::create_dir_all(root.join("protected/dir")).unwrap();
+    git(root, &["init", "-q"]);
+    assert!(content_changes_digest(root, &["protected/dir".to_string()]).is_err());
+}
+
+// @req(CP-51)
+#[test]
+fn a_submodule_is_bound_to_its_checked_out_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    write(&sub, "f", "1");
+    git(&sub, &["add", "-A"]);
+    git(&sub, &["commit", "-qm", "a"]);
+    let paths = vec!["sub".to_string()];
+    let a = content_changes_digest(dir.path(), &paths).unwrap();
+    write(&sub, "f", "2");
+    git(&sub, &["commit", "-qam", "b"]);
+    assert_ne!(content_changes_digest(dir.path(), &paths).unwrap(), a);
+}
+
+// @req(CP-51)
+#[test]
+fn the_gate_sees_untracked_protected_files_and_policy_edits_from_a_subdirectory() {
+    let (dir, policy, report) = repo();
+    let root = dir.path().join("repo");
+    write(&root, "sub/keep.txt", "x");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "sub"]);
+    write(&root, "golden/new.jsonl", "evil\n");
+    std::fs::write(&policy, format!("{POLICY}# loosened\n")).unwrap();
+    let out = gate(&root.join("sub"), &policy, &report, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("golden/new.jsonl"), "{t}");
+    assert!(t.contains("policy.toml"), "{t}");
+}
+
+// @req(CP-51)
+#[test]
+fn a_sealed_report_with_extreme_floats_stays_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, pubkey) = keypair(dir.path(), "ci");
+    let mut r = passing("1");
+    let c = &mut r.checks[0];
+    for (i, v) in [
+        5.3282475796293524e-09,
+        2.2790121708605243e+274,
+        1e-300,
+        0.1 + 0.2,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.measurements.insert(format!("m{i}"), v);
+    }
+    let p = write(dir.path(), "fl.json", &r.to_json().unwrap());
+    let s = bin()
+        .arg("seal")
+        .arg(&p)
+        .arg("--sign-key")
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(s.status.success(), "{}", text(&s));
+    let (loaded, integrity) = load_report_checked(&p, Some(&pubkey)).unwrap();
+    assert_eq!(
+        integrity.integrity,
+        Integrity::Signed,
+        "{:?}",
+        integrity.note
+    );
+    assert_eq!(loaded.verdict, CheckVerdict::Pass);
+}
+
+// @req(CP-51)
+#[test]
+fn input_digest_covers_tracked_files_that_ignore_rules_match_and_skips_caches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, ".gitignore", "*.log\n");
+    write(root, ".ignore", "tests/\n");
+    write(root, "tests/data/expected.log", "3\n");
+    write(root, "tests/test_a.py", "def test_a(): assert True\n");
+    git(root, &["add", "-f", "-A"]);
+    git(root, &["add", "-f", "tests/data/expected.log"]);
+    git(root, &["commit", "-qm", "i"]);
+    let base = codeproof::artifact::input_tree_digest(root).unwrap();
+    write(root, "tests/data/expected.log", "4\n");
+    assert_ne!(codeproof::artifact::input_tree_digest(root).unwrap(), base);
+    write(root, "tests/data/expected.log", "3\n");
+    write(root, "tests/test_a.py", "def test_a(): pass\n");
+    assert_ne!(codeproof::artifact::input_tree_digest(root).unwrap(), base);
+    write(root, "tests/test_a.py", "def test_a(): assert True\n");
+    assert_eq!(codeproof::artifact::input_tree_digest(root).unwrap(), base);
+    // Caches a test run writes anywhere in the tree are outputs.
+    write(root, "pkg/__pycache__/m.cpython-312.pyc", "x");
+    write(root, "pkg/.pytest_cache/v", "x");
+    write(root, ".pytest_cache/v", "x");
+    assert_eq!(codeproof::artifact::input_tree_digest(root).unwrap(), base);
+}
+
+// @req(CP-51)
+#[test]
+fn reformatting_a_report_is_not_new_evidence_and_a_supplied_list_is_not_a_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let p1 = write(root, "a.json", &passing("1").to_json().unwrap());
+    let compact = serde_json::to_string(
+        &serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&p1).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let p2 = write(root, "b.json", &compact);
+    let (_, i1) = load_report_checked(&p1, None).unwrap();
+    let (_, i2) = load_report_checked(&p2, None).unwrap();
+    assert_eq!(i1.digest, i2.digest, "same report, different whitespace");
+
+    let (gate_key, gate_pub) = keypair(root, "gate");
+    let policy = write(root, "policy.toml", POLICY);
+    let digest = Policy::load(&policy).unwrap().digest;
+    let from_git = GateOptions {
+        expected_policy_digest: Some(digest.clone()),
+        changed_paths: Some(vec![]),
+        changed_paths_from: Some("diff:HEAD".into()),
+        ..Default::default()
+    };
+    let failing = AcceptanceReport::new(
+        software("1"),
+        vec![
+            Check::new("tests.suite", "suite", EvidenceKind::Observed).verdict(CheckVerdict::Fail),
+        ],
+    );
+    let original = decision(&policy, failing, &from_git, &gate_key);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let listed = GateOptions {
+        expected_policy_digest: Some(digest),
+        changed_paths: Some(vec![]),
+        ..Default::default()
+    };
+    let fresh = decision(&policy, passing("2"), &listed, &gate_key);
+    assert_eq!(fresh.protection.changed_paths_from.as_deref(), Some("list"));
+    let (op, fp) = (root.join("o.json"), root.join("f.json"));
+    let r = reevaluate(&RemediationInput {
+        original: &original,
+        original_path: &op,
+        fresh: &fresh,
+        fresh_path: &fp,
+        gate_key: &gate_pub,
+        proposer_keys: &[],
+    })
+    .unwrap();
+    let c = r
+        .checks
+        .iter()
+        .find(|c| c.id == "remediation.protection_as_strict")
+        .unwrap();
+    assert_eq!(c.verdict, CheckVerdict::Fail, "{:?}", c.reasons);
+}
+
+// @req(CP-51)
+#[test]
+fn compare_survives_a_non_ascii_tree_hash() {
+    let mut base = report(&["R-1"], Verdict::Pass, "sha256:a");
+    base.source_tree_hash = "aéééééééééééé".into();
+    let mut cur = report(&["R-1"], Verdict::Pass, "sha256:a");
+    cur.requirements[0].status = codeproof::model::EvidenceStatus::Failed;
+    base.requirements[0].status = codeproof::model::EvidenceStatus::Verified;
+    let d = compare_reports(&base, &cur);
+    assert!(d.has_regressions);
 }

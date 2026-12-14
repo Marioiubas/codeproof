@@ -425,6 +425,7 @@ fn remediation_needs_same_policy_a_newer_accept_and_an_independent_approver() {
     let pinned = GateOptions {
         expected_policy_digest: Some(policy.digest.clone()),
         changed_paths: Some(vec!["src/lib.rs".into()]),
+        changed_paths_from: Some("diff:HEAD".into()),
         ..Default::default()
     };
     let original = signed(&policy, CheckVerdict::Fail, &pinned, &gate_key);
@@ -509,6 +510,7 @@ fn remediation_needs_same_policy_a_newer_accept_and_an_independent_approver() {
         let opts = GateOptions {
             expected_policy_digest: Some(policy.digest.clone()),
             changed_paths: Some(touched.clone()),
+            changed_paths_from: Some("diff:HEAD".into()),
             approval: Some(approve(key, by)),
             approver_key: Some(approver_pub),
             repo_root: Some(repo.clone()),
