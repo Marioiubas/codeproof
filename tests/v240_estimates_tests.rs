@@ -248,14 +248,15 @@ fn zero_width_and_non_finite_estimates_are_defective() {
 // @req(CP-52)
 #[test]
 fn sequential_confidence_spends_a_convergent_series() {
-    let mut spent = 0.0;
     let mut prev = 0.0;
     for k in 1..=10_000u32 {
         let c = sequential_confidence(0.95, k);
         assert!(c > prev && c < 1.0);
         prev = c;
-        spent += 1.0 - c;
     }
+    let spent: f64 = (1..=10_000u32)
+        .map(|k| 1.0 - sequential_confidence(0.95, k))
+        .sum();
     assert!(spent < 0.05, "{spent}");
     assert!(sequential_confidence(0.95, 0).is_nan());
     assert!(
