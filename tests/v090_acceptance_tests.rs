@@ -113,10 +113,22 @@ min_agreement = 0.6
             .verdict(CheckVerdict::Pass)
             .attr("judge", "llm");
         if let Some(k) = kappa {
-            c = c.measure("agreement_kappa", k);
+            c = c
+                .measure("agreement_kappa", k)
+                .measure("n_calibration", 40.0);
         }
         model_report(vec![c])
     };
+    // Since 0.24.0, κ without a recorded calibration size of at least 30
+    // does not count.
+    let mut no_size = judged(Some(0.9));
+    no_size.checks[0].measurements.remove("n_calibration");
+    assert_ne!(rule_outcome(policy, no_size), RuleOutcome::Satisfied);
+    let mut small = judged(Some(0.9));
+    small.checks[0]
+        .measurements
+        .insert("n_calibration".into(), 12.0);
+    assert_ne!(rule_outcome(policy, small), RuleOutcome::Satisfied);
     assert_ne!(rule_outcome(policy, judged(None)), RuleOutcome::Satisfied);
     assert_ne!(
         rule_outcome(policy, judged(Some(0.3))),
