@@ -925,13 +925,23 @@ fn busy(mut stream: TcpStream, why: &str, drain: bool) {
     // Closing a socket with unread input makes the kernel send a reset,
     // which can reach the client before the 503 does. Say we are done
     // writing, then drain briefly (bounded in bytes and time) so the close
-    // is orderly. This runs on the accept thread, so keep it short.
+    // is orderly. Without `drain` this runs on the accept thread, so it
+    // only takes what has already arrived and never waits.
     let _ = stream.shutdown(std::net::Shutdown::Write);
+    let mut sink = [0u8; 4096];
     if !drain {
+        if stream.set_nonblocking(true).is_ok() {
+            let mut drained = 0usize;
+            while drained < MAX_HEADERS {
+                match stream.read(&mut sink) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => drained += n,
+                }
+            }
+        }
         return;
     }
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
-    let mut sink = [0u8; 4096];
     let start = Instant::now();
     let mut drained = 0usize;
     while drained < MAX_HEADERS && start.elapsed() < Duration::from_millis(50) {

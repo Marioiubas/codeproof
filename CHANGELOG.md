@@ -56,6 +56,7 @@ Enterprise deployment and ecosystem. CodeProof can run as a shared service for m
 - `audit append --kind decision` accepted any JSON. It now requires a decision record that matches its digest.
 - The language server cleared one folder's diagnostics when a second folder was opened. Published diagnostics are now tracked per root.
 - The language server mapped diagnostics to the resolved path when the editor named a symlinked root. It now uses the root the editor named.
+- Past 64 rejections at once, a rejected client could get a connection reset instead of its 503 (seen on macOS). The inline answer now reads what the client already sent, without waiting, before closing.
 - `api --queue 0` started a server that refused every analysis. It is now refused at startup, like zero workers or connections.
 - Token comparison no longer leaks the token's length (it compares SHA-256 digests in constant time).
 

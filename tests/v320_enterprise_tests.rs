@@ -892,7 +892,9 @@ mod debug_pass {
     // @req(CP-60)
     #[test]
     fn silent_rejected_connections_do_not_stall_the_accept_loop() {
-        const FLOOD: usize = 100;
+        // Below the server's limit of 64 rejections answered at once, so
+        // every one is answered off the accept thread with an orderly close.
+        const FLOOD: usize = 60;
         let cfg = HttpConfig {
             limits: Limits {
                 per_ip: 1,
@@ -911,9 +913,9 @@ mod debug_pass {
         let (st, _, body) = get(&addr, "/healthz", None);
         assert_eq!(st, 503, "{body}");
         // Before the fix each silent connection held the accept thread for
-        // up to 50 ms: 100 of them delayed this answer by about 5 s.
+        // up to 50 ms: 60 of them delayed this answer by about 3 s.
         assert!(
-            t.elapsed() < Duration::from_millis(2500),
+            t.elapsed() < Duration::from_millis(2000),
             "{:?}",
             t.elapsed()
         );
