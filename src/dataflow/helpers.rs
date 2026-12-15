@@ -59,6 +59,16 @@ pub struct FileHelpers {
     /// through one (`ReactDOM.render`) is never a call to a helper, whatever
     /// its method is named. Per file, so not merged by [`FileHelpers::extend`].
     pub foreign: BTreeSet<String>,
+    /// Callees, exactly as written in this file, that the symbol index
+    /// resolved through an import to an asserting definition (`check`,
+    /// `h.check`, `testutil.Equal`). Per file, like `foreign`.
+    #[serde(default)]
+    pub imported_asserting: BTreeSet<String>,
+    /// Bare names this file imports from a definition the symbol index
+    /// proved does not assert: the import rebinds the name, so a
+    /// same-named helper of the package scope is not what it calls.
+    #[serde(default)]
+    pub shadowed: BTreeSet<String>,
 }
 
 impl FileHelpers {
@@ -71,6 +81,10 @@ impl FileHelpers {
         self.returns_value
             .extend(other.returns_value.iter().cloned());
         self.overridden.extend(other.overridden.iter().cloned());
+        // Empty in scope unions; set only on the view one file gets.
+        self.imported_asserting
+            .extend(other.imported_asserting.iter().cloned());
+        self.shadowed.extend(other.shadowed.iter().cloned());
         for (name, callees) in &other.calls {
             self.calls
                 .entry(name.clone())
@@ -115,6 +129,8 @@ impl FileHelpers {
             && self.returns_value.is_empty()
             && self.calls.is_empty()
             && self.overridden.is_empty()
+            && self.imported_asserting.is_empty()
+            && self.shadowed.is_empty()
     }
 
     /// A call to an asserting helper: by its bare name, through `self`/
@@ -123,6 +139,12 @@ impl FileHelpers {
     /// shares the helper's name.
     pub fn is_asserting_call(&self, callee: &str) -> bool {
         let callee = callee.trim();
+        if self.imported_asserting.contains(callee) {
+            return true;
+        }
+        if self.shadowed.contains(callee) {
+            return false;
+        }
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
         if !self.asserting.contains(base) {
             return false;
@@ -261,10 +283,25 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 } else {
                     h.returns_value.insert(name.clone());
                 }
-                if let Some(body) = n.child_by_field_name("body")
-                    && go_text_asserts(node_text(body, source))
-                {
-                    h.asserting.insert(name);
+                if let Some(body) = n.child_by_field_name("body") {
+                    if go_text_asserts(node_text(body, source)) {
+                        h.asserting.insert(name);
+                    } else {
+                        // What it calls, by function name, so a helper that
+                        // calls an asserting helper asserts too.
+                        let mut callees = BTreeSet::new();
+                        let mut inner = vec![body];
+                        while let Some(c) = inner.pop() {
+                            if c.kind() == "call_expression"
+                                && let Some(f) = c.child_by_field_name("function")
+                            {
+                                callees.insert(base_name(node_text(f, source)).to_string());
+                            }
+                            let mut w = c.walk();
+                            inner.extend(c.children(&mut w));
+                        }
+                        h.record_calls(&name, callees);
+                    }
                 }
             }
         }

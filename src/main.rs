@@ -465,6 +465,34 @@ enum Commands {
         #[arg(long, requires = "perf")]
         generate: Option<PathBuf>,
     },
+    /// Show the repository symbol index: imports resolved per language,
+    /// definitions summarized as asserting or not, and every import it
+    /// abstained on
+    Index {
+        /// Repository root to index
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        #[arg(long, value_enum, default_value_t = BasicFormat::Terminal)]
+        format: BasicFormat,
+        /// Worker threads (0 = one per core)
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+    },
+    /// Select the test files a change can affect, through the import
+    /// graph. Conservative: what cannot be scoped selects every test
+    Impact {
+        /// Repository root
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Git revision to compare the working tree against
+        #[arg(long)]
+        base: String,
+        #[arg(long, value_enum, default_value_t = BasicFormat::Terminal)]
+        format: BasicFormat,
+        /// Worker threads (0 = one per core)
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+    },
     /// Convert a verification report into a unified acceptance report (schema 1.0)
     Evidence(accept_cli::EvidenceArgs),
     /// Evaluate evidence against a release policy: accept (0), block (1) or escalate (3)
@@ -1179,6 +1207,31 @@ fn run() -> Result<ExitCode> {
         }
         Commands::Explain { rule } => {
             print!("{}", term::paint(&render_rule_explanation(&rule)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Index { path, format, jobs } => {
+            let root = codeproof::verifier::resolve_project_root(&path)?;
+            let (config, _) = codeproof::config::CodeProofConfig::load(&root, None)?;
+            let report = codeproof::index::index_report(&root, &config, jobs)?;
+            match format {
+                BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                BasicFormat::Terminal => print!("{}", codeproof::index::render_index(&report)),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Impact {
+            path,
+            base,
+            format,
+            jobs,
+        } => {
+            let root = codeproof::verifier::resolve_project_root(&path)?;
+            let (config, _) = codeproof::config::CodeProofConfig::load(&root, None)?;
+            let report = codeproof::index::impact_report(&root, &config, &base, jobs)?;
+            match format {
+                BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                BasicFormat::Terminal => print!("{}", codeproof::index::render_impact(&report)),
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Doctor { path, format } => {

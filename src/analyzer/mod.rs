@@ -433,6 +433,7 @@ pub struct PackageIndex {
     typed_void: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
+    symbols: crate::index::SymbolIndex,
 }
 
 fn typed_key(l: Language) -> Option<&'static str> {
@@ -473,16 +474,22 @@ impl PackageIndex {
         // file order, so the result does not depend on the worker count.
         let extracted = par_map(files, jobs, |f| {
             let typed = typed_key(f.language);
+            let indexed = f.language != Language::Rust;
             let (scope, share) = match package_scope(f.language, &f.rel_path) {
                 Some(s) => s,
-                // Go production files: only their return types are indexed.
-                None if typed.is_some() => (String::new(), Share::Nothing),
+                // Go production files: only their return types and
+                // symbols are indexed.
+                None if typed.is_some() || indexed => (String::new(), Share::Nothing),
                 None => return None,
             };
-            if share == Share::Nothing && typed.is_none() && f.language != Language::Python {
+            if share == Share::Nothing && typed.is_none() && !indexed {
                 return None;
             }
-            type Extract = Option<(FileHelpers, Option<Vec<(String, Vec<String>, Vec<String>)>>)>;
+            type Extract = Option<(
+                FileHelpers,
+                Option<Vec<(String, Vec<String>, Vec<String>)>>,
+                Option<crate::index::FileSymbols>,
+            )>;
             let key = cache.map(|_| crate::analysis_cache::extract_key(f));
             let cached: Option<Extract> = match (cache, &key) {
                 (Some(c), Some(k)) => c.get_extract(k),
@@ -503,18 +510,47 @@ impl PackageIndex {
                     } else {
                         None
                     };
-                    Some((h, classes))
+                    let symbols = indexed
+                        .then(|| {
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                crate::index::file_symbols(f.language, tree.root_node(), &f.source)
+                            }))
+                            .ok()
+                        })
+                        .flatten();
+                    Some((h, classes, symbols))
                 })();
                 if let (Some(c), Some(k)) = (cache, &key) {
                     c.put_extract(k, &fresh);
                 }
                 fresh
             });
-            let (h, classes) = extract?;
-            Some((scope, share, typed, h, classes))
+            let (h, classes, symbols) = extract?;
+            Some((scope, share, typed, h, classes, symbols))
         });
+        // The symbol index reads every file's own helpers and symbols,
+        // before scope sharing filters them.
+        let symbols = {
+            let inputs: Vec<crate::index::IndexInput<'_>> = files
+                .iter()
+                .zip(&extracted)
+                .filter_map(|(f, item)| {
+                    let (_, _, _, h, _, Some(sym)) = item.as_ref()? else {
+                        return None;
+                    };
+                    Some(crate::index::IndexInput {
+                        rel_path: &f.rel_path,
+                        abs_path: &f.abs_path,
+                        language: f.language,
+                        helpers: h,
+                        symbols: sym,
+                    })
+                })
+                .collect();
+            crate::index::SymbolIndex::build(&inputs, jobs)
+        };
         for item in extracted {
-            let Some((scope, share, typed, mut h, classes)) = item else {
+            let Some((scope, share, typed, mut h, classes, _)) = item else {
                 continue;
             };
             {
@@ -553,7 +589,13 @@ impl PackageIndex {
             typed_void,
             typed_value,
             py_overridden,
+            symbols,
         }
+    }
+
+    /// The repository's symbol index.
+    pub fn symbol_index(&self) -> &crate::index::SymbolIndex {
+        &self.symbols
     }
 
     /// What `file` can see from the rest of the repository, if anything.
@@ -584,6 +626,18 @@ impl PackageIndex {
                     o.iter()
                         .filter(|cm| cm.rsplit('.').next().is_some_and(|m| idents.contains(m)))
                         .cloned(),
+                );
+            }
+        }
+        if let Some(b) = self.symbols.bindings(&file.rel_path) {
+            out.imported_asserting.extend(b.asserting.iter().cloned());
+            out.shadowed.extend(b.shadowed.iter().cloned());
+            // Java matches assertion helpers by method name.
+            if file.language == Language::Java {
+                out.asserting.extend(
+                    b.asserting
+                        .iter()
+                        .map(|c| c.rsplit('.').next().unwrap_or(c).to_string()),
                 );
             }
         }
@@ -687,7 +741,13 @@ fn analyze_source_with_helpers(
         Language::Python => {
             python::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
             if is_test_file {
-                crate::dataflow::analyze_python_dataflow(root, source, rel_path, &mut analysis);
+                crate::dataflow::analyze_python_dataflow_with_package(
+                    root,
+                    source,
+                    rel_path,
+                    package,
+                    &mut analysis,
+                );
             }
         }
         Language::Go => {

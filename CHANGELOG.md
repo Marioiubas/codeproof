@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.29.0] - 2026-12-15
+
+Scale II: a repository symbol index. Python, JavaScript/TypeScript, Java and Go imports are resolved to the files that define them, so a test is credited for an assertion made inside a helper only when its call resolves to that helper and the helper asserts. An unresolved import never grants credit: it is listed as an abstention, with the reason. `codeproof index` shows the index and `codeproof impact --base <REF>` selects the tests a change can reach.
+
+### Added
+- **Symbol index (`src/index/`):** per file, the functions it defines, its imports and its package, extracted from the tree-sitter tree already parsed for analysis and kept in the 0.28 cache.
+  - **Python:** absolute and relative imports, `from pkg import sub` as a submodule, `src/`/`lib/` layouts, re-exports through `__init__.py` (up to four hops). `importlib.import_module` and `__import__` are dynamic.
+  - **JavaScript/TypeScript:** relative ESM `import` and CommonJS `require`, including destructuring, `index` files and extension-less specifiers. Bare specifiers are external; `@/`, `~/` and `#` aliases are abstained on (tsconfig `paths` are not read).
+  - **Java:** packages, single-type, static and on-demand imports, nested classes, and the other classes of a file's own package.
+  - **Go:** the nearest `go.mod` module path; packages are directories, named by their package clause; dot imports bind every name.
+- **Function summaries:** a definition asserts if it asserts directly (only test-support code: test files, test directories, or files importing a test framework) or calls a resolved definition that asserts. It does not assert only when every callee is resolved and does not assert; recursion and unresolved callees stay Unknown.
+- **Resolved helper crediting:** a test's call to a name bound by an import credits the assertion only if that binding resolves to an asserting definition. A Python or JavaScript name imported from a repository module that is known not to assert is no longer credited by a same-named helper elsewhere.
+- **`codeproof index [PATH] [--format terminal|json] [--jobs N]`:** per-language files, modules, definitions, imports (resolved, external, abstained), definitions that assert, do not, or are unknown, and every abstention with its file, line, import and reason (index report schema 1.0).
+- **`codeproof impact [PATH] --base <REF> [--format terminal|json]`:** the test files a change since `REF` can reach: changed tests, tests importing a changed file transitively, tests in the same package scope (or Go directory), and tests of the same language with an abstained import. A changed Rust file, build file or configuration file selects every test. Selection is file-level.
+- `CP-57` and `tests/v290_index_tests.rs`: 32 interprocedural fixtures (15 Python, 6 JavaScript, 5 Java, 6 Go: helpers two hops away, re-exports, same-named functions in another module, shadowed names, dynamic imports, recursion), of which the 0.28 analyzer gets 22 wrong.
+
+### Changed
+- **Python CP012:** a discarded call to an imported asserting helper is an assertion, not an ignored return.
+- **Go helpers record their callees,** so a helper that asserts through another helper is credited.
+- The analysis cache rule-set version is now `2026-12-analysis-2`, so 0.28 entries are not reused.
+
+### Performance
+- On 20,000 generated files (4 workers, cold, no cache) a scan takes 1.62 s against 1.17 s in 0.28 (+38%); on one worker 4.67 s against 3.83 s (+22%). The index build itself takes about 150 ms; most of the rest is extracting symbols from JavaScript production files, which 0.28 did not parse. Warm scans reuse cached symbols.
+
+### Corpus
+- gson `SqlTypesGsonTest:54` is no longer assertionless: it calls `DefaultTypeAdaptersTest.testNullSerializationAndDeserialization`, which asserts. No other finding changed in gson, ripgrep, cobra, flask, express or requests.
+- Index coverage: gson 1,148 imports resolved, 1,662 external, 20 abstained; flask 347 resolved, 7 abstained; express 142 resolved, 5 abstained; requests 3 abstained; cobra 2 Go modules.
+
+### Deviations from the roadmap
+- Rust is not indexed: `mod`/`use` resolution is left to a later release; Rust helper crediting is unchanged.
+- `verify --diff` mutation is not yet scoped by the impact selection; `impact` reports the selection only. The diff-scoped mutation criterion (≤20% of mutants, ≥95% agreement) is therefore not met in this release.
+- Summaries record asserts / does not assert / unknown only; returns-receiver, void, pure and throws are not computed.
+- tsconfig `paths` are not read; such imports are abstained on.
+- The corpus criterion was met with one justified removal (gson); CP012 counts in ripgrep and cobra did not change.
+
 ## [0.28.0] - 2026-12-15
 
 Scale I: parallel, incremental, monorepo-native. Analysis runs on every core and replays unchanged files from a per-file cache, and neither changes a byte of the report. A monorepo root verifies its members, and `verify --affected` picks the members a change reaches. On 4 cores a cold scan of 100,000 generated files (1.04M lines) takes 5.8 s, against 18.5 s on one worker, and a re-scan after a one-file change takes 1.3 s.

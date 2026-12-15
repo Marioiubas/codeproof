@@ -30,6 +30,7 @@ pub mod api;
 pub mod api_http;
 pub mod config;
 pub mod html;
+pub mod index;
 pub mod mcp;
 pub mod model;
 pub mod report;

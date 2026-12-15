@@ -409,6 +409,9 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Dynamic languages (Python and JS monkeypatching) defeat resolution. Mitigation: unresolved → Unknown, which suppresses rather than invents findings, and abstentions are reported.
 - Scope creep into a type checker. Mitigation: summaries only, no type inference beyond declared types.
 
+
+**Status: shipped.** Deviations: Rust `mod`/`use` is not indexed; `verify --diff` mutation is not yet scoped by `impact`, so the diff-scoped mutation criterion is not met; summaries are asserts / does not assert / unknown only (no returns-receiver, void, pure or throws); tsconfig `paths` are abstained on; the corpus changed by one justified gson removal, with no CP012 change in ripgrep or cobra. Index overhead on 20,000 generated files: +38% cold on 4 workers, +22% on one.
+
 ---
 
 ## v0.30.0: More languages and frameworks
