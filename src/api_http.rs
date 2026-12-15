@@ -424,18 +424,25 @@ pub fn serve(listener: TcpListener, cfg: &HttpConfig, max_requests: Option<usize
                         busy(stream);
                     } else {
                         let active = Arc::clone(&active);
-                        scope.spawn(move || {
-                            let outcome =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    handle_connection(stream, cfg)
-                                }));
-                            match outcome {
-                                Ok(Err(e)) => eprintln!("api: {e:#}"),
-                                Err(_) => eprintln!("api: a request handler panicked"),
-                                Ok(Ok(())) => {}
-                            }
-                            active.fetch_sub(1, Ordering::SeqCst);
-                        });
+                        // Requests run the analyzers: give each connection
+                        // the analysis stack, not the 2 MB thread default.
+                        let spawned = std::thread::Builder::new()
+                            .stack_size(crate::analyzer::ANALYSIS_STACK)
+                            .spawn_scoped(scope, move || {
+                                let outcome =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        handle_connection(stream, cfg)
+                                    }));
+                                match outcome {
+                                    Ok(Err(e)) => eprintln!("api: {e:#}"),
+                                    Err(_) => eprintln!("api: a request handler panicked"),
+                                    Ok(Ok(())) => {}
+                                }
+                                active.fetch_sub(1, Ordering::SeqCst);
+                            });
+                        if let Err(e) = spawned {
+                            eprintln!("api: cannot start a connection thread: {e}");
+                        }
                     }
                 }
                 Err(e) => eprintln!("api: accept failed: {e}"),

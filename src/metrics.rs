@@ -2,10 +2,20 @@ use crate::analyzer::ScannedFile;
 use crate::language::Language;
 use crate::model::{FunctionComplexity, QualityMetrics, TestCase};
 use std::path::Path;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 /// Computes cyclomatic complexity hotspots and test assertion density across the repository.
 pub fn compute_quality_metrics(
+    files: &[ScannedFile],
+    tests: &[TestCase],
+    complexity_threshold: usize,
+) -> QualityMetrics {
+    crate::analyzer::with_large_stack(|| {
+        compute_quality_metrics_inner(files, tests, complexity_threshold)
+    })
+}
+
+fn compute_quality_metrics_inner(
     files: &[ScannedFile],
     tests: &[TestCase],
     complexity_threshold: usize,
@@ -23,14 +33,7 @@ pub fn compute_quality_metrics(
         if Language::is_test_file(Path::new(&file.rel_path)) {
             continue;
         }
-        let mut parser = Parser::new();
-        if parser.set_language(&file.language.ts_language()).is_err() {
-            continue;
-        }
-        if crate::analyzer::depth_refusal(&file.source).is_some() {
-            continue;
-        }
-        let Some(tree) = parser.parse(&file.source, None) else {
+        let Ok(tree) = crate::analyzer::parse_guarded(file.language, &file.source) else {
             continue;
         };
         collect_function_complexities(

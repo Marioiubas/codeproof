@@ -254,7 +254,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         write_or_print(&format!("{json}\n"), Some(out))?;
     }
     match a.format {
-        GateFormat::Terminal => print!("{}", render_decision(&decision)),
+        GateFormat::Terminal => print!("{}", crate::term::paint(&render_decision(&decision))),
         GateFormat::Json => println!("{json}"),
     }
     Ok(ExitCode::from(decision.outcome.exit_code()))

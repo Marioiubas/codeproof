@@ -23,57 +23,70 @@ pub struct ScannedFile {
     pub source: String,
 }
 
-/// Files nested deeper than this are not parsed: the tree walkers recurse,
-/// and an adversarial file must not be able to exhaust the stack.
-pub const MAX_NESTING_DEPTH: usize = 2_000;
+/// Parse trees deeper than this are not walked: the tree walkers recurse,
+/// and an adversarial file must not be able to exhaust the stack. Brackets,
+/// indentation and operator chains (`not not … x`, `1+1+…`, `a?b:a?b:…`)
+/// all nest the tree, so the depth is measured on the parsed tree itself
+/// (tree-sitter parses iteratively), never on the text: brackets inside a
+/// comment or string cannot make a file unanalysable.
+pub const MAX_TREE_DEPTH: usize = 8_000;
 
-/// Upper bound on the syntactic nesting depth of `source`, computed without
-/// parsing: the deepest run of open brackets, or of indentation levels.
-/// String and comment contents are counted too, so the bound is conservative.
-pub fn nesting_depth(source: &str) -> usize {
-    let mut brackets = 0usize;
-    let mut max = 0usize;
-    for b in source.bytes() {
-        match b {
-            b'(' | b'[' | b'{' => {
-                brackets += 1;
-                max = max.max(brackets);
+/// Depth of the tree under `root`, measured without recursion; stops
+/// counting once `limit` is exceeded.
+pub fn tree_depth(root: Node<'_>, limit: usize) -> usize {
+    let mut cursor = root.walk();
+    let (mut depth, mut max) = (0usize, 0usize);
+    loop {
+        if cursor.goto_first_child() {
+            depth += 1;
+            max = max.max(depth);
+            if max > limit {
+                return max;
             }
-            b')' | b']' | b'}' => brackets = brackets.saturating_sub(1),
-            _ => {}
-        }
-    }
-    // Indentation levels (Python blocks nest without brackets).
-    let mut indents: Vec<usize> = vec![0];
-    for line in source.lines() {
-        let body = line.trim_start_matches([' ', '\t']);
-        if body.is_empty() || body.starts_with('#') {
             continue;
         }
-        let width = line.len() - body.len();
-        while indents.len() > 1 && width < *indents.last().unwrap_or(&0) {
-            indents.pop();
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return max;
+            }
+            depth -= 1;
         }
-        if width > *indents.last().unwrap_or(&0) {
-            indents.push(width);
-        }
-        max = max.max(indents.len() - 1);
     }
-    max
 }
 
-/// Why `source` is not parsed, if it is nested beyond [`MAX_NESTING_DEPTH`].
-pub fn depth_refusal(source: &str) -> Option<String> {
-    let depth = nesting_depth(source);
-    (depth > MAX_NESTING_DEPTH).then(|| {
-        format!("too deeply nested to analyse safely (depth {depth} > {MAX_NESTING_DEPTH})")
-    })
+/// Parses `source`, refusing (with the reason) a file whose parse tree is
+/// too deep to be walked safely.
+pub fn parse_guarded(
+    language: Language,
+    source: &str,
+) -> std::result::Result<tree_sitter::Tree, String> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&language.ts_language())
+        .map_err(|e| format!("cannot load the {} grammar: {e}", language.display_name()))?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| "the parser gave up on this file".to_string())?;
+    let depth = tree_depth(tree.root_node(), MAX_TREE_DEPTH);
+    if depth > MAX_TREE_DEPTH {
+        return Err(format!(
+            "too deeply nested to analyse safely (syntax tree depth over {MAX_TREE_DEPTH})"
+        ));
+    }
+    Ok(tree)
 }
+
+/// Stack size for threads that run the analyzers (virtual memory; only the
+/// pages actually used are committed).
+pub const ANALYSIS_STACK: usize = 256 * 1024 * 1024;
 
 /// Runs `f` on a thread with a large stack, so recursion over deep but
 /// admissible syntax trees cannot overflow the caller's (often 8 MB) stack.
 pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    const STACK: usize = 256 * 1024 * 1024;
+    const STACK: usize = ANALYSIS_STACK;
     std::thread::scope(|s| {
         match std::thread::Builder::new()
             .stack_size(STACK)
@@ -244,14 +257,7 @@ pub fn package_helpers(
         if share == Share::Nothing && typed.is_none() && f.language != Language::Python {
             continue;
         }
-        if depth_refusal(&f.source).is_some() {
-            continue;
-        }
-        let mut parser = Parser::new();
-        if parser.set_language(&f.language.ts_language()).is_err() {
-            continue;
-        }
-        let Some(tree) = parser.parse(&f.source, None) else {
+        let Ok(tree) = parse_guarded(f.language, &f.source) else {
             continue;
         };
         let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -347,29 +353,20 @@ fn analyze_source_with_helpers(
     package: Option<&crate::dataflow::helpers::FileHelpers>,
 ) -> Result<FileAnalysis> {
     let is_test_file = Language::is_test_file(Path::new(rel_path));
-    if let Some(reason) = depth_refusal(source) {
-        return Ok(FileAnalysis {
-            path: rel_path.to_string(),
-            language,
-            is_test_file,
-            findings: Vec::new(),
-            tests: Vec::new(),
-            suppressed_findings: 0,
-            unanalyzed: Some(reason),
-        });
-    }
-    let mut parser = Parser::new();
-    parser
-        .set_language(&language.ts_language())
-        .with_context(|| {
-            format!(
-                "Failed to load tree-sitter grammar for {}",
-                language.display_name()
-            )
-        })?;
-    let tree = parser
-        .parse(source, None)
-        .with_context(|| format!("Failed to parse {rel_path}"))?;
+    let tree = match parse_guarded(language, source) {
+        Ok(t) => t,
+        Err(reason) => {
+            return Ok(FileAnalysis {
+                path: rel_path.to_string(),
+                language,
+                is_test_file,
+                findings: Vec::new(),
+                tests: Vec::new(),
+                suppressed_findings: 0,
+                unanalyzed: Some(reason),
+            });
+        }
+    };
 
     let mut analysis = FileAnalysis {
         path: rel_path.to_string(),

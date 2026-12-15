@@ -83,6 +83,18 @@ pub fn render_sarif_findings_at(
     tool_version: &str,
     prefix: &str,
 ) -> Result<String> {
+    render_sarif_scan(findings, mutation, tool_version, prefix, &[])
+}
+
+/// [`render_sarif_findings_at`] plus an error-level `CP100` result for each
+/// file that could not be analysed, so code scanning never shows it clean.
+pub fn render_sarif_scan(
+    findings: &[Finding],
+    mutation: Option<&MutationSummary>,
+    tool_version: &str,
+    prefix: &str,
+    unanalyzed: &[(String, String)],
+) -> Result<String> {
     let rules = vec![
         rule_def(FindingKind::PlaceholderImpl),
         rule_def(FindingKind::SkippedTest),
@@ -99,6 +111,15 @@ pub fn render_sarif_findings_at(
         rule_def(FindingKind::CriticalBehaviorHiddenBehindMocks),
         rule_def(FindingKind::StaleRequirementEvidence),
         rule_def(FindingKind::WeakOracle),
+        json!({
+            "id": "CP100",
+            "name": "UnanalysedFile",
+            "shortDescription": { "text": "File could not be analysed" },
+            "help": {
+                "text": "The file's syntax tree is too deep to walk safely; its findings are unknown. Split or simplify it."
+            },
+            "defaultConfiguration": { "level": "error" }
+        }),
         json!({
             "id": "CP101",
             "name": "SurvivingMutant",
@@ -125,6 +146,15 @@ pub fn render_sarif_findings_at(
             "level": level,
             "message": { "text": format!("{}: {}", f.kind.label(), f.message) },
             "locations": [location(prefix, &f.file, f.line, f.column)]
+        }));
+    }
+
+    for (file, reason) in unanalyzed {
+        results.push(json!({
+            "ruleId": "CP100",
+            "level": "error",
+            "message": { "text": format!("Not analysed: {reason}. Its findings are unknown.") },
+            "locations": [location(prefix, file, 1, 1)]
         }));
     }
 

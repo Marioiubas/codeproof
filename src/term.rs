@@ -101,6 +101,13 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
+/// [`sanitize`] for a Markdown code span or table cell: backticks (which
+/// would close the span) and pipes (which would split the cell) are
+/// replaced, so a file name cannot forge headings, HTML or table rows.
+pub fn md_inline(s: &str) -> String {
+    sanitize(s).replace('`', "'").replace('|', "\\|")
+}
+
 fn push_visible(out: &mut String, c: char) {
     let control = c.is_control() && c != '\n' && c != '\t';
     // Bidirectional overrides can reorder what a reviewer reads.

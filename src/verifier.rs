@@ -332,7 +332,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 
     let mut inconclusive_gates = inconclusive_gates;
     for (path, reason) in &unanalyzed {
-        inconclusive_gates.push(format!("{path}: not analysed: {reason}"));
+        inconclusive_gates.push(format!(
+            "{}: not analysed: {reason}",
+            crate::term::sanitize(path)
+        ));
     }
     // No evidence is not a pass: an empty tree or a suite with nothing to map
     // must surface as INCONCLUSIVE rather than green.
@@ -409,7 +412,6 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 fn sanitize_finding(mut finding: Finding) -> Finding {
     finding.snippet = crate::term::neutralize(&strip_escapes(&redact_secrets(&finding.snippet)));
     finding.message = crate::term::sanitize(&redact_secrets(&finding.message));
-    finding.file = crate::term::sanitize(&finding.file);
     finding
 }
 

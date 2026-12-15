@@ -4,7 +4,7 @@ use crate::language::Language;
 use crate::model::Mutant;
 use std::collections::BTreeMap;
 use std::path::Path;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 /// Generated mutant candidates along with the total eligible population before capping.
 #[derive(Debug, Clone)]
@@ -17,6 +17,17 @@ pub struct GeneratedMutants {
 /// When `diff_scope` is provided, only mutants whose line falls inside changed hunks are kept.
 /// Mutants are evenly distributed across files up to `max_mutants`.
 pub fn generate_mutants(
+    files: &[ScannedFile],
+    filter: Option<&str>,
+    max_mutants: usize,
+    diff_scope: Option<&DiffScope>,
+) -> GeneratedMutants {
+    crate::analyzer::with_large_stack(|| {
+        generate_mutants_inner(files, filter, max_mutants, diff_scope)
+    })
+}
+
+fn generate_mutants_inner(
     files: &[ScannedFile],
     filter: Option<&str>,
     max_mutants: usize,
@@ -39,15 +50,8 @@ pub fn generate_mutants(
             continue;
         }
 
-        let mut parser = Parser::new();
-        if parser.set_language(&file.language.ts_language()).is_err() {
-            continue;
-        }
         // Too deeply nested: no mutants (the file is reported unanalysed).
-        if crate::analyzer::depth_refusal(&file.source).is_some() {
-            continue;
-        }
-        let Some(tree) = parser.parse(&file.source, None) else {
+        let Ok(tree) = crate::analyzer::parse_guarded(file.language, &file.source) else {
             continue;
         };
 

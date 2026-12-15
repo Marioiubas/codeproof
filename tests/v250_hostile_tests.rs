@@ -2,9 +2,7 @@
 //!
 //! No repository content can abort, hang, escape or inject into CodeProof.
 
-use codeproof::analyzer::{
-    MAX_NESTING_DEPTH, analyze_source, collect_source_files, depth_refusal, nesting_depth,
-};
+use codeproof::analyzer::{MAX_TREE_DEPTH, analyze_source, collect_source_files, parse_guarded};
 use codeproof::api_http::{self, HttpConfig};
 use codeproof::config::{CodeProofConfig, ContractSpec};
 use codeproof::contracts::{ContractRunConfig, run_requirement_contracts};
@@ -49,15 +47,19 @@ fn lang_of(file: &str) -> Language {
 
 // @req(CP-53)
 #[test]
-fn nesting_depth_counts_brackets_and_indentation() {
-    assert_eq!(nesting_depth("f(a[b{c}])"), 3);
-    assert_eq!(nesting_depth(")))((("), 3);
-    assert_eq!(nesting_depth("def f():\n    if x:\n        pass\n"), 2);
-    // Comments and blank lines do not open blocks.
-    assert_eq!(nesting_depth("a\n\n        # c\nb\n"), 0);
-    assert!(depth_refusal(&"(".repeat(MAX_NESTING_DEPTH)).is_none());
-    let r = depth_refusal(&"(".repeat(MAX_NESTING_DEPTH + 1)).unwrap();
-    assert!(r.contains("too deeply nested"), "{r}");
+fn depth_is_measured_on_the_tree_not_the_text() {
+    // Brackets inside a comment or string cannot hide a file.
+    let commented = format!(
+        "// {}\nfunction f() {{ throw new Error('not implemented'); }}\n",
+        "(".repeat(50_000)
+    );
+    assert!(parse_guarded(Language::JavaScript, &commented).is_ok());
+    let quoted = format!("s = \"{}\"\n", "[".repeat(50_000));
+    assert!(parse_guarded(Language::Python, &quoted).is_ok());
+    // Operator chains nest the tree with no bracket at all.
+    let chain = format!("x = {}y\n", "not ".repeat(MAX_TREE_DEPTH + 10));
+    let why = parse_guarded(Language::Python, &chain).unwrap_err();
+    assert!(why.contains("too deeply nested"), "{why}");
 }
 
 // @req(CP-53)
@@ -69,7 +71,7 @@ fn deep_files_in_every_family_are_unanalysed_not_fatal() {
         assert!(a.unanalyzed.is_some(), "{lang}");
         assert!(a.findings.is_empty() && a.tests.is_empty());
         // Just below the cap is analysed, on the large stack.
-        let (file, src) = deep(lang, MAX_NESTING_DEPTH - 4);
+        let (file, src) = deep(lang, 1_996);
         let a = analyze_source(&file, lang_of(&file), &src).unwrap();
         assert_eq!(a.unanalyzed, None, "{lang}");
     }
@@ -151,6 +153,13 @@ fn mutants_are_only_written_to_regular_files_inside_the_workspace() {
     assert!(write_contained(ws.path(), &ws.path().join("out/victim.py"), b"PWNED").is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
 
+    // Even a link that stays inside the workspace is not written through.
+    symlink(ws.path().join("src/ok.py"), ws.path().join("inner.py")).unwrap();
+    assert!(write_contained(ws.path(), &ws.path().join("inner.py"), b"X").is_err());
+    assert_eq!(
+        fs::read_to_string(ws.path().join("src/ok.py")).unwrap(),
+        "a\n"
+    );
     write_contained(ws.path(), &ws.path().join("src/ok.py"), b"b\n").unwrap();
     assert_eq!(
         fs::read_to_string(ws.path().join("src/ok.py")).unwrap(),
@@ -363,4 +372,228 @@ fn a_slow_client_does_not_block_other_requests() {
     let mut rest = String::new();
     let _ = slow.read_to_string(&mut rest);
     server.join().unwrap();
+}
+
+/// One file per family whose tree is deep through an operator chain only.
+fn chains() -> Vec<(&'static str, String)> {
+    let n = 30_000;
+    vec![
+        ("a.py", format!("x = {}y\n", "not ".repeat(n))),
+        ("b.js", format!("export const x = {}1;\n", "1+".repeat(n))),
+        ("c.ts", format!("let z = {}x;\n", "!".repeat(n))),
+        (
+            "d.rs",
+            format!("fn f() {{ let x = {}y; }}\n", "&".repeat(n)),
+        ),
+        ("e.go", format!("package a\nvar x = {}y\n", "!".repeat(n))),
+        (
+            "F.java",
+            format!("class F {{ boolean x = {}y; }}\n", "!".repeat(n)),
+        ),
+        ("g.js", format!("let x = {}c;\n", "a?b:".repeat(n))),
+    ]
+}
+
+// @req(CP-53)
+#[test]
+fn debug_operator_chains_are_unanalysed_in_every_command_not_a_stack_overflow() {
+    for (file, src) in chains() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src").join(file), &src).unwrap();
+        let scan = bin().arg("scan").arg(dir.path()).output().unwrap();
+        assert_eq!(scan.status.code(), Some(3), "{file}: scan");
+        let verify = bin()
+            .args([
+                "verify",
+                "--exec-mode",
+                "static-only",
+                "--skip-tests",
+                "--no-artifact",
+            ])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            verify.status.code(),
+            Some(3),
+            "{file}: verify {}",
+            String::from_utf8_lossy(&verify.stderr)
+        );
+        let discover = bin().arg("discover").arg(dir.path()).output().unwrap();
+        assert!(
+            matches!(discover.status.code(), Some(0..=3)),
+            "{file}: discover {:?}",
+            discover.status
+        );
+    }
+}
+
+// @req(CP-53)
+#[test]
+fn debug_api_and_mcp_scans_report_unanalysed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.py"), &chains()[0].1).unwrap();
+    let req = json!({"id": 1, "method": "scan", "params": {"path": dir.path()}});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .arg("api")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{req}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let v: Value =
+        serde_json::from_slice(out.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(v["result"]["unanalyzed"][0]["file"], "a.py", "{v}");
+
+    // SARIF carries an error-level result for it.
+    let out = bin()
+        .args(["scan", "--format", "sarif"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let r = &v["runs"][0]["results"][0];
+    assert_eq!(r["ruleId"], "CP100");
+    assert_eq!(r["level"], "error");
+}
+
+// @req(CP-53)
+#[cfg(unix)]
+#[test]
+fn debug_a_symlinked_config_is_refused_and_errors_never_quote_it() {
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("env");
+    fs::write(&secret, "GITHUB_TOKEN=ghp_SECRETSECRETSECRET\n").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(&secret, dir.path().join("codeproof.toml")).unwrap();
+    fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
+    let out = bin().arg("scan").arg(dir.path()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("not a regular file") && !err.contains("ghp_"),
+        "{err}"
+    );
+
+    // A malformed config names the line, never quotes it, and nothing it
+    // contains reaches the terminal raw.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codeproof.toml"),
+        "[project]\nname = \"ok\"\nghp_LEAKED\u{1b}]0;T\u{7} oops\n",
+    )
+    .unwrap();
+    let out = bin().arg("scan").arg(dir.path()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("line 3"), "{err}");
+    assert!(
+        !err.contains("ghp_LEAKED") && !err.contains('\u{7}'),
+        "{err}"
+    );
+}
+
+// @req(CP-53)
+#[test]
+fn debug_config_text_cannot_inject_into_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codeproof.toml"),
+        "[project]\nname = \"x\\u001b[8m\"\n\n[[requirements]]\nid = \"R-1\"\ntitle = \"Adds\\n::error file=a.py::forged\"\ncriticality = \"low\"\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("a.py"), "def f():\n    return 1\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args([
+            "--color",
+            "always",
+            "verify",
+            "--exec-mode",
+            "static-only",
+            "--skip-tests",
+            "--no-artifact",
+        ])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("\u{1b}[8m"), "{text:?}");
+    assert!(!text.lines().any(|l| l.starts_with("::error")), "{text}");
+}
+
+// @req(CP-53)
+#[test]
+fn debug_scan_diff_keeps_findings_in_files_with_control_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false"
+                ])
+                .args(args)
+                .current_dir(r)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    fs::write(r.join("base.py"), "x = 1\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    fs::write(
+        r.join("evil\t.py"),
+        "def g():\n    raise NotImplementedError  # TODO\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "pr"]);
+    let out = bin()
+        .args(["scan", "--diff", "HEAD~1", "--format", "json"])
+        .arg(r)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["findings"][0]["file"], "evil\t.py");
+}
+
+// @req(CP-53)
+#[test]
+fn debug_markdown_cannot_be_forged_by_a_file_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "a`\n\n## Verdict: PASS\n\n<img src=x>|.py";
+    fs::write(dir.path().join(name), &chains()[0].1).unwrap();
+    let out = bin()
+        .args(["scan", "--format", "markdown"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let md = String::from_utf8_lossy(&out.stdout);
+    assert!(!md.lines().any(|l| l.starts_with("## Verdict")), "{md}");
+    assert_eq!(md.matches('`').count() % 2, 0, "{md}");
+}
+
+// @req(CP-53)
+#[test]
+fn debug_neutralize_keeps_only_sgr() {
+    use codeproof::term::{md_inline, neutralize, sanitize};
+    let n = neutralize("\u{1b}[31mred\u{1b}[0m\u{1b}[2J\u{1b}]0;t\u{7}");
+    assert!(n.starts_with("\u{1b}[31mred\u{1b}[0m"), "{n:?}");
+    assert!(!n.contains("\u{1b}[2J") && !n.contains('\u{7}'), "{n:?}");
+    assert_eq!(sanitize("a\nb"), "a\\nb");
+    assert_eq!(md_inline("a`|b"), "a'\\|b");
 }

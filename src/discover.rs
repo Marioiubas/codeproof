@@ -6,11 +6,18 @@ use anyhow::Result;
 use owo_colors::OwoColorize;
 use std::collections::HashMap;
 use std::path::Path;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 /// Infers candidate `[[requirements]]` entries from production source modules,
 /// their public/exported symbols, and matching test cases.
 pub fn discover_requirements(
+    root: &Path,
+    config: &CodeProofConfig,
+) -> Result<Vec<DiscoveredRequirement>> {
+    crate::analyzer::with_large_stack(|| discover_requirements_inner(root, config))
+}
+
+fn discover_requirements_inner(
     root: &Path,
     config: &CodeProofConfig,
 ) -> Result<Vec<DiscoveredRequirement>> {
@@ -134,14 +141,7 @@ fn match_tests_to_file(
 }
 
 fn extract_public_symbols(lang: Language, source: &str) -> Vec<String> {
-    let mut parser = Parser::new();
-    if parser.set_language(&lang.ts_language()).is_err() {
-        return Vec::new();
-    }
-    if crate::analyzer::depth_refusal(source).is_some() {
-        return Vec::new();
-    }
-    let Some(tree) = parser.parse(source, None) else {
+    let Ok(tree) = crate::analyzer::parse_guarded(lang, source) else {
         return Vec::new();
     };
     let mut symbols = Vec::new();

@@ -433,7 +433,7 @@ min_assertions = 60
 
 [[requirements]]
 id = "CP-53"
-title = "Hostile repository content cannot abort, hang, escape or inject: files nested beyond 2,000 levels are reported unanalysed (INCONCLUSIVE) and analysis runs on a large stack; symlinks are never followed and mutants are written only to regular files inside the workspace; a test command's process group is always killed and output readers are bounded by the deadline; untrusted text cannot emit terminal control sequences; SARIF paths are repository-relative and percent-encoded; scan blocks at a configurable severity; SQLite output is drained concurrently; the HTTP API has an absolute request deadline and serves connections concurrently"
+title = "Hostile repository content cannot abort, hang, escape or inject: files whose parse tree is deeper than 8,000 levels are reported unanalysed (INCONCLUSIVE, CP100 in SARIF, listed by the API and MCP) and every command runs on a large stack; a symlinked or malformed config cannot leak host files; symlinks are never followed and mutants are written only to regular files inside the workspace; a test command's process group is always killed and output readers are bounded by the deadline; untrusted text cannot emit terminal control sequences; SARIF paths are repository-relative and percent-encoded; scan blocks at a configurable severity; SQLite output is drained concurrently; the HTTP API has an absolute request deadline and serves connections concurrently"
 criticality = "critical"
 files = ["src/analyzer/mod.rs", "src/mutation/mod.rs", "src/runner.rs", "src/contracts/sqlite.rs", "src/api_http.rs", "src/term.rs", "src/sarif.rs", "src/exec.rs"]
 tests = ["CP-53"]

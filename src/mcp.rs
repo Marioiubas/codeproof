@@ -446,6 +446,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                     "test_cases_found": scan.tests.len(),
                     "suppressed_findings": scan.suppressed_findings,
                     "findings_count": scan.findings.len(),
+                    "unanalyzed": scan.unanalyzed.iter().map(|(f, why)| json!({"file": f, "reason": why})).collect::<Vec<_>>(),
                     "findings": scan.findings
                 })
             }),

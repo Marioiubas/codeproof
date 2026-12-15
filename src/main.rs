@@ -514,10 +514,22 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    // Every command may walk repository syntax trees (verify, discover,
+    // mutate, api, mcp): run it on the analysis stack.
+    let outcome = std::thread::Builder::new()
+        .stack_size(codeproof::analyzer::ANALYSIS_STACK)
+        .spawn(run)
+        .map_err(anyhow::Error::from)
+        .and_then(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+    match outcome {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("codeproof error: {err:#}");
+            // Errors can quote repository content: never let it reach the
+            // terminal raw.
+            eprintln!(
+                "codeproof error: {}",
+                term::neutralize(&term::strip_ansi(&format!("{err:#}")))
+            );
             ExitCode::from(2)
         }
     }
@@ -654,13 +666,14 @@ fn run() -> Result<ExitCode> {
                 ),
                 ScanFormat::Sarif => format!(
                     "{}\n",
-                    codeproof::sarif::render_sarif_findings_at(
+                    codeproof::sarif::render_sarif_scan(
                         &scan.findings,
                         None,
                         env!("CARGO_PKG_VERSION"),
                         &codeproof::sarif::repo_prefix(&codeproof::verifier::resolve_project_root(
                             &path
-                        )?)
+                        )?),
+                        &scan.unanalyzed
                     )?
                 ),
                 ScanFormat::Json => format!(
@@ -682,15 +695,19 @@ fn run() -> Result<ExitCode> {
                         scan.findings.len()
                     );
                     for (p, r) in &scan.unanalyzed {
-                        md.push_str(&format!("- **INCONCLUSIVE** `{p}` — not analysed: {r}\n"));
+                        md.push_str(&format!(
+                            "- **INCONCLUSIVE** `{}` — not analysed: {}\n",
+                            term::md_inline(p),
+                            term::md_inline(r)
+                        ));
                     }
                     for f in &scan.findings {
                         md.push_str(&format!(
                             "- **{}** `{}:{}` — {}\n",
                             f.severity.label(),
-                            f.file,
+                            term::md_inline(&f.file),
                             f.line,
-                            f.message
+                            term::md_inline(&f.message)
                         ));
                     }
                     md
@@ -851,7 +868,7 @@ fn run() -> Result<ExitCode> {
                 _ => {
                     println!(
                         "Project: {}  |  Recorded Verdict: {}",
-                        check.project_name,
+                        term::sanitize(&check.project_name),
                         check.report_verdict.label()
                     );
                     println!(
