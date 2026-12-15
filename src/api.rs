@@ -158,6 +158,7 @@ fn dispatch(req: &ApiRequest, cfg: &ApiConfig) -> std::result::Result<Value, Api
                 "files_scanned": r.files.len(),
                 "tests_found": r.tests.len(),
                 "suppressed_findings": r.suppressed_findings,
+                "unanalyzed": r.unanalyzed.iter().map(|(f, why)| json!({"file": f, "reason": why})).collect::<Vec<_>>(),
                 "findings": r.findings,
             }))
         }

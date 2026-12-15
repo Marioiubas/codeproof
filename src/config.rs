@@ -245,6 +245,17 @@ impl CodeProofConfig {
             }
             None => {
                 let default_path = root.join("codeproof.toml");
+                // The repository's own config is untrusted: a symlink could
+                // point at /proc/self/environ or a host file, which a parse
+                // error would then quote.
+                if let Ok(meta) = fs::symlink_metadata(&default_path)
+                    && !meta.file_type().is_file()
+                {
+                    anyhow::bail!(
+                        "{} is not a regular file (a symlink?); refusing to read it",
+                        default_path.display()
+                    );
+                }
                 if default_path.exists() {
                     Some(default_path)
                 } else {
@@ -276,6 +287,14 @@ impl CodeProofConfig {
             CodeProofConfig::default()
         };
 
+        // Text from the repository is shown in reports and terminals: it
+        // must not carry control characters (escape sequences, newlines).
+        cfg.project.name = crate::term::sanitize(&cfg.project.name);
+        for r in &mut cfg.requirements {
+            r.id = crate::term::sanitize(&r.id);
+            r.title = crate::term::sanitize(&r.title);
+        }
+
         if cfg.project.name == default_project_name()
             && let Some(dir_name) = root.file_name().and_then(|s| s.to_str())
         {
@@ -294,8 +313,20 @@ impl CodeProofConfig {
 /// usually typos: a misspelt threshold would otherwise disable its gate.
 pub fn parse_with_unknown_keys(raw: &str) -> Result<(CodeProofConfig, Vec<String>)> {
     let mut unknown = Vec::new();
+    // The error names the line and the problem but never quotes the
+    // source: the file may not be what it claims to be.
     let cfg = serde_ignored::deserialize(toml::Deserializer::new(raw), |key| {
-        unknown.push(key.to_string())
+        unknown.push(crate::term::sanitize(&key.to_string()))
+    })
+    .map_err(|e: toml::de::Error| {
+        let line = e
+            .span()
+            .map(|s| raw[..s.start.min(raw.len())].matches('\n').count() + 1);
+        let msg = crate::term::sanitize(e.message());
+        match line {
+            Some(l) => anyhow::anyhow!("line {l}: {msg}"),
+            None => anyhow::anyhow!("{msg}"),
+        }
     })?;
     Ok((cfg, unknown))
 }

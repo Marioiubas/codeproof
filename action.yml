@@ -23,7 +23,7 @@ inputs:
     default: ""
   fail-on:
     description: >-
-      When to fail the job: "fail" (verdict FAIL or scan blockers),
+      When to fail the job: "fail" (verdict FAIL or scan blockers; in scan mode also a file that could not be analysed),
       "inconclusive" (also fail on INCONCLUSIVE), or "never".
     default: fail
   mutate:
@@ -38,8 +38,14 @@ inputs:
 
 outputs:
   verdict:
-    description: PASS, FAIL or INCONCLUSIVE (verify mode); PASS or FAIL (scan mode).
+    description: >-
+      PASS, FAIL or INCONCLUSIVE in both modes (scan is INCONCLUSIVE when a
+      file could not be analysed). A scan PASS can still carry findings below
+      the blocking severity: see `warnings`.
     value: ${{ steps.run.outputs.verdict }}
+  warnings:
+    description: Number of SARIF results reported (scan mode), including non-blocking ones.
+    value: ${{ steps.run.outputs.warnings }}
   sarif-file:
     description: Path of the SARIF report.
     value: ${{ inputs.sarif-file }}
@@ -86,7 +92,13 @@ runs:
             codeproof scan "$CP_PATH" "${diff_args[@]}" --format sarif --output "$CP_SARIF"
             code=$?
             codeproof scan "$CP_PATH" "${diff_args[@]}" --format markdown --output "$out/summary.md" || true
-            if [ "$code" -eq 0 ]; then verdict=PASS; elif [ "$code" -eq 1 ]; then verdict=FAIL; else verdict=ERROR; fi
+            case "$code" in 0) verdict=PASS;; 1) verdict=FAIL;; 3) verdict=INCONCLUSIVE;; *) verdict=ERROR;; esac
+            warnings=$(grep -c '"ruleId"' "$CP_SARIF" 2>/dev/null || true)
+            warnings=${warnings:-0}
+            echo "warnings=$warnings" >> "$GITHUB_OUTPUT"
+            if [ "$verdict" = PASS ] && [ "$warnings" -gt 0 ]; then
+              echo "::warning::CodeProof scan passed with $warnings non-blocking finding(s)"
+            fi
             ;;
           verify)
             extra=()
@@ -135,7 +147,13 @@ runs:
       env:
         VERDICT: ${{ steps.run.outputs.verdict }}
         FAIL_ON: ${{ inputs.fail-on }}
+        CP_MODE: ${{ inputs.mode }}
       run: |
+        # A scan is INCONCLUSIVE only when a file could not be analysed: its
+        # findings are unknown, so a PR must not pass on it by default.
+        if [ "$CP_MODE" = scan ] && [ "$FAIL_ON" = fail ] && [ "$VERDICT" = INCONCLUSIVE ]; then
+          echo "::error::CodeProof scan: a file could not be analysed; its findings are unknown"; exit 1
+        fi
         case "$FAIL_ON:$VERDICT" in
           never:*) exit 0;;
           *:ERROR) echo "::error::CodeProof could not complete"; exit 1;;

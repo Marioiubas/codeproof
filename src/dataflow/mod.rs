@@ -8,7 +8,7 @@ use crate::language::Language;
 use crate::model::{Confidence, FileAnalysis, FindingKind, Severity};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 mod go;
 pub mod helpers;

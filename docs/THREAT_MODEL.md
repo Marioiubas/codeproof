@@ -40,3 +40,16 @@
 - **Mutant cache**: stored in the user's cache directory, outside the repository, so a repository cannot pre-seed fake mutation results.
 - **Mutation workspace copy**: symlinks are never dereferenced; links that resolve outside the project are dropped.
 - **Residual risk**: in `trusted_local` mode the repository's `test_command` still runs with your privileges. That is the mode's documented contract; use `isolated` for untrusted code.
+
+## 6. Hostile Repository Content (since v0.25.0)
+
+CodeProof is run against untrusted pull requests. Repository content must not abort, hang, escape or inject:
+
+- **Deep nesting.** A file whose parse tree is more than 8,000 levels deep (from brackets, indentation or operator chains) is not walked. Tree-sitter parses iteratively, and the depth is measured with a cursor, not by recursion. The file is reported as unanalysed, never silently clean: a per-file INCONCLUSIVE gate in `verify`, exit 3 and a `CP100` SARIF error from `scan`, an `unanalyzed` list in the API and MCP, and a failed action job by default. Every command, and every HTTP connection, runs on a 256 MB stack, so depths up to the cap cannot overflow it.
+- **Configuration.** A repository's `codeproof.toml` must be a regular file, not a symlink. Parse errors name the line without quoting it, and names and titles have control characters escaped when loaded.
+- **Symlinks.** Source discovery never follows links, and skips any file whose canonical path leaves the project root. Sandbox copies recreate only relative links that resolve inside the project, and re-check each one against the sandbox root. Mutants are written only to regular files under the workspace root, opened with `O_NOFOLLOW`.
+- **Processes.** The whole process group of a test command is killed when it exits, not only on timeout. Output readers wait only until the deadline (plus a 2 s grace): a background child that holds the pipes open turns the run into a timeout, never a pass. *Residual:* a descendant that calls `setsid` leaves the group. Double-forked or `setsid` descendants that close their output also survive. Use Isolated mode for untrusted code.
+- **Isolated mode.** The work tree is bind-mounted read-write so tests can build, but `.git` is mounted read-only over it. *Residual:* the container can still modify tracked files in the mounted tree. Run `verify` on a disposable checkout (as CI does) when the code is hostile.
+- **Terminal output.** Every control character (C0, C1, DEL) and bidirectional override coming from repository content is shown as a visible `\u{..}` escape, whatever the colour policy. Only CodeProof's own SGR colour sequences reach the terminal, so a file cannot set the window title, write OSC 8 links, move the cursor or reach the clipboard.
+- **HTTP API.** Each connection has an absolute 30 s deadline to deliver its request, however slowly it trickles bytes. Connections are served concurrently (at most 32; beyond that, 503), so a slow client cannot hold up `/v1/version`.
+- **SQLite contracts.** Output is drained while the query runs, capped at 16 MiB. A large result is an error, not a false timeout.

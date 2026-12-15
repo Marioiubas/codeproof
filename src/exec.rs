@@ -144,9 +144,21 @@ impl ContainerIsolationConfig {
             self.cpus.clone(),
             "-v".to_string(),
             format!("{}:{}", working_dir.display(), self.workdir_mount),
-            "-w".to_string(),
-            self.workdir_mount.clone(),
         ]);
+        // The repository's git metadata is never writable from the
+        // container: hooks, config and refs cannot be planted or rewritten.
+        let git_dir = working_dir.join(".git");
+        if git_dir.exists() {
+            args.extend([
+                "-v".to_string(),
+                format!(
+                    "{}:{}/.git:ro",
+                    git_dir.display(),
+                    self.workdir_mount.trim_end_matches('/')
+                ),
+            ]);
+        }
+        args.extend(["-w".to_string(), self.workdir_mount.clone()]);
 
         if let Some(user) = &self.run_as_user {
             // A non-root uid usually has no writable home in the image; point HOME at the

@@ -339,6 +339,10 @@ pub struct FileAnalysis {
     pub tests: Vec<TestCase>,
     #[serde(default)]
     pub suppressed_findings: usize,
+    /// Why the file could not be analysed (e.g. too deeply nested), if so.
+    /// An unanalysed file is never silently treated as clean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanalyzed: Option<String>,
 }
 
 /// A single AST-derived code mutation candidate.

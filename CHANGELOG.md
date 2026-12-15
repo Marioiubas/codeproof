@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.25.0] - 2026-12-15
+
+Hostile inputs, hermetic execution, safe outputs. Repository content can no longer abort, hang, escape or inject into CodeProof. Before this release, a single 24 KB file of nested parentheses killed the process (exit 134).
+
+### Changed (breaking)
+- **Too-deeply-nested files are not analysed.** A file whose syntax tree is deeper than 8,000 levels is reported as unanalysed instead of walked. The depth comes from nested brackets, indentation or operator chains such as `not not … x` or `1+1+…`, and is measured on the parsed tree without recursion, so brackets in a comment cannot trigger it. `verify` adds an INCONCLUSIVE gate per such file. `scan` lists it, exits `3` when nothing blocks, and emits an error-level `CP100` SARIF result. The API `scan` method and the MCP `scan_integrity` tool return an `unanalyzed` list. `FileAnalysis` and `ScanResult` gain `unanalyzed`, and `parse_guarded`, `tree_depth` and `MAX_TREE_DEPTH` are new. Every command (the whole CLI, and each HTTP API connection) runs on a 256 MB stack, so admissible depths cannot overflow it.
+- **Symlinks are never followed** by source discovery. A file whose canonical path leaves the project root is skipped, so a link such as `key.py -> ~/.ssh/id_rsa` is no longer read and quoted in findings.
+- **`scan --fail-on <critical|high|medium|low|none>`** (default `high`, the previous behaviour) sets the lowest blocking severity.
+- **SARIF** locations carry `uriBaseId: "%SRCROOT%"`, are relative to the git top level (a project in a subdirectory gets its prefix), and are percent-encoded. `originalUriBaseIds` describes the base. `render_sarif_findings_at`, `repo_prefix` and `encode_uri_path` are new.
+- **The GitHub Action** maps a scan exit `3` to INCONCLUSIVE. With the default `fail-on: fail`, an INCONCLUSIVE scan fails the job, because the unanalysed file's findings are unknown. The action also adds a `warnings` output and annotates a scan PASS that still carries non-blocking findings.
+- **`codeproof.toml` must be a regular file.** A symlinked repository config is refused. A config parse error names the line but no longer quotes the source. Project names and requirement ids and titles have control characters escaped when loaded.
+
+### Fixed
+- **Test commands:** the whole process group is killed after the command exits, not only on timeout, so a background child (`cmd &`) can neither outlive the run nor keep writing. Output readers wait only until the deadline (plus 2 s). A pipe held open past it (for example by a `setsid` descendant) is a timeout, never a pass.
+- **Mutation sandboxes:** mutants are written only to regular files whose canonical path lies in the workspace, opened with `O_NOFOLLOW`. Relative symlinks copied into a sandbox are re-validated against the sandbox root.
+- **Terminal output:** control characters (C0, C1, DEL) and bidirectional overrides from repository content are shown as visible `\u{..}` escapes whatever the colour policy. `--color never` used to strip only CSI sequences, so OSC 8 links, title changes and clipboard writes reached the terminal. Finding messages, snippets and paths are sanitised at the source too.
+- **SQLite contracts** drain stdout and stderr while the query runs, capped at 16 MiB. A result larger than the pipe buffer used to deadlock and be reported as a timeout.
+- **HTTP API:** each request has an absolute 30 s deadline, however slowly the client trickles bytes (the old per-read timeout let a slow client hold the server indefinitely). Connections are served concurrently (at most 32, then 503), so `/v1/version` answers while a slow client waits.
+- **Isolated mode** mounts the repository's `.git` read-only in the container. docs/THREAT_MODEL.md section 6 documents the residual risks.
+
+### Fixed (found by the pre-release debug pass)
+- Operator chains with no brackets (`not not … x`, `1+1+…` of 30,000 terms, `!!!!x`, `a?b:a?b:…`) overflowed the stack in `verify`, `discover`, `mutate` and the HTTP API, which a single request could kill. Depth is now measured on the parse tree, and metrics, discovery and mutant generation run on the analysis stack.
+- A line of 2,001 `(` in a comment made a file "unanalysed", hiding its findings while the action passed. The text-level bracket count is gone, and an INCONCLUSIVE scan fails the action by default.
+- A `codeproof.toml` symlinked to `/proc/self/environ` or a host file leaked its first line through the TOML parse error.
+- `scan --diff` dropped findings in files whose names contain control characters, because paths were rewritten when sanitised. Paths stay raw in the data and are escaped only when rendered.
+- Control sequences reached the terminal through the top-level error message, `check-proof`'s project name, the `gate` decision and requirement titles (including SGR such as "conceal"). Newlines in requirement titles could forge GitHub workflow commands (`::error`).
+- A file name could forge headings or raw HTML in the scan Markdown that the action posts as the PR comment.
+- The action wrote a malformed `warnings` output on every clean scan (`grep -c` exits 1 on zero matches).
+- On macOS a background child (`cmd &`) outlived the run and held its output open: `kill(-pgid)` fails with EPERM there once the group leader has exited. The remaining group members are now listed and killed one by one (found by CI on macOS).
+
 ## [0.24.0] - 2026-12-14
 
 Statistics are estimates, never proof. Every statistical and judgment path now enforces a minimum sample, a non-degenerate interval and coverage, and the bench measures itself honestly. This closes audit findings G4, G5, G6, G9, O4, O5 and O9 ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)).

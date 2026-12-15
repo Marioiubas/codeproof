@@ -125,6 +125,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let root = resolve_project_root(&opts.root)?;
     let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
     let (scanned_files, analyses) = analyze_repo(&root, &config)?;
+    let unanalyzed = unanalyzed_files(&analyses);
 
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
     let mut findings: Vec<Finding> = analyses
@@ -330,6 +331,12 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     );
 
     let mut inconclusive_gates = inconclusive_gates;
+    for (path, reason) in &unanalyzed {
+        inconclusive_gates.push(format!(
+            "{}: not analysed: {reason}",
+            crate::term::sanitize(path)
+        ));
+    }
     // No evidence is not a pass: an empty tree or a suite with nothing to map
     // must surface as INCONCLUSIVE rather than green.
     if scanned_files.is_empty() {
@@ -403,9 +410,15 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 }
 
 fn sanitize_finding(mut finding: Finding) -> Finding {
-    finding.snippet = redact_secrets(&finding.snippet);
-    finding.message = redact_secrets(&finding.message);
+    finding.snippet = crate::term::neutralize(&strip_escapes(&redact_secrets(&finding.snippet)));
+    finding.message = crate::term::sanitize(&redact_secrets(&finding.message));
     finding
+}
+
+/// Repository text carries no colour of ours: drop the ESC of any sequence
+/// so even SGR cannot be smuggled in, then neutralize the rest.
+fn strip_escapes(s: &str) -> String {
+    s.replace('\u{1b}', "\\u{1b}")
 }
 
 fn classify_runtime_status(test_run: Option<&TestRunSummary>) -> RuntimeEvidenceStatus {
@@ -426,6 +439,16 @@ pub struct ScanResult {
     pub findings: Vec<Finding>,
     pub tests: Vec<TestCase>,
     pub suppressed_findings: usize,
+    /// Files that could not be analysed, with the reason (never silently clean).
+    pub unanalyzed: Vec<(String, String)>,
+}
+
+/// Files the analyzers refused, as `(path, reason)`.
+pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String, String)> {
+    analyses
+        .iter()
+        .filter_map(|a| a.unanalyzed.clone().map(|r| (a.path.clone(), r)))
+        .collect()
 }
 
 /// Runs AST-only static integrity & test-quality scanning without executing repository commands.
@@ -433,6 +456,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
     let root = resolve_project_root(root)?;
     let (config, _) = CodeProofConfig::load(&root, config_path)?;
     let (files, analyses) = analyze_repo(&root, &config)?;
+    let unanalyzed = unanalyzed_files(&analyses);
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
     let mut findings: Vec<Finding> = analyses
         .iter()
@@ -452,6 +476,7 @@ pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> 
         findings,
         tests,
         suppressed_findings,
+        unanalyzed,
     })
 }
 

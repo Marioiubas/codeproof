@@ -659,18 +659,18 @@ pub fn render_decision(d: &Decision) -> String {
     s.push_str(&format!(
         "Gate decision: {}  (policy {} v{}, {})\n",
         d.outcome.label(),
-        d.policy.name,
-        d.policy.version,
+        crate::term::sanitize(&d.policy.name),
+        crate::term::sanitize(&d.policy.version.to_string()),
         d.policy.digest
     ));
     for subj in &d.subjects {
         s.push_str(&format!(
             "  subject: {} {}{}\n",
             subj.kind.label(),
-            subj.name,
+            crate::term::sanitize(&subj.name),
             subj.digest
                 .as_deref()
-                .map(|x| format!(" ({x})"))
+                .map(|x| format!(" ({})", crate::term::sanitize(x)))
                 .unwrap_or_default()
         ));
     }

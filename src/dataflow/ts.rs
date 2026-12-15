@@ -1323,11 +1323,7 @@ pub fn resolve_ts_helper_exports(files: &[ScannedFile]) -> BTreeMap<(String, Str
     for _pass in 0..2 {
         let prev = exports.clone();
         for file in &helper_files {
-            let mut parser = Parser::new();
-            if parser.set_language(&file.language.ts_language()).is_err() {
-                continue;
-            }
-            let Some(tree) = parser.parse(&file.source, None) else {
+            let Ok(tree) = crate::analyzer::parse_guarded(file.language, &file.source) else {
                 continue;
             };
             let root = tree.root_node();

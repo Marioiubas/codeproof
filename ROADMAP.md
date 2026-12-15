@@ -127,6 +127,8 @@ The interface specifications for the three systems were received on 2026-12-08. 
 - The evaluated system cannot run, configure or influence its own gate.
 - Benchmarks report what they measure, with sample sizes and intervals, and state their scope.
 
+**0.25.0 (shipped):** hostile inputs, hermetic execution, safe outputs. Files whose syntax tree is deeper than 8,000 levels (brackets, indentation or operator chains) are reported unanalysed (INCONCLUSIVE) instead of crashing; symlinks are never followed; test commands cannot leave background children or hang on held pipes; repository text cannot emit terminal control sequences; SARIF is repository-relative and percent-encoded; `scan --fail-on` sets the blocking severity; the HTTP API has an absolute request deadline and serves connections concurrently. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
 **0.24.0 (shipped):** statistics are estimates, never proof. `eval compare` needs full ID coverage and 30 paired items, and uses an exact interval when discordant pairs are few; judge calibration needs 30 items and both labels, and reports `pass_rate` as an estimate; `monitor` compares any two rate estimates and supports sequential looks; formal imports flag possibly vacuous proofs; the bench scores per (case, rule) and prints undefined ratios as `n/a`. See [docs/BENCHMARK_METHODOLOGY.md](docs/BENCHMARK_METHODOLOGY.md).
 
 **0.23.0 (shipped):** bound evidence. Approvals v2 bind protected-file content, approver and expiry; acceptance reports can be sealed and signed and a policy can require signed evidence; remediation and compare close the G7 and O3 gaps; `check-proof` covers every non-ignored input file; unknown config keys are errors. See [docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md).

@@ -106,35 +106,54 @@ pub fn run_command_with_policy(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let stdout_handle = std::thread::spawn(move || read_bounded(stdout_pipe, max_bytes));
-    let stderr_handle = std::thread::spawn(move || read_bounded(stderr_pipe, max_bytes));
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = out_tx.send(read_bounded(stdout_pipe, max_bytes));
+    });
+    std::thread::spawn(move || {
+        let _ = err_tx.send(read_bounded(stderr_pipe, max_bytes));
+    });
 
     let wait_res = child
         .wait_timeout(timeout)
         .with_context(|| format!("Failed waiting on test command: {command}"))?;
 
-    let (timed_out, exit_code) = match wait_res {
+    let (mut timed_out, exit_code) = match wait_res {
         Some(status) => (false, status.code().unwrap_or(1)),
         None => {
-            #[cfg(unix)]
-            {
-                // Kill the entire process group so background/descendant processes cannot leak.
-                unsafe {
-                    libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
-                }
-            }
             let _ = child.kill();
             let _ = child.wait();
-            if let Some((bin, name)) = container_cleanup {
-                let _ = Command::new(bin).args(["rm", "-f", &name]).output();
-            }
             (true, -1)
         }
     };
+    // Always kill the whole process group, even after a normal exit: a
+    // background descendant (`cmd &`) must not outlive the run, hold the
+    // output pipes open, or keep writing to the tree.
+    #[cfg(unix)]
+    kill_process_group(child_pid as libc::pid_t);
     let _ = child_pid;
+    if timed_out && let Some((bin, name)) = container_cleanup {
+        let _ = Command::new(bin).args(["rm", "-f", &name]).output();
+    }
 
-    let (stdout, out_trunc) = stdout_handle.join().unwrap_or_default();
-    let (stderr, err_trunc) = stderr_handle.join().unwrap_or_default();
+    // Reader joins are bounded by what is left of the deadline (plus a short
+    // grace for buffered output): a pipe still held open is a timeout, never
+    // a pass.
+    let deadline = start + timeout + Duration::from_secs(2);
+    let mut recv = |rx: std::sync::mpsc::Receiver<(String, bool)>| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(v) => v,
+            Err(_) => {
+                timed_out = true;
+                (String::new(), true)
+            }
+        }
+    };
+    let (stdout, out_trunc) = recv(out_rx);
+    let (stderr, err_trunc) = recv(err_rx);
+    let exit_code = if timed_out { -1 } else { exit_code };
     let duration_ms = start.elapsed().as_millis() as u64;
     let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
 
@@ -150,7 +169,50 @@ pub fn run_command_with_policy(
     })
 }
 
-fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (String, bool) {
+/// SIGKILL every process left in group `pgid`.
+///
+/// `kill(-pgid)` is enough on Linux. On macOS it can fail with EPERM once
+/// the group leader has exited, and then nothing is signalled, so the
+/// members are also listed and killed one by one, a few rounds over, to
+/// catch children forked while the earlier ones were dying.
+#[cfg(unix)]
+fn kill_process_group(pgid: libc::pid_t) {
+    // SAFETY: plain signal delivery; a stale group id only yields ESRCH/EPERM.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    #[cfg(target_os = "macos")]
+    for _ in 0..20 {
+        let mut pids = [0 as libc::pid_t; 1024];
+        // SAFETY: the buffer is valid for its full byte length.
+        let n = unsafe {
+            libc::proc_listpgrppids(
+                pgid,
+                pids.as_mut_ptr().cast(),
+                std::mem::size_of_val(&pids) as libc::c_int,
+            )
+        };
+        if n <= 0 {
+            break;
+        }
+        let mut signalled = false;
+        for &pid in pids.iter().filter(|&&p| p > 0) {
+            // SAFETY: re-check membership right before signalling so a
+            // recycled pid outside the group is never touched.
+            unsafe {
+                if libc::getpgid(pid) == pgid && libc::kill(pid, libc::SIGKILL) == 0 {
+                    signalled = true;
+                }
+            }
+        }
+        if !signalled {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(crate) fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (String, bool) {
     let Some(mut reader) = pipe else {
         return (String::new(), false);
     };

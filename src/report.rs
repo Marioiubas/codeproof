@@ -272,7 +272,7 @@ pub fn render_findings_terminal(findings: &[Finding]) -> String {
             "  [{sev}] {} [{}]  {}:{}:{} — {}\n",
             f.kind.label().bold(),
             f.confidence.label(),
-            f.file,
+            crate::term::sanitize(&f.file),
             f.line,
             f.column,
             f.message
@@ -458,9 +458,9 @@ pub fn render_markdown(report: &VerificationReport) -> String {
                 "| {} | {} | `{}:{}` | {} |\n",
                 f.severity.label(),
                 f.kind.label(),
-                f.file,
+                crate::term::md_inline(&f.file),
                 f.line,
-                f.message
+                crate::term::md_inline(&f.message)
             ));
         }
         out.push('\n');

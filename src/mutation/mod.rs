@@ -456,7 +456,7 @@ fn run_worker_bucket(
             .with_context(|| format!("Missing mutant target file {}", target_file.display()))?;
 
         let mutated_bytes = apply_mutant(&original_bytes, &mutant)?;
-        fs::write(&target_file, &mutated_bytes)?;
+        write_contained(workspace_root, &target_file, &mutated_bytes)?;
 
         // Stage 1: fast-fail against covering per-test targets when known; fallback to Stage 2 full suite.
         let mut final_status = None;
@@ -512,7 +512,7 @@ fn run_worker_bucket(
         };
 
         // Restore mutated file and remove any untracked side-effect files created during test run.
-        fs::write(&target_file, &original_bytes)?;
+        write_contained(workspace_root, &target_file, &original_bytes)?;
         cleanup_workspace_contaminants(workspace_root, initial_entries);
 
         out.push(MutantResult {
@@ -680,14 +680,70 @@ fn copy_contained_symlink(src_root: &Path, link: &Path, target: &Path) -> Result
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        std::os::unix::fs::symlink(link_text, target)?;
-        Ok(true)
+        std::os::unix::fs::symlink(&link_text, target)?;
+        // Re-validate in the sandbox: the copy must resolve inside the copy,
+        // never back into the original tree or elsewhere on the host.
+        let dst_root = sandbox_root_of(target, link, src_root);
+        let ok = match (
+            target.canonicalize(),
+            dst_root.and_then(|d| d.canonicalize().ok()),
+        ) {
+            (Ok(t), Some(d)) => t.starts_with(&d),
+            // A dangling link in the copy is harmless only if it was so in
+            // the original too; drop it to be safe.
+            _ => false,
+        };
+        if !ok {
+            let _ = fs::remove_file(target);
+        }
+        Ok(ok)
     }
     #[cfg(not(unix))]
     {
         let _ = target;
         Ok(false)
     }
+}
+
+/// The sandbox root for `target`, the copy of `link` (which lies under `src_root`).
+fn sandbox_root_of(target: &Path, link: &Path, src_root: &Path) -> Option<PathBuf> {
+    let depth = link.strip_prefix(src_root).ok()?.components().count();
+    let mut root = target.to_path_buf();
+    for _ in 0..depth {
+        root = root.parent()?.to_path_buf();
+    }
+    Some(root)
+}
+
+/// Writes `bytes` to `file`, which must be a regular file (not a symlink)
+/// whose canonical path lies under `root`. The open itself refuses to follow
+/// a link (`O_NOFOLLOW`) so a swap between check and write cannot escape.
+pub fn write_contained(root: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
+    let meta = fs::symlink_metadata(file)
+        .with_context(|| format!("mutant target {} is missing", file.display()))?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("refusing to write {}: not a regular file", file.display());
+    }
+    let canon_root = root.canonicalize()?;
+    let canon = file.canonicalize()?;
+    if !canon.starts_with(&canon_root) {
+        anyhow::bail!(
+            "refusing to write {}: it resolves outside the workspace",
+            file.display()
+        );
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = opts
+        .open(&canon)
+        .with_context(|| format!("opening {} for writing", file.display()))?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    Ok(())
 }
 
 fn cleanup_workspace_contaminants(workspace_root: &Path, initial: &HashSet<PathBuf>) {
