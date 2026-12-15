@@ -26,6 +26,10 @@ use std::path::{Path, PathBuf};
 
 /// The `detail.spec` value for the v1alpha1 evaluation kinds.
 pub const DETAIL_SPEC: &str = "intelligence.os/evidence/v1alpha1";
+/// The `detail.spec` value with the v1beta1 detail (v0.31, behind
+/// `--detail v1beta1`): per-check evidence kind, claim, interval method,
+/// n and adjusted level, vacuity flags and evidence integrity.
+pub const DETAIL_SPEC_V1BETA1: &str = "intelligence.os/evidence/v1beta1";
 /// The envelope `source` for everything CodeProof emits.
 pub const SOURCE: &str = "codeproof";
 
@@ -83,6 +87,41 @@ impl Envelope {
         if !self.detail.is_object() {
             bail!("envelope detail must be a JSON object");
         }
+        if self.detail.get("spec").and_then(Value::as_str) == Some(DETAIL_SPEC_V1BETA1) {
+            for e in self
+                .detail
+                .get("evidence")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                let kind = e.get("kind").and_then(Value::as_str).unwrap_or_default();
+                let claim = e.get("claim").and_then(Value::as_str).unwrap_or_default();
+                if claim == "proven" && kind != "formal" {
+                    bail!(
+                        "evidence {} is {kind}, and only formal evidence may claim `proven`",
+                        e["id"]
+                    );
+                }
+                if kind == "statistical" && e.get("status").and_then(Value::as_str) == Some("pass")
+                {
+                    let est = e.get("estimate");
+                    let complete = est.is_some_and(|x| {
+                        x.get("n").and_then(Value::as_u64).is_some_and(|n| n > 0)
+                            && x.get("interval").is_some()
+                            && x.get("method")
+                                .and_then(Value::as_str)
+                                .is_some_and(|m| !m.is_empty())
+                    });
+                    if !complete {
+                        bail!(
+                            "statistical evidence {} passes without n, an interval and a method",
+                            e["id"]
+                        );
+                    }
+                }
+            }
+        }
         if let Some(binds) = self.detail.get("binds") {
             if let Some(commit) = binds.pointer("/git/commit").and_then(Value::as_str)
                 && !(is_lower_hex(commit) && (commit.len() == 40 || commit.len() == 64))
@@ -118,6 +157,10 @@ pub struct ExportOptions {
     pub repo: Option<PathBuf>,
     /// Extra files to bind (tests, contracts, eval sets).
     pub bind_files: Vec<PathBuf>,
+    /// Emit the v1beta1 detail (`detail.spec` = [`DETAIL_SPEC_V1BETA1`]).
+    pub v1beta1: bool,
+    /// Integrity of the exported report, when the caller checked it.
+    pub integrity: Option<crate::accept::evidence::Integrity>,
 }
 
 fn is_lower_hex(s: &str) -> bool {
@@ -256,13 +299,90 @@ fn verdict_status(v: CheckVerdict) -> &'static str {
 /// report. Intelligence OS keeps only the newest record per (source,
 /// subject, kind), so checks go in `detail.checks`, not separate envelopes.
 pub fn from_acceptance_report(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envelope> {
-    if let Some(env) = model_evaluation(report, opts)? {
-        return Ok(env);
+    let mut env = if let Some(env) = model_evaluation(report, opts)? {
+        env
+    } else if let Some(env) = agent_contract(report, opts)? {
+        env
+    } else {
+        verification(report, opts)?
+    };
+    if opts.v1beta1 {
+        beta_report_detail(&mut env, report, opts.integrity);
+        env.validate()?;
     }
-    if let Some(env) = agent_contract(report, opts)? {
-        return Ok(env);
+    Ok(env)
+}
+
+/// What a check may claim. Only a passing `formal` check is `proven`;
+/// statistical evidence is an estimate, never a proof.
+pub fn claim(c: &Check) -> &'static str {
+    use crate::accept::evidence::EvidenceKind as K;
+    match (c.kind, c.verdict) {
+        (K::Formal, CheckVerdict::Pass) => "proven",
+        (K::Formal, CheckVerdict::Fail) => "refuted",
+        (K::Formal, _) => "unproven",
+        (K::Statistical, _) => "estimated",
+        (K::Observed, _) => "observed",
+        (K::Static, _) => "static",
+        (K::Judgment, _) => "judged",
     }
-    verification(report, opts)
+}
+
+/// A check that passed without testing anything: flagged by its producer
+/// (`vacuous`), or a pass over zero items, trials or tests.
+pub fn vacuous(c: &Check) -> bool {
+    c.attributes.get("vacuous").is_some_and(|v| v == "true")
+        || (c.verdict == CheckVerdict::Pass
+            && (c.estimate.as_ref().is_some_and(|e| e.n == 0)
+                || ["n", "trials", "tests", "test_cases"]
+                    .iter()
+                    .any(|k| c.measurements.get(*k).is_some_and(|v| *v == 0.0))))
+}
+
+fn beta_check(c: &Check) -> Value {
+    let mut m = Map::new();
+    m.insert("id".into(), json!(c.id));
+    m.insert("kind".into(), json!(c.kind.label()));
+    m.insert("status".into(), json!(verdict_status(c.verdict)));
+    m.insert("claim".into(), json!(claim(c)));
+    m.insert("vacuous".into(), json!(vacuous(c)));
+    if let Some(e) = &c.estimate {
+        let mut est = Map::new();
+        est.insert("metric".into(), json!(e.metric));
+        est.insert("value".into(), json!(e.value));
+        est.insert("interval".into(), json!([e.lower, e.upper]));
+        est.insert("confidence".into(), json!(e.confidence));
+        est.insert("method".into(), json!(e.method));
+        est.insert("n".into(), json!(e.n));
+        est.insert("trials".into(), json!(e.trials));
+        if let Some(d) = e.dataset_digest.as_deref().and_then(bare_sha256) {
+            est.insert("dataset_sha256".into(), json!(d));
+        }
+        m.insert("estimate".into(), Value::Object(est));
+    }
+    Value::Object(m)
+}
+
+fn integrity_label(i: Option<crate::accept::evidence::Integrity>) -> Value {
+    match i {
+        Some(i) => json!(i.label()),
+        None => json!("not_checked"),
+    }
+}
+
+fn beta_report_detail(
+    env: &mut Envelope,
+    report: &AcceptanceReport,
+    integrity: Option<crate::accept::evidence::Integrity>,
+) {
+    if let Some(d) = env.detail.as_object_mut() {
+        d.insert("spec".into(), json!(DETAIL_SPEC_V1BETA1));
+        d.insert(
+            "evidence".into(),
+            Value::Array(report.checks.iter().map(beta_check).collect()),
+        );
+        d.insert("integrity".into(), integrity_label(integrity));
+    }
 }
 
 /// The single scored check of a model evaluation report, when it has the
@@ -648,6 +768,58 @@ fn verification(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envel
 /// recomputed first, and its signature verified when a key is given; a
 /// decision that fails either is refused, not exported.
 pub fn from_decision(
+    decision: &Decision,
+    verify_key: Option<&Path>,
+    opts: &ExportOptions,
+) -> Result<Envelope> {
+    let mut env = from_decision_v1alpha1(decision, verify_key, opts)?;
+    if opts.v1beta1 {
+        if let Some(d) = env.detail.as_object_mut() {
+            d.insert("spec".into(), json!(DETAIL_SPEC_V1BETA1));
+            let adjustments: Vec<Value> = decision
+                .rules
+                .iter()
+                .flat_map(|r| {
+                    r.adjustments.iter().map(move |a| {
+                        json!({
+                            "rule": r.rule,
+                            "check": a.check,
+                            "metric": a.metric,
+                            "bound": a.bound,
+                            "p_value": a.p_value,
+                            "p_method": a.p_method,
+                            "procedure": a.procedure,
+                            "adjusted_alpha": a.adjusted_alpha,
+                            "family_size": a.family_size,
+                            "rejected": a.rejected,
+                        })
+                    })
+                })
+                .collect();
+            d.insert("multiplicity".into(), Value::Array(adjustments));
+            d.insert(
+                "evidence_integrity".into(),
+                Value::Array(
+                    decision
+                        .evidence
+                        .iter()
+                        .map(|e| {
+                            json!({
+                                "path": e.path,
+                                "digest": e.digest,
+                                "integrity": integrity_label(Some(e.integrity)),
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        env.validate()?;
+    }
+    Ok(env)
+}
+
+fn from_decision_v1alpha1(
     decision: &Decision,
     verify_key: Option<&Path>,
     opts: &ExportOptions,

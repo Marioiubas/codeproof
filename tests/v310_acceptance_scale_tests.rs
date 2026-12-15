@@ -961,3 +961,250 @@ mod infra_v2 {
         assert!(!r.to_string().contains("proven"));
     }
 }
+
+mod exchange_v2 {
+    use super::{run, sliced_fixture};
+    use codeproof::accept::attest;
+    use codeproof::accept::intelos::Envelope;
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// A passing statistical report: 235/265 right against a 0.5 bar.
+    fn passing_report(dir: &Path) -> PathBuf {
+        let (ds, preds) = sliced_fixture(dir);
+        let out = dir.join("r.json");
+        let o = run(&[
+            "eval",
+            "model",
+            "--model",
+            "m",
+            "--task",
+            "qa",
+            "--dataset",
+            &ds,
+            "--predictions",
+            &preds,
+            "--min-score",
+            "0.5",
+            "--min-samples",
+            "30",
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        assert!(out.exists(), "{}", String::from_utf8_lossy(&o.stderr));
+        out
+    }
+
+    fn export(report: &Path, detail: &str) -> Envelope {
+        let o = run(&[
+            "export",
+            "intelos",
+            "--from",
+            report.to_str().unwrap(),
+            "--detail",
+            detail,
+        ]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn v1beta1_envelopes_say_what_kind_of_claim_each_check_makes() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = passing_report(dir.path());
+
+        // The default stays v1alpha1, with no evidence list.
+        let alpha = export(&report, "v1alpha1");
+        assert_eq!(alpha.detail["spec"], "intelligence.os/evidence/v1alpha1");
+        assert!(alpha.detail.get("evidence").is_none());
+
+        let env = export(&report, "v1beta1");
+        env.validate().unwrap();
+        assert_eq!(env.status, "pass");
+        assert_eq!(env.detail["spec"], "intelligence.os/evidence/v1beta1");
+        // An unsealed report is graded, not trusted.
+        assert_eq!(env.detail["integrity"], "unverified");
+        let evidence = env.detail["evidence"].as_array().unwrap();
+        assert!(!evidence.is_empty());
+        let stat = evidence
+            .iter()
+            .find(|e| e["kind"] == "statistical" && e["status"] == "pass")
+            .expect("a passing statistical item");
+        assert_eq!(stat["claim"], "estimated");
+        assert!(stat["estimate"]["n"].as_u64().unwrap() > 0);
+        assert!(
+            stat["estimate"]["interval"].is_array() || stat["estimate"]["interval"].is_object()
+        );
+        assert!(!stat["estimate"]["method"].as_str().unwrap().is_empty());
+        assert!(evidence.iter().all(|e| e["claim"] != "proven"));
+
+        // Round trip, then two forgeries the schema must refuse.
+        let back: Envelope = serde_json::from_str(&env.to_json().unwrap()).unwrap();
+        assert_eq!(back, env);
+        let idx = evidence.iter().position(|e| e == stat).unwrap();
+
+        let mut proven = env.clone();
+        proven.detail["evidence"][idx]["claim"] = Value::from("proven");
+        let err = proven.validate().unwrap_err().to_string();
+        assert!(err.contains("only formal evidence may claim"), "{err}");
+
+        let mut bare = env.clone();
+        bare.detail["evidence"][idx]["estimate"]
+            .as_object_mut()
+            .unwrap()
+            .remove("n");
+        let err = bare.validate().unwrap_err().to_string();
+        assert!(err.contains("without n"), "{err}");
+
+        // The same forgeries under v1alpha1 are not v1beta1's business.
+        let mut alpha_proven = proven.clone();
+        alpha_proven.detail["spec"] = Value::from("intelligence.os/evidence/v1alpha1");
+        alpha_proven.validate().unwrap();
+
+        // Anything else is refused.
+        let o = run(&[
+            "export",
+            "intelos",
+            "--from",
+            report.to_str().unwrap(),
+            "--detail",
+            "v2",
+        ]);
+        assert!(!o.status.success());
+    }
+
+    fn ed25519(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+        let key = dir.join("k.pem");
+        let pubkey = dir.join("k.pub.pem");
+        let ok = Command::new("openssl")
+            .args(["genpkey", "-algorithm", "ed25519", "-out"])
+            .arg(&key)
+            .status()
+            .is_ok_and(|s| s.success())
+            && Command::new("openssl")
+                .args(["pkey", "-pubout", "-in"])
+                .arg(&key)
+                .arg("-out")
+                .arg(&pubkey)
+                .status()
+                .is_ok_and(|s| s.success());
+        if ok {
+            return Some((key, pubkey));
+        }
+        if cfg!(target_os = "linux") {
+            panic!("openssl with Ed25519 is required on Linux");
+        }
+        None
+    }
+
+    fn verify(report: &Path, pubkey: &Path) -> (Option<i32>, String) {
+        let o = run(&[
+            "attest",
+            "verify-eval-run",
+            report.to_str().unwrap(),
+            "--key",
+            pubkey.to_str().unwrap(),
+        ]);
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+        )
+    }
+
+    fn payload(env_path: &Path) -> Value {
+        let env: Value = serde_json::from_str(&std::fs::read_to_string(env_path).unwrap()).unwrap();
+        assert_eq!(env["payloadType"], "application/vnd.in-toto+json");
+        let raw = attest::base64_decode(env["payload"].as_str().unwrap()).unwrap();
+        serde_json::from_slice(&raw).unwrap()
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn eval_runs_are_signed_as_in_toto_statements() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((key, pubkey)) = ed25519(dir.path()) else {
+            eprintln!("skipping: no Ed25519-capable openssl on this platform");
+            return;
+        };
+        let report = passing_report(dir.path());
+        let runner = dir.path().join("runner.sh");
+        std::fs::write(&runner, "#!/bin/sh\necho run\n").unwrap();
+        let o = run(&[
+            "attest",
+            "eval-run",
+            report.to_str().unwrap(),
+            "--key",
+            key.to_str().unwrap(),
+            "--runner",
+            runner.to_str().unwrap(),
+            "--seed",
+            "7",
+        ]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let env_path = dir.path().join("r.json.intoto.json");
+        let st = payload(&env_path);
+        assert_eq!(st["_type"], "https://in-toto.io/Statement/v1");
+        assert_eq!(
+            st["predicateType"],
+            "https://codeproof.dev/attestation/eval-run/v1"
+        );
+        assert_eq!(st["predicate"]["seeds"][0], "7");
+        assert_eq!(st["predicate"]["runner"].as_array().unwrap().len(), 1);
+        assert_eq!(st["predicate"]["remote"]["worker_attested"], true);
+        assert!(!st["predicate"]["materials"].as_array().unwrap().is_empty());
+
+        let (code, out) = verify(&report, &pubkey);
+        assert_eq!(code, Some(0), "{out}");
+        assert!(out.starts_with("VALID"), "{out}");
+
+        // Another key does not verify it.
+        let other = tempfile::tempdir().unwrap();
+        let (_, other_pub) = ed25519(other.path()).unwrap();
+        let (code, out) = verify(&report, &other_pub);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(out.starts_with("INVALID"), "{out}");
+
+        // A report changed after signing does not verify.
+        let mut bytes = std::fs::read(&report).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(&report, &bytes).unwrap();
+        let (code, out) = verify(&report, &pubkey);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(out.starts_with("INVALID"), "{out}");
+        bytes.pop();
+        std::fs::write(&report, &bytes).unwrap();
+        assert_eq!(verify(&report, &pubkey).0, Some(0));
+
+        // A changed payload does not verify either.
+        let mut env: Value =
+            serde_json::from_str(&std::fs::read_to_string(&env_path).unwrap()).unwrap();
+        let mut st2 = st.clone();
+        st2["predicate"]["verdict"] = Value::from("fail");
+        env["payload"] = Value::from(attest::base64_encode(&serde_json::to_vec(&st2).unwrap()));
+        std::fs::write(&env_path, env.to_string()).unwrap();
+        let (code, out) = verify(&report, &pubkey);
+        assert_eq!(code, Some(1), "{out}");
+
+        // A ComputeMesh report is marked as unsigned at the worker.
+        let mut r: Value = serde_json::from_slice(&bytes).unwrap();
+        r["sources"][0]["kind"] = Value::from("computemesh-job");
+        let cm = dir.path().join("cm.json");
+        std::fs::write(&cm, serde_json::to_vec_pretty(&r).unwrap()).unwrap();
+        let o = run(&[
+            "attest",
+            "eval-run",
+            cm.to_str().unwrap(),
+            "--key",
+            key.to_str().unwrap(),
+        ]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let st = payload(&dir.path().join("cm.json.intoto.json"));
+        assert_eq!(st["predicate"]["remote"]["computemesh"], true);
+        assert_eq!(st["predicate"]["remote"]["worker_attested"], false);
+        let (code, out) = verify(&cm, &pubkey);
+        assert_eq!(code, Some(0), "{out}");
+        assert!(out.contains("unsigned at the worker"), "{out}");
+    }
+}

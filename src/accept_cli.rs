@@ -62,6 +62,14 @@ pub struct IntelosArgs {
     /// Public key the decision signature must verify against
     #[arg(long, requires = "decision")]
     pub verify_key: Option<PathBuf>,
+    /// Detail version: v1alpha1 (default) or v1beta1 (evidence kind, claim,
+    /// interval method, n, adjusted level, vacuity and integrity per check)
+    #[arg(long, default_value = "v1alpha1")]
+    pub detail: String,
+    /// Public key a sealed report's signature is checked against (v1beta1
+    /// integrity)
+    #[arg(long, requires = "from")]
+    pub evidence_key: Option<PathBuf>,
     /// Write the envelope here instead of stdout
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -362,13 +370,24 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
 
 pub fn run_export(t: ExportTarget) -> Result<ExitCode> {
     let ExportTarget::Intelos(a) = t;
-    let opts = ExportOptions {
+    let mut opts = ExportOptions {
         subject: a.subject,
         task: a.task,
         repo: a.repo,
         bind_files: a.bind,
+        v1beta1: a.detail == "v1beta1",
+        integrity: None,
     };
+    if !matches!(a.detail.as_str(), "v1alpha1" | "v1beta1") {
+        anyhow::bail!("--detail must be v1alpha1 or v1beta1, not {:?}", a.detail);
+    }
     let env = match (&a.from, &a.decision) {
+        (Some(from), _) if opts.v1beta1 => {
+            let (report, integrity) =
+                codeproof::accept::evidence::load_report_checked(from, a.evidence_key.as_deref())?;
+            opts.integrity = Some(integrity.integrity);
+            intelos::from_acceptance_report(&report, &opts)?
+        }
         (Some(from), _) => intelos::from_acceptance_report(&load_any_report(from)?, &opts)?,
         (None, Some(path)) => {
             let raw = fs::read_to_string(path)
@@ -1558,6 +1577,41 @@ pub enum AttestCommand {
         #[arg(long)]
         attestation: Option<PathBuf>,
     },
+    /// Sign an evaluation report as an in-toto statement (DSSE envelope):
+    /// the report's bytes, its datasets, the runner's digest and the seeds
+    EvalRun {
+        /// The acceptance report the run produced
+        report: PathBuf,
+        /// Runner Ed25519 private key PEM
+        #[arg(long)]
+        key: PathBuf,
+        /// Runner binary or script to record by digest; repeatable
+        #[arg(long = "runner")]
+        runners: Vec<PathBuf>,
+        /// Seed the runner used; repeatable
+        #[arg(long = "seed")]
+        seeds: Vec<String>,
+        /// Where to write the envelope (default: `<report>.intoto.json`)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Verify an evaluation-run envelope against a public key and the report
+    /// (exit 0 valid, 1 not)
+    VerifyEvalRun {
+        report: PathBuf,
+        /// Ed25519 public key PEM
+        #[arg(long)]
+        key: PathBuf,
+        /// The envelope (default: `<report>.intoto.json`)
+        #[arg(long)]
+        envelope: Option<PathBuf>,
+    },
+}
+
+fn default_intoto(file: &Path) -> PathBuf {
+    let mut s = file.as_os_str().to_owned();
+    s.push(".intoto.json");
+    PathBuf::from(s)
 }
 
 fn default_att(file: &Path) -> PathBuf {
@@ -1587,6 +1641,62 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
                 out.display()
             );
             Ok(ExitCode::SUCCESS)
+        }
+        AttestCommand::EvalRun {
+            report,
+            key,
+            runners,
+            seeds,
+            output,
+        } => {
+            let st = attest::eval_run_statement(
+                &report,
+                &attest::EvalRunInputs {
+                    runner_files: runners,
+                    seeds,
+                },
+            )?;
+            let env = attest::sign_dsse(&st, &key)?;
+            let out = output.unwrap_or_else(|| default_intoto(&report));
+            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&env)?))
+                .with_context(|| format!("Failed to write {}", out.display()))?;
+            eprintln!(
+                "signed eval-run statement for {} with key {} in {}",
+                report.display(),
+                env.signatures[0].keyid,
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AttestCommand::VerifyEvalRun {
+            report,
+            key,
+            envelope,
+        } => {
+            let path = envelope.unwrap_or_else(|| default_intoto(&report));
+            let raw = fs::read_to_string(&path)
+                .with_context(|| format!("Failed to read {}", path.display()))?;
+            let env: attest::DsseEnvelope = serde_json::from_str(&raw)
+                .with_context(|| format!("{} is not a DSSE envelope", path.display()))?;
+            match attest::verify_dsse(&env, &key, Some(&report))? {
+                Ok(st) => {
+                    let remote = &st["predicate"]["remote"];
+                    println!(
+                        "VALID: {} signed as an evaluation run{}",
+                        report.display(),
+                        if remote["worker_attested"] == false {
+                            " (ComputeMesh worker: unsigned at the worker)"
+                        } else {
+                            ""
+                        }
+                    );
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(why) => {
+                    println!("INVALID: {why}");
+                    Ok(ExitCode::from(1))
+                }
+            }
         }
         AttestCommand::Verify {
             file,
