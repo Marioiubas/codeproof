@@ -175,7 +175,7 @@ fn a_background_child_cannot_outlive_or_hang_the_run() {
     let marker = dir.path().join("late");
     let policy = ExecutionPolicy::trusted_local();
     // The command exits at once; its background child would write later.
-    let cmd = format!("(sleep 3; touch {}) & echo started", marker.display());
+    let cmd = format!("(sleep 8; touch {}) & echo started", marker.display());
     let t = Instant::now();
     let r = run_command_with_policy(
         &cmd,
@@ -187,8 +187,10 @@ fn a_background_child_cannot_outlive_or_hang_the_run() {
     .unwrap();
     assert!(r.passed && !r.timed_out, "{r:?}");
     assert!(r.stdout.contains("started"));
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-    std::thread::sleep(Duration::from_secs(4));
+    // The run returns long before the child would have written...
+    assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+    // ...and the child is gone: nothing appears after its sleep.
+    std::thread::sleep(Duration::from_secs(9).saturating_sub(t.elapsed()));
     assert!(!marker.exists(), "the background child survived the run");
 }
 
@@ -365,7 +367,9 @@ fn a_slow_client_does_not_block_other_requests() {
     let mut resp = String::new();
     fast.read_to_string(&mut resp).unwrap();
     assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
-    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    // Far below the 30 s a serial server would make it wait (the bound is
+    // loose so a loaded CI runner cannot make it flaky).
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
 
     // Let the slow client finish so the server can stop.
     slow.write_all(b"0.0.1\r\n\r\n").unwrap();
