@@ -10,6 +10,7 @@ use codeproof::accept::gate::{
 };
 use codeproof::accept::intelos::{self, ExportOptions};
 use codeproof::accept::policy::Policy;
+use codeproof::accept::{fleet, keys, policy_layers, translog};
 use codeproof::api::{self, ApiConfig};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,6 +116,20 @@ pub struct GateArgs {
     pub decision_out: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = GateFormat::Terminal)]
     pub format: GateFormat,
+    /// Organisation or team base policy, outermost first; repeatable. The
+    /// --policy layer may only tighten them (a loosening is an error)
+    #[arg(long = "base-policy", requires = "layer_key")]
+    pub base_policies: Vec<PathBuf>,
+    /// Public key every base policy must be signed with (`attest sign
+    /// --purpose policy-layer`, in `<file>.att.json`)
+    #[arg(long)]
+    pub layer_key: Option<PathBuf>,
+    /// Key revocation list: the gate refuses to use a revoked key
+    #[arg(long)]
+    pub revoked: Option<PathBuf>,
+    /// Append the decision record to this transparency log
+    #[arg(long)]
+    pub log: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -160,6 +175,9 @@ pub struct CheckDecisionArgs {
     /// Public key the decision must be signed with
     #[arg(long)]
     pub verify_key: Option<PathBuf>,
+    /// Key revocation list: a decision signed by a revoked key does not verify
+    #[arg(long)]
+    pub revoked: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -177,9 +195,25 @@ pub struct ApiArgs {
     /// Paths in HTTP requests must resolve inside this directory
     #[arg(long, requires = "listen")]
     pub root: Option<PathBuf>,
-    /// Allow a non-loopback listen address (needs --token-env and --root)
+    /// Allow a non-loopback listen address (needs a token and --root)
     #[arg(long, requires = "listen")]
     pub allow_remote: bool,
+    /// Tenants file: named callers, each with its own token (from the
+    /// environment), request rate and in-flight cap
+    #[arg(long, requires = "listen", conflicts_with = "token_env")]
+    pub tenants: Option<PathBuf>,
+    /// Analysis threads (default: one per CPU, at most 32)
+    #[arg(long, requires = "listen")]
+    pub workers: Option<usize>,
+    /// Analysis requests that may wait for a worker; beyond that, 503
+    #[arg(long, requires = "listen", default_value_t = 64)]
+    pub queue: usize,
+    /// Connections open at once; beyond that, 503
+    #[arg(long, requires = "listen", default_value_t = 256)]
+    pub max_connections: usize,
+    /// Connections open at once from one client address; beyond that, 503
+    #[arg(long, requires = "listen", default_value_t = 64)]
+    pub per_ip: usize,
 }
 
 fn write_or_print(content: &str, output: Option<&Path>) -> Result<()> {
@@ -213,8 +247,39 @@ fn repo_relative(repo: &Path, file: &Path) -> Option<String> {
         .map(|p| p.to_string_lossy().replace('\\', "/"))
 }
 
+/// Refuses a configured key that the revocation list names.
+fn refuse_revoked(revoked: &keys::RevocationList, what: &str, key: Option<&Path>) -> Result<()> {
+    if let Some(k) = key {
+        let id = keys::key_id(k)?;
+        if revoked.is_revoked(&id) {
+            anyhow::bail!("{what} {} (key id {id}) is revoked", k.display());
+        }
+    }
+    Ok(())
+}
+
 pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
-    let policy = Policy::load(&a.policy)?;
+    let revoked = match &a.revoked {
+        Some(p) => keys::RevocationList::load(p)?,
+        None => keys::RevocationList::default(),
+    };
+    for (what, k) in [
+        ("--evidence-key", a.evidence_key.as_deref()),
+        ("--approver-key", a.approver_key.as_deref()),
+        ("--layer-key", a.layer_key.as_deref()),
+        ("--sign-key", a.sign_key.as_deref()),
+    ] {
+        refuse_revoked(&revoked, what, k)?;
+    }
+    let mut policy = Policy::load(&a.policy)?;
+    let mut layer_refs = Vec::new();
+    if let Some(key) = &a.layer_key
+        && !a.base_policies.is_empty()
+    {
+        let (merged, refs) = policy_layers::resolve(&a.base_policies, key, &policy.policy)?;
+        policy.policy = merged;
+        layer_refs = refs;
+    }
     let mut reports = Vec::with_capacity(a.reports.len());
     let mut evidence = Vec::with_capacity(a.reports.len());
     for r in &a.reports {
@@ -254,12 +319,25 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             evidence,
         },
     )?;
+    if !layer_refs.is_empty() {
+        decision.policy.layers = layer_refs;
+        decision.seal()?;
+    }
     if let Some(key) = &a.sign_key {
         decision.sign(key)?;
     }
     let json = serde_json::to_string_pretty(&decision)?;
     if let Some(out) = &a.decision_out {
         write_or_print(&format!("{json}\n"), Some(out))?;
+    }
+    if let Some(log) = &a.log {
+        let e = translog::append(log, "decision", json.as_bytes())?;
+        eprintln!(
+            "logged decision as entry {} of {} ({})",
+            e.seq,
+            log.display(),
+            e.hash
+        );
     }
     match a.format {
         GateFormat::Terminal => print!("{}", crate::term::paint(&render_decision(&decision))),
@@ -349,7 +427,31 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         .with_context(|| format!("Failed to read {}", a.decision.display()))?;
     let d: Decision = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not a decision record", a.decision.display()))?;
-    let ok = d.verify(a.verify_key.as_deref())?;
+    let mut ok = d.verify(a.verify_key.as_deref())?;
+    if let Some(p) = &a.revoked {
+        let revoked = keys::RevocationList::load(p)?;
+        let mut named: Vec<(String, &str)> = Vec::new();
+        if let Some(sig) = &d.signature {
+            named.push(("decision signature".into(), sig.key_id.as_str()));
+        }
+        for l in &d.policy.layers {
+            named.push((format!("policy layer {}", l.name), l.key_id.as_str()));
+        }
+        if let Some(k) = &d.protection.approver_key_id {
+            named.push(("approval".into(), k.as_str()));
+        }
+        for e in &d.evidence {
+            if let Some(k) = &e.key_id {
+                named.push((format!("evidence {}", e.path), k.as_str()));
+            }
+        }
+        for (what, id) in named {
+            if revoked.is_revoked(id) {
+                println!("Decision record relies on revoked key {id} ({what})");
+                ok = false;
+            }
+        }
+    }
     if ok {
         println!(
             "Decision record intact{}: {} ({})",
@@ -422,12 +524,26 @@ pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
             token,
             root: a.root.clone(),
             allow_remote: a.allow_remote,
+            tenants: match &a.tenants {
+                Some(p) => codeproof::api_http::load_tenants(p)?,
+                None => vec![],
+            },
+            limits: codeproof::api_http::Limits {
+                workers: a
+                    .workers
+                    .unwrap_or_else(|| codeproof::api_http::Limits::default().workers),
+                queue: a.queue,
+                max_connections: a.max_connections,
+                per_ip: a.per_ip,
+            },
         };
         let listener = codeproof::api_http::bind(addr, &cfg)?;
         eprintln!(
             "codeproof api listening on http://{}{}",
             listener.local_addr()?,
-            if cfg.token.is_none() {
+            if !cfg.tenants.is_empty() {
+                " (tenants)"
+            } else if cfg.token.is_none() {
                 " (no token: loopback clients only)"
             } else {
                 ""
@@ -1945,4 +2061,243 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
             )
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// v0.32: transparency log, policy layers, fleet reports
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum AuditExportFormat {
+    /// One flat JSON object per line (time, kind, outcome, subject, hashes)
+    Siem,
+    /// The entries as stored, one per line
+    Jsonl,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum AuditCommand {
+    /// Append a decision, approval, revocation or policy record to the log
+    Append {
+        log: PathBuf,
+        /// decision, approval, revocation or policy
+        #[arg(long)]
+        kind: String,
+        /// The record (JSON)
+        record: PathBuf,
+    },
+    /// Check every hash and link; with --checkpoint, also that no entry
+    /// was removed since it was signed (exit 0 valid, 1 not)
+    VerifyLog {
+        log: PathBuf,
+        #[arg(long, requires = "key")]
+        checkpoint: Option<PathBuf>,
+        /// Public key the checkpoint must be signed with
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Key revocation list: a checkpoint signed by a revoked key fails
+        #[arg(long)]
+        revoked: Option<PathBuf>,
+    },
+    /// Sign the log's current head and size
+    Checkpoint {
+        log: PathBuf,
+        #[arg(long)]
+        sign_key: PathBuf,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Export the log for a SIEM
+    Export {
+        log: PathBuf,
+        #[arg(long, value_enum, default_value_t = AuditExportFormat::Siem)]
+        format: AuditExportFormat,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+}
+
+pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
+    match cmd {
+        AuditCommand::Append { log, kind, record } => {
+            let bytes = fs::read(&record)
+                .with_context(|| format!("Failed to read {}", record.display()))?;
+            if kind == "decision" {
+                let d: Decision = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("{} is not a decision record", record.display()))?;
+                if !d.verify(None)? {
+                    anyhow::bail!(
+                        "{} does not match its decision digest: refusing to log it",
+                        record.display()
+                    );
+                }
+            }
+            let e = translog::append(&log, &kind, &bytes)?;
+            println!("appended entry {} ({})", e.seq, e.hash);
+            Ok(ExitCode::SUCCESS)
+        }
+        AuditCommand::VerifyLog {
+            log,
+            checkpoint,
+            key,
+            revoked,
+        } => {
+            let cp = match &checkpoint {
+                Some(p) => Some(
+                    serde_json::from_str::<translog::Checkpoint>(
+                        &fs::read_to_string(p)
+                            .with_context(|| format!("Failed to read {}", p.display()))?,
+                    )
+                    .with_context(|| format!("{} is not a log checkpoint", p.display()))?,
+                ),
+                None => None,
+            };
+            if let (Some(c), Some(p)) = (&cp, &revoked)
+                && keys::RevocationList::load(p)?.is_revoked(&c.key_id)
+            {
+                println!(
+                    "INVALID: the checkpoint is signed by revoked key {}",
+                    c.key_id
+                );
+                return Ok(ExitCode::from(1));
+            }
+            let v = translog::verify(&log, cp.as_ref().zip(key.as_deref()))?;
+            if v.valid {
+                println!(
+                    "VALID: {} entries{}",
+                    v.entries,
+                    v.checkpoint
+                        .map(|c| format!(", checkpoint {c} holds"))
+                        .unwrap_or_default()
+                );
+                Ok(ExitCode::SUCCESS)
+            } else {
+                println!("INVALID: {}", v.reason.unwrap_or_default());
+                Ok(ExitCode::from(1))
+            }
+        }
+        AuditCommand::Checkpoint {
+            log,
+            sign_key,
+            output,
+        } => {
+            let c = translog::checkpoint(&log, &sign_key)?;
+            write_or_print(
+                &format!("{}\n", serde_json::to_string_pretty(&c)?),
+                output.as_deref(),
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        AuditCommand::Export {
+            log,
+            format,
+            output,
+        } => {
+            let entries = translog::read(&log)?;
+            if let Err(why) = translog::verify_entries(&entries) {
+                anyhow::bail!("{} does not verify: {why}", log.display());
+            }
+            let lines: Vec<String> = match format {
+                AuditExportFormat::Siem => translog::siem_lines(&entries)
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect(),
+                AuditExportFormat::Jsonl => entries
+                    .iter()
+                    .map(serde_json::to_string)
+                    .collect::<Result<_, _>>()?,
+            };
+            let mut text = lines.join("\n");
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            write_or_print(&text, output.as_deref())?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum PolicyCommand {
+    /// Merge policy layers (outermost first) into one policy, refusing any
+    /// layer that loosens the ones above it
+    Resolve {
+        /// Policy files, org first, repository last
+        #[arg(required = true)]
+        layers: Vec<PathBuf>,
+        /// Public key every layer but the last must be signed with
+        #[arg(long)]
+        layer_key: Option<PathBuf>,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+}
+
+pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
+    match cmd {
+        PolicyCommand::Resolve {
+            layers,
+            layer_key,
+            output,
+        } => {
+            let (repo, bases) = layers.split_last().context("no layers")?;
+            let repo = Policy::load(repo)?;
+            let merged = match &layer_key {
+                Some(k) => policy_layers::resolve(bases, k, &repo.policy)?.0,
+                None => {
+                    if !bases.is_empty() {
+                        eprintln!(
+                            "warning: base layers are not checked for a signature (no --layer-key)"
+                        );
+                    }
+                    let mut all = Vec::new();
+                    for b in bases {
+                        all.push(Policy::load(b)?.policy);
+                    }
+                    all.push(repo.policy);
+                    policy_layers::merge_all(&all)?
+                }
+            };
+            let text = toml::to_string_pretty(&merged)?;
+            // The merged policy must load as a policy in its own right.
+            Policy::parse(&text).context("the merged policy does not validate")?;
+            write_or_print(&text, output.as_deref())?;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum FleetCommand {
+    /// Aggregate the stored reports of many repositories
+    Report {
+        /// File listing `<name> <directory of reports>`, one per line
+        #[arg(long)]
+        repos: PathBuf,
+        #[arg(long, value_enum, default_value_t = TextOrJson::Markdown)]
+        format: TextOrJson,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum TextOrJson {
+    Markdown,
+    Json,
+}
+
+pub fn run_fleet(cmd: FleetCommand) -> Result<ExitCode> {
+    let FleetCommand::Report {
+        repos,
+        format,
+        output,
+    } = cmd;
+    let f = fleet::fleet_report(&repos)?;
+    let text = match format {
+        TextOrJson::Markdown => fleet::render_markdown(&f),
+        TextOrJson::Json => format!("{}\n", serde_json::to_string_pretty(&f)?),
+    };
+    write_or_print(&text, output.as_deref())?;
+    Ok(ExitCode::SUCCESS)
 }

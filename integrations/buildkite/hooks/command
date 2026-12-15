@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Buildkite plugin command hook: installs a checksum-verified CodeProof
+# release and runs it. Exit codes are CodeProof's (0 pass, 1 fail,
+# 3 inconclusive), so the step fails unless the verdict is PASS.
+set -euo pipefail
+version="${BUILDKITE_PLUGIN_CODEPROOF_VERSION:-latest}"
+mode="${BUILDKITE_PLUGIN_CODEPROOF_MODE:-scan}"
+fail_on="${BUILDKITE_PLUGIN_CODEPROOF_FAIL_ON:-high}"
+base="${BUILDKITE_PLUGIN_CODEPROOF_BASE:-${BUILDKITE_PULL_REQUEST_BASE_BRANCH:-}}"
+export CODEPROOF_INSTALL_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH:-$PWD}/.codeproof-bin"
+plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+sh "$plugin_dir/scripts/install.sh" "$version"
+export PATH="$CODEPROOF_INSTALL_DIR:$PATH"
+diff=()
+if [ -n "$base" ]; then
+  git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
+  diff=(--diff "origin/$base")
+fi
+case "$mode" in
+  scan) codeproof scan . "${diff[@]}" --fail-on "$fail_on" ;;
+  verify) codeproof verify . "${diff[@]}" ;;
+  *) echo "mode must be scan or verify, not $mode" >&2; exit 2 ;;
+esac

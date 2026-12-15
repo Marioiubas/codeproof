@@ -1,0 +1,49 @@
+# CodeProof for GitLab CI. Include it from .gitlab-ci.yml:
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/Marioiubas/codeproof/v0.32.0/integrations/gitlab/codeproof.gitlab-ci.yml
+#
+# and set CODEPROOF_VERSION to the release you pin. The scan job reports
+# findings as a Code Quality report (shown in merge requests) and fails on
+# high or critical findings. It never runs repository code. The verify job
+# runs the test suite; enable it with CODEPROOF_VERIFY: "true".
+
+variables:
+  CODEPROOF_VERSION: "v0.32.0"
+  CODEPROOF_FAIL_ON: "high"
+  CODEPROOF_VERIFY: "false"
+
+.codeproof-install: &codeproof-install
+  - export CODEPROOF_INSTALL_DIR="$CI_PROJECT_DIR/.codeproof-bin"
+  - curl -fsSL "https://raw.githubusercontent.com/Marioiubas/codeproof/${CODEPROOF_VERSION}/scripts/install.sh" -o /tmp/codeproof-install.sh
+  - sh /tmp/codeproof-install.sh "$CODEPROOF_VERSION"
+  - export PATH="$CODEPROOF_INSTALL_DIR:$PATH"
+
+codeproof-scan:
+  stage: test
+  script:
+    - *codeproof-install
+    - |
+      base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+      diff=()
+      if [ -n "$base" ]; then
+        git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
+        diff=(--diff "$base")
+      fi
+      codeproof scan . "${diff[@]}" --format gitlab --output gl-code-quality-report.json --fail-on none || true
+      codeproof scan . "${diff[@]}" --fail-on "$CODEPROOF_FAIL_ON"
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality-report.json
+
+codeproof-verify:
+  stage: test
+  rules:
+    - if: '$CODEPROOF_VERIFY == "true"'
+  script:
+    - *codeproof-install
+    - codeproof verify . --format json --output codeproof-report.json
+  artifacts:
+    when: always
+    paths: [codeproof-report.json]

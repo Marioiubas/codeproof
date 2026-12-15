@@ -50,11 +50,47 @@
 
 CodeProof is run against untrusted pull requests. Repository content must not abort, hang, escape or inject:
 
-- **Deep nesting.** A file whose parse tree is more than 8,000 levels deep (from brackets, indentation or operator chains) is not walked. Tree-sitter parses iteratively, and the depth is measured with a cursor, not by recursion. The file is reported as unanalysed, never silently clean: a per-file INCONCLUSIVE gate in `verify`, exit 3 and a `CP100` SARIF error from `scan`, an `unanalyzed` list in the API and MCP, and a failed action job by default. Every command, and every HTTP connection, runs on a 256 MB stack, so depths up to the cap cannot overflow it.
+- **Deep nesting.** A file whose parse tree is more than 8,000 levels deep (from brackets, indentation or operator chains) is not walked. Tree-sitter parses iteratively, and the depth is measured with a cursor, not by recursion. The file is reported as unanalysed, never silently clean: a per-file INCONCLUSIVE gate in `verify`, exit 3 and a `CP100` SARIF error from `scan`, an `unanalyzed` list in the API and MCP, and a failed action job by default. Every command, and every HTTP analysis worker, runs on a 256 MB stack, so depths up to the cap cannot overflow it. HTTP connection threads only parse the request and never walk a tree.
 - **Configuration.** A repository's `codeproof.toml` must be a regular file, not a symlink. Parse errors name the line without quoting it, and names and titles have control characters escaped when loaded.
 - **Symlinks.** Source discovery never follows links, and skips any file whose canonical path leaves the project root. Sandbox copies recreate only relative links that resolve inside the project, and re-check each one against the sandbox root. Mutants are written only to regular files under the workspace root, opened with `O_NOFOLLOW`.
 - **Processes.** The whole process group of a test command is killed when it exits, not only on timeout. Output readers wait only until the deadline (plus a 2 s grace): a background child that holds the pipes open turns the run into a timeout, never a pass. *Residual:* a descendant that calls `setsid` leaves the group. Double-forked or `setsid` descendants that close their output also survive. Use Isolated mode for untrusted code.
 - **Isolated mode.** The work tree is bind-mounted read-write so tests can build, but `.git` is mounted read-only over it. *Residual:* the container can still modify tracked files in the mounted tree. Run `verify` on a disposable checkout (as CI does) when the code is hostile.
 - **Terminal output.** Every control character (C0, C1, DEL) and bidirectional override coming from repository content is shown as a visible `\u{..}` escape, whatever the colour policy. Only CodeProof's own SGR colour sequences reach the terminal, so a file cannot set the window title, write OSC 8 links, move the cursor or reach the clipboard.
-- **HTTP API.** Each connection has an absolute 30 s deadline to deliver its request, however slowly it trickles bytes. Connections are served concurrently (at most 32; beyond that, 503), so a slow client cannot hold up `/v1/version`.
+- **HTTP API.** Each connection has an absolute 30 s deadline to deliver its request, however slowly it trickles bytes. Connections are read concurrently, so a slow client cannot hold up `/v1/version`. Since 0.32 the number of connections is capped (256 by default, 64 per client address) and analysis runs on a fixed worker pool behind a bounded queue; see section 7.
 - **SQLite contracts.** Output is drained while the query runs, capped at 16 MiB. A large result is an error, not a false timeout.
+
+## 7. Shared Service and Audit Trail (since v0.32.0)
+
+The HTTP server can run as an organisation-wide service. See [OPERATIONS.md](OPERATIONS.md).
+
+- **Exhaustion.**
+  - Connections are capped in total and per client address.
+  - Analysis runs on a fixed number of workers behind a bounded queue. A full queue is answered 503 at once.
+  - Per tenant, a token bucket bounds the request rate and an in-flight cap bounds queued work.
+  - *Residual:* the per-address cap sees the balancer's address behind a load balancer, so set limits there too.
+  - *Residual:* the queue is shared first-come-first-served, so one tenant can delay others by up to its in-flight cap.
+- **Authentication.**
+  - Tokens come from the environment, never the tenants file, and must be at least 16 characters.
+  - A presented token is compared in constant time against every tenant's token.
+  - Probes (`/healthz`, `/readyz`) need no token and return no repository data.
+  - `/metrics` needs a token and labels requests with the tenant only after the token has been checked.
+  - *Not built in:* TLS, mTLS and OIDC. Run the server behind a proxy that terminates them. A non-loopback listener still requires a token, `--root` and `--allow-remote`.
+- **Policy layers.**
+  - A base layer is used only with a valid `policy-layer` attestation from the configured key.
+  - A layer that loosens a rule it inherits (by id) is refused.
+  - Inherited `[policy]` settings combine strictest-wins, so leaving a field out cannot reset it.
+  - *Residual:* whoever holds the layer key can sign a looser base layer. The decision records each layer's digest and key id, so this shows up in review.
+- **Transparency log.**
+  - Every entry hashes the previous one, so edits, deletions, insertions and reordering are detected.
+  - Truncation of the tail, and wholesale replacement, are detected only against a signed checkpoint kept outside the writer's reach.
+  - Appends verify the chain first and are serialised with a lock file on one host.
+  - *Residual:* the log is not a public transparency log (no witnesses or gossip). A writer that also controls every stored checkpoint can rewrite history.
+  - *Residual:* integrity holds only up to the last checkpoint stored out of the writer's reach. Entries after it can be rewritten, with the chain recomputed, without detection.
+- **Revocation.**
+  - The gate refuses a run in which any configured key (evidence, approver, layer, signing) is revoked.
+  - `check-decision` and `audit verify-log` reject signatures by revoked keys.
+  - *Residual:* signatures carry no trusted time, so revocation is all-or-nothing, and keys are PEM files until KMS and HSM backends land (0.33).
+- **Annotations and the language server.**
+  - GitHub workflow commands are escaped (`%`, CR, LF; `:` and `,` in properties), so repository text cannot inject `::add-mask::` or other commands.
+  - The language server caps a message at 16 MiB and answers unknown requests with an error.
+  - The language server scans the workspace root the editor names, with the same containment as `scan`.

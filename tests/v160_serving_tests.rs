@@ -439,6 +439,7 @@ fn http_api_tokens_and_root_confine_what_a_client_can_reach() {
         token: Some("t0ken-0123456789abcdef".into()),
         root: Some(root.path().to_path_buf()),
         allow_remote: false,
+        ..HttpConfig::default()
     };
     let (addr, h) = start(cfg, 5);
     let scan =

@@ -277,6 +277,10 @@ pub struct PolicyRef {
     pub version: String,
     pub digest: String,
     pub path: String,
+    /// Organisation and team layers the policy was merged under (v0.32),
+    /// outermost first; `digest` is the repository layer's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<super::policy_layers::LayerRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -589,6 +593,7 @@ pub fn decide(
             version: policy.policy.policy.version.clone(),
             digest: policy.digest.clone(),
             path: policy.path.clone(),
+            layers: vec![],
         },
         subjects: reports.iter().map(|r| r.subject.clone()).collect(),
         sources: reports.iter().flat_map(|r| r.sources.clone()).collect(),

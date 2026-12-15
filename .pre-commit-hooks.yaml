@@ -1,0 +1,24 @@
+# pre-commit (https://pre-commit.com) hooks. In .pre-commit-config.yaml:
+#
+#   repos:
+#     - repo: https://github.com/Marioiubas/codeproof
+#       rev: v0.32.0
+#       hooks:
+#         - id: codeproof-scan
+#
+# The hooks call a `codeproof` already on PATH (install it with
+# scripts/install.sh); they never build it.
+- id: codeproof-scan
+  name: CodeProof scan (staged changes)
+  description: Static test-integrity scan of the files changed against HEAD. Never runs repository code.
+  entry: codeproof scan . --diff HEAD --fail-on high
+  language: system
+  pass_filenames: false
+  always_run: true
+- id: codeproof-scan-all
+  name: CodeProof scan (whole repository)
+  entry: codeproof scan . --fail-on high
+  language: system
+  pass_filenames: false
+  always_run: true
+  stages: [pre-push, manual]

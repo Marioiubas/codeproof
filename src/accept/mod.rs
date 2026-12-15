@@ -8,18 +8,22 @@
 pub mod attest;
 pub mod eval;
 pub mod evidence;
+pub mod fleet;
 pub mod gate;
 pub mod golden;
 pub mod import;
 pub mod infra;
 pub mod intelos;
+pub mod keys;
 pub mod manifests;
 pub mod monitor;
 pub mod pack;
 pub mod policy;
+pub mod policy_layers;
 pub mod remediation;
 pub mod remote;
 pub mod stats;
+pub mod translog;
 
 pub use evidence::{
     ACCEPTANCE_SCHEMA_VERSION, AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind,

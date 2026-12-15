@@ -1,0 +1,17 @@
+name: CodeProof
+description: Gate builds on test integrity with CodeProof
+author: https://github.com/Marioiubas
+requirements: [curl, git]
+configuration:
+  properties:
+    version:
+      type: string
+    mode:
+      type: string
+      enum: [scan, verify]
+    fail-on:
+      type: string
+      enum: [critical, high, medium, low, none]
+    base:
+      type: string
+  additionalProperties: false
