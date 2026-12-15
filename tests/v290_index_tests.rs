@@ -676,6 +676,60 @@ fn cases() -> Vec<Case> {
             test: "app/app_test.go",
             assertionless: true,
         },
+        Case {
+            name: "js: an imported helper shadowed by a callback parameter",
+            files: &[
+                (
+                    "support/c.js",
+                    "const { assert } = require('chai');\nfunction check(x) { assert.ok(x); }\nmodule.exports = { check };\n",
+                ),
+                (
+                    "test/a.test.js",
+                    "const { check } = require('../support/c');\n\ntest('a', () => {\n  [0].forEach((check) => check(0));\n});\n",
+                ),
+            ],
+            test: "test/a.test.js",
+            assertionless: true,
+        },
+        Case {
+            name: "python: an imported helper shadowed by a fixture parameter",
+            files: &[
+                ("testing/support.py", "def check(x):\n    assert x\n"),
+                (
+                    "tests/test_a.py",
+                    "from testing.support import check\n\ndef test_p(check):\n    check(0)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
+        Case {
+            name: "python: a star-imported name the test file defines itself",
+            files: &[
+                ("testing/support.py", "def check(x):\n    assert x\n"),
+                (
+                    "tests/test_a.py",
+                    "from testing.support import *\n\ndef check(x):\n    return x\n\ndef test_s():\n    check(0)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
+        Case {
+            name: "python: a method is not a module function",
+            files: &[
+                (
+                    "testing/support.py",
+                    "class Matcher:\n    def verify(self, x):\n        assert x\n",
+                ),
+                (
+                    "tests/test_a.py",
+                    "import testing.support as s\n\ndef test_v():\n    s.verify(1)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
         // Positive controls for the summary rules.
         Case {
             name: "python: a helper asserts if any resolved callee asserts",

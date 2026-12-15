@@ -16,7 +16,7 @@ Scale II: a repository symbol index. Python, JavaScript/TypeScript, Java and Go 
 - **Resolved helper crediting:** a test's call to a name bound by an import credits the assertion only if that binding resolves to an asserting definition. Java matches it as written (`Checks.positive`, or `positive` for a static import). A Python or JavaScript name imported from a repository module that is known not to assert, or bound twice in the test file, is no longer credited by a same-named helper elsewhere; a re-export bound twice is not followed.
 - **`codeproof index [PATH] [--format terminal|json] [--jobs N]`:** per-language files, modules, definitions, imports (resolved, external, abstained), definitions that assert, do not, or are unknown, and every abstention with its file, line, import and reason (index report schema 1.0).
 - **`codeproof impact [PATH] --base <REF> [--format terminal|json]`:** the test files a change since `REF` can reach: changed tests, tests importing a changed file transitively (JS/TS `export … from` re-exports included), tests in the same package scope (or Go directory), Python tests below a changed `conftest.py`, and tests of the same language that import, directly or transitively, a file with an abstained import. A changed Rust file, build file or configuration file selects every test. Selection is file-level.
-- `CP-57` and `tests/v290_index_tests.rs`: 45 interprocedural fixtures (23 Python, 8 JavaScript, 6 Java, 8 Go: helpers two hops away, re-exports, same-named functions and methods in another module, shadowed and rebound names, dynamic imports, recursion), of which the 0.28 analyzer gets 23 wrong.
+- `CP-57` and `tests/v290_index_tests.rs`: 49 interprocedural fixtures (26 Python, 9 JavaScript, 6 Java, 8 Go: helpers two hops away, re-exports, same-named functions and methods in another module, shadowed and rebound names, dynamic imports, recursion), of which the 0.28 analyzer gets 23 wrong.
 
 ### Changed
 - **Python CP012:** a discarded call to an imported asserting helper is an assertion, not an ignored return.
@@ -36,7 +36,8 @@ An adversarial review of the first build reproduced these, each now a fixture:
 - `impact` missed tests reached through `export … from`, through a parent `conftest.py`, or through an abstained import in a dependency.
 
 ### Performance
-- On 20,000 generated files (4 workers, cold, no cache) a scan takes 1.62 s against 1.17 s in 0.28 (+38%); on one worker 4.67 s against 3.83 s (+22%). The index build itself takes about 150 ms; most of the rest is extracting symbols from JavaScript production files, which 0.28 did not parse. Warm scans reuse cached symbols.
+- On 20,000 generated files (cold, no cache, best of three) a scan takes 1.69 s on 4 workers against 1.27 s in 0.28 (+33%), and 4.87 s on one worker against 4.12 s (+18%). Import resolution runs on the workers; summaries settle with worklists. Most of the remaining cost is extracting symbols from JavaScript production files, which 0.28 did not parse.
+- A warm re-scan reuses cached symbols but still rebuilds the index: 0.55 s against 0.34 s in 0.28. The roadmap's "~0 warm" target is not met.
 
 ### Corpus
 - No finding changed in gson, ripgrep, cobra, flask, express or requests, checked finding by finding against 0.28. gson `SqlTypesGsonTest:54` (which delegates to an asserting `DefaultTypeAdaptersTest` method through a private overload of its own name) stays assertionless: overloads are Unknown. The corpus baseline is lowered for flask `ignored_production_return` (11 → 10), a drop that 0.28 already produced but the baseline (last written in 0.22) did not record.
