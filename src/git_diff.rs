@@ -169,3 +169,45 @@ fn parse_hunk_new_range(header: &str) -> Option<(usize, usize)> {
         Some((start, start + count - 1))
     }
 }
+
+/// Every path (relative to `root`) that differs between `base_ref` and the
+/// working tree: modified, added, deleted, both sides of a rename, and
+/// untracked files that are not ignored.
+pub fn changed_files(root: &Path, base_ref: &str) -> Result<Vec<String>> {
+    let base_commit = crate::git::resolve_commit(root, base_ref)?;
+    let mut files = std::collections::BTreeSet::new();
+    for args in [
+        vec![
+            "diff",
+            "--relative",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            base_commit.as_str(),
+            "--",
+        ],
+        vec!["ls-files", "-z", "--others", "--exclude-standard"],
+    ] {
+        let output = crate::git::hardened_git(root)
+            .args(&args)
+            .output()
+            .with_context(|| format!("Failed to invoke `git {}`", args[0]))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "`git {}` against {} failed (exit {:?}): {}",
+                args[0],
+                base_ref,
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        for path in output.stdout.split(|b| *b == 0) {
+            if !path.is_empty() {
+                files.insert(String::from_utf8_lossy(path).replace('\\', "/"));
+            }
+        }
+    }
+    Ok(files.into_iter().collect())
+}

@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.27.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.28.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.27.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.28.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.27.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.28.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.27.0`)
+## Core Capabilities (`v0.28.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
@@ -183,8 +183,8 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 
 | Command | Purpose |
 | --- | --- |
-| `codeproof verify [PATH]` | Full pipeline: AST scan, baseline tests, coverage, contracts, mutation, signed proof |
-| `codeproof scan [PATH]` | Static-only AST, data-flow & secret scan (never runs repo commands); `--diff <REF>` limits findings to changed files, `--format sarif` for code scanning |
+| `codeproof verify [PATH]` | Full pipeline: AST scan, baseline tests, coverage, contracts, mutation, signed proof; in a workspace, every member (`--affected <REF>` for the members a change reaches) |
+| `codeproof scan [PATH]` | Static-only AST, data-flow & secret scan (never runs repo commands); `--diff <REF>` limits findings to changed files, `--format sarif` for code scanning, `--jobs N` workers, `--no-cache` |
 | `codeproof mutate [PATH]` | AST-guided mutation testing in isolated temp workspaces (`--diff`, `--filter`, `--full-suite`) |
 | `codeproof check-proof [PATH]` | Verify `.codeproof/report.json` SHA-256 digest, freshness (scanned sources and every non-ignored input file), and `--verify-key` Ed25519 signature (`--require-verdict pass`, `--require-signature` to gate on them) |
 | `codeproof compare <BASE> <CUR>` | Compare two reports (`terminal`, `json`, `markdown`), flagging regressions, removed requirements, verdict downgrades, config changes & `invalidated_requirements` |
@@ -195,7 +195,7 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof keygen` | Generate OpenSSL Ed25519 keypair (`0600` private key + public key PEM) |
 | `codeproof doctor [PATH]` | Check `codeproof.toml`, `git`, stack test tools, and active tree-sitter grammars |
 | `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
-| `codeproof bench` | Evaluate `regression` (60), `dev` (80), `heldout` JSON, or `all` with 95% Wilson CIs |
+| `codeproof bench` | Evaluate `regression` (144), `dev` (96), `heldout` JSON, or `all` with 95% Wilson CIs; `--perf --files N` times the analysis on a generated repository |
 | `codeproof watch [PATH]` | Re-run verification automatically when source files change |
 | `codeproof eval model\|compare\|trials\|agent\|dataset\|judge\|perturb\|promote\|sample-size` | Evaluate models, agents, datasets and LLM judges into acceptance reports (exit 0 pass, 1 fail, 3 inconclusive) |
 | `codeproof monitor --baseline … --current …` | Drift between two acceptance reports; a confirmed regression opens an incident (exit 1) |
@@ -212,6 +212,22 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof mcp` | Start contained stdio JSON-RPC 2.0 MCP server; read-only by default (`--allow-root`, `--allow-exec`) |
 
 Global flag: `--color auto|always|never`. `auto` colours only a terminal and honours `NO_COLOR`, `CLICOLOR_FORCE` and `TERM=dumb`; piped and file output is plain text.
+
+### Scale and monorepos
+
+Analysis runs on one worker per core (`--jobs N` to choose) and keeps a per-file cache in `~/.cache/codeproof/analysis` (`$CODEPROOF_CACHE_DIR` or `$XDG_CACHE_HOME` to move it; `--no-cache` or `CODEPROOF_NO_CACHE=1` to skip it). A cached analysis is replayed only when the file, the helpers it can see from its package, and the CodeProof build are all unchanged, and the report is byte-identical whatever the worker count and whether or not the cache was used; CI checks both on every pinned corpus repository. On 4 cores a cold scan of 100,000 generated files (1M lines) takes about 6 s, and a re-scan after a one-file change about 1.3 s (`codeproof bench --perf --files 100000`).
+
+A monorepo root lists its members; each has its own `codeproof.toml` and report:
+
+```toml
+[workspace]
+members = ["services/api", "libs/core"]
+
+[workspace.depends_on]
+"services/api" = ["libs/core"]
+```
+
+`codeproof verify` at the root verifies every member and fails when any member fails. `codeproof verify --affected origin/main` verifies only the members with a changed, added, deleted or untracked file, plus every member that depends on one of them.
 
 ### Exit codes
 
@@ -269,7 +285,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.27.0
+- uses: Marioiubas/codeproof@v0.28.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

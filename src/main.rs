@@ -196,7 +196,12 @@ enum Commands {
         /// Scope mutation testing to lines changed relative to this git ref (e.g. HEAD, main)
         #[arg(long)]
         diff: Option<String>,
-        /// Parallel mutation worker count (0 = auto)
+        /// In a workspace (`[workspace]` in codeproof.toml), verify only the
+        /// members a change against this git ref affects: those with a
+        /// changed file, and the members that depend on them
+        #[arg(long)]
+        affected: Option<String>,
+        /// Worker count for analysis and mutation testing (0 = auto)
         #[arg(long, default_value_t = 0)]
         jobs: usize,
         /// Execution mode (`static-only`, `trusted-local`, `isolated`)
@@ -205,7 +210,7 @@ enum Commands {
         /// Skip executing the baseline test suite
         #[arg(long)]
         skip_tests: bool,
-        /// Disable content-addressed mutant caching
+        /// Disable the per-file analysis cache and content-addressed mutant caching
         #[arg(long)]
         no_cache: bool,
         /// Do not write `.codeproof/report.json`
@@ -262,6 +267,12 @@ enum Commands {
         /// Exit 1 when a finding of this severity or worse is reported
         #[arg(long, value_enum, default_value_t = FailOn::High)]
         fail_on: FailOn,
+        /// Analysis worker threads (0 = one per core). The report is the same for every count
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+        /// Do not read or write the per-file analysis cache
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Run AST-guided mutation testing in isolated workspace copies
     Mutate {
@@ -438,6 +449,21 @@ enum Commands {
         /// Optional file path to write benchmark output
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Time the analysis pipeline on a generated repository instead of
+        /// scoring the rules: cold and warm scans, speed-up, cache hit rate,
+        /// peak memory, and byte-identity across worker counts
+        #[arg(long)]
+        perf: bool,
+        /// Files in the generated repository for `--perf`
+        #[arg(long, default_value_t = 1000, requires = "perf")]
+        files: usize,
+        /// Worker threads for the parallel runs of `--perf` (0 = one per core)
+        #[arg(long, default_value_t = 0, requires = "perf")]
+        jobs: usize,
+        /// Only write the generated repository of `--perf` to this directory
+        /// (which must not exist), so it can be scanned by hand
+        #[arg(long, requires = "perf")]
+        generate: Option<PathBuf>,
     },
     /// Convert a verification report into a unified acceptance report (schema 1.0)
     Evidence(accept_cli::EvidenceArgs),
@@ -565,6 +591,22 @@ fn verdict_exit_code(verdict: Verdict) -> ExitCode {
     }
 }
 
+/// Sets how repositories are analysed for this process: `jobs` workers
+/// (0 = one per core) and the per-file cache in the user's cache directory,
+/// unless `no_cache` or `CODEPROOF_NO_CACHE` is set.
+fn set_analysis_options(jobs: usize, no_cache: bool) {
+    let disabled =
+        no_cache || std::env::var_os("CODEPROOF_NO_CACHE").is_some_and(|v| !v.is_empty());
+    let cache_dir = if disabled {
+        None
+    } else {
+        codeproof::analysis_cache::default_cache_dir()
+    };
+    codeproof::analyzer::set_default_analysis_options(codeproof::analyzer::AnalysisOptions::new(
+        jobs, cache_dir,
+    ));
+}
+
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     term::init(match cli.color {
@@ -572,6 +614,7 @@ fn run() -> Result<ExitCode> {
         ColorArg::Always => term::ColorChoice::Always,
         ColorArg::Never => term::ColorChoice::Never,
     });
+    set_analysis_options(0, false);
     match cli.command {
         Commands::Verify {
             path,
@@ -582,6 +625,7 @@ fn run() -> Result<ExitCode> {
             max_mutants,
             filter,
             diff,
+            affected,
             jobs,
             exec_mode,
             skip_tests,
@@ -598,6 +642,7 @@ fn run() -> Result<ExitCode> {
             collect_coverage,
             baseline,
         } => {
+            set_analysis_options(jobs, no_cache);
             let execution_mode: ExecutionMode = exec_mode.into();
             let opts = VerifyOptions {
                 root: path,
@@ -623,6 +668,33 @@ fn run() -> Result<ExitCode> {
                 collect_coverage,
                 baseline_report: baseline,
             };
+            let ws_root = codeproof::verifier::resolve_project_root(&opts.root)?;
+            let (ws_config, _) =
+                codeproof::config::CodeProofConfig::load(&ws_root, opts.config_path.as_deref())?;
+            if let Some(ws) = ws_config.workspace {
+                let report = codeproof::workspace::verify_workspace(
+                    &ws_root,
+                    &ws,
+                    &opts,
+                    affected.as_deref(),
+                )?;
+                let rendered = match format {
+                    OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
+                    OutputFormat::Terminal | OutputFormat::Markdown => {
+                        codeproof::workspace::render_workspace(&report)
+                    }
+                    OutputFormat::Sarif | OutputFormat::Html => anyhow::bail!(
+                        "a workspace report is rendered as terminal, markdown or json; verify a member for SARIF or HTML"
+                    ),
+                };
+                emit_output(rendered, output.as_deref())?;
+                return Ok(verdict_exit_code(report.verdict));
+            }
+            if affected.is_some() {
+                anyhow::bail!(
+                    "--affected needs a workspace: add `[workspace] members = [...]` to codeproof.toml"
+                );
+            }
             let report = verify_project(&opts)?;
             let rendered = match format {
                 OutputFormat::Terminal => render_terminal(&report),
@@ -641,7 +713,10 @@ fn run() -> Result<ExitCode> {
             diff,
             output,
             fail_on,
+            jobs,
+            no_cache,
         } => {
+            set_analysis_options(jobs, no_cache);
             let mut scan = scan_only(&path, config.as_deref())?;
             if let Some(ref base) = diff {
                 let root = codeproof::verifier::resolve_project_root(&path)?;
@@ -1124,10 +1199,42 @@ fn run() -> Result<ExitCode> {
             })
         }
         Commands::Bench {
+            perf: true,
+            files,
+            jobs,
+            format,
+            output,
+            generate,
+            ..
+        } => {
+            if let Some(dir) = generate {
+                if dir.exists() {
+                    anyhow::bail!("{} already exists", dir.display());
+                }
+                codeproof::perf::generate_repo(&dir, files)?;
+                println!("Wrote {files} files to {}", dir.display());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let report = codeproof::perf::run_perf(files, jobs)?;
+            let rendered = match format {
+                TextFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
+                TextFormat::Markdown | TextFormat::Terminal => {
+                    codeproof::perf::render_perf(&report)
+                }
+            };
+            emit_output(rendered, output.as_deref())?;
+            if !report.identical {
+                eprintln!("error: the analyses differed between worker counts or with the cache");
+                return Ok(ExitCode::from(1));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Bench {
             suite,
             corpus,
             format,
             output,
+            ..
         } => {
             let report = run_benchmark_suite(suite.into(), corpus.as_deref())?;
             let rendered = match format {

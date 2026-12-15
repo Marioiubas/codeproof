@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.28.0] - 2026-12-15
+
+Scale I: parallel, incremental, monorepo-native. Analysis runs on every core and replays unchanged files from a per-file cache, and neither changes a byte of the report. A monorepo root verifies its members, and `verify --affected` picks the members a change reaches. On 4 cores a cold scan of 100,000 generated files (1.04M lines) takes 5.8 s, against 18.5 s on one worker, and a re-scan after a one-file change takes 1.3 s.
+
+### Added
+- **Parallel analysis:** files are analysed on a bounded pool of scoped worker threads, one per core by default. `scan --jobs N` and `verify --jobs N` choose the count; `verify` uses the same count for mutation testing. Results are collected by file index, so the report is identical for every worker count.
+- **Per-file analysis cache** in `~/.cache/codeproof/analysis` (`$CODEPROOF_CACHE_DIR`, `$XDG_CACHE_HOME`).
+  - **Key:** a SHA-256 digest over the file's path, language and content, what it sees from its package's helpers (and, for TS/JS, the repository's helper exports), the CodeProof version, a rule-set version and a digest of the running executable. Any rebuild therefore invalidates it.
+  - **Integrity:** entries are written atomically and checked against their key and path on read, so a corrupted entry is a miss.
+  - **Package index:** each file's contribution to the index is cached by its content.
+  - **Retention:** only the three most recently used builds' directories are kept.
+  - **Opting out:** `--no-cache` or `CODEPROOF_NO_CACHE=1` skips the cache.
+- **Workspaces:** `[workspace] members = [...]` and `[workspace.depends_on]` in a root `codeproof.toml`.
+  - `verify` at the root verifies each member with its own config and report, and aggregates the verdicts: FAIL if any member fails, INCONCLUSIVE if any is inconclusive, PASS otherwise. Output is terminal, Markdown or JSON (workspace report schema 1.0).
+  - Members must be plain relative directories inside the workspace.
+- **`verify --affected <REF>`:** verifies only the members with a modified, added, deleted, renamed (either side) or untracked file, plus every member that depends on one of them, transitively. The others are listed as skipped.
+- **`bench --perf [--files N] [--jobs N]`:** generates a deterministic repository in all seven languages and times four scans:
+  - a cold scan on one worker;
+  - a cold scan on N workers;
+  - a scan that fills the cache;
+  - a warm re-scan after a one-file change.
+
+  It reports the speed-up, throughput, cache hit rate and peak RSS, and exits 1 unless all four analyses are byte-identical. `--generate DIR` only writes the repository.
+
+### Changed
+- **Package helpers are kept once per package scope**, as the union over all its files, instead of once per file without that file. Every analyzer merges them into the file's own helpers, so the result is unchanged but the cost is linear.
+- **Repository-wide return types and overridden Python methods are narrowed per file** to the identifiers the file contains: the only names it can ask about. On 20,000 generated files the single-worker scan fell from 7.9 s to 3.7 s and peak memory from 720 MiB to 78 MiB, with byte-identical output.
+
+### CI
+- The corpus job checks that every pinned repository's report is byte-identical in three runs: one worker without the cache, N workers filling a fresh cache, and N workers replaying it.
+- The corpus job runs `bench --perf --files 10000`.
+
+### Compatibility
+- Every corpus report is byte-identical to 0.27.0's. Bench results are unchanged.
+- `CodeProofConfig` gains a `workspace` field.
+
 ## [0.27.0] - 2026-12-15
 
 One assertion model. Every assertion API in every language is read into one check, and one rule decides whether it can fail (audit findings A5, A6, A8). Of the 36 assertion fixtures added to the regression bench, the previous release got 21 wrong: it missed 21 of the 22 defects.

@@ -175,48 +175,208 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
     Ok(files)
 }
 
-/// Analyzes all supported source files in `root`.
+/// How a repository is analysed: the number of worker threads and where
+/// (if anywhere) per-file results are cached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnalysisOptions {
+    /// Worker threads; 0 means one per available core.
+    pub jobs: usize,
+    /// Directory of the per-file analysis cache; `None` disables it.
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl AnalysisOptions {
+    pub fn new(jobs: usize, cache_dir: Option<PathBuf>) -> Self {
+        Self { jobs, cache_dir }
+    }
+}
+
+/// Counters from one repository analysis.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AnalysisStats {
+    pub cache_hits: usize,
+    pub cache_misses: usize,
+}
+
+static DEFAULT_OPTIONS: std::sync::RwLock<Option<AnalysisOptions>> = std::sync::RwLock::new(None);
+
+/// Sets the options [`analyze_repo`] uses for the rest of the process (the
+/// command-line `--jobs` and `--no-cache` flags). Library callers that set
+/// nothing get every core and no cache.
+pub fn set_default_analysis_options(options: AnalysisOptions) {
+    if let Ok(mut slot) = DEFAULT_OPTIONS.write() {
+        *slot = Some(options);
+    }
+}
+
+fn default_analysis_options() -> AnalysisOptions {
+    DEFAULT_OPTIONS
+        .read()
+        .ok()
+        .and_then(|o| o.clone())
+        .unwrap_or_default()
+}
+
+/// The worker count `jobs` resolves to: itself, or one per core for 0.
+pub fn effective_jobs(jobs: usize) -> usize {
+    if jobs > 0 {
+        jobs
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    }
+}
+
+/// Applies `f` to every item on up to `jobs` threads (each with the large
+/// analysis stack) and returns the results in item order, whatever order
+/// the workers finished in.
+pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let jobs = effective_jobs(jobs).min(items.len().max(1));
+    if jobs <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut slots: Vec<Option<R>> = Vec::with_capacity(items.len());
+    slots.resize_with(items.len(), || None);
+    let done = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..jobs)
+            .map(|_| {
+                std::thread::Builder::new()
+                    .stack_size(ANALYSIS_STACK)
+                    .spawn_scoped(s, || {
+                        let mut out = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(item) = items.get(i) else { break };
+                            out.push((i, f(item)));
+                        }
+                        out
+                    })
+                    .unwrap_or_else(|e| panic!("could not start an analysis thread: {e}"))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| match h.join() {
+                Ok(v) => v,
+                Err(p) => std::panic::resume_unwind(p),
+            })
+            .collect::<Vec<_>>()
+    });
+    for (i, r) in done {
+        slots[i] = Some(r);
+    }
+    slots
+        .into_iter()
+        .map(|r| r.expect("every item is processed exactly once"))
+        .collect()
+}
+
+/// Analyzes all supported source files in `root`, with the process-wide
+/// options (see [`set_default_analysis_options`]).
 pub fn analyze_repo(
     root: &Path,
     config: &CodeProofConfig,
 ) -> Result<(Vec<ScannedFile>, Vec<FileAnalysis>)> {
-    let files = collect_source_files(root, config)?;
-    let analyses = with_large_stack(|| -> Result<Vec<FileAnalysis>> {
-        let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
-        let packages = package_helpers(&files);
-        let mut analyses = Vec::with_capacity(files.len());
-        for file in &files {
-            // Contain analyzer panics to the file that caused them, so one
-            // pathological input yields a clear error naming the file instead of
-            // aborting the whole process with exit 101.
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                analyze_source_with_helpers(
-                    &file.rel_path,
-                    file.language,
-                    &file.source,
-                    Some(&ts_helpers),
-                    packages.get(&file.rel_path),
-                )
-            }));
-            let analysis = match outcome {
-                Ok(result) => result?,
-                Err(payload) => {
-                    let msg = payload
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_string())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "unknown panic".to_string());
-                    anyhow::bail!(
-                        "internal analyzer error in {}: {msg}. This is a CodeProof bug; please report it.",
-                        file.rel_path
-                    );
-                }
-            };
-            analyses.push(analysis);
-        }
-        Ok(analyses)
-    })?;
+    let (files, analyses, _) = analyze_repo_with(root, config, &default_analysis_options())?;
     Ok((files, analyses))
+}
+
+/// Analyzes all supported source files in `root` on `options.jobs` workers,
+/// replaying unchanged files from the cache when one is configured. The
+/// result does not depend on the worker count or on the cache.
+pub fn analyze_repo_with(
+    root: &Path,
+    config: &CodeProofConfig,
+    options: &AnalysisOptions,
+) -> Result<(Vec<ScannedFile>, Vec<FileAnalysis>, AnalysisStats)> {
+    let files = collect_source_files(root, config)?;
+    let jobs = options.jobs;
+    let cache = options
+        .cache_dir
+        .as_deref()
+        .and_then(crate::analysis_cache::AnalysisCache::new);
+    let (analyses, stats) = with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
+        let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
+        let packages = PackageIndex::build_cached(&files, jobs, cache.as_ref());
+        let ts_digest = crate::analysis_cache::digest_debug(&ts_helpers);
+        let outcomes = par_map(&files, jobs, |file| {
+            let package = packages.for_file(file);
+            let package = package.as_ref();
+            let key = cache.as_ref().map(|_| {
+                crate::analysis_cache::key(
+                    file,
+                    &crate::analysis_cache::digest_debug(&package),
+                    if matches!(
+                        file.language,
+                        Language::TypeScript | Language::Tsx | Language::JavaScript
+                    ) {
+                        &ts_digest
+                    } else {
+                        ""
+                    },
+                )
+            });
+            if let (Some(c), Some(k)) = (&cache, &key)
+                && let Some(hit) = c.get(k, &file.rel_path)
+            {
+                return (Ok(hit), true);
+            }
+            let analysis = analyze_contained(file, &ts_helpers, package);
+            if let (Some(c), Some(k), Ok(a)) = (&cache, &key, &analysis) {
+                c.put(k, a);
+            }
+            (analysis, false)
+        });
+        let mut stats = AnalysisStats::default();
+        let mut analyses = Vec::with_capacity(outcomes.len());
+        // The first error in file order, so the message is the same for
+        // every worker count.
+        for (analysis, hit) in outcomes {
+            if cache.is_some() {
+                if hit {
+                    stats.cache_hits += 1;
+                } else {
+                    stats.cache_misses += 1;
+                }
+            }
+            analyses.push(analysis?);
+        }
+        Ok((analyses, stats))
+    })?;
+    Ok((files, analyses, stats))
+}
+
+/// Analyzes one file, containing an analyzer panic to that file so one
+/// pathological input yields a clear error naming the file instead of
+/// aborting the whole process with exit 101.
+fn analyze_contained(
+    file: &ScannedFile,
+    ts_helpers: &std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>,
+    package: Option<&crate::dataflow::helpers::FileHelpers>,
+) -> Result<FileAnalysis> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        analyze_source_with_helpers(
+            &file.rel_path,
+            file.language,
+            &file.source,
+            Some(ts_helpers),
+            package,
+        )
+    }));
+    match outcome {
+        Ok(result) => result,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            anyhow::bail!(
+                "internal analyzer error in {}: {msg}. This is a CodeProof bug; please report it.",
+                file.rel_path
+            );
+        }
+    }
 }
 
 /// Parses and analyzes a single source file using its tree-sitter grammar.
@@ -224,126 +384,195 @@ pub fn analyze_source(rel_path: &str, language: Language, source: &str) -> Resul
     with_large_stack(|| analyze_source_with_helpers(rel_path, language, source, None, None))
 }
 
-/// Helpers each file can see from the other files of its package (see
-/// [`crate::dataflow::helpers::package_scope`]), keyed by relative path.
-/// A file's own helpers are not included; the analyzers add them.
-pub fn package_helpers(
-    files: &[ScannedFile],
-) -> std::collections::BTreeMap<String, crate::dataflow::helpers::FileHelpers> {
-    use crate::dataflow::helpers::{self, FileHelpers, Share, package_scope};
-    use std::collections::{BTreeMap, BTreeSet};
-    // Helpers per peer file, grouped by scope.
-    let mut peers: BTreeMap<String, Vec<(&str, FileHelpers)>> = BTreeMap::new();
-    // Return types, repository-wide, for the typed languages: a call to a
-    // function that every declaration of that name declares with no
-    // return value (or as returning its receiver) discards nothing.
-    let mut typed_void: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
-    let mut typed_value: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
-    let typed_key = |l: Language| match l {
+/// Helpers each file can see from the rest of the repository: the helpers
+/// of the other files of its package (see
+/// [`crate::dataflow::helpers::package_scope`]), repository-wide return
+/// types for the typed languages, and overridden Python base methods.
+///
+/// Every analyzer merges these into the file's own helpers
+/// ([`crate::dataflow::helpers::FileHelpers::with_package`]), so a scope's
+/// helpers are kept once, as the union over all its files, rather than once
+/// per file without that file: the merge comes out the same. Repository-
+/// wide names are narrowed to the identifiers the file contains, the only
+/// names it can ask about.
+#[derive(Debug, Default)]
+pub struct PackageIndex {
+    scopes: std::collections::BTreeMap<String, crate::dataflow::helpers::FileHelpers>,
+    typed_void: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
+    typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
+    py_overridden: std::collections::BTreeSet<String>,
+}
+
+fn typed_key(l: Language) -> Option<&'static str> {
+    match l {
         Language::Java => Some("java"),
         Language::Go => Some("go"),
         Language::Rust => Some("rust"),
         _ => None,
-    };
-    // Python classes, repository-wide, to find overridden base methods.
-    let mut py_classes = Vec::new();
-    for f in files {
-        let typed = typed_key(f.language);
-        let (scope, share) = match package_scope(f.language, &f.rel_path) {
-            Some(s) => s,
-            // Go production files: only their return types are indexed.
-            None if typed.is_some() => (String::new(), Share::Nothing),
-            None => continue,
-        };
-        if share == Share::Nothing && typed.is_none() && f.language != Language::Python {
-            continue;
-        }
-        let Ok(tree) = parse_guarded(f.language, &f.source) else {
-            continue;
-        };
-        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            helpers::file_helpers(f.language, tree.root_node(), &f.source)
-        }));
-        if let Ok(mut h) = parsed {
-            if let Some(k) = typed {
-                typed_void
-                    .entry(k)
-                    .or_default()
-                    .extend(h.no_return.iter().cloned());
-                typed_value
-                    .entry(k)
-                    .or_default()
-                    .extend(h.returns_value.iter().cloned());
+    }
+}
+
+impl PackageIndex {
+    /// Builds the index, parsing on `jobs` workers. Files are merged in
+    /// path order, so the index does not depend on the worker count.
+    pub fn build(files: &[ScannedFile], jobs: usize) -> Self {
+        Self::build_cached(files, jobs, None)
+    }
+
+    /// [`PackageIndex::build`], replaying each file's contribution from
+    /// `cache` when its content is unchanged.
+    pub fn build_cached(
+        files: &[ScannedFile],
+        jobs: usize,
+        cache: Option<&crate::analysis_cache::AnalysisCache>,
+    ) -> Self {
+        use crate::dataflow::helpers::{self, FileHelpers, Share, package_scope};
+        use std::collections::{BTreeMap, BTreeSet};
+        // Helpers per peer file, grouped by scope.
+        let mut scopes: BTreeMap<String, FileHelpers> = BTreeMap::new();
+        // Return types, repository-wide, for the typed languages: a call to a
+        // function that every declaration of that name declares with no
+        // return value (or as returning its receiver) discards nothing.
+        let mut typed_void: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+        let mut typed_value: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+        // Python classes, repository-wide, to find overridden base methods.
+        let mut py_classes = Vec::new();
+        // Parsing and extraction run on the workers; the merge below runs in
+        // file order, so the result does not depend on the worker count.
+        let extracted = par_map(files, jobs, |f| {
+            let typed = typed_key(f.language);
+            let (scope, share) = match package_scope(f.language, &f.rel_path) {
+                Some(s) => s,
+                // Go production files: only their return types are indexed.
+                None if typed.is_some() => (String::new(), Share::Nothing),
+                None => return None,
+            };
+            if share == Share::Nothing && typed.is_none() && f.language != Language::Python {
+                return None;
             }
-            if f.language == Language::Python
-                && let Ok(classes) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    helpers::python_classes(tree.root_node(), &f.source)
-                }))
-            {
-                py_classes.extend(classes);
-            }
-            match share {
-                Share::Nothing => continue,
-                Share::Macros => {
-                    h.asserting.clear();
-                    h.no_return.clear();
-                    h.returns_value.clear();
-                    h.calls.clear();
+            type Extract = Option<(FileHelpers, Option<Vec<(String, Vec<String>, Vec<String>)>>)>;
+            let key = cache.map(|_| crate::analysis_cache::extract_key(f));
+            let cached: Option<Extract> = match (cache, &key) {
+                (Some(c), Some(k)) => c.get_extract(k),
+                _ => None,
+            };
+            let extract: Extract = cached.unwrap_or_else(|| {
+                let fresh = (|| {
+                    let tree = parse_guarded(f.language, &f.source).ok()?;
+                    let h = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        helpers::file_helpers(f.language, tree.root_node(), &f.source)
+                    }))
+                    .ok()?;
+                    let classes = if f.language == Language::Python {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            helpers::python_classes(tree.root_node(), &f.source)
+                        }))
+                        .ok()
+                    } else {
+                        None
+                    };
+                    Some((h, classes))
+                })();
+                if let (Some(c), Some(k)) = (cache, &key) {
+                    c.put_extract(k, &fresh);
                 }
-                Share::All => {}
-            }
-            if h.is_empty() {
+                fresh
+            });
+            let (h, classes) = extract?;
+            Some((scope, share, typed, h, classes))
+        });
+        for item in extracted {
+            let Some((scope, share, typed, mut h, classes)) = item else {
                 continue;
+            };
+            {
+                if let Some(k) = typed {
+                    typed_void
+                        .entry(k)
+                        .or_default()
+                        .extend(h.no_return.iter().cloned());
+                    typed_value
+                        .entry(k)
+                        .or_default()
+                        .extend(h.returns_value.iter().cloned());
+                }
+                if let Some(classes) = classes {
+                    py_classes.extend(classes);
+                }
+                match share {
+                    Share::Nothing => continue,
+                    Share::Macros => {
+                        h.asserting.clear();
+                        h.no_return.clear();
+                        h.returns_value.clear();
+                        h.calls.clear();
+                    }
+                    Share::All => {}
+                }
+                if h.is_empty() {
+                    continue;
+                }
+                scopes.entry(scope).or_default().extend(&h);
             }
-            peers
-                .entry(scope)
-                .or_default()
-                .push((f.rel_path.as_str(), h));
+        }
+        let py_overridden = helpers::python_overridden(&py_classes);
+        Self {
+            scopes,
+            typed_void,
+            typed_value,
+            py_overridden,
         }
     }
-    let mut out = BTreeMap::new();
-    for f in files {
-        let Some((scope, _)) = package_scope(f.language, &f.rel_path) else {
-            continue;
-        };
-        let Some(list) = peers.get(&scope) else {
-            continue;
-        };
-        let mut merged = FileHelpers::default();
-        for (path, h) in list {
-            if *path != f.rel_path {
-                merged.extend(h);
+
+    /// What `file` can see from the rest of the repository, if anything.
+    pub fn for_file(&self, file: &ScannedFile) -> Option<crate::dataflow::helpers::FileHelpers> {
+        use crate::dataflow::helpers::package_scope;
+        let mut out = package_scope(file.language, &file.rel_path)
+            .and_then(|(scope, _)| self.scopes.get(&scope))
+            .cloned()
+            .unwrap_or_default();
+        let typed = typed_key(file.language);
+        let void = typed.and_then(|k| self.typed_void.get(k));
+        let value = typed.and_then(|k| self.typed_value.get(k));
+        let overridden = (file.language == Language::Python && !self.py_overridden.is_empty())
+            .then_some(&self.py_overridden);
+        if void.is_some() || value.is_some() || overridden.is_some() {
+            let idents: std::collections::BTreeSet<&str> = file
+                .source
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .filter(|t| !t.is_empty())
+                .collect();
+            for ident in &idents {
+                if void.is_some_and(|v| v.contains(*ident)) {
+                    out.no_return.insert((*ident).to_string());
+                }
+                if value.is_some_and(|v| v.contains(*ident)) {
+                    out.returns_value.insert((*ident).to_string());
+                }
+            }
+            if let Some(o) = overridden {
+                // `Class.method`: asked only about methods this file defines.
+                out.overridden.extend(
+                    o.iter()
+                        .filter(|cm| cm.rsplit('.').next().is_some_and(|m| idents.contains(m)))
+                        .cloned(),
+                );
             }
         }
-        if !merged.is_empty() {
-            out.insert(f.rel_path.clone(), merged);
-        }
+        (!out.is_empty()).then_some(out)
     }
-    let py_overridden = helpers::python_overridden(&py_classes);
-    if !py_overridden.is_empty() {
-        for f in files.iter().filter(|f| f.language == Language::Python) {
-            let entry = out.entry(f.rel_path.clone()).or_default();
-            entry.overridden.extend(py_overridden.iter().cloned());
-        }
-    }
-    for f in files {
-        let Some(k) = typed_key(f.language) else {
-            continue;
-        };
-        let void = typed_void.get(k);
-        let value = typed_value.get(k);
-        if void.is_none_or(|v| v.is_empty()) && value.is_none_or(|v| v.is_empty()) {
-            continue;
-        }
-        let entry = out.entry(f.rel_path.clone()).or_default();
-        if let Some(v) = void {
-            entry.no_return.extend(v.iter().cloned());
-        }
-        if let Some(v) = value {
-            entry.returns_value.extend(v.iter().cloned());
-        }
-    }
-    out
+}
+
+/// Helpers each file can see from the rest of the repository, keyed by
+/// relative path (see [`PackageIndex`]).
+pub fn package_helpers(
+    files: &[ScannedFile],
+) -> std::collections::BTreeMap<String, crate::dataflow::helpers::FileHelpers> {
+    let index = PackageIndex::build(files, 1);
+    files
+        .iter()
+        .filter_map(|f| index.for_file(f).map(|h| (f.rel_path.clone(), h)))
+        .collect()
 }
 
 fn analyze_source_with_helpers(
