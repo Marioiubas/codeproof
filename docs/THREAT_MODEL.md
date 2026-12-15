@@ -38,6 +38,11 @@
 - **Git**: every git call (`rev-parse`, `status`, `diff`) goes through `git::hardened_git`, which disables `core.fsmonitor`, hooks, external diff, textconv, pager and lazy fetch, and neutralises every configured clean/smudge/process filter driver. A repository's `.git/config` or `.gitattributes` cannot make CodeProof run commands on the host.
 - **Git refs**: `--diff` / MCP `diff_ref` values are resolved with `git rev-parse --verify --end-of-options` and refused if they could be read as an option.
 - **Mutant cache**: stored in the user's cache directory, outside the repository, so a repository cannot pre-seed fake mutation results.
+- **Analysis cache (since v0.28.0)**: also in the user's cache directory, so a checkout cannot pre-seed it.
+  - Entries are bound to the file's content, its package context and the executable, but carry no MAC.
+  - Code that runs as the user can rewrite them, and a key stored locally would not stop it. That includes a test suite `verify` runs in local execution mode.
+  - Gates that run untrusted tests should therefore pass `--no-cache`, give each job a fresh `CODEPROOF_CACHE_DIR`, or use container execution.
+  - Only regular files of at most 64 MiB are read, and pruning never follows a symlinked cache directory.
 - **Mutation workspace copy**: symlinks are never dereferenced; links that resolve outside the project are dropped.
 - **Residual risk**: in `trusted_local` mode the repository's `test_command` still runs with your privileges. That is the mode's documented contract; use `isolated` for untrusted code.
 

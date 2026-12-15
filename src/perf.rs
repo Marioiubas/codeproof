@@ -175,6 +175,9 @@ pub struct PerfReport {
 /// Generates a synthetic repository of `files` files in a temporary
 /// directory and times the analysis pipeline on it with `jobs` workers.
 pub fn run_perf(files: usize, jobs: usize) -> Result<PerfReport> {
+    if files == 0 {
+        anyhow::bail!("--files must be at least 1: the warm run edits one generated file");
+    }
     let repo = tempfile::tempdir()?;
     let cache = tempfile::tempdir()?;
     generate_repo(repo.path(), files)?;

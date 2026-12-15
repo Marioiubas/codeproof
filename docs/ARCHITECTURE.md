@@ -91,8 +91,8 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
 - **Cache.** `analysis_cache` stores each file's analysis under a SHA-256
   key over its path, language and content, the digest of what it sees from
   the package index (and, for TS/JS, the repository's helper exports), the
-  CodeProof version, `RULESET_VERSION` and a digest of the running
-  executable. The package-index contribution of each file is cached by
+  CodeProof version, `RULESET_VERSION` and a fingerprint of the running
+  executable (path, size, mtime, inode, first and last MiB). The package-index contribution of each file is cached by
   content alone. Entries are written atomically, checked against their key
   and path on read, and kept per build; only the three most recently used
   builds' directories are kept.
@@ -100,7 +100,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   relative paths, validated) and `depends_on` edges. `verify` runs each
   member as its own project; `--affected <REF>` takes the changed paths
   (`git diff --name-only --no-renames` plus untracked files) and closes the
-  set of affected members over dependents.
+  set of affected members over dependents. Source files outside every
+  member (with `--affected`, changed ones and the root config) make a
+  passing workspace INCONCLUSIVE.
 
 ## Trust boundaries
 
@@ -115,6 +117,10 @@ The repository being verified is untrusted input; see `docs/THREAT_MODEL.md`.
 - The analysis cache lives in the user's cache directory, never in the
   repository, so a checkout cannot pre-seed it; a replayed analysis must
   match the file's content, its package context and the exact executable.
+  Entries carry no MAC: code running as the same user (including a test
+  suite `verify` runs locally) can rewrite them, so gates that run
+  untrusted tests should use `--no-cache`, a per-job cache directory or
+  container execution.
 - The deployment gate never reads its policy from the change under
   evaluation without a check: the pipeline pins the policy digest, and a
   change that touches protected paths or the policy needs an approval signed

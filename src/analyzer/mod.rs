@@ -226,34 +226,66 @@ pub fn effective_jobs(jobs: usize) -> usize {
     }
 }
 
+/// How many analysis workers fit an address-space limit (`ulimit -v`):
+/// their stacks may take at most a quarter of it, leaving the rest to the
+/// parsers. Unlimited when no limit is set.
+fn workers_within_address_space() -> usize {
+    #[cfg(unix)]
+    {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit only writes the struct it is given.
+        let ok = unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut lim) } == 0;
+        if ok && lim.rlim_cur != libc::RLIM_INFINITY {
+            let budget = (lim.rlim_cur as u128) / 4;
+            return ((budget / ANALYSIS_STACK as u128) as usize).max(1);
+        }
+    }
+    usize::MAX
+}
+
 /// Applies `f` to every item on up to `jobs` threads (each with the large
 /// analysis stack) and returns the results in item order, whatever order
 /// the workers finished in.
 pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let jobs = effective_jobs(jobs).min(items.len().max(1));
+    let jobs = effective_jobs(jobs)
+        .min(items.len().max(1))
+        .min(workers_within_address_space());
     if jobs <= 1 {
         return items.iter().map(&f).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut slots: Vec<Option<R>> = Vec::with_capacity(items.len());
     slots.resize_with(items.len(), || None);
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(i) else { break };
+            out.push((i, f(item)));
+        }
+        out
+    };
     let done = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..jobs)
-            .map(|_| {
-                std::thread::Builder::new()
-                    .stack_size(ANALYSIS_STACK)
-                    .spawn_scoped(s, || {
-                        let mut out = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(item) = items.get(i) else { break };
-                            out.push((i, f(item)));
-                        }
-                        out
-                    })
-                    .unwrap_or_else(|e| panic!("could not start an analysis thread: {e}"))
-            })
-            .collect();
+        // Workers share one work index, so however many start, every item
+        // is processed. A worker that cannot start (address-space or
+        // thread limits) only lowers the parallelism; if none starts, the
+        // work runs on one large-stack thread, as before 0.28.
+        let mut handles = Vec::with_capacity(jobs);
+        for _ in 0..jobs {
+            match std::thread::Builder::new()
+                .stack_size(ANALYSIS_STACK)
+                .spawn_scoped(s, work)
+            {
+                Ok(h) => handles.push(h),
+                Err(_) => break,
+            }
+        }
+        if handles.is_empty() {
+            return with_large_stack(work);
+        }
         handles
             .into_iter()
             .flat_map(|h| match h.join() {
@@ -537,11 +569,7 @@ impl PackageIndex {
         let overridden = (file.language == Language::Python && !self.py_overridden.is_empty())
             .then_some(&self.py_overridden);
         if void.is_some() || value.is_some() || overridden.is_some() {
-            let idents: std::collections::BTreeSet<&str> = file
-                .source
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                .filter(|t| !t.is_empty())
-                .collect();
+            let idents = identifier_tokens(&file.source);
             for ident in &idents {
                 if void.is_some_and(|v| v.contains(*ident)) {
                     out.no_return.insert((*ident).to_string());
@@ -561,6 +589,26 @@ impl PackageIndex {
         }
         (!out.is_empty()).then_some(out)
     }
+}
+
+/// Every token of `source` that could name a helper: a superset, so the
+/// narrowing in [`PackageIndex::for_file`] never hides a name the analyzer
+/// would look up. Three splits are unioned: on anything but ASCII
+/// alphanumerics, `_` and `$`-free Unicode letters (`fine`); on ASCII
+/// punctuation and whitespace only, which keeps identifiers with Unicode
+/// connector punctuation or combining marks (`re‿set`) whole; and the same
+/// keeping `#`, for Rust raw identifiers (`r#match`), whose bare form
+/// (`match`) the fine split already yields.
+fn identifier_tokens(source: &str) -> std::collections::BTreeSet<&str> {
+    let fine = |c: char| !(c.is_alphanumeric() || c == '_' || c == '$');
+    let coarse = |c: char| c.is_ascii() && !(c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    let hashed = |c: char| coarse(c) && c != '#';
+    source
+        .split(fine)
+        .chain(source.split(coarse))
+        .chain(source.split(hashed))
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 /// Helpers each file can see from the rest of the repository, keyed by

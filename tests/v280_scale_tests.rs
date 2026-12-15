@@ -137,6 +137,37 @@ fn corrupted_or_misplaced_cache_entries_are_misses() {
     c.put(&key, &other);
     assert!(c.get(&key, "x.py").is_none());
     assert!(c.get(&key, "y.py").is_some());
+
+    // An intact entry copied to another key's place is not replayed there.
+    let other_key = analysis_cache::key(&file, "different package", "");
+    let find = |k: &str| {
+        let mut stack = vec![cache.path().to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy() == format!("{k}.json"))
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    };
+    let src = find(&key).expect("stored entry");
+    let dst = src
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(&other_key[..2])
+        .join(format!("{other_key}.json"));
+    fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    fs::copy(&src, &dst).unwrap();
+    assert!(c.get(&other_key, "y.py").is_none());
 }
 
 // @req(CP-56)
@@ -292,7 +323,7 @@ fn affected_members_follow_dependents_transitively() {
 #[test]
 fn workspace_members_must_be_plain_directories_inside_it() {
     let root = tempfile::tempdir().unwrap();
-    fs::create_dir_all(root.path().join("a")).unwrap();
+    fs::create_dir_all(root.path().join("a/b")).unwrap();
     fs::write(root.path().join("file"), "").unwrap();
     assert!(validate(root.path(), &ws(&["a"], &[])).is_ok());
     for bad in [
@@ -303,6 +334,12 @@ fn workspace_members_must_be_plain_directories_inside_it() {
         ws(&["missing"], &[]),
         ws(&["file"], &[]),
         ws(&["."], &[]),
+        // Spellings `Path::components` hides but git never uses.
+        ws(&["a/./b"], &[]),
+        ws(&["a//b"], &[]),
+        ws(&["a/."], &[]),
+        ws(&["a", "a/."], &[]),
+        ws(&[" a"], &[]),
         ws(&["a"], &[("a", &["b"])]),
     ] {
         assert!(validate(root.path(), &bad).is_err(), "{bad:?} accepted");
@@ -444,4 +481,202 @@ fn affected_without_a_workspace_is_an_error() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("needs a workspace"));
+}
+
+fn scan_json(root: &Path) -> (i32, serde_json::Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["--color", "never", "scan"])
+        .arg(root)
+        .args(["--format", "json", "--no-cache"])
+        .output()
+        .unwrap();
+    let json = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.code().unwrap_or(-1), json)
+}
+
+fn kinds(report: &serde_json::Value) -> Vec<String> {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// @req(CP-56)
+#[test]
+fn package_narrowing_keeps_raw_and_unicode_identifiers() {
+    // Narrowing a file's view of the package to the identifiers it
+    // mentions must not split names v0.27 saw whole.
+    let rust = tempfile::tempdir().unwrap();
+    fs::create_dir_all(rust.path().join("src")).unwrap();
+    fs::create_dir_all(rust.path().join("tests")).unwrap();
+    fs::write(
+        rust.path().join("src/lib.rs"),
+        "pub fn r#match() { let _x = 1; }\npub fn quiet() { let _y = 2; }\n",
+    )
+    .unwrap();
+    fs::write(
+        rust.path().join("tests/it.rs"),
+        "#[test]\nfn t1() {\n    r#match();\n    quiet();\n}\n",
+    )
+    .unwrap();
+    let (_, r) = scan_json(rust.path());
+    assert!(
+        !kinds(&r).contains(&"ignored_production_return".to_string()),
+        "{r}"
+    );
+
+    let py = tempfile::tempdir().unwrap();
+    fs::create_dir_all(py.path().join("pkg")).unwrap();
+    fs::write(
+        py.path().join("pkg/base.py"),
+        "class Base:\n    def han\u{203f}dle(self):\n        raise NotImplementedError\n",
+    )
+    .unwrap();
+    fs::write(
+        py.path().join("pkg/sub.py"),
+        "from pkg.base import Base\n\nclass Sub(Base):\n    def han\u{203f}dle(self):\n        return 1\n",
+    )
+    .unwrap();
+    let (code, r) = scan_json(py.path());
+    assert_eq!(code, 0, "{r}");
+    assert!(kinds(&r).is_empty(), "{r}");
+}
+
+// @req(CP-56)
+#[test]
+fn files_outside_every_member_keep_a_workspace_from_passing() {
+    let dir = workspace_repo();
+    let root = dir.path();
+    // A root-level source file nothing verifies.
+    fs::write(root.join("bad.py"), "def evil():\n    pass\n").unwrap();
+    let (code, r) = verify_ws(root, &[]);
+    assert_eq!(r["verdict"], "inconclusive", "{r}");
+    assert_eq!(code, 3);
+    assert_eq!(r["unowned_files"], 1);
+    assert_eq!(r["unowned"][0], "bad.py");
+
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "bad"]);
+    // A changed document outside the members changes no verdict...
+    fs::write(root.join("README.md"), "# docs\n").unwrap();
+    let (code, r) = verify_ws(root, &["--affected", "HEAD"]);
+    assert_eq!((code, r["verdict"].as_str()), (0, Some("pass")), "{r}");
+    // ...but a changed source file, or the workspace config, does.
+    fs::write(root.join("bad.py"), "def evil():\n    return 1\n").unwrap();
+    let (code, r) = verify_ws(root, &["--affected", "HEAD"]);
+    assert_eq!(
+        (code, r["verdict"].as_str()),
+        (3, Some("inconclusive")),
+        "{r}"
+    );
+    git(root, &["checkout", "--", "bad.py"]);
+    let cfg = fs::read_to_string(root.join("codeproof.toml")).unwrap();
+    fs::write(root.join("codeproof.toml"), format!("{cfg}\n")).unwrap();
+    let (code, r) = verify_ws(root, &["--affected", "HEAD"]);
+    assert_eq!(
+        (code, r["verdict"].as_str()),
+        (3, Some("inconclusive")),
+        "{r}"
+    );
+    assert_eq!(r["unowned"][0], "codeproof.toml");
+}
+
+// @req(CP-56)
+#[cfg(unix)]
+#[test]
+fn a_symlinked_cache_directory_is_never_pruned_through() {
+    let victim = tempfile::tempdir().unwrap();
+    for name in [
+        "0123456789abcdef",
+        "1111111111111111",
+        "2222222222222222",
+        "3333333333333333",
+    ] {
+        fs::create_dir_all(victim.path().join(name)).unwrap();
+        fs::write(victim.path().join(name).join("data"), "x").unwrap();
+    }
+    let cache = tempfile::tempdir().unwrap();
+    let link = cache.path().join("analysis");
+    std::os::unix::fs::symlink(victim.path(), &link).unwrap();
+    AnalysisCache::new(&link).unwrap();
+    for name in [
+        "0123456789abcdef",
+        "1111111111111111",
+        "2222222222222222",
+        "3333333333333333",
+    ] {
+        assert!(
+            victim.path().join(name).join("data").exists(),
+            "{name} deleted"
+        );
+    }
+}
+
+// @req(CP-56)
+#[cfg(unix)]
+#[test]
+fn a_cache_entry_that_is_not_a_regular_file_is_a_miss() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("m.py"), "def f():\n    return 1\n").unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let c = AnalysisCache::new(cache.path()).unwrap();
+    let files = codeproof::analyzer::collect_source_files(root.path(), &CodeProofConfig::default())
+        .unwrap();
+    let key = analysis_cache::key(&files[0], "", "");
+    let entry = c.path_of_entry(&key);
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    let made = Command::new("mkfifo").arg(&entry).status().unwrap();
+    assert!(made.success());
+    // Reading a FIFO would block forever; it must be a miss instead.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let c2 = c.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(c2.get(&key, "m.py").is_none());
+    });
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(20)),
+        Ok(true)
+    );
+}
+
+// @req(CP-56)
+#[test]
+fn perf_bench_needs_at_least_one_file() {
+    let out = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["bench", "--perf", "--files", "0"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--files must be at least 1"));
+}
+
+// @req(CP-56)
+#[cfg(target_os = "linux")]
+#[test]
+fn an_address_space_limit_lowers_parallelism_instead_of_crashing() {
+    let root = tempfile::tempdir().unwrap();
+    for i in 0..40 {
+        fs::write(
+            root.path().join(format!("m{i}.py")),
+            format!("def f{i}():\n    return {i}\n"),
+        )
+        .unwrap();
+    }
+    let script = "ulimit -v 1300000 && exec \"$0\" scan \"$1\" --no-cache --jobs 64";
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .arg(env!("CARGO_BIN_EXE_codeproof"))
+        .arg(root.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

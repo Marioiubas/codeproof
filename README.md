@@ -227,7 +227,7 @@ members = ["services/api", "libs/core"]
 "services/api" = ["libs/core"]
 ```
 
-`codeproof verify` at the root verifies every member and fails when any member fails. `codeproof verify --affected origin/main` verifies only the members with a changed, added, deleted or untracked file, plus every member that depends on one of them.
+`codeproof verify` at the root verifies every member and fails when any member fails; source files outside every member make it INCONCLUSIVE, since nothing verified them. `codeproof verify --affected origin/main` verifies only the members with a changed, added, deleted or untracked file, plus every member that depends on one of them.
 
 ### Exit codes
 

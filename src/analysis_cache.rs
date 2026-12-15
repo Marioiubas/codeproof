@@ -45,17 +45,54 @@ pub fn digest_debug<T: std::fmt::Debug>(value: &T) -> String {
     hex::encode(Sha256::digest(format!("{value:?}").as_bytes()))
 }
 
-/// SHA-256 of the running executable, computed once. Any rebuild of
-/// CodeProof changes it, so an analysis is never replayed by a different
-/// build than the one that produced it. `None` when the executable cannot
-/// be read, and then the cache is not used.
+/// Fingerprint of the running executable, computed once: a digest of its
+/// path, size, modification time and (on Unix) device and inode. Every
+/// rebuild of CodeProof changes it, so an analysis is never replayed by a
+/// different build than the one that produced it. It reads metadata only:
+/// hashing the executable's bytes cost seconds per run on debug builds.
+/// `None` when the executable cannot be inspected, and then the cache is
+/// not used.
 pub fn binary_fingerprint() -> Option<&'static str> {
     static FP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     FP.get_or_init(|| {
         let exe = std::env::current_exe().ok()?;
-        let mut file = fs::File::open(exe).ok()?;
+        let meta = fs::metadata(&exe).ok()?;
+        let modified = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
         let mut h = Sha256::new();
-        std::io::copy(&mut file, &mut h).ok()?;
+        h.update(exe.to_string_lossy().as_bytes());
+        h.update(meta.len().to_le_bytes());
+        h.update(modified.to_le_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            h.update(meta.dev().to_le_bytes());
+            h.update(meta.ino().to_le_bytes());
+        }
+        // Metadata alone can collide for rebuilt binaries with normalized
+        // timestamps (reproducible or container builds), so the first and
+        // last mebibyte of the executable are hashed too: cheap, and they
+        // hold the headers and the symbol/section tables that change with
+        // any code change.
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            const SAMPLE: u64 = 1 << 20;
+            let mut f = fs::File::open(&exe).ok()?;
+            let mut buf = Vec::new();
+            (&mut f).take(SAMPLE).read_to_end(&mut buf).ok()?;
+            if meta.len() > SAMPLE {
+                f.seek(SeekFrom::Start(
+                    meta.len().saturating_sub(SAMPLE).max(SAMPLE),
+                ))
+                .ok()?;
+                f.take(SAMPLE).read_to_end(&mut buf).ok()?;
+            }
+            h.update(&buf);
+        }
         Some(hex::encode(h.finalize()))
     })
     .as_deref()
@@ -86,6 +123,9 @@ pub fn key(file: &ScannedFile, package_digest: &str, ts_digest: &str) -> String 
 /// Builds whose cache directories are kept (see [`AnalysisCache::new`]).
 pub const KEEP_BUILDS: usize = 3;
 
+/// The largest cache entry that is read; larger files are misses.
+const MAX_ENTRY: u64 = 64 << 20;
+
 /// Touched whenever a build opens its directory.
 const STAMP: &str = "last-used";
 
@@ -93,6 +133,11 @@ const STAMP: &str = "last-used";
 /// directories under `dir`. Only directories named like a fingerprint
 /// prefix (16 hex digits) are ever removed.
 fn prune_builds(dir: &Path) {
+    // A symlinked cache directory is used but never pruned: deleting
+    // through a link could remove directories outside the cache.
+    if fs::symlink_metadata(dir).map_or(true, |m| !m.is_dir()) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -168,6 +213,12 @@ impl AnalysisCache {
         Some(Self { dir: build })
     }
 
+    /// Where the analysis stored under `key` lives (for tests and tools).
+    #[doc(hidden)]
+    pub fn path_of_entry(&self, key: &str) -> PathBuf {
+        self.path("files", key)
+    }
+
     fn path(&self, kind: &str, key: &str) -> PathBuf {
         self.dir
             .join(kind)
@@ -179,7 +230,25 @@ impl AnalysisCache {
         if key.len() < 2 {
             return None;
         }
-        let bytes = fs::read(self.path(kind, key)).ok()?;
+        let path = self.path(kind, key);
+        // Only regular files are read (a FIFO or device would block or
+        // never end), and never more than MAX_ENTRY bytes.
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > MAX_ENTRY {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        {
+            use std::io::Read;
+            fs::File::open(&path)
+                .ok()?
+                .take(MAX_ENTRY + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+        }
+        if bytes.len() as u64 > MAX_ENTRY {
+            return None;
+        }
         let entry: Entry<T> = serde_json::from_slice(&bytes).ok()?;
         (entry.key == key).then_some(entry.value)
     }

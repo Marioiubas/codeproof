@@ -10,6 +10,11 @@
 //! `verify --affected <base>` verifies only the members a change affects:
 //! those with a changed file under them, and, through `depends_on`, every
 //! member that depends on one of those, transitively.
+//!
+//! Nothing outside the members is verified, so source files outside every
+//! member (with `--affected`: changed source files outside every member,
+//! or a changed root `codeproof.toml`) make a workspace that would pass
+//! INCONCLUSIVE instead.
 
 use crate::config::WorkspaceConfig;
 use crate::model::Verdict;
@@ -44,6 +49,21 @@ pub struct WorkspaceReport {
     pub affected_base: Option<String>,
     pub changed_files: usize,
     pub members: Vec<MemberOutcome>,
+    /// Source files (or, with `--affected`, changed source files and the
+    /// root `codeproof.toml`) outside every member: nothing verified them,
+    /// so their presence makes a passing workspace INCONCLUSIVE.
+    pub unowned_files: usize,
+    /// The first [`UNOWNED_SHOWN`] of them.
+    pub unowned: Vec<String>,
+}
+
+/// How many unowned files a report names.
+pub const UNOWNED_SHOWN: usize = 20;
+
+fn owned_by_member(ws: &WorkspaceConfig, path: &str) -> bool {
+    ws.members
+        .iter()
+        .any(|m| path.starts_with(&format!("{}/", m.trim_end_matches('/'))))
 }
 
 /// Checks a workspace's members and dependency edges.
@@ -56,7 +76,14 @@ pub fn validate(root: &Path, ws: &WorkspaceConfig) -> Result<()> {
         let path = Path::new(m);
         // Members are plain relative paths inside the workspace: never
         // absolute, never through `..`, never the root itself.
-        if m.trim().is_empty()
+        // Spelled canonically, too: `Path::components` hides `.` and `//`,
+        // but `--affected` matches members against git's canonical paths,
+        // so `libs/./core` would silently never be affected.
+        let canonical = m.strip_suffix('/').unwrap_or(m).split('/').all(|seg| {
+            !seg.is_empty() && seg != "." && seg != ".." && seg.trim() == seg && !seg.contains('\\')
+        });
+        if !canonical
+            || m.trim().is_empty()
             || path.is_absolute()
             || path
                 .components()
@@ -143,12 +170,32 @@ pub fn verify_workspace(
     affected_base: Option<&str>,
 ) -> Result<WorkspaceReport> {
     validate(root, ws)?;
-    let (selected, changed_files) = match affected_base {
+    let (selected, changed_files, unowned) = match affected_base {
         Some(base) => {
             let changed = crate::git_diff::changed_files(root, base)?;
-            (Some(affected_members(ws, &changed)), changed.len())
+            // A changed source file no member owns, or a change to the
+            // workspace's own config, is a change nothing below verifies.
+            let unowned: Vec<String> = changed
+                .iter()
+                .filter(|f| !owned_by_member(ws, f))
+                .filter(|f| {
+                    f.as_str() == "codeproof.toml"
+                        || crate::language::Language::from_path(Path::new(f.as_str())).is_some()
+                })
+                .cloned()
+                .collect();
+            (Some(affected_members(ws, &changed)), changed.len(), unowned)
         }
-        None => (None, 0),
+        None => {
+            let (config, _) =
+                crate::config::CodeProofConfig::load(root, template.config_path.as_deref())?;
+            let unowned = crate::analyzer::collect_source_files(root, &config)?
+                .into_iter()
+                .map(|f| f.rel_path)
+                .filter(|p| !owned_by_member(ws, p))
+                .collect();
+            (None, 0, unowned)
+        }
     };
     let mut members = Vec::new();
     for m in &ws.members {
@@ -187,7 +234,7 @@ pub fn verify_workspace(
     let verdicts: Vec<Verdict> = members.iter().filter_map(|m| m.verdict).collect();
     let verdict = if verdicts.contains(&Verdict::Fail) {
         Verdict::Fail
-    } else if verdicts.contains(&Verdict::Inconclusive) {
+    } else if verdicts.contains(&Verdict::Inconclusive) || !unowned.is_empty() {
         Verdict::Inconclusive
     } else {
         // Every verified member passed; when a change affects no member,
@@ -200,6 +247,12 @@ pub fn verify_workspace(
         affected_base: affected_base.map(crate::term::sanitize),
         changed_files,
         members,
+        unowned_files: unowned.len(),
+        unowned: unowned
+            .iter()
+            .take(UNOWNED_SHOWN)
+            .map(|p| crate::term::sanitize(p))
+            .collect(),
     })
 }
 
@@ -224,6 +277,21 @@ pub fn render_workspace(report: &WorkspaceReport) -> String {
             m.requirements,
             m.reason
         ));
+    }
+    if report.unowned_files > 0 {
+        out.push_str(&format!(
+            "\n{} file(s) outside every member were not verified, so the workspace cannot pass:\n",
+            report.unowned_files
+        ));
+        for p in &report.unowned {
+            out.push_str(&format!("- {p}\n"));
+        }
+        if report.unowned_files > report.unowned.len() {
+            out.push_str(&format!(
+                "- … and {} more\n",
+                report.unowned_files - report.unowned.len()
+            ));
+        }
     }
     out
 }
