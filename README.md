@@ -110,6 +110,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 - **Cryptographic Proof Signing (`Ed25519`)**:
   - `codeproof keygen`, `codeproof verify . --sign-key <PRIV.pem>`, and `codeproof check-proof . --verify-key <PUB.pem>`.
 - **Framework packs** (`[[framework_pack]]` in `codeproof.toml`): extra assertion names for a language, as data. Built-in packs cover Gomega, pytest-check, Sinon and Hamkrest.
+- **Test budget** (`[project] test_timeout_secs = 900`): how long the test command may run, build included, before it is killed and the run is inconclusive. The default is 180 s.
 - **Results files** (`[project] results = ["build/test-results/**/*.xml"]`): JUnit XML, CTRF, TRX and RSpec JSON written by this run's test command become per-test `observed` evidence. A file older than the run is refused as stale; if results are configured and none are usable, the verdict is inconclusive.
 - **Repository symbol index (`codeproof index`, `codeproof impact`)**: Python, JS/TS, Java and Go imports are resolved to the files that define them. A helper's assertion is credited only when the test's call resolves to a helper that asserts; unresolved imports grant nothing and are reported as abstentions with a reason.
 - **Three-Tier CodeProof Bench (`codeproof bench`)**:

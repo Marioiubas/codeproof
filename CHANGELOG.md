@@ -32,7 +32,7 @@ Enterprise deployment and ecosystem. CodeProof can run as a shared service for m
   - The GitHub Action annotates PRs (`annotations: true`).
   - There is a GitLab CI template, a Buildkite plugin and pre-commit hooks.
   - `codeproof lsp` publishes scan findings as editor diagnostics on open and save, and clears them when fixed.
-- 20 tests (CP-60):
+- 22 tests (CP-60):
   - log tampering in each form, including a forged entry with recomputed digests;
   - truncation and replacement caught by a checkpoint;
   - revoked keys;
@@ -47,7 +47,8 @@ Enterprise deployment and ecosystem. CodeProof can run as a shared service for m
   - 200 concurrent clients all answered;
   - a slow client and a per-address flood;
   - analysis requests on the worker pool;
-  - five regression tests from the debug pass.
+  - five regression tests from the debug pass;
+  - the configurable test budget, applied and range-checked.
 
 ### Fixed (adversarial debug pass)
 - A layer could loosen a family alpha that its base left at the default. Layers now merge effective alphas (0.05 when multiplicity is on) and keep the smaller.
@@ -59,6 +60,8 @@ Enterprise deployment and ecosystem. CodeProof can run as a shared service for m
 - Past 64 rejections at once, a rejected client could get a connection reset instead of its 503 (seen on macOS). The inline answer now reads what the client already sent, without waiting, before closing.
 - `api --queue 0` started a server that refused every analysis. It is now refused at startup, like zero workers or connections.
 - Token comparison no longer leaks the token's length (it compares SHA-256 digests in constant time).
+
+- **`project.test_timeout_secs`** in `codeproof.toml` sets how long `verify`'s test command may run, build included (default 180 s, 1 to 86400). Out-of-range values are refused. This repository sets 900, because its own suite reached about 165 s on macOS runners.
 
 ### Changed
 - HTTP connection threads now only read requests and answer cheap routes, on a 512 KiB stack. Analysis runs on the workers, on the 256 MB analysis stack.

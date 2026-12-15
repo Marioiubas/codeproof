@@ -1268,3 +1268,46 @@ fn analysis_requests_run_on_the_worker_pool() {
     );
     h.join().unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// The test-command budget is configurable.
+
+fn timeout_project(extra: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("codeproof.toml"),
+        format!("[project]\nname = \"t\"\ntest_command = \"sleep 30\"\n{extra}"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("test_x.py"),
+        "def test_x():\n    assert 1 + 1 == 2\n",
+    )
+    .unwrap();
+    dir
+}
+
+// @req(CP-60)
+#[test]
+fn an_out_of_range_test_timeout_is_refused() {
+    for bad in ["0", "86401"] {
+        let dir = timeout_project(&format!("test_timeout_secs = {bad}\n"));
+        let (code, o, e) = run(&["--color", "never", "verify", dir.path().to_str().unwrap()]);
+        assert_eq!(code, Some(2), "{o}{e}");
+        assert!(e.contains("test_timeout_secs"), "{o}{e}");
+    }
+}
+
+// @req(CP-60)
+#[cfg(unix)]
+#[test]
+fn the_configured_test_timeout_bounds_the_test_command() {
+    let dir = timeout_project("test_timeout_secs = 1\n");
+    let t = Instant::now();
+    let (code, o, e) = run(&["--color", "never", "verify", dir.path().to_str().unwrap()]);
+    // The default budget is 180 s: finishing well inside 30 s shows the
+    // configured one was used, and the run is not a pass.
+    assert!(t.elapsed() < Duration::from_secs(25), "{:?}", t.elapsed());
+    assert_ne!(code, Some(0), "{o}{e}");
+    assert!(o.contains("timed out"), "{o}{e}");
+}

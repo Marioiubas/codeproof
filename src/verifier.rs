@@ -162,11 +162,14 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         .container_image
         .as_deref()
         .or(config.project.container_image.as_deref());
-    let policy = resolve_execution_policy(
+    let mut policy = resolve_execution_policy(
         effective_mode,
         effective_image,
         opts.container_runtime.as_deref(),
     )?;
+    if let Some(secs) = config.project.test_timeout_secs {
+        policy.timeout = std::time::Duration::from_secs(secs);
+    }
 
     // Taken before the tests run, so it describes the inputs the evidence
     // was produced from.

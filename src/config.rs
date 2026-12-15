@@ -71,6 +71,10 @@ pub struct ProjectConfig {
     /// evidence. Files older than the run are refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub results: Vec<String>,
+    /// Seconds the test command may run, build included, before it is
+    /// killed and the run is inconclusive. Defaults to 180; 1 to 86400.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_timeout_secs: Option<u64>,
 }
 
 impl Default for ProjectConfig {
@@ -83,9 +87,13 @@ impl Default for ProjectConfig {
             container_image: None,
             exclude: default_excludes(),
             results: Vec::new(),
+            test_timeout_secs: None,
         }
     }
 }
+
+/// Longest test-command budget a config may set: one day.
+pub const MAX_TEST_TIMEOUT_SECS: u64 = 86_400;
 
 fn default_project_name() -> String {
     "unnamed-project".to_string()
@@ -317,6 +325,14 @@ impl CodeProofConfig {
                         .map(|k| format!("`{k}`"))
                         .collect::<Vec<_>>()
                         .join(", ")
+                );
+            }
+            if let Some(t) = parsed.project.test_timeout_secs
+                && !(1..=MAX_TEST_TIMEOUT_SECS).contains(&t)
+            {
+                anyhow::bail!(
+                    "{}: project.test_timeout_secs = {t} is out of range (1 to {MAX_TEST_TIMEOUT_SECS})",
+                    path.display()
                 );
             }
             parsed

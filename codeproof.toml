@@ -1,6 +1,9 @@
 [project]
 name = "codeproof"
 test_command = "cargo test"
+# The suite builds and runs in a debug profile inside `verify`; on a slow
+# CI runner that took about 165 s of the default 180 s budget.
+test_timeout_secs = 900
 exclude = [
     "fixtures/**",
     "target/**",
