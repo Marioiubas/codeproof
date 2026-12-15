@@ -597,3 +597,50 @@ fn debug_neutralize_keeps_only_sgr() {
     assert_eq!(sanitize("a\nb"), "a\\nb");
     assert_eq!(md_inline("a`|b"), "a'\\|b");
 }
+
+// @req(CP-53)
+#[test]
+fn debug_error_messages_cannot_inject_terminal_sequences() {
+    let dir = tempfile::tempdir().unwrap();
+    let evil = dir.path().join("evil.json");
+    fs::write(
+        &evil,
+        "{\"verdict\": \"pass\u{1b}]0;EVIL\u{7}\u{1b}[2J\r\", \"x\": 1}",
+    )
+    .unwrap();
+    let out = bin()
+        .args(["render", "--from"])
+        .arg(&evil)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("codeproof error"), "{err}");
+    for bad in ['\u{1b}', '\u{7}', '\r'] {
+        assert!(!err.contains(bad), "{bad:?} in {err:?}");
+    }
+    // A path named by the caller is echoed in the error, escaped.
+    let missing = dir.path().join("gone\u{1b}]0;EVIL\u{7}");
+    let out = bin().arg("scan").arg(&missing).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("gone"), "{err}");
+    assert!(!err.contains('\u{1b}') && !err.contains('\u{7}'), "{err:?}");
+}
+
+// @req(CP-53)
+#[test]
+fn debug_finding_messages_cannot_forge_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.test.js"),
+        "it(`ok\n::error file=a.js::forged`, () => {});\n",
+    )
+    .unwrap();
+    let out = bin().arg("scan").arg(dir.path()).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Assertionless"), "{text}");
+    assert!(
+        !text.lines().any(|l| l.trim_start().starts_with("::error")),
+        "{text}"
+    );
+}
