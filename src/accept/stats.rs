@@ -248,6 +248,25 @@ pub fn inverse_normal_cdf(p: f64) -> f64 {
     }
 }
 
+/// `P(X ≥ x)` for `X ~ Binomial(n, p)`, exactly (`I_p(x, n − x + 1)`).
+pub fn binomial_upper_tail(x: usize, n: usize, p: f64) -> f64 {
+    if x == 0 {
+        return 1.0;
+    }
+    if x > n {
+        return 0.0;
+    }
+    regularized_incomplete_beta(x as f64, (n - x + 1) as f64, p).clamp(0.0, 1.0)
+}
+
+/// `P(X ≤ x)` for `X ~ Binomial(n, p)`, exactly (`1 − I_p(x + 1, n − x)`).
+pub fn binomial_lower_tail(x: usize, n: usize, p: f64) -> f64 {
+    if x >= n {
+        return 1.0;
+    }
+    (1.0 - regularized_incomplete_beta((x + 1) as f64, (n - x) as f64, p)).clamp(0.0, 1.0)
+}
+
 /// Wilson score interval for a binomial proportion. Returns `(lower, upper)`.
 /// With `n == 0` the interval is the whole range `[0, 1]`.
 pub fn wilson_interval(successes: usize, n: usize, confidence: f64) -> (f64, f64) {
@@ -474,5 +493,30 @@ mod tests {
         let v = [1.0, 2.0, 3.0, 4.0];
         assert_eq!(quantile(&v, 0.5), 2.5);
         assert_eq!(quantile(&v, 1.0), 4.0);
+    }
+
+    #[test]
+    fn binomial_tails_match_direct_sums() {
+        let n = 20;
+        let p: f64 = 0.3;
+        let pmf = |k: usize| {
+            let mut c = 1.0;
+            for i in 0..k {
+                c *= (n - i) as f64 / (i + 1) as f64;
+            }
+            c * p.powi(k as i32) * (1.0 - p).powi((n - k) as i32)
+        };
+        for x in 0..=n {
+            let up: f64 = (x..=n).map(pmf).sum();
+            let lo: f64 = (0..=x).map(pmf).sum();
+            assert!(
+                (binomial_upper_tail(x, n, p) - up).abs() < 1e-9,
+                "upper {x}"
+            );
+            assert!(
+                (binomial_lower_tail(x, n, p) - lo).abs() < 1e-9,
+                "lower {x}"
+            );
+        }
     }
 }
