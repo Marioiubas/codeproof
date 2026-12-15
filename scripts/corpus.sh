@@ -12,7 +12,10 @@
 #   - files scanned or tests found drop by more than 2% (the scanner
 #     stopped seeing code);
 #   - a baseline repository produced no result, or a scanned repository
-#     has no baseline (the comparison would be one-sided).
+#     has no baseline (the comparison would be one-sided);
+#   - the report differs between one worker without the cache, N workers
+#     filling the cache, and N workers replaying it (analysis must not
+#     depend on the worker count or on the cache).
 # Run with --update to rewrite the baseline after an intended change.
 #
 # Usage: scripts/corpus.sh <codeproof-binary> <work-dir> [--update]
@@ -43,6 +46,22 @@ while read -r repo sha; do
     cat "$work/$name.err"
     status=1
   fi
+  # Determinism: one worker without the cache, then N workers filling and
+  # replaying a fresh cache, must all write the same bytes.
+  cache="$work/.analysis-cache-$name"
+  rm -rf "$cache"
+  set +e
+  "$bin" --color never scan "$dir" --format json --jobs 1 --no-cache --output "$work/$name.jobs1" 2>/dev/null
+  CODEPROOF_CACHE_DIR="$cache" "$bin" --color never scan "$dir" --format json --output "$work/$name.fill" 2>/dev/null
+  CODEPROOF_CACHE_DIR="$cache" "$bin" --color never scan "$dir" --format json --output "$work/$name.warm" 2>/dev/null
+  set -e
+  for variant in jobs1 fill warm; do
+    if ! cmp -s "$work/$name.json" "$work/$name.$variant"; then
+      echo "::error::$repo: the $variant report differs from the default scan"
+      status=1
+    fi
+  done
+  rm -rf "$cache"
 done < "$root/corpus/repos.txt"
 
 python3 - "$work" "$root/corpus/baseline.json" "$update" <<'PY' || status=1

@@ -18,6 +18,29 @@ pub struct CodeProofConfig {
     pub contract_config: ContractGlobalConfig,
     #[serde(default)]
     pub contracts: Vec<ContractSpec>,
+    /// A monorepo root: the member projects to verify, each with its own
+    /// `codeproof.toml` (see [`WorkspaceConfig`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceConfig>,
+}
+
+/// `[workspace]`: the member projects of a monorepo.
+///
+/// ```toml
+/// [workspace]
+/// members = ["services/api", "libs/core"]
+///
+/// [workspace.depends_on]
+/// "services/api" = ["libs/core"]
+/// ```
+///
+/// A member is affected by a change when a file under it changed, or when
+/// a member it depends on (directly or transitively) is affected.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkspaceConfig {
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub depends_on: BTreeMap<String, Vec<String>>,
 }
 
 /// Project metadata, test command, and exclusion globs.

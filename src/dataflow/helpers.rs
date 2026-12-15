@@ -34,7 +34,7 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FileHelpers {
     /// Non-test functions whose body asserts or fails the test.
     pub asserting: BTreeSet<String>,

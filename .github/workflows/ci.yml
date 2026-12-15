@@ -168,8 +168,11 @@ jobs:
       - name: Build
         run: cargo build --locked --release
 
-      - name: Scan pinned repositories; fail on crashes or rising finding counts
+      - name: Scan pinned repositories; fail on crashes, rising finding counts, or reports that depend on workers or the cache
         run: scripts/corpus.sh target/release/codeproof "$RUNNER_TEMP/corpus"
+
+      - name: Perf bench (10k generated files); fail unless byte-identical across workers and the cache
+        run: target/release/codeproof bench --perf --files 10000
 
   semver:
     name: API compatibility (cargo-semver-checks)

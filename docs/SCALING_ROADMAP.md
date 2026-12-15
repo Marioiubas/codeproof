@@ -348,6 +348,35 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Nondeterminism from parallel helper indexing. Mitigation: deterministic merge order plus the byte-identity CI check.
 - Cache poisoning. Mitigation: the cache lives under the user directory, entries carry digests, and `--no-cache` is honoured everywhere.
 
+
+**Status: shipped.** Deviations:
+- Measured with `bench --perf` on 4 cores:
+  - 100,000 generated files (1.04M lines): cold 18.5 s on one worker and 5.8 s on four (3.2×), warm re-scan after a one-file change 1.28 s, peak RSS 360 MiB.
+  - Against 0.27.0: the 20,000-file repository went from 7.9 s to 1.05 s.
+  - The 8-core criterion could not be measured here.
+- The superlinear cost was not threading but the package-helper merge, which copied every peer's helpers and every repository-wide return type into each file. It is now one union per scope plus per-file narrowing.
+- **Iterative walkers were not done:** workers keep the large analysis stack instead (A1 final moves to 0.29, alongside the symbol index that replaces most of these walks).
+- **Findings are not streamed:** parse trees are dropped after each file, and 100k files peak at 360 MiB.
+- **Cache key:** it includes a fingerprint of the running executable (its path, size, modification time, inode and the first and last mebibyte of its contents), not only a grammar and rule-set version, so a rebuild can never replay another build's results.
+- **Package-index cache:** each file's contribution to the package index is cached too. Without it, a warm run re-parsed every file.
+- **Workspaces:**
+  - `depends_on` edges are declared in the root config, not inferred from build files.
+  - A workspace report is rendered as terminal, Markdown or JSON; SARIF and HTML stay per member.
+  - The MCP server and JSON API verify single projects.
+- **Byte-identity in CI:** checked by `scripts/corpus.sh` across one worker without the cache, N workers filling it, and N workers replaying it, on every pinned repository.
+- **Corpus:** reports are byte-identical to 0.27.0's.
+- **Adversarial debug pass:** eight issues were found, and seven are fixed with regression tests:
+  - per-file narrowing split raw and Unicode identifiers;
+  - non-canonical member spellings escaped `--affected`;
+  - files outside every member were never verified;
+  - the worker pool crashed when it could not start a thread under `ulimit -v`;
+  - pruning followed a symlinked cache directory;
+  - a FIFO entry hung the scan;
+  - `--files 0`.
+
+  The eighth, cache entries without a MAC, is documented as a trust boundary instead. Code that runs as the user could forge any local key as well.
+- **Fingerprint:** hashing the whole executable cost 2.7 s per debug invocation and timed out macOS CI, so the fingerprint is metadata plus the first and last mebibyte.
+
 ---
 
 ## v0.29.0: Scale II: repository symbol index and interprocedural evidence

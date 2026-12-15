@@ -35,7 +35,10 @@ pub mod model;
 pub mod report;
 pub mod sarif;
 pub mod verifier;
+pub mod workspace;
 
+#[doc(hidden)]
+pub mod analysis_cache;
 #[doc(hidden)]
 pub mod analyzer;
 #[doc(hidden)]
@@ -70,6 +73,8 @@ pub mod metrics;
 pub mod mutation;
 #[doc(hidden)]
 pub mod observed;
+#[doc(hidden)]
+pub mod perf;
 #[doc(hidden)]
 pub mod runner;
 #[doc(hidden)]

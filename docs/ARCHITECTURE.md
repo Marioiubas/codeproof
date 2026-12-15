@@ -74,6 +74,36 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
     `report`, `sarif` and `html` render it, and `render` re-renders a saved
     report.
 
+## Scale (`analyzer::analyze_repo_with`, `analysis_cache`, `workspace`)
+
+- **Workers.** Files are analysed on a bounded pool of scoped threads
+  (`analyzer::par_map`, one per core by default, `--jobs N`), each with the
+  large analysis stack. Results are collected by file index, and the first
+  error in file order is the one reported, so output never depends on
+  scheduling.
+- **Package index.** `analyzer::PackageIndex` parses every file once on the
+  workers for the helpers it shares, then merges in path order: one union
+  per package scope, and repository-wide return types (typed languages) and
+  overridden Python methods, narrowed per file to the identifiers it
+  contains. Every analyzer merges these into the file's own helpers, so one
+  union per scope gives the same result as one merge per file without it,
+  at linear cost.
+- **Cache.** `analysis_cache` stores each file's analysis under a SHA-256
+  key over its path, language and content, the digest of what it sees from
+  the package index (and, for TS/JS, the repository's helper exports), the
+  CodeProof version, `RULESET_VERSION` and a fingerprint of the running
+  executable (path, size, mtime, inode, first and last MiB). The package-index contribution of each file is cached by
+  content alone. Entries are written atomically, checked against their key
+  and path on read, and kept per build; only the three most recently used
+  builds' directories are kept.
+- **Workspaces.** A root `[workspace]` lists member directories (plain
+  relative paths, validated) and `depends_on` edges. `verify` runs each
+  member as its own project; `--affected <REF>` takes the changed paths
+  (`git diff --name-only --no-renames` plus untracked files) and closes the
+  set of affected members over dependents. Source files outside every
+  member (with `--affected`, changed ones and the root config) make a
+  passing workspace INCONCLUSIVE.
+
 ## Trust boundaries
 
 The repository being verified is untrusted input; see `docs/THREAT_MODEL.md`.
@@ -84,6 +114,13 @@ The repository being verified is untrusted input; see `docs/THREAT_MODEL.md`.
 - Running tests, contracts and mutants is opt-in and governed by
   `exec::ExecutionPolicy`. The MCP server is read-only unless started with
   `--allow-exec`. So is the JSON API (`codeproof api`).
+- The analysis cache lives in the user's cache directory, never in the
+  repository, so a checkout cannot pre-seed it; a replayed analysis must
+  match the file's content, its package context and the exact executable.
+  Entries carry no MAC: code running as the same user (including a test
+  suite `verify` runs locally) can rewrite them, so gates that run
+  untrusted tests should use `--no-cache`, a per-job cache directory or
+  container execution.
 - The deployment gate never reads its policy from the change under
   evaluation without a check: the pipeline pins the policy digest, and a
   change that touches protected paths or the policy needs an approval signed

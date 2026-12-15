@@ -454,3 +454,11 @@ criticality = "critical"
 files = ["src/dataflow/assertion.rs", "src/dataflow/helpers.rs", "src/analyzer/python.rs", "src/analyzer/js_ts.rs", "src/analyzer/rust.rs", "src/analyzer/java.rs", "src/analyzer/go.rs", "src/dataflow/python.rs"]
 tests = ["CP-55"]
 min_assertions = 15
+
+[[requirements]]
+id = "CP-56"
+title = "Scale I: analysis runs on a bounded worker pool and replays unchanged files from a per-file cache keyed by content, package helpers and the build, and neither changes a byte of the report; a monorepo root verifies its members and `verify --affected` picks the members a change reaches"
+criticality = "critical"
+files = ["src/analyzer/mod.rs", "src/analysis_cache.rs", "src/workspace.rs", "src/perf.rs", "src/git_diff.rs"]
+tests = ["CP-56"]
+min_assertions = 15
