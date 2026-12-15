@@ -1,4 +1,4 @@
-use super::decl::{JsDeclaration, js_declaration};
+use super::decl::{JsDeclaration, js_declaration, js_shadowed_roots};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase, TestKind};
@@ -8,7 +8,7 @@ use tree_sitter::Node;
 /// What a file's tests can assert through.
 struct Ctx {
     helpers: FileHelpers,
-    /// `test`/`it` declared as a local function: calls to it are not tests.
+    /// Declaration roots the file binds itself: calls to them are not tests.
     shadowed: BTreeSet<String>,
 }
 
@@ -21,9 +21,7 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let helpers = crate::dataflow::helpers::js_file_helpers(root, source).with_package(package);
-    let mut shadowed = BTreeSet::new();
-    collect_local_functions(root, source, &mut shadowed);
-    shadowed.retain(|n| matches!(n.as_str(), "test" | "it"));
+    let shadowed = js_shadowed_roots(root, source);
     let ctx = Ctx { helpers, shadowed };
     let first = out.tests.len();
     let mut state = Focus::default();
@@ -60,32 +58,6 @@ struct Scope {
 struct Focus {
     any: bool,
     per_test: Vec<bool>,
-}
-
-/// Names of functions declared in the file (declarations, and function or
-/// arrow expressions bound to a variable).
-fn collect_local_functions(node: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
-    let name = match node.kind() {
-        "function_declaration" | "generator_function_declaration" => {
-            node.child_by_field_name("name")
-        }
-        "variable_declarator" => node.child_by_field_name("name").filter(|_| {
-            node.child_by_field_name("value").is_some_and(|v| {
-                matches!(
-                    v.kind(),
-                    "arrow_function" | "function_expression" | "function"
-                )
-            })
-        }),
-        _ => None,
-    };
-    if let Some(n) = name {
-        out.insert(node_text(n, source).trim().to_string());
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_local_functions(child, source, out);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -323,7 +295,8 @@ fn extract_js_test(
 
     let mut assertions = 0;
     let unawaited_before = count_kind(out, FindingKind::UnawaitedAssertion);
-    if let Some(callback) = decl.body.as_ref() {
+    let body = decl.body.map(|b| resolve_function_reference(b, source));
+    if let Some(callback) = body.as_ref() {
         for id in extract_requirement_ids(node_text(*callback, source)) {
             if !req_ids.contains(&id) {
                 req_ids.push(id);
@@ -331,7 +304,9 @@ fn extract_js_test(
         }
         let mut builders = BTreeSet::new();
         collect_request_builders(*callback, source, &mut builders);
-        assertions = count_js_assertions(*callback, source, file, &test_name, ctx, &builders, out);
+        assertions = count_js_assertions(
+            *callback, *callback, source, file, &test_name, ctx, &builders, out,
+        );
         if !decl.table {
             assertions += count_completion_handoffs(*callback, source);
         }
@@ -468,8 +443,10 @@ fn collect_request_builders(node: Node<'_>, source: &str, out: &mut BTreeSet<Str
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn count_js_assertions(
     node: Node<'_>,
+    callback: Node<'_>,
     source: &str,
     file: &str,
     test_name: &str,
@@ -496,7 +473,7 @@ fn count_js_assertions(
 
         if is_expect_chain {
             let full = node_text(node, source);
-            if settles_later(fn_text) && !is_awaited_or_returned(node) {
+            if settles_later(fn_text) && !is_awaited_or_returned(node, callback) {
                 // Jest/Vitest check `.resolves`/`.rejects` only when the
                 // test waits for them; otherwise the test ends first.
                 out.findings.push(make_finding(
@@ -548,9 +525,57 @@ fn count_js_assertions(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        count += count_js_assertions(child, source, file, test_name, ctx, builders, out);
+        count += count_js_assertions(child, callback, source, file, test_name, ctx, builders, out);
     }
     count
+}
+
+/// `it("x", checkAdd)`: the body of a function the file declares at the
+/// top level under that name, or the identifier itself when there is none.
+fn resolve_function_reference<'a>(body: Node<'a>, source: &str) -> Node<'a> {
+    if body.kind() != "identifier" {
+        return body;
+    }
+    let name = node_text(body, source).trim();
+    let mut root = body;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        let item = if item.kind() == "export_statement" {
+            item.child_by_field_name("declaration").unwrap_or(item)
+        } else {
+            item
+        };
+        match item.kind() {
+            "function_declaration" | "generator_function_declaration"
+                if item
+                    .child_by_field_name("name")
+                    .is_some_and(|n| node_text(n, source).trim() == name) =>
+            {
+                return item;
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut w2 = item.walk();
+                for d in item.named_children(&mut w2) {
+                    if d.kind() == "variable_declarator"
+                        && d.child_by_field_name("name")
+                            .is_some_and(|n| node_text(n, source).trim() == name)
+                        && let Some(v) = d.child_by_field_name("value")
+                        && matches!(
+                            v.kind(),
+                            "arrow_function" | "function_expression" | "function"
+                        )
+                    {
+                        return v;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    body
 }
 
 fn count_kind(out: &FileAnalysis, kind: FindingKind) -> usize {
@@ -564,18 +589,19 @@ fn settles_later(callee: &str) -> bool {
 }
 
 /// True when the test waits for `node`: it sits under an `await`, is
-/// returned, or is an arrow function's expression body, before the
-/// enclosing statement or function ends.
-fn is_awaited_or_returned(node: Node<'_>) -> bool {
+/// returned, or is the expression body of the test's own arrow function,
+/// before the enclosing statement or function ends. An inner arrow's
+/// value (`xs.forEach((x) => expect(p).resolves...)`) is dropped.
+fn is_awaited_or_returned(node: Node<'_>, callback: Node<'_>) -> bool {
     let mut child = node;
     let mut cur = node.parent();
     while let Some(p) = cur {
         match p.kind() {
             "await_expression" | "return_statement" => return true,
             "arrow_function" => {
-                return p
-                    .child_by_field_name("body")
-                    .is_some_and(|b| b.id() == child.id());
+                return p.id() == callback.id()
+                    && p.child_by_field_name("body")
+                        .is_some_and(|b| b.id() == child.id());
             }
             "expression_statement"
             | "lexical_declaration"

@@ -286,8 +286,18 @@ pub(super) fn extract_active_test_callback<'a>(
     // The same declarations the analyzer reads: tables, `.concurrent`,
     // `fit`, and a body after a Vitest options object all count; skipped
     // and placeholder tests do not run, so there is nothing to follow.
-    let decl = crate::analyzer::decl::js_declaration(node, source, &|_| false)?;
-    if decl.suite || !decl.active() {
+    use crate::analyzer::decl::{js_declaration, js_in_inactive_suite, js_shadowed_roots};
+    // Most calls declare nothing: find out before reading the file's own
+    // bindings.
+    js_declaration(node, source, &|_| false)?;
+    let mut root = node;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let shadowed = js_shadowed_roots(root, source);
+    let shadowed = |r: &str| shadowed.contains(r);
+    let decl = js_declaration(node, source, &shadowed)?;
+    if decl.suite || !decl.active() || js_in_inactive_suite(node, source, &shadowed) {
         return None;
     }
     let callback = decl.body?;

@@ -22,9 +22,9 @@ pub struct JsDeclaration<'a> {
     pub table: bool,
     /// The display name: the first argument, unquoted.
     pub name: String,
-    /// The function that runs: the last function-typed argument, so a
-    /// Vitest options object or a trailing Jest timeout is never taken for
-    /// the body. `None` for `test.todo("…")`.
+    /// The function that runs: the first function-typed argument after
+    /// the name, so a Vitest options object or a trailing Jest timeout is
+    /// never taken for the body. `None` for `test.todo("…")`.
     pub body: Option<Node<'a>>,
 }
 
@@ -66,14 +66,21 @@ pub fn js_declaration<'a>(
     let callee = call.child_by_field_name("function")?;
     // `test.each(table)(name, fn)` and `test.each`table`(name, fn)`: the
     // callee is itself a call whose callee ends in `.each`.
+    // `test.skipIf(cond)(name, fn)` and `test.runIf(cond)(...)` run
+    // conditionally, so they declare a test that may run.
     let (parts, each) = if callee.kind() == "call_expression" {
         let inner = callee.child_by_field_name("function")?;
         let mut parts = member_parts(inner, source)?;
-        if parts.last().map(String::as_str) != Some("each") || parts.len() < 2 {
+        if parts.len() < 2 {
             return None;
         }
+        let each = match parts.last().map(String::as_str) {
+            Some("each" | "for") => true,
+            Some("skipIf" | "runIf") => false,
+            _ => return None,
+        };
         parts.pop();
-        (parts, true)
+        (parts, each)
     } else {
         (member_parts(callee, source)?, false)
     };
@@ -81,22 +88,30 @@ pub fn js_declaration<'a>(
     if shadowed(root) {
         return None;
     }
-    let (suite, mut skip, mut focus) = match root.as_str() {
-        "test" | "it" => (false, false, false),
-        "xit" | "xtest" => (false, true, false),
-        "fit" => (false, false, true),
-        "describe" => (true, false, false),
-        "xdescribe" => (true, true, false),
-        "fdescribe" => (true, false, true),
+    if !DECLARATION_ROOTS.contains(&root.as_str()) || bound_locally(call, root, source) {
+        return None;
+    }
+    // Prefixed roots (`fit`, `xit`) are also common function names
+    // (`fit(data)`), so they declare a test only with a function body.
+    let (mut suite, mut skip, mut focus, prefixed) = match root.as_str() {
+        "test" | "it" | "specify" => (false, false, false, false),
+        "xit" | "xtest" | "xspecify" => (false, true, false, true),
+        "fit" => (false, false, true, true),
+        "describe" | "context" | "suite" => (true, false, false, false),
+        "xdescribe" | "xcontext" => (true, true, false, true),
+        "fdescribe" | "fcontext" => (true, false, true, true),
         _ => return None,
     };
     let mut todo = false;
-    for m in modifiers {
+    for (i, m) in modifiers.iter().enumerate() {
         match m.as_str() {
             "only" => focus = true,
-            "skip" => skip = true,
+            "skip" | "fixme" => skip = true,
             "todo" => todo = true,
-            "concurrent" | "failing" | "sequential" => {}
+            // Playwright's `test.describe(...)` and its modes.
+            "describe" if i == 0 && root == "test" => suite = true,
+            "serial" | "parallel" if suite => {}
+            "concurrent" | "failing" | "sequential" | "fails" | "fail" | "slow" => {}
             // `test.each(table)` alone is the inner call of a table test,
             // and anything else (`it.foo(...)`) is not a declaration.
             _ => return None,
@@ -117,14 +132,19 @@ pub fn js_declaration<'a>(
     let args = call.child_by_field_name("arguments")?;
     let mut w = args.walk();
     let named: Vec<Node<'a>> = args.named_children(&mut w).collect();
+    // A name is text, never a table or a number: `fit([1, 2, 3])` is a
+    // call to some `fit`, not a test.
+    if named.first().is_some_and(|n| {
+        matches!(
+            n.kind(),
+            "array" | "object" | "number" | "arrow_function" | "function_expression" | "function"
+        )
+    }) {
+        return None;
+    }
     let name = named
         .first()
-        .map(|n| {
-            node_text(*n, source)
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'' || c == '`')
-                .to_string()
-        })
+        .map(|n| js_name_text(*n, source))
         .unwrap_or_else(|| "<unnamed test>".to_string());
     let is_fn = |n: &Node<'_>| {
         matches!(
@@ -132,13 +152,22 @@ pub fn js_declaration<'a>(
             "arrow_function" | "function_expression" | "function" | "generator_function"
         )
     };
-    let body = named
-        .iter()
-        .skip(1)
-        .rev()
-        .find(|n| is_fn(n))
-        .copied()
-        .or_else(|| named.get(1).copied().filter(|n| n.kind() == "identifier"));
+    let function = named.iter().skip(1).find(|n| is_fn(n)).copied();
+    // Prefixed roots, and suites (`context`, `suite` are common names
+    // too), declare something only with a function to run.
+    if (prefixed || suite) && function.is_none() {
+        return None;
+    }
+    // `it("x", checkAdd)` and `it("x", { timeout }, checkAdd)`: a function
+    // passed by name, before any arguments it is given (AVA's
+    // `test(title, macro, input, expected)`).
+    let body = function.or_else(|| {
+        named
+            .iter()
+            .skip(1)
+            .find(|n| n.kind() == "identifier")
+            .copied()
+    });
     let callee_text: String = node_text(callee, source)
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -160,6 +189,202 @@ pub fn js_declaration<'a>(
         name,
         body,
     })
+}
+
+/// The display text of a test name: a string literal unescaped (`"adds
+/// \\"small\\""` is `adds "small"`), anything else as written.
+fn js_name_text(node: Node<'_>, source: &str) -> String {
+    let raw = node_text(node, source).trim();
+    let quoted = matches!(node.kind(), "string" | "template_string")
+        && raw.len() >= 2
+        && !raw.contains("${");
+    if !quoted {
+        return raw
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+            .to_string();
+    }
+    let inner = &raw[1..raw.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('0') => out.push('\0'),
+            // A line continuation joins the lines.
+            Some('\n') => {}
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// The names a JS/TS test or suite declaration starts with.
+const DECLARATION_ROOTS: &[&str] = &[
+    "test",
+    "it",
+    "specify",
+    "xit",
+    "xtest",
+    "xspecify",
+    "fit",
+    "describe",
+    "context",
+    "suite",
+    "xdescribe",
+    "xcontext",
+    "fdescribe",
+    "fcontext",
+];
+
+/// True when a function enclosing `call` binds `name` itself, as a
+/// parameter or a declaration in one of its blocks
+/// (`const test = (x) => re.test(x); return test(s);`).
+fn bound_locally(call: Node<'_>, name: &str, source: &str) -> bool {
+    let declares = |item: Node<'_>| -> bool {
+        match item.kind() {
+            "function_declaration" | "generator_function_declaration" | "class_declaration" => item
+                .child_by_field_name("name")
+                .is_some_and(|n| node_text(n, source).trim() == name),
+            "lexical_declaration" | "variable_declaration" => {
+                let mut w = item.walk();
+                item.named_children(&mut w).any(|d| {
+                    d.kind() == "variable_declarator"
+                        && d.child_by_field_name("name")
+                            .is_some_and(|n| node_text(n, source).trim() == name)
+                })
+            }
+            _ => false,
+        }
+    };
+    let mut cur = call.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            "statement_block" => {
+                let mut w = p.walk();
+                if p.named_children(&mut w).any(declares) {
+                    return true;
+                }
+            }
+            "arrow_function"
+            | "function_expression"
+            | "function"
+            | "function_declaration"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition" => {
+                let params = p
+                    .child_by_field_name("parameters")
+                    .or_else(|| p.child_by_field_name("parameter"));
+                if let Some(params) = params {
+                    let mut stack = vec![params];
+                    while let Some(n) = stack.pop() {
+                        if n.kind() == "identifier" && node_text(n, source).trim() == name {
+                            return true;
+                        }
+                        let mut w = n.walk();
+                        stack.extend(n.named_children(&mut w));
+                    }
+                }
+            }
+            _ => {}
+        }
+        cur = p.parent();
+    }
+    false
+}
+
+/// Declaration roots (`test`, `fit`, ...) that a file binds itself, at the
+/// top level: a function of its own, or a name imported from a relative
+/// module (`import { fit } from './model'`). Calls to those are ordinary
+/// calls. A binding inside a function body shadows nothing outside it.
+pub fn js_shadowed_roots(root: Node<'_>, source: &str) -> std::collections::BTreeSet<String> {
+    const ROOTS: &[&str] = DECLARATION_ROOTS;
+    let mut out = std::collections::BTreeSet::new();
+    let mut add = |n: Node<'_>| {
+        let name = node_text(n, source).trim();
+        if ROOTS.contains(&name) {
+            out.insert(name.to_string());
+        }
+    };
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        let item = if item.kind() == "export_statement" {
+            item.child_by_field_name("declaration").unwrap_or(item)
+        } else {
+            item
+        };
+        match item.kind() {
+            "function_declaration" | "generator_function_declaration" => {
+                if let Some(n) = item.child_by_field_name("name") {
+                    add(n);
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut w2 = item.walk();
+                for d in item.named_children(&mut w2) {
+                    if d.kind() == "variable_declarator"
+                        && let Some(n) = d.child_by_field_name("name")
+                        && d.child_by_field_name("value").is_some_and(|v| {
+                            matches!(
+                                v.kind(),
+                                "arrow_function" | "function_expression" | "function"
+                            )
+                        })
+                    {
+                        add(n);
+                    }
+                }
+            }
+            "import_statement" => {
+                let relative = item.child_by_field_name("source").is_some_and(|s| {
+                    let s = node_text(s, source).trim_matches(|c| c == '"' || c == '\'');
+                    s.starts_with('.') || s.starts_with('/')
+                });
+                if relative {
+                    let mut stack = vec![item];
+                    while let Some(n) = stack.pop() {
+                        if n.kind() == "import_specifier" {
+                            if let Some(local) = n
+                                .child_by_field_name("alias")
+                                .or_else(|| n.child_by_field_name("name"))
+                            {
+                                add(local);
+                            }
+                            continue;
+                        }
+                        let mut w3 = n.walk();
+                        stack.extend(n.named_children(&mut w3));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// True when `call` sits inside a skipped or placeholder suite
+/// (`describe.skip`, `xdescribe`), whose tests never run.
+pub fn js_in_inactive_suite(call: Node<'_>, source: &str, shadowed: &dyn Fn(&str) -> bool) -> bool {
+    let mut cur = call.parent();
+    while let Some(p) = cur {
+        if p.kind() == "call_expression"
+            && let Some(decl) = js_declaration(p, source, shadowed)
+            && decl.suite
+            && !decl.active()
+        {
+            return true;
+        }
+        cur = p.parent();
+    }
+    false
 }
 
 /// The kind of test a Rust attribute declares, if any.
@@ -223,8 +448,35 @@ pub fn java_test_annotation(annotation: &str) -> Option<TestKind> {
     };
     match path.rsplit('.').next().unwrap_or(path) {
         "Test" => {
-            let compact: String = args.chars().filter(|c| !c.is_whitespace()).collect();
-            if compact.contains("enabled=false") {
+            // Read the attributes outside string literals, so a description
+            // that mentions `enabled=false` disables nothing.
+            let mut compact = String::new();
+            let mut in_str = false;
+            let mut escaped = false;
+            for c in args.chars() {
+                if in_str {
+                    match (escaped, c) {
+                        (true, _) => escaped = false,
+                        (false, '\\') => escaped = true,
+                        (false, '"') => in_str = false,
+                        _ => {}
+                    }
+                } else if c == '"' {
+                    in_str = true;
+                    compact.push_str("\"\"");
+                } else if !c.is_whitespace() {
+                    compact.push(c);
+                }
+            }
+            let disabled = ["enabled=false", "enabled=Boolean.FALSE"]
+                .iter()
+                .any(|attr| {
+                    compact.match_indices(attr).any(|(i, m)| {
+                        (i == 0 || compact[..i].ends_with(','))
+                            && compact[i + m.len()..].starts_with([',', ')'])
+                    })
+                });
+            if disabled {
                 Some(TestKind::Skipped)
             } else {
                 Some(TestKind::Normal)
@@ -278,6 +530,8 @@ pub struct RustMacroTest<'a> {
     pub body: Node<'a>,
     /// Declares a return type (a `quickcheck` property returning `bool`).
     pub returns: bool,
+    /// Carries `#[ignore]` (or a `cfg_attr` that adds it).
+    pub ignored: bool,
 }
 
 /// The tests a `proptest!`/`quickcheck!` invocation declares. In
@@ -302,6 +556,7 @@ pub fn rust_macro_tests<'a>(invocation: Node<'a>, source: &str) -> Vec<RustMacro
         let mut w2 = tt.walk();
         let toks: Vec<Node<'a>> = tt.children(&mut w2).collect();
         let mut attr_test = false;
+        let mut attr_ignore = false;
         let mut i = 0;
         while i < toks.len() {
             let t = toks[i];
@@ -309,6 +564,7 @@ pub fn rust_macro_tests<'a>(invocation: Node<'a>, source: &str) -> Vec<RustMacro
             if text == "#" && i + 1 < toks.len() && toks[i + 1].kind() == "token_tree" {
                 let attr = format!("#{}", node_text(toks[i + 1], source));
                 attr_test |= rust_test_attribute(&attr).is_some();
+                attr_ignore |= rust_ignore_attribute(&attr);
                 i += 2;
                 continue;
             }
@@ -341,9 +597,11 @@ pub fn rust_macro_tests<'a>(invocation: Node<'a>, source: &str) -> Vec<RustMacro
                         start: t,
                         body,
                         returns,
+                        ignored: attr_ignore,
                     });
                 }
                 attr_test = false;
+                attr_ignore = false;
                 i = j + 1;
                 continue;
             }
@@ -391,6 +649,28 @@ pub fn rust_token_assertions(body: Node<'_>, source: &str) -> usize {
 pub struct GoTestNames {
     pub t: Vec<String>,
     pub asserters: Vec<String>,
+}
+
+/// `require.New(t).Equal(...)`: what follows the constructor call, or
+/// `None` when the text is not a chained testify assertion.
+fn chained_assert_method(compact: &str) -> Option<&str> {
+    let rest = compact
+        .strip_prefix("assert.New(")
+        .or_else(|| compact.strip_prefix("require.New("))?;
+    let mut depth = 1i32;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return rest[i + 1..].strip_prefix('.').filter(|m| !m.is_empty());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 const GO_FAILURES: &[&str] = &["Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow"];
@@ -441,7 +721,11 @@ impl GoTestNames {
     /// A testify assertion: `assert.Equal(t, …)`, or a method on an object
     /// from `assert.New(t)`. The constructors themselves assert nothing.
     pub fn is_assert_call(&self, callee: &str) -> bool {
-        let Some((recv, method)) = callee.split_once('.') else {
+        let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(method) = chained_assert_method(&compact) {
+            return !method.contains('.');
+        }
+        let Some((recv, method)) = compact.split_once('.') else {
             return false;
         };
         if method == "New" || method.contains('.') {
@@ -459,6 +743,9 @@ impl GoTestNames {
     /// removed, so `a.Equal(x, y)` and `assert.Equal(t, x, y)` read alike.
     pub fn canonical_assert_text(&self, call_text: &str) -> String {
         let compact: String = call_text.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(rest) = chained_assert_method(&compact) {
+            return format!("assert.{}", rest.replacen('(', "(_,", 1));
+        }
         if let Some((recv, rest)) = compact.split_once('.')
             && self.asserters.iter().any(|a| a == recv)
             && let Some((method, args)) = rest.split_once('(')

@@ -6,7 +6,7 @@ Test declarations everywhere. Every mainstream way of declaring, parameterising,
 
 ### Added
 - **One test-declaration model** (`analyzer::decl`, `model::TestKind`): a test is `normal`, `parameterised`, `focused`, `skipped` or `todo`. The analyzers and the data-flow pass read the same declarations. `TestCase` gains `kind`, serialised only when it is not `normal`.
-- **JS/TS:** `test.each`/`it.each` (array and tagged-template tables, combined with `.only`, `.skip`, `.concurrent`), `.concurrent`, `.failing`, `.todo`, `fit`, `fdescribe`, `xtest`. The body is the last function argument, so a Vitest options object (`test(name, { timeout }, fn)`) or a Jest timeout is never taken for it. `.mts` and `.cts` are TypeScript, and TypeScript's `./a.js` → `a.ts` import convention resolves.
+- **JS/TS:** `test.each`/`it.each` (array and tagged-template tables, combined with `.only`, `.skip`, `.concurrent`), `.concurrent`, `.failing`, `.todo`, `fit`, `fdescribe`, `xtest`. The body is the first function argument after the name (or a same-file function passed by name), so a Vitest options object (`test(name, { timeout }, fn)`) or a Jest timeout is never taken for it. `.mts` and `.cts` are TypeScript, and TypeScript's `./a.js` → `a.ts` import convention resolves.
 - **Java:** test annotations are matched by simple name: `@Test` under any package, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`, jqwik `@Property`. TestNG `@Test(enabled = false)` is a skipped test.
 - **Rust:** `#[rstest]`, `#[test_case(...)]` (an `=> expected` result is the oracle), `#[quickcheck]` (a `bool` result is the oracle), `#[wasm_bindgen_test]`, any `path::test` with arguments, and the items of `proptest! { ... }` and `quickcheck! { ... }`. `#[cfg_attr(cond, ignore)]` is a skipped test.
 - **Go:** assertions follow the test's own `*testing.T`/`testing.TB` names, including subtest closures (`tt.Errorf`, `st.Fatal`), and methods on objects from `assert.New(t)`/`require.New(t)`. The constructors themselves no longer count as assertions.
@@ -18,6 +18,21 @@ Test declarations everywhere. Every mainstream way of declaring, parameterising,
 - **JS literal-truth assertions are read on the syntax tree:** only `assert(true)`, `assert.ok(true)` and `assert.isTrue(true)` are tautological, so `assert(true === isValid(x))` is a real check (A9).
 - **A `.each` table's row values are not mocha's `done`:** passing a row value on is no longer counted as handing off a completion callback.
 - **Exact test names match first** (A10). A `tests` entry equal to a test's name, or to `file::name`, maps that test before the entry is read as a path or glob, so names containing `.`, `/` or `*` map. `discover` now writes `file::name` references. `matcher::qualified_name` is new.
+
+### Fixed (adversarial debug pass)
+- **A `test` or `it` bound inside a helper no longer hides the file's tests.** Only a top-level function, or a name imported from a relative module, shadows a declaration root. A binding in an enclosing function shadows only within that function. The analyzer and the data-flow pass now read the same bindings.
+- **Only the test's own arrow function waits for its body.** `xs.forEach((x) => expect(p).resolves…)` and `setTimeout(() => expect(p).resolves…)` are CP017.
+- **More spellings declare tests:**
+  - mocha `context`/`specify`/`suite`, and their `x`/`f` forms;
+  - Playwright `test.describe(...)` with `.only`/`.skip`/`.serial`/`.parallel`, and `test.fixme` (skipped);
+  - Vitest `test.skipIf(c)`/`test.runIf(c)` (they may run) and `test.for(table)`.
+- **`fit(data)` is not a focused test.** A prefixed root (`fit`, `xit`, `fdescribe`), and any suite, declares something only with a function to run. A first argument that is an array, object or number is not a test name.
+- **Tests inside `describe.skip`/`xdescribe` get no data-flow findings.**
+- **Go `require.New(t).Equal(...)`** counts as an assertion again, and its tautologies are caught.
+- **Escaped test names round-trip.** `"adds \"small\" numbers"` is the name `adds "small" numbers`, as the runner reports it.
+- **`#[ignore]` inside `proptest! { }`** is a skipped test (CP002).
+- **TestNG `enabled` is read outside string literals.** A description mentioning `enabled=false` disables nothing, and `enabled = Boolean.FALSE` does.
+- **A test body passed by name** (`it("x", checkAdd)`, also after an options object) is the same-file function of that name.
 
 ### Bench ground truth
 - The regression suite grows from 60 to 108 cases: 25 defective (T01–T25) and 23 clean (U01–U23) test-declaration fixtures. It now reports TP 55, FP 5 (the same five co-occurring CP003 detections as before), TN 53 and FN 0. CP003 is at n=17, CP016 at n=4 and CP017 at n=2. The dev suite is unchanged.

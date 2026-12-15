@@ -54,7 +54,17 @@ fn walk(
                     // A quickcheck property's `bool` result is its oracle.
                     let assertions =
                         super::decl::rust_token_assertions(t.body, source) + usize::from(t.returns);
-                    if assertions == 0 {
+                    if t.ignored {
+                        out.findings.push(make_finding(
+                            FindingKind::SkippedTest,
+                            Severity::High,
+                            file,
+                            t.start,
+                            &t.name,
+                            format!("Property test `{}` is skipped via #[ignore]", t.name),
+                            source,
+                        ));
+                    } else if assertions == 0 {
                         out.findings.push(make_finding(
                             FindingKind::AssertionlessTest,
                             Severity::High,
@@ -74,7 +84,7 @@ fn walk(
                         line: t.start.start_position().row + 1,
                         end_line: t.body.end_position().row + 1,
                         assertions,
-                        skipped: false,
+                        skipped: t.ignored,
                         requirement_ids: req_ids,
                         kind: crate::model::TestKind::Parameterised,
                     });

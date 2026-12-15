@@ -475,6 +475,10 @@ test("splits a.b tokens", () => {
 test("keeps *globs* whole", () => {
   assert.deepEqual(splitToken("*"), ["*"]);
 });
+
+test("keeps \"quoted\" and it\'s parts", () => {
+  assert.deepEqual(splitToken("q"), ["q"]);
+});
 "#,
     )
     .unwrap();
@@ -512,8 +516,229 @@ test("keeps *globs* whole", () => {
         // Every mapped requirement verifies on runtime evidence.
         assert_eq!(r["status"], "verified", "{r}");
         assert_eq!(r["evidence_level"], "tested", "{r}");
-        assert_eq!(r["matched_tests"].as_array().map(Vec::len), Some(2), "{r}");
+        assert_eq!(r["matched_tests"].as_array().map(Vec::len), Some(3), "{r}");
     }
     assert_eq!(report["verdict"], "pass");
     assert_eq!(out.status.code(), Some(0));
+}
+
+// @req(CP-54)
+#[test]
+fn declarations_resist_lookalikes_and_nested_bindings() {
+    // A `test` bound inside a helper shadows nothing at the top level.
+    let src = r#"
+import { add } from './add';
+test("no assertion", () => { add(1, 2); });
+function isMatch(re, s) { const test = (x) => re.test(x); return test(s); }
+"#;
+    let a = analyze("src/a.test.js", Language::JavaScript, src);
+    assert_eq!(a.tests.len(), 1, "{:?}", a.tests);
+    assert!(flagged(&a, FindingKind::AssertionlessTest, "no assertion"));
+
+    // A top-level `function test` still does.
+    let src = "function test(x) { return x; }\ntest(\"x\", () => {});\n";
+    let a = analyze("src/b.test.js", Language::JavaScript, src);
+    assert!(a.tests.is_empty(), "{:?}", a.tests);
+
+    // `fit` the model, imported or called on data, is no focused test.
+    let src = r#"
+import { fit } from './model';
+describe("model", () => {
+  const model = fit([1, 2, 3]);
+  it("slope", () => { expect(model.slope).toBe(1); });
+});
+"#;
+    let a = analyze("src/c.test.js", Language::JavaScript, src);
+    assert_eq!(a.tests.len(), 1, "{:?}", a.tests);
+    assert_eq!(count(&a, FindingKind::FocusedTest), 0);
+    assert!(!test_named(&a, "slope").skipped);
+    let src = "describe(\"m\", () => {\n  beforeAll(() => { model = fit(data, ys); });\n  it(\"s\", () => { expect(model.s).toBe(1); });\n});\n";
+    let a = analyze("src/d.test.js", Language::JavaScript, src);
+    assert_eq!(count(&a, FindingKind::FocusedTest), 0);
+    assert!(!test_named(&a, "s").skipped);
+}
+
+// @req(CP-54)
+#[test]
+fn mocha_playwright_and_vitest_spellings_declare_tests() {
+    let src = r#"
+context.only("focused", () => { it("a", () => { expect(f()).toBe(1); }); });
+it("b", () => { expect(f()).toBe(1); });
+"#;
+    let a = analyze("src/a.test.js", Language::JavaScript, src);
+    assert_eq!(count(&a, FindingKind::FocusedTest), 1);
+    assert!(!test_named(&a, "a").skipped);
+    assert!(test_named(&a, "b").skipped);
+
+    let src = r#"
+test.describe.only("focused", () => { test("a", async () => { expect(1 + f()).toBe(2); }); });
+test.describe.serial("serial", () => { test("c", async () => { expect(f()).toBe(1); }); });
+test("b", async () => { expect(f()).toBe(1); });
+test.fixme("broken", async () => { run(); });
+"#;
+    let a = analyze("tests/a.spec.ts", Language::TypeScript, src);
+    assert_eq!(a.tests.len(), 4, "{:?}", a.tests);
+    assert_eq!(count(&a, FindingKind::FocusedTest), 1);
+    assert!(test_named(&a, "b").skipped);
+    assert!(test_named(&a, "c").skipped);
+    assert!(test_named(&a, "broken").skipped);
+    assert!(flagged(&a, FindingKind::SkippedTest, "broken"));
+
+    let src = r#"
+test.skipIf(!process.env.CI)("no assertion", () => { add(1, 2); });
+test.runIf(true)("checked", () => { expect(add(1, 2)).toBe(3); });
+test.for([[1, 2]])("row %i", ([a, b]) => { expect(add(a, b)).toBe(3); });
+specify("spec bare", () => { add(1, 2); });
+suite("tdd", () => { test("inner", () => { assert.equal(add(1, 1), 2); }); });
+const suite2 = suite.add("bench", () => {});
+context(req);
+"#;
+    let a = analyze("src/b.test.ts", Language::TypeScript, src);
+    assert_eq!(a.tests.len(), 5, "{:?}", a.tests);
+    assert!(flagged(&a, FindingKind::AssertionlessTest, "no assertion"));
+    assert_eq!(test_named(&a, "checked").assertions, 1);
+    assert_eq!(test_named(&a, "row %i").kind, TestKind::Parameterised);
+    assert!(flagged(&a, FindingKind::AssertionlessTest, "spec bare"));
+    assert_eq!(test_named(&a, "inner").assertions, 1);
+}
+
+// @req(CP-54)
+#[test]
+fn only_the_test_callback_waits_for_its_assertion() {
+    let src = r#"
+test("forEach", () => { [1, 2].forEach((i) => expect(load(i)).resolves.toBe(i)); });
+test("timer", () => { setTimeout(() => expect(load(1)).resolves.toBe(1), 10); });
+test("returned", () => expect(load(1)).resolves.toBe(1));
+test("all", () => Promise.all([1].map((i) => expect(load(i)).resolves.toBe(i))));
+"#;
+    let a = analyze("src/a.test.js", Language::JavaScript, src);
+    assert!(flagged(&a, FindingKind::UnawaitedAssertion, "forEach"));
+    assert!(flagged(&a, FindingKind::UnawaitedAssertion, "timer"));
+    assert_eq!(test_named(&a, "forEach").assertions, 0);
+    assert_eq!(test_named(&a, "returned").assertions, 1);
+    assert!(!flagged(&a, FindingKind::UnawaitedAssertion, "returned"));
+    // The test's own arrow returns the `Promise.all`, so it waits; the
+    // inner arrow's value is what `Promise.all` waits on.
+    assert_eq!(count(&a, FindingKind::UnawaitedAssertion), 3);
+}
+
+// @req(CP-54)
+#[test]
+fn bodies_passed_by_name_and_escaped_names() {
+    let src = r#"
+it("x", checkAdd);
+it("y", { timeout: 100 }, checkAdd);
+it("z", missing);
+it("adds \"small\" numbers", () => { expect(add(1, 2)).toBe(3); });
+it('it\'s fine', () => { expect(add(1, 2)).toBe(3); });
+function checkAdd() { expect(add(1, 2)).toBe(3); }
+"#;
+    let a = analyze("src/a.test.js", Language::JavaScript, src);
+    assert_eq!(test_named(&a, "x").assertions, 1);
+    assert_eq!(test_named(&a, "y").assertions, 1);
+    assert!(flagged(&a, FindingKind::AssertionlessTest, "z"));
+    assert_eq!(count(&a, FindingKind::AssertionlessTest), 1);
+    assert_eq!(test_named(&a, "adds \"small\" numbers").assertions, 1);
+    assert_eq!(test_named(&a, "it's fine").assertions, 1);
+}
+
+// @req(CP-54)
+#[test]
+fn skips_inside_property_macros_and_testng_attributes() {
+    let src = r#"
+proptest! {
+    #[test]
+    #[ignore]
+    fn ignored_prop(a in 0..10u32) { prop_assert_eq!(add(a, 0), a); }
+    #[test]
+    fn live_prop(a in 0..10u32) { prop_assert_eq!(add(a, 0), a); }
+}
+"#;
+    let a = analyze("tests/p.rs", Language::Rust, src);
+    assert!(test_named(&a, "ignored_prop").skipped);
+    assert!(flagged(&a, FindingKind::SkippedTest, "ignored_prop"));
+    assert!(!test_named(&a, "live_prop").skipped);
+
+    let src = r#"
+package x;
+class ATest {
+    @Test(description = "runs when enabled=false is not set")
+    public void described() { assertEquals(3, add(1, 2)); }
+    @Test(enabled = Boolean.FALSE)
+    public void boxed() { assertEquals(3, add(1, 2)); }
+    @Test(priority = 1, enabled = false)
+    public void plain() { assertEquals(3, add(1, 2)); }
+}
+"#;
+    let a = analyze("src/test/java/x/ATest.java", Language::Java, src);
+    assert!(!test_named(&a, "described").skipped);
+    assert!(test_named(&a, "boxed").skipped);
+    assert!(test_named(&a, "plain").skipped);
+    assert_eq!(count(&a, FindingKind::SkippedTest), 2);
+}
+
+// @req(CP-54)
+#[test]
+fn chained_testify_constructors_assert() {
+    let src = r#"
+package add
+import ("testing"; "github.com/stretchr/testify/require"; "github.com/stretchr/testify/assert")
+func TestChained(t *testing.T) { require.New(t).Equal(3, Add(1, 2)) }
+func TestChainedAssert(t *testing.T) { assert.New(t).True(Add(1, 2) == 3) }
+func TestChainedTautology(t *testing.T) { require.New(t).Equal(3, 3) }
+"#;
+    let a = analyze("add_test.go", Language::Go, src);
+    assert_eq!(test_named(&a, "TestChained").assertions, 1);
+    assert_eq!(test_named(&a, "TestChainedAssert").assertions, 1);
+    assert_eq!(test_named(&a, "TestChainedTautology").assertions, 0);
+    assert_eq!(count(&a, FindingKind::AssertionlessTest), 1);
+}
+
+// @req(CP-54)
+#[test]
+fn skipped_suites_get_no_dataflow_findings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("add.js"),
+        "export function add(a, b) { return a + b; }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("a.test.js"),
+        r#"import { add } from './add';
+describe.skip("later", () => {
+  it("literal", () => { expect(1).toBe(2 - 1); });
+  it("discard", () => { add(1, 2); });
+});
+describe("now", () => {
+  it("discard now", () => { add(1, 2); expect(true).toBe(true); });
+});
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["--color", "never", "scan"])
+        .arg(root)
+        .args(["--format", "json", "--fail-on", "none"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    let in_skipped: Vec<_> = findings
+        .iter()
+        .filter(|f| f["line"].as_u64().is_some_and(|l| (3..=4).contains(&l)))
+        .map(|f| f["kind"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        in_skipped.iter().all(|k| k == "skipped_test"),
+        "{in_skipped:?}"
+    );
+    // The live suite's discarded call is still reported.
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["line"] == 7 && f["kind"] != "skipped_test"),
+        "{findings:?}"
+    );
 }
