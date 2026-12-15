@@ -653,7 +653,8 @@ fn perf_bench_needs_at_least_one_file() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--files must be at least 1"));
 }
 
-// @req(CP-56)
+// Linux only (`ulimit -v` is not enforced on macOS), so not mapped to
+// CP-56: a mapped test must run on every CI platform.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_address_space_limit_lowers_parallelism_instead_of_crashing() {
