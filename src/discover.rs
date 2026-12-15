@@ -223,6 +223,44 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 return;
             }
         }
+        Language::Kotlin => {
+            if node.kind() == "function_declaration" {
+                let text = node.utf8_text(source.as_bytes()).unwrap_or("");
+                let head = text.split('(').next().unwrap_or("");
+                if !head.contains("private ")
+                    && !head.contains("internal ")
+                    && !head.contains('@')
+                    && let Some(name) = node.child_by_field_name("name")
+                {
+                    push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
+                }
+                return;
+            }
+        }
+        Language::CSharp => {
+            if node.kind() == "method_declaration" {
+                let text = node.utf8_text(source.as_bytes()).unwrap_or("");
+                let head = text.split('(').next().unwrap_or("");
+                if head.contains("public ")
+                    && !head.contains('[')
+                    && let Some(name) = node.child_by_field_name("name")
+                {
+                    push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
+                }
+                return;
+            }
+        }
+        Language::Ruby => {
+            if node.kind() == "method"
+                && let Some(name) = node.child_by_field_name("name")
+            {
+                let sym = name.utf8_text(source.as_bytes()).unwrap_or("");
+                if !sym.starts_with('_') && !sym.starts_with("test_") && sym != "initialize" {
+                    push_unique(out, sym);
+                }
+                return;
+            }
+        }
         Language::Java => {
             if node.kind() == "method_declaration" {
                 let text = node.utf8_text(source.as_bytes()).unwrap_or("");

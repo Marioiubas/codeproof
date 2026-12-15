@@ -1,8 +1,12 @@
+pub mod common;
+pub mod csharp;
 pub mod decl;
 pub mod go;
 pub mod java;
 pub mod js_ts;
+pub mod kotlin;
 pub mod python;
+pub mod ruby;
 pub mod rust;
 
 use crate::config::CodeProofConfig;
@@ -753,6 +757,15 @@ fn analyze_source_with_helpers(
                     &mut analysis,
                 );
             }
+        }
+        Language::Kotlin => {
+            kotlin::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+        }
+        Language::CSharp => {
+            csharp::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+        }
+        Language::Ruby => {
+            ruby::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
         }
         Language::Java => {
             java::analyze(root, source, rel_path, is_test_file, package, &mut analysis);

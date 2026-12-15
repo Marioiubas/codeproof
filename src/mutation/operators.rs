@@ -184,6 +184,26 @@ fn collect_node_mutants(
                     )
                 })
         }
+        Language::Kotlin => node.kind() == "function_body",
+        Language::CSharp => {
+            matches!(node.kind(), "block" | "arrow_expression_clause")
+                && node.parent().is_some_and(|p| {
+                    matches!(
+                        p.kind(),
+                        "method_declaration"
+                            | "constructor_declaration"
+                            | "local_function_statement"
+                            | "accessor_declaration"
+                            | "operator_declaration"
+                    )
+                })
+        }
+        Language::Ruby => {
+            node.kind() == "body_statement"
+                && node
+                    .parent()
+                    .is_some_and(|p| matches!(p.kind(), "method" | "singleton_method"))
+        }
     };
 
     let active_body = in_fn_body || entering_fn_body;
@@ -197,6 +217,9 @@ fn collect_node_mutants(
             Language::Python => try_python_mutation(node, file, source, out),
             Language::Go => try_go_mutation(node, file, source, out),
             Language::Java => try_java_mutation(node, file, source, out),
+            Language::Kotlin => try_kotlin_mutation(node, file, source, out),
+            Language::CSharp => try_csharp_mutation(node, file, source, out),
+            Language::Ruby => try_ruby_mutation(node, file, source, out),
         }
     }
 
@@ -327,6 +350,113 @@ fn try_java_mutation(node: Node<'_>, file: &str, source: &str, out: &mut Vec<Mut
             }
         }
         "unary_expression" => try_unary_bang_mutation(node, file, source, out),
+        "true" => push_mutant(out, file, node, "true", "false", "bool_true_to_false"),
+        "false" => push_mutant(out, file, node, "false", "true", "bool_false_to_true"),
+        _ => {}
+    }
+}
+
+/// Operands of a binary node, for the string-concatenation guard.
+fn touches_string(node: Node<'_>, source: &str, quotes: &[char]) -> bool {
+    let side = |f: &str, i: usize| {
+        node.child_by_field_name(f)
+            .or_else(|| node.child(i))
+            .and_then(|n| n.utf8_text(source.as_bytes()).ok())
+            .unwrap_or("")
+            .trim_start()
+            .starts_with(quotes)
+    };
+    side("left", 0) || side("right", 2)
+}
+
+/// The operator token of a binary node: the `operator` field, or the
+/// middle child.
+fn binary_operator(node: Node<'_>) -> Option<Node<'_>> {
+    node.child_by_field_name("operator")
+        .or_else(|| (node.child_count() == 3).then(|| node.child(1)).flatten())
+}
+
+fn try_kotlin_mutation(node: Node<'_>, file: &str, source: &str, out: &mut Vec<Mutant>) {
+    match node.kind() {
+        "binary_expression" => {
+            if let Some(op_node) = binary_operator(node) {
+                let op = op_node.utf8_text(source.as_bytes()).unwrap_or("");
+                let allow_add = !touches_string(node, source, &['"']);
+                if let Some((repl, op_name)) = c_like_binary_replacement(op, allow_add) {
+                    push_mutant(out, file, op_node, op, repl, op_name);
+                }
+            }
+        }
+        "unary_expression" | "prefix_expression" => {
+            try_unary_bang_mutation(node, file, source, out)
+        }
+        // The Kotlin grammar reads `true`/`false` as identifiers.
+        "identifier" | "boolean_literal" => match node.utf8_text(source.as_bytes()).unwrap_or("") {
+            "true" => push_mutant(out, file, node, "true", "false", "bool_true_to_false"),
+            "false" => push_mutant(out, file, node, "false", "true", "bool_false_to_true"),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn try_csharp_mutation(node: Node<'_>, file: &str, source: &str, out: &mut Vec<Mutant>) {
+    match node.kind() {
+        "binary_expression" => {
+            if let Some(op_node) = binary_operator(node) {
+                let op = op_node.utf8_text(source.as_bytes()).unwrap_or("");
+                let allow_add = !touches_string(node, source, &['"', '$', '@']);
+                if let Some((repl, op_name)) = c_like_binary_replacement(op, allow_add) {
+                    push_mutant(out, file, op_node, op, repl, op_name);
+                }
+            }
+        }
+        "prefix_unary_expression" => {
+            if let Some(op) = node.child(0)
+                && op.utf8_text(source.as_bytes()).unwrap_or("") == "!"
+            {
+                push_mutant(out, file, op, "!", "", "unary_not_remove");
+            }
+        }
+        "boolean_literal" => match node.utf8_text(source.as_bytes()).unwrap_or("") {
+            "true" => push_mutant(out, file, node, "true", "false", "bool_true_to_false"),
+            "false" => push_mutant(out, file, node, "false", "true", "bool_false_to_true"),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn try_ruby_mutation(node: Node<'_>, file: &str, source: &str, out: &mut Vec<Mutant>) {
+    match node.kind() {
+        "binary" => {
+            if let Some(op_node) = binary_operator(node) {
+                let op = op_node.utf8_text(source.as_bytes()).unwrap_or("");
+                let allow_add = !touches_string(node, source, &['"', '\'']);
+                let repl = match op {
+                    "and" => Some(("or", "logical_and_to_or")),
+                    "or" => Some(("and", "logical_or_to_and")),
+                    // `===` is case equality in Ruby, not strict equality.
+                    "===" | "!==" => None,
+                    _ => c_like_binary_replacement(op, allow_add),
+                };
+                if let Some((repl, op_name)) = repl {
+                    push_mutant(out, file, op_node, op, repl, op_name);
+                }
+            }
+        }
+        "unary" => {
+            if let Some(op) = node
+                .child_by_field_name("operator")
+                .or_else(|| node.child(0))
+            {
+                match op.utf8_text(source.as_bytes()).unwrap_or("") {
+                    "!" => push_mutant(out, file, op, "!", "", "unary_not_remove"),
+                    "not" => push_mutant(out, file, op, "not", "", "unary_not_remove"),
+                    _ => {}
+                }
+            }
+        }
         "true" => push_mutant(out, file, node, "true", "false", "bool_true_to_false"),
         "false" => push_mutant(out, file, node, "false", "true", "bool_false_to_true"),
         _ => {}
