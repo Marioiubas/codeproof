@@ -135,16 +135,21 @@ fn holm_still_accepts_models_that_clear_the_bar() {
     let policy = policy_with(50, "holm", 0.9);
     let bin = Binomial::new(400, 0.97);
     let mut rng = Rng::new(7);
-    let mut all = 0;
-    for _ in 0..200 {
-        let cs = (0..50)
-            .map(|i| wilson_check(&format!("model.c{i}"), bin.draw(&mut rng), 400))
-            .collect();
-        let results = evaluate(&policy, &[AcceptanceReport::new(model_subject(), cs)]);
-        if results.iter().all(|r| r.outcome == RuleOutcome::Satisfied) {
-            all += 1;
-        }
-    }
+    let decisions: Vec<Vec<RuleOutcome>> = (0..200)
+        .map(|_| {
+            let cs = (0..50)
+                .map(|i| wilson_check(&format!("model.c{i}"), bin.draw(&mut rng), 400))
+                .collect();
+            evaluate(&policy, &[AcceptanceReport::new(model_subject(), cs)])
+                .into_iter()
+                .map(|r| r.outcome)
+                .collect()
+        })
+        .collect();
+    let all = decisions
+        .iter()
+        .filter(|d| d.iter().all(|o| *o == RuleOutcome::Satisfied))
+        .count();
     assert!(
         all >= 180,
         "only {all}/200 decisions accepted every good model"
