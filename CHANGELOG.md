@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.35.0] - Unreleased
+
+### Added
+- **`--exec-mode brokered`** (`ExecutionMode::Brokered`, `broker_exec`): repository commands run through the Sandbox broker's `broker.exec/v1` contract on a copy of the tree without `.git`, with egress only to the egress ids in `CODEPROOF_BROKER_NETWORK`. Fails closed: a missing broker, a missing sandbox layer, a refusal or an unreadable result is an error, never a test result or a fallback. Per-test `NODE_V8_COVERAGE` collection is refused in this mode. See `docs/BROKERED_EXECUTION.md`.
+
 ## [0.34.0] - 2026-12-18
 
 Service hardening and observability. The shared server is fair under load, bounded end to end, and observable from outside; the fleet view no longer trusts a report's own clock. See [docs/OPERATIONS.md](docs/OPERATIONS.md#the-http-server).
