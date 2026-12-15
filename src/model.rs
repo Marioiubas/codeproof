@@ -795,6 +795,9 @@ pub enum ExecutionMode {
     #[default]
     TrustedLocal,
     Isolated,
+    /// Through the Sandbox broker's `broker.exec/v1` contract (OS sandbox,
+    /// broker-controlled egress, audited); fails closed without it.
+    Brokered,
 }
 
 impl ExecutionMode {
@@ -803,6 +806,7 @@ impl ExecutionMode {
             Self::StaticOnly => "static_only",
             Self::TrustedLocal => "trusted_local",
             Self::Isolated => "isolated",
+            Self::Brokered => "brokered",
         }
     }
 }

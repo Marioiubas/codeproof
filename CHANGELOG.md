@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **`--exec-mode brokered`** (`ExecutionMode::Brokered`, `broker_exec`): repository commands run through the Sandbox broker's `broker.exec/v1` contract on a copy of the tree without `.git`, with egress only to the egress ids in `CODEPROOF_BROKER_NETWORK`. Fails closed: a missing broker, a missing sandbox layer, a refusal or an unreadable result is an error, never a test result or a fallback. Per-test `NODE_V8_COVERAGE` collection is refused in this mode. See `docs/BROKERED_EXECUTION.md`.
+
 ## [0.26.0] - 2026-12-15
 
 Test declarations everywhere. Every mainstream way of declaring, parameterising, focusing and skipping a test is read as a test, so CP003 can no longer be bypassed by syntax (audit findings A4, A7, A9, A10, A11). Of the 48 test-declaration fixtures added to the regression bench, the previous release got 30 wrong: it missed 24 of the 25 defects and flagged 6 of the 23 clean controls.
