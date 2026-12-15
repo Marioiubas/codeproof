@@ -67,8 +67,11 @@ fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
 }
 
 fn is_assertion_name(name: &str) -> bool {
+    // `expect*`: Strikt (`expectThat`), Kotest, Android Lint
+    // (`.expect(…)`, `.expectClean()`).
     name.starts_with("assert")
         || name.starts_with("should")
+        || name.starts_with("expect")
         || matches!(
             name,
             "fail"
@@ -80,10 +83,16 @@ fn is_assertion_name(name: &str) -> bool {
                 | "coVerifyAll"
                 | "coVerifyOrder"
                 | "confirmVerified"
-                | "expectThat"
-                | "expectThrows"
-                | "expectCatching"
         )
+}
+
+/// `check(…)`, `require(…)`, `error(…)`: the standard library's
+/// preconditions throw, so in a test body they fail the test.
+fn is_stdlib_check(name: &str) -> bool {
+    matches!(
+        name,
+        "check" | "require" | "checkNotNull" | "requireNotNull" | "error"
+    )
 }
 
 /// A call whose chain contains a library assertion, or a Kotest infix
@@ -96,7 +105,30 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
                 return Assertion::Yes;
             }
         }
+        // The grammar reads `assertFailsWith<E> { … }` (type arguments and
+        // a trailing lambda, no parentheses) as `assertFailsWith < E > {…}`.
+        "binary_expression" => {
+            let mut left = n;
+            while let Some(l) = left.child_by_field_name("left") {
+                left = l;
+            }
+            let op = left
+                .next_sibling()
+                .map(|o| node_text(o, source))
+                .unwrap_or("");
+            if left.kind() == "identifier"
+                && op == "<"
+                && is_assertion_name(node_text(left, source))
+            {
+                return Assertion::Yes;
+            }
+        }
         "call_expression" => {
+            if let Some((name, None)) = call_parts(n, source)
+                && is_stdlib_check(name)
+            {
+                return Assertion::Yes;
+            }
             let mut cur = Some(n);
             while let Some(c) = cur.filter(|c| c.kind() == "call_expression") {
                 if let Some((name, _)) = call_parts(c, source)
@@ -301,6 +333,7 @@ fn walk(
                     via: callee,
                     kind,
                     extra_text: common::preceding_comments(node, source),
+                    hook_asserts: false,
                 };
                 record(t, source, file, h, out);
                 return;
@@ -339,6 +372,7 @@ fn walk(
                     kind,
                     via,
                     extra_text: extra,
+                    hook_asserts: false,
                 };
                 record(t, source, file, h, out);
                 return;

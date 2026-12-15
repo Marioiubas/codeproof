@@ -3,6 +3,11 @@
 //!
 //! Each language case is a small repository scanned by the binary: the
 //! findings it must report, and those it must not.
+#![cfg(all(
+    feature = "lang-kotlin",
+    feature = "lang-csharp",
+    feature = "lang-ruby"
+))]
 
 use std::fs;
 use std::path::Path;
@@ -579,4 +584,136 @@ fn doctor_smoke_tests_every_grammar() {
         assert!(check.detail.contains(name), "{}", check.detail);
     }
     assert!(check.detail.starts_with("10/10"), "{}", check.detail);
+}
+
+const FP_KT_TEST: &str = r#"
+import org.junit.jupiter.api.Test
+import kotlin.test.assertFailsWith
+
+class LintTest {
+    @Test
+    fun lintExpect() {
+        lint().files(source).run().expectClean()
+    }
+
+    @Test
+    fun stdlibCheck() {
+        val n = compute()
+        check(n == 3)
+    }
+
+    @Test
+    fun throwsTyped() {
+        assertFailsWith<IllegalStateException> { compute() }
+    }
+
+    @Test
+    fun control() {
+        compute()
+    }
+}
+"#;
+
+const FP_CS_TEST: &str = r#"
+using Shouldly;
+using Xunit;
+
+public class ThrowTests
+{
+    [Fact]
+    public void ShouldlyThrow()
+    {
+        Should.Throw<InvalidOperationException>(() => Run());
+    }
+
+    [Fact]
+    public void Control()
+    {
+        Run();
+    }
+}
+"#;
+
+const FP_RB_SPEC: &str = r##"
+RSpec.describe Client do
+  def self.it_returns(*args, &block)
+    it(*args, &block)
+  end
+
+  describe "hooks" do
+    before do
+      expect(Client.ready?).to eq(true)
+    end
+
+    it "is ready" do
+      Client.start
+    end
+  end
+end
+
+SimpleCov.start do
+  skip { |src| src.filename =~ /vendor/ }
+end
+"##;
+
+const FP_RB_LIB: &str = r##"
+class Dispatcher
+  def call(kind)
+    raise NotImplementedError, "#{kind} is not implemented by #{self.class}"
+  end
+end
+"##;
+
+/// Findings that the pinned corpus repos once raised wrongly (CP-58):
+/// Android Lint `expect*`, Kotlin `check()` and `assertFailsWith<E> {}`,
+/// Shouldly `Should.Throw`, an RSpec `it(*args)` wrapper, a SimpleCov
+/// `skip {}` filter, an expectation in a `before` hook, and an abstract
+/// dispatch message built with `#{}`.
+#[test]
+fn corpus_false_positives_stay_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("src/test/kotlin/LintTest.kt", FP_KT_TEST),
+            ("tests/Lib.Tests/ThrowTests.cs", FP_CS_TEST),
+            ("spec/client_spec.rb", FP_RB_SPEC),
+            ("lib/dispatcher.rb", FP_RB_LIB),
+            (
+                "spec/control_spec.rb",
+                "RSpec.describe Client do\n  it \"runs\" do\n    Client.start\n  end\nend\n",
+            ),
+        ],
+    );
+    let f = scan(dir.path());
+    let kt = "src/test/kotlin/LintTest.kt";
+    // Positive controls: each file is scanned and the rule still fires.
+    assert!(has(&f, "assertionless_test", kt, "control"), "{f:?}");
+    assert!(
+        has(
+            &f,
+            "assertionless_test",
+            "tests/Lib.Tests/ThrowTests.cs",
+            "Control"
+        ),
+        "{f:?}"
+    );
+    assert!(
+        has(&f, "assertionless_test", "spec/control_spec.rb", "runs"),
+        "{f:?}"
+    );
+    assert!(clean(&f, kt, "lintExpect"), "{f:?}");
+    assert!(clean(&f, kt, "stdlibCheck"), "{f:?}");
+    assert!(clean(&f, kt, "throwsTyped"), "{f:?}");
+    assert!(
+        clean(&f, "tests/Lib.Tests/ThrowTests.cs", "ShouldlyThrow"),
+        "{f:?}"
+    );
+    let spec = "spec/client_spec.rb";
+    assert!(
+        !f.iter().any(|(_, file, _)| file == spec),
+        "no spec finding: the wrapper declares nothing, the hook asserts, \
+         and skip{{}} is a filter: {f:?}"
+    );
+    assert!(clean(&f, "lib/dispatcher.rb", "call"), "{f:?}");
 }

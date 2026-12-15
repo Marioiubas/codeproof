@@ -275,10 +275,8 @@ fn parse_ruby(text: &str) -> Option<Check> {
             (false, m)
         } else if let Some(m) = rest.strip_prefix("not_to") {
             (false, m)
-        } else if let Some(m) = rest.strip_prefix("to") {
-            (true, m)
         } else {
-            return None;
+            (true, rest.strip_prefix("to")?)
         };
         let matcher = strip_parens(matcher.trim());
         let (name, arg) = ruby_call(matcher)?;

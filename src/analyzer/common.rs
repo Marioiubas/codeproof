@@ -20,6 +20,9 @@ pub(crate) struct FoundTest<'t> {
     pub via: String,
     /// Comments and attribute text to read requirement IDs from.
     pub extra_text: Vec<String>,
+    /// A hook that runs around the test asserts for it (RSpec
+    /// `before { expect(x).to receive(:y) }`).
+    pub hook_asserts: bool,
 }
 
 /// What a language tells the counter about one node.
@@ -33,6 +36,7 @@ pub(crate) enum Assertion {
 /// Records a test: CP002 for a skipped or pending test, CP016 for a
 /// focused one, CP003 when it runs and asserts nothing, CP004 for each
 /// assertion that cannot fail.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_test(
     t: FoundTest<'_>,
     source: &str,
@@ -92,7 +96,7 @@ pub(crate) fn record_test(
         )),
         TestKind::Normal | TestKind::Parameterised => {}
     }
-    let assertions = match t.body {
+    let counted = match t.body {
         Some(b) => count_assertions(
             b,
             source,
@@ -105,6 +109,11 @@ pub(crate) fn record_test(
             out,
         ),
         None => 0,
+    };
+    let assertions = if t.hook_asserts {
+        counted.max(1)
+    } else {
+        counted
     };
     if !skipped && assertions == 0 {
         out.findings.push(make_finding(

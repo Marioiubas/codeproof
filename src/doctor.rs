@@ -185,7 +185,11 @@ const GRAMMAR_SAMPLES: &[(Language, &str)] = &[
 /// Loads every grammar and parses a sample with it.
 pub fn grammar_smoke_test() -> DoctorCheck {
     let mut failed = Vec::new();
-    for (lang, sample) in GRAMMAR_SAMPLES {
+    let samples: Vec<&(Language, &str)> = GRAMMAR_SAMPLES
+        .iter()
+        .filter(|(l, _)| l.is_compiled_in())
+        .collect();
+    for (lang, sample) in &samples {
         let mut parser = tree_sitter::Parser::new();
         let ok = parser.set_language(&lang.ts_language()).is_ok()
             && parser
@@ -195,11 +199,8 @@ pub fn grammar_smoke_test() -> DoctorCheck {
             failed.push(lang.display_name());
         }
     }
-    let names: Vec<&str> = GRAMMAR_SAMPLES
-        .iter()
-        .map(|(l, _)| l.display_name())
-        .collect();
-    let total = GRAMMAR_SAMPLES.len();
+    let names: Vec<&str> = samples.iter().map(|(l, _)| l.display_name()).collect();
+    let total = samples.len();
     DoctorCheck {
         name: "tree-sitter grammars".to_string(),
         ok: failed.is_empty(),

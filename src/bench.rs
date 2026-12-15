@@ -229,6 +229,7 @@ fn parse_language_name(name: &str) -> Option<Language> {
         "ruby" | "rb" => Some(Language::Ruby),
         _ => None,
     }
+    .filter(|l| l.is_compiled_in())
 }
 
 fn parse_finding_kind(spec: &str) -> Option<FindingKind> {
@@ -1842,7 +1843,7 @@ it(\"helper call\", () => {});
         ),
     ]
     .into_iter()
-    .chain(polyglot_cases())
+    .chain(polyglot_cases().into_iter().filter(|c| c.language.is_compiled_in()))
     .collect()
 }
 

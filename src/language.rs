@@ -35,6 +35,16 @@ impl Language {
             "rb" => Some(Self::Ruby),
             _ => None,
         }
+        .filter(|l| l.is_compiled_in())
+    }
+
+    /// Returns false for a language whose grammar was left out of this build by its
+    /// cargo feature (`lang-kotlin`, `lang-csharp`, `lang-ruby`). Such files are treated
+    /// like an unsupported extension.
+    pub fn is_compiled_in(&self) -> bool {
+        !(matches!(self, Self::Kotlin) && !cfg!(feature = "lang-kotlin")
+            || matches!(self, Self::CSharp) && !cfg!(feature = "lang-csharp")
+            || matches!(self, Self::Ruby) && !cfg!(feature = "lang-ruby"))
     }
 
     /// Returns the tree-sitter grammar for this language.
@@ -47,9 +57,17 @@ impl Language {
             Self::Python => tree_sitter_python::LANGUAGE.into(),
             Self::Go => tree_sitter_go::LANGUAGE.into(),
             Self::Java => tree_sitter_java::LANGUAGE.into(),
+            #[cfg(feature = "lang-kotlin")]
             Self::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+            #[cfg(feature = "lang-csharp")]
             Self::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+            #[cfg(feature = "lang-ruby")]
             Self::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+            #[allow(unreachable_patterns)]
+            other => panic!(
+                "{} support was not compiled into this build (cargo feature off)",
+                other.display_name()
+            ),
         }
     }
 

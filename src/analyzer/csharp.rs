@@ -32,6 +32,7 @@ pub fn analyze(
                 kind,
                 via,
                 extra_text: extra,
+                hook_asserts: false,
             };
             common::record_test(
                 t,
@@ -165,6 +166,8 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
                 | "StringAssert"
                 | "FileAssert"
                 | "DirectoryAssert"
+                // Shouldly: `Should.Throw<T>(…)`, `Should.NotThrow(…)`.
+                | "Should"
         ) {
             return Assertion::Yes;
         }

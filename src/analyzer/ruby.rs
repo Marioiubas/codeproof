@@ -26,6 +26,9 @@ struct Scope {
     focused: bool,
     /// Inside a Minitest / Test::Unit / ActiveSupport test class.
     test_class: bool,
+    /// A `before`/`around` hook of an enclosing group asserts (mock
+    /// expectations set up for every example).
+    hook_asserts: bool,
 }
 
 /// The method a call invokes and its receiver: `expect(x).to` →
@@ -164,6 +167,9 @@ fn walk(
                     || ((m.starts_with('x') || m.starts_with('f'))
                         && CONTAINERS.contains(&&m[1..]));
                 if on_rspec && container {
+                    if block_body(node).is_some_and(|b| hook_asserts(b, source)) {
+                        scope.hook_asserts = true;
+                    }
                     if m.starts_with('x') || meta_skip {
                         scope.skipped = true;
                     }
@@ -185,13 +191,9 @@ fn walk(
                         || FOCUS_LEAVES.contains(&m))
                     && is_test_file
                     && (m != "test" || scope.test_class)
+                    && declares_example(node, m, source)
                 {
                     let body = block_body(node);
-                    // `skip`/`pending` with no block inside an example is a
-                    // statement, handled by the enclosing example.
-                    if body.is_none() && matches!(m, "skip" | "pending") {
-                        return;
-                    }
                     let name = string_arg(node, source).unwrap_or_else(|| m.to_string());
                     let kind = if body.is_none() {
                         TestKind::Todo
@@ -217,6 +219,7 @@ fn walk(
                             kind,
                             via,
                             extra_text: common::preceding_comments(node, source),
+                            hook_asserts: scope.hook_asserts,
                         },
                         source,
                         file,
@@ -247,6 +250,7 @@ fn walk(
                         kind,
                         via: "skip".into(),
                         extra_text: common::preceding_comments(node, source),
+                        hook_asserts: false,
                     },
                     source,
                     file,
@@ -265,6 +269,43 @@ fn walk(
     for c in node.children(&mut w) {
         walk(c, source, file, is_test_file, scope, h, out);
     }
+}
+
+/// True when this `it`/`skip`/… call declares an example: not a wrapper
+/// forwarding its arguments (`it(*args)`), not `skip`/`pending` used as a
+/// statement inside an example, and not another DSL's `skip { … }`
+/// (SimpleCov filters).
+fn declares_example(call: Node<'_>, m: &str, source: &str) -> bool {
+    let first = call
+        .child_by_field_name("arguments")
+        .and_then(|a| a.named_child(0));
+    if first.is_some_and(|f| {
+        matches!(
+            f.kind(),
+            "splat_argument" | "hash_splat_argument" | "block_argument" | "forward_argument"
+        )
+    }) {
+        return false;
+    }
+    if matches!(m, "skip" | "pending") {
+        // `skip "reason" do … end` declares a skipped example.
+        return block_body(call).is_some()
+            && first.is_some_and(|f| matches!(f.kind(), "string" | "simple_symbol"));
+    }
+    let _ = source;
+    true
+}
+
+/// A `before`/`around` hook directly in this group whose block asserts.
+fn hook_asserts(body: Node<'_>, source: &str) -> bool {
+    let mut w = body.walk();
+    body.named_children(&mut w).any(|c| {
+        call_parts(c, source)
+            .is_some_and(|(m, r)| r.is_none() && matches!(m, "before" | "around" | "after"))
+            && common::descendants(c)
+                .into_iter()
+                .any(|d| matches!(assertion_at(d, source), Assertion::Yes))
+    })
 }
 
 /// A `skip` or `pending` statement at the top level of the body.
@@ -321,7 +362,7 @@ fn production_method(m: Node<'_>, source: &str, file: &str, out: &mut FileAnalys
                 // a placeholder.
                 if let Some((f, None)) = call_parts(n, source)
                     && matches!(f, "raise" | "fail")
-                    && contains_placeholder_phrase(node_text(n, source))
+                    && is_unfinished_message(node_text(n, source))
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -368,6 +409,25 @@ fn production_method(m: Node<'_>, source: &str, file: &str, out: &mut FileAnalys
             _ => {}
         }
     }
+}
+
+/// A raise that says the work is unfinished (`TODO`, "not implemented
+/// yet"). `NotImplementedError` naming what is unsupported ("has not
+/// implemented a parser for #{format}") is a deliberate dispatch error.
+fn is_unfinished_message(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "todo",
+        "fixme",
+        "not implemented yet",
+        "not yet implemented",
+        "implement me",
+        "placeholder",
+        "stub",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+        || (contains_placeholder_phrase(text) && !text.contains("#{"))
 }
 
 /// Helpers this file defines: methods (other than `test_*`) whose body

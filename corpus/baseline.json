@@ -1,4 +1,20 @@
 {
+  "FluentValidation": {
+    "files": 220,
+    "findings": {
+      "assertionless_test": 12,
+      "skipped_test": 1
+    },
+    "tests": 843
+  },
+  "MediatR": {
+    "files": 161,
+    "findings": {
+      "skipped_test": 4,
+      "swallowed_error": 1
+    },
+    "tests": 246
+  },
   "cobra": {
     "files": 36,
     "findings": {
@@ -34,6 +50,31 @@
     },
     "tests": 1664
   },
+  "httparty": {
+    "files": 87,
+    "findings": {
+      "assertionless_test": 4,
+      "tautological_assertion": 2
+    },
+    "tests": 813
+  },
+  "kotlinpoet": {
+    "files": 137,
+    "findings": {
+      "placeholder_impl": 8,
+      "skipped_test": 7,
+      "weak_oracle": 1
+    },
+    "tests": 1087
+  },
+  "rack": {
+    "files": 97,
+    "findings": {
+      "assertionless_test": 4,
+      "swallowed_error": 1
+    },
+    "tests": 941
+  },
   "requests": {
     "files": 37,
     "findings": {
@@ -46,7 +87,7 @@
     "tests": 347
   },
   "ripgrep": {
-    "files": 105,
+    "files": 106,
     "findings": {
       "assertionless_test": 3,
       "disconnected_assertion": 3,
@@ -55,5 +96,12 @@
       "weak_oracle": 2
     },
     "tests": 540
+  },
+  "timber": {
+    "files": 12,
+    "findings": {
+      "placeholder_impl": 3
+    },
+    "tests": 77
   }
 }
