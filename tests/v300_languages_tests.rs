@@ -1117,7 +1117,7 @@ fn debug_pass_results_matching() {
     let (code, v) = verify_results(
         &kt,
         "adds two numbers",
-        "mkdir -p build && printf '<testsuite><testcase name=\"adds two numbers()\"/></testsuite>' > build/t.xml && touch -d '+2 days' build/t.xml",
+        "mkdir -p build && printf '<testsuite><testcase name=\"adds two numbers()\"/></testsuite>' > build/t.xml && touch -t 209901010000 build/t.xml",
     );
     assert_eq!(v["verdict"], "inconclusive", "{v}");
     assert_eq!(code, 3);
