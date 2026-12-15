@@ -109,6 +109,19 @@ pub struct Item {
     /// What the model is given (`input`, else `prompt`, else `question`).
     pub input: Value,
     pub expected: Value,
+    /// Scalar attributes that `--slice-by` can group on: every top-level
+    /// string, number or boolean other than the id, input and expected
+    /// value, and the same inside a `metadata` object.
+    pub attributes: BTreeMap<String, String>,
+}
+
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
 }
 
 /// A loaded dataset with its digest.
@@ -151,10 +164,32 @@ pub fn load_dataset(path: &Path) -> Result<Dataset> {
             .find_map(|k| v.get(*k))
             .cloned()
             .unwrap_or(Value::Null);
+        let mut attributes = BTreeMap::new();
+        if let Some(obj) = v.as_object() {
+            for (k, val) in obj {
+                if matches!(
+                    k.as_str(),
+                    "id" | "input" | "prompt" | "question" | "expected" | "metadata"
+                ) {
+                    continue;
+                }
+                if let Some(t) = scalar(val) {
+                    attributes.insert(k.clone(), t);
+                }
+            }
+            if let Some(meta) = obj.get("metadata").and_then(Value::as_object) {
+                for (k, val) in meta {
+                    if let Some(t) = scalar(val) {
+                        attributes.entry(k.clone()).or_insert(t);
+                    }
+                }
+            }
+        }
         items.push(Item {
             id,
             input,
             expected: expected.clone(),
+            attributes,
         });
     }
     Ok(Dataset {
@@ -478,6 +513,171 @@ pub fn evaluate_model(
         "{metric} is measured on {n} item(s) of this dataset; it does not show behaviour on inputs outside it"
     )];
     report
+}
+
+/// Options for [`slice_checks`].
+#[derive(Debug, Clone)]
+pub struct SliceOptions {
+    /// Item attributes to group by, one family of slices per field.
+    pub fields: Vec<String>,
+    /// A slice with fewer items cannot support a worst-slice verdict.
+    pub min_slice_n: usize,
+}
+
+/// The slice value of an item that lacks the field.
+pub const MISSING_SLICE: &str = "(missing)";
+
+fn slice_id(v: &str) -> String {
+    v.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Per-slice evaluation: for each field, one `statistical` check per value
+/// (`model.<metric>.slice.<field>.<value>`) with its own Wilson interval,
+/// and a worst-slice gate (`model.<metric>.worst_slice.<field>`) that
+/// carries the estimate of the slice with the lowest lower bound.
+///
+/// The worst-slice gate passes only when every slice has at least
+/// `min_slice_n` items and clears the threshold; it fails when any slice's
+/// whole interval is below it; anything else is inconclusive. Without a
+/// threshold it is `info` and the release policy decides. The per-slice
+/// checks are separate comparisons: a policy over many of them should set
+/// `multiplicity`.
+pub fn slice_checks(
+    model: &ModelInfo,
+    ds: &Dataset,
+    preds: &Predictions,
+    opts: &ModelEvalOptions,
+    slices: &SliceOptions,
+) -> Vec<Check> {
+    let metric = opts.scorer.metric_name();
+    let outs = outcomes(ds, preds, opts.scorer, opts.tolerance);
+    let mut checks = Vec::new();
+    for field in &slices.fields {
+        let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for (it, o) in ds.items.iter().zip(&outs) {
+            let key = it
+                .attributes
+                .get(field)
+                .cloned()
+                .unwrap_or_else(|| MISSING_SLICE.to_string());
+            let g = groups.entry(key).or_default();
+            g.1 += 1;
+            if *o == Some(true) {
+                g.0 += 1;
+            }
+        }
+        let mut worst: Option<(String, Estimate)> = None;
+        let mut small = Vec::new();
+        let mut any_fail = false;
+        let mut all_pass = true;
+        let field_id = slice_id(field);
+        for (value, (s, n)) in &groups {
+            let (lo, hi) = wilson_interval(*s, *n, opts.confidence);
+            let score = *s as f64 / *n as f64;
+            let est = Estimate {
+                metric: metric.into(),
+                value: score,
+                lower: lo,
+                upper: hi,
+                confidence: opts.confidence,
+                n: *n,
+                trials: 1,
+                method: "wilson".into(),
+                dataset_digest: Some(format!("sha256:{}", ds.sha256)),
+            };
+            let mut c = Check::new(
+                format!("model.{metric}.slice.{field_id}.{}", slice_id(value)),
+                format!("{} {metric} where {field} = {value}", model.name),
+                EvidenceKind::Statistical,
+            )
+            .measure("n", *n as f64)
+            .measure("successes", *s as f64)
+            .measure("score", score)
+            .attr("slice_field", field.clone())
+            .attr("slice_value", value.clone());
+            let v = if !opts.runner_completed {
+                c = c.reason("the runner did not complete; predictions may be partial");
+                CheckVerdict::Inconclusive
+            } else if *n < slices.min_slice_n {
+                small.push(format!("{value} (n={n})"));
+                all_pass = false;
+                c = c.reason(format!(
+                    "slice has {n} item(s), below the minimum {}",
+                    slices.min_slice_n
+                ));
+                match opts.threshold {
+                    Some(t) if hi < t.min_score => CheckVerdict::Fail,
+                    _ => CheckVerdict::Inconclusive,
+                }
+            } else if let Some(t) = opts.threshold {
+                threshold_verdict(lo, hi, *n, t)
+            } else {
+                CheckVerdict::Info
+            };
+            any_fail |= v == CheckVerdict::Fail;
+            all_pass &= v == CheckVerdict::Pass;
+            c = c
+                .reason(format!(
+                    "{metric} {score:.3} [{lo:.3}, {hi:.3}] at {:.0}%, n={n}",
+                    opts.confidence * 100.0
+                ))
+                .verdict(v);
+            c.estimate = Some(est.clone());
+            if worst.as_ref().is_none_or(|(_, w)| est.lower < w.lower) {
+                worst = Some((value.clone(), est));
+            }
+            checks.push(model_attrs(c, model, ds));
+        }
+        let Some((wv, west)) = worst else { continue };
+        let mut g = Check::new(
+            format!("model.{metric}.worst_slice.{field_id}"),
+            format!("{} worst slice of {metric} by {field}", model.name),
+            EvidenceKind::Statistical,
+        )
+        .measure("slices", groups.len() as f64)
+        .measure("min_slice_n", slices.min_slice_n as f64)
+        .attr("slice_field", field.clone())
+        .attr("worst_slice", wv.clone())
+        .reason(format!(
+            "worst slice {field} = {wv}: {metric} {:.3} [{:.3}, {:.3}], n={}",
+            west.value, west.lower, west.upper, west.n
+        ));
+        if !small.is_empty() {
+            g = g.reason(format!(
+                "slice(s) below the minimum n={}: {}",
+                slices.min_slice_n,
+                small.join(", ")
+            ));
+        }
+        let v = if !opts.runner_completed {
+            g = g.reason("the runner did not complete; predictions may be partial");
+            CheckVerdict::Inconclusive
+        } else if any_fail {
+            CheckVerdict::Fail
+        } else if opts.threshold.is_none() {
+            if small.is_empty() {
+                CheckVerdict::Info
+            } else {
+                CheckVerdict::Inconclusive
+            }
+        } else if all_pass {
+            CheckVerdict::Pass
+        } else {
+            CheckVerdict::Inconclusive
+        };
+        g = g.verdict(v);
+        g.estimate = Some(west);
+        checks.push(model_attrs(g, model, ds));
+    }
+    checks
 }
 
 /// Options for [`compare_models`].

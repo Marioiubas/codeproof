@@ -440,7 +440,13 @@ fn agent_contract(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Opt
         .iter()
         .filter(|c| c.id.starts_with("agent.contract."))
         .collect();
-    if contracts.is_empty() || contracts.len() != report.checks.len() {
+    let coverage = report
+        .checks
+        .iter()
+        .find(|c| c.id == "agent.canary_coverage");
+    if contracts.is_empty()
+        || contracts.len() + usize::from(coverage.is_some()) != report.checks.len()
+    {
         return Ok(None);
     }
     let subject = match &opts.subject {
@@ -496,6 +502,15 @@ fn agent_contract(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Opt
     detail.insert("trials".into(), json!(trials));
     detail.insert("min_trials".into(), json!(min_trials));
     detail.insert("contracts".into(), Value::Array(items));
+    if let Some(c) = coverage {
+        detail.insert(
+            "canary_coverage".into(),
+            json!({
+                "status": verdict_status(c.verdict),
+                "reasons": c.reasons,
+            }),
+        );
+    }
     detail.insert(
         "run_id".into(),
         json!(run_id(&[

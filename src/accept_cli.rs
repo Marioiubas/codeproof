@@ -636,6 +636,13 @@ pub struct EvalModelArgs {
     /// ...and at least this many items were scored
     #[arg(long, requires = "min_score")]
     pub min_samples: Option<usize>,
+    /// Also evaluate each value of this item attribute separately, with a
+    /// worst-slice gate (repeatable)
+    #[arg(long = "slice-by")]
+    pub slice_by: Vec<String>,
+    /// A slice with fewer items makes the worst-slice gate inconclusive
+    #[arg(long, default_value_t = 30)]
+    pub min_slice_n: usize,
     /// Write the acceptance report here instead of stdout
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -870,18 +877,27 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 }),
                 _ => None,
             };
-            let report = model::evaluate_model(
-                &info,
-                &ds,
-                &preds,
-                &model::ModelEvalOptions {
-                    scorer: a.scorer,
-                    tolerance: a.tolerance,
-                    confidence: a.confidence,
-                    threshold,
-                    runner_completed,
-                },
-            );
+            let opts = model::ModelEvalOptions {
+                scorer: a.scorer,
+                tolerance: a.tolerance,
+                confidence: a.confidence,
+                threshold,
+                runner_completed,
+            };
+            let mut report = model::evaluate_model(&info, &ds, &preds, &opts);
+            if !a.slice_by.is_empty() {
+                report.checks.extend(model::slice_checks(
+                    &info,
+                    &ds,
+                    &preds,
+                    &opts,
+                    &model::SliceOptions {
+                        fields: a.slice_by.clone(),
+                        min_slice_n: a.min_slice_n,
+                    },
+                ));
+                report.verdict = codeproof::accept::evidence::overall_verdict(&report.checks);
+            }
             let report = match endpoint_run {
                 Some(run) => serving::annotate(
                     report,

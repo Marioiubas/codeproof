@@ -160,6 +160,7 @@ dependencies = [
  "jiff",
  "libc",
  "owo-colors",
+ "regex",
  "serde",
  "serde_ignored",
  "serde_json",
