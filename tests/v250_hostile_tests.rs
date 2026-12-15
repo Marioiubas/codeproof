@@ -193,7 +193,7 @@ fn a_background_child_cannot_outlive_or_hang_the_run() {
 }
 
 // @req(CP-53)
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_pipe_held_open_past_the_deadline_is_a_timeout_not_a_pass() {
     let has_setsid = Command::new("sh")
