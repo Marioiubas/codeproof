@@ -12,6 +12,10 @@ pub enum Language {
     Python,
     Go,
     Java,
+    Kotlin,
+    #[serde(rename = "csharp")]
+    CSharp,
+    Ruby,
 }
 
 impl Language {
@@ -26,8 +30,21 @@ impl Language {
             "py" => Some(Self::Python),
             "go" => Some(Self::Go),
             "java" => Some(Self::Java),
+            "kt" | "kts" => Some(Self::Kotlin),
+            "cs" => Some(Self::CSharp),
+            "rb" => Some(Self::Ruby),
             _ => None,
         }
+        .filter(|l| l.is_compiled_in())
+    }
+
+    /// Returns false for a language whose grammar was left out of this build by its
+    /// cargo feature (`lang-kotlin`, `lang-csharp`, `lang-ruby`). Such files are treated
+    /// like an unsupported extension.
+    pub fn is_compiled_in(&self) -> bool {
+        !(matches!(self, Self::Kotlin) && !cfg!(feature = "lang-kotlin")
+            || matches!(self, Self::CSharp) && !cfg!(feature = "lang-csharp")
+            || matches!(self, Self::Ruby) && !cfg!(feature = "lang-ruby"))
     }
 
     /// Returns the tree-sitter grammar for this language.
@@ -40,6 +57,17 @@ impl Language {
             Self::Python => tree_sitter_python::LANGUAGE.into(),
             Self::Go => tree_sitter_go::LANGUAGE.into(),
             Self::Java => tree_sitter_java::LANGUAGE.into(),
+            #[cfg(feature = "lang-kotlin")]
+            Self::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+            #[cfg(feature = "lang-csharp")]
+            Self::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+            #[cfg(feature = "lang-ruby")]
+            Self::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+            #[allow(unreachable_patterns)]
+            other => panic!(
+                "{} support was not compiled into this build (cargo feature off)",
+                other.display_name()
+            ),
         }
     }
 
@@ -72,6 +100,9 @@ impl Language {
             || file_name.contains(".test.")
             || file_name.contains(".spec.")
             || (is_java_test_class_file(path) && !normalized.contains("src/main/"))
+            || is_kotlin_test_file(path, &normalized)
+            || is_csharp_test_file(path, &normalized)
+            || is_ruby_test_file(&normalized, &file_name)
     }
 
     /// Human-readable display name.
@@ -84,6 +115,9 @@ impl Language {
             Self::Python => "Python",
             Self::Go => "Go",
             Self::Java => "Java",
+            Self::Kotlin => "Kotlin",
+            Self::CSharp => "C#",
+            Self::Ruby => "Ruby",
         }
     }
 }
@@ -103,6 +137,73 @@ fn is_java_test_class_file(path: &Path) -> bool {
         || stem.ends_with("IT")
         || stem.ends_with("TestCase")
         || (stem.starts_with("Test") && stem[4..].starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// Kotlin: JUnit naming (`FooTest.kt`, `FooTests.kt`) or Kotest naming
+/// (`FooSpec.kt`), or any Gradle test source set (`src/test/`,
+/// `src/jvmTest/`, `src/commonTest/`).
+fn is_kotlin_test_file(path: &Path, normalized: &str) -> bool {
+    let Some(stem) = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".kt").or_else(|| n.strip_suffix(".kts")))
+    else {
+        return false;
+    };
+    if normalized.contains("src/main/") || normalized.contains("main/kotlin/") {
+        return false;
+    }
+    // `src/jvmTest/`, `src/commonTest/`, `src/androidUnitTest/`: a Gradle
+    // test source set, named in camel case (so `src/latest/` is not one).
+    let original = path.to_string_lossy().replace('\\', "/");
+    let segs: Vec<&str> = original.split('/').collect();
+    let in_test_set = segs.windows(2).any(|w| {
+        w[0] == "src"
+            && w[1].len() > 4
+            && w[1].ends_with("Test")
+            && w[1].starts_with(|c: char| c.is_ascii_lowercase())
+    });
+    in_test_set
+        || stem.ends_with("Test")
+        || stem.ends_with("Tests")
+        || stem.ends_with("Spec")
+        || stem.ends_with("IT")
+}
+
+/// C#: a test project directory (`Foo.Tests/`, `Foo.UnitTests/`,
+/// `Foo.Specs/`) or a test class file (`FooTests.cs`, `FooTest.cs`).
+fn is_csharp_test_file(path: &Path, normalized: &str) -> bool {
+    let Some(stem) = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".cs"))
+    else {
+        return false;
+    };
+    let in_test_project = normalized.split('/').any(|seg| {
+        seg.ends_with(".tests")
+            || seg.ends_with(".test")
+            || seg.ends_with(".unittests")
+            || seg.ends_with(".integrationtests")
+            || seg.ends_with(".specs")
+            || seg == "test"
+    });
+    in_test_project || stem.ends_with("Tests") || stem.ends_with("Test")
+}
+
+/// Ruby: RSpec (`spec/`, `*_spec.rb`) and Minitest (`test/`, `*_test.rb`,
+/// `test_*.rb`). Support files under `spec/support/` are test code too.
+fn is_ruby_test_file(normalized: &str, file_name: &str) -> bool {
+    if !file_name.ends_with(".rb") {
+        return false;
+    }
+    normalized.starts_with("spec/")
+        || normalized.contains("/spec/")
+        || normalized.starts_with("test/")
+        || normalized.contains("/test/")
+        || file_name.ends_with("_spec.rb")
+        || file_name.ends_with("_test.rb")
+        || file_name.starts_with("test_")
 }
 
 /// True when a Rust attribute restricts the item to test builds:

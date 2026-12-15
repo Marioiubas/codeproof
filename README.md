@@ -11,7 +11,7 @@
 Your coding agent says: *"I implemented authentication, added tests, and everything passes."*  
 `cargo test` exits `0`. Coverage looks green. **Is there verifiable evidence that the claimed behavior was actually implemented and tested?**
 
-CodeProof independently evaluates implementation and test evidence using **7-language tree-sitter AST analysis (`CP001`–`CP008`)**, **TS/JS, Rust, Python, Go, and Java assertion data-flow (`CP009`, `CP012`, `CP013`) with cross-file TS/JS helper provenance**, **automated `--collect-coverage` per-test `NODE_V8_COVERAGE` & LCOV/Istanbul ingestion (`CP010`, `CP011`)**, **diff-based stale evidence detection (`CP014`)**, **hardened `ExecutionMode::Isolated` Docker/Podman sandboxing**, **coverage-guided fast-fail AST mutation testing**, **HTTP, CLI & SQLite behavioral contracts**, **Ed25519 cryptographic proof signing**, and a **contained MCP server (9 tools)**.
+CodeProof independently evaluates implementation and test evidence using **10-language tree-sitter AST analysis (`CP001`–`CP008`; Kotlin, C# and Ruby since 0.30)**, **TS/JS, Rust, Python, Go, and Java assertion data-flow (`CP009`, `CP012`, `CP013`) with cross-file TS/JS helper provenance**, **automated `--collect-coverage` per-test `NODE_V8_COVERAGE` & LCOV/Istanbul ingestion (`CP010`, `CP011`)**, **diff-based stale evidence detection (`CP014`)**, **hardened `ExecutionMode::Isolated` Docker/Podman sandboxing**, **coverage-guided fast-fail AST mutation testing**, **HTTP, CLI & SQLite behavioral contracts**, **Ed25519 cryptographic proof signing**, and a **contained MCP server (9 tools)**.
 
 > **Honest Scope:** CodeProof does **not** mathematically prove software bug-free. Static data-flow (`CP009`/`CP012`/`CP013`) is conservative intraprocedural (plus cross-file TS/JS test-helper export summaries); pre-generated LCOV, Istanbul, and `NODE_V8_COVERAGE` reports default to `AggregateOnly` attribution (whereas `--collect-coverage` on `node --test` captures real `PerTest` V8 traces); `ExecutionMode::Isolated` runs commands via hardened Docker/Podman (`--network none`, `--read-only`, `--cap-drop ALL`) and fails closed when unavailable; and unsigned reports use `unsigned_sha256_integrity_only` unless signed with `--sign-key`. Absence of required evidence yields `INCONCLUSIVE` / `NotTested` — never `PASS` or `Verified`.
 
@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.29.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.30.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.29.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.30.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.29.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.30.0
 ```
 
 or from a checkout:
@@ -93,10 +93,10 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.29.0`)
+## Core Capabilities (`v0.30.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
-  - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
+  - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, Java, Kotlin (JUnit 5, Kotest, MockK), C# (xUnit, NUnit, MSTest, FluentAssertions, Shouldly, Moq, NSubstitute) and Ruby (RSpec, Minitest) (`codeproof:ignore` supported). Kotlin, C# and Ruby are cargo features (`lang-kotlin`, `lang-csharp`, `lang-ruby`), on by default; `--no-default-features` builds a binary about 44% smaller without them.
   - `CP009` **Disconnected Assertion** & `CP012` **Ignored Production Return** across **TypeScript/JS, Rust, Python, Go, and Java**, plus **cross-file TS/JS test-helper export summaries**.
   - `CP010` & `CP011`: Automated `--collect-coverage` (native per-test `NODE_V8_COVERAGE` or `[project].coverage_command`) and LCOV/Istanbul/V8 `--coverage` ingestion.
   - `CP013` **Critical Behavior Hidden Behind Mocks**: Flags TS/JS and Python tests that mock/patch target modules and assert only mocked return values.
@@ -109,6 +109,8 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - `[requirements.evidence]` gates plus loopback-only HTTP/1.1, CLI, and read-only workspace-confined SQLite contracts (`--run-contracts`).
 - **Cryptographic Proof Signing (`Ed25519`)**:
   - `codeproof keygen`, `codeproof verify . --sign-key <PRIV.pem>`, and `codeproof check-proof . --verify-key <PUB.pem>`.
+- **Framework packs** (`[[framework_pack]]` in `codeproof.toml`): extra assertion names for a language, as data. Built-in packs cover Gomega, pytest-check, Sinon and Hamkrest.
+- **Results files** (`[project] results = ["build/test-results/**/*.xml"]`): JUnit XML, CTRF, TRX and RSpec JSON written by this run's test command become per-test `observed` evidence. A file older than the run is refused as stale; if results are configured and none are usable, the verdict is inconclusive.
 - **Repository symbol index (`codeproof index`, `codeproof impact`)**: Python, JS/TS, Java and Go imports are resolved to the files that define them. A helper's assertion is credited only when the test's call resolves to a helper that asserts; unresolved imports grant nothing and are reported as abstentions with a reason.
 - **Three-Tier CodeProof Bench (`codeproof bench`)**:
   - `--suite regression` (60 locked cases), `--suite dev` (80 v0.5–v0.7 behavioral, Go/Java data-flow & abstention cases), `--suite heldout --corpus <FILE.json>`, and `--suite all`, with 95% Wilson CIs. Detections are scored per (case, rule), so a second rule firing on a defective fixture counts as a false positive. An undefined ratio prints `n/a` (JSON `null`). The headline is withheld when a rule has fewer than 5 cases. An empty or one-sided held-out corpus exits 1. See [docs/BENCHMARK_METHODOLOGY.md](docs/BENCHMARK_METHODOLOGY.md).
@@ -196,7 +198,7 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples.
 | `codeproof keygen` | Generate OpenSSL Ed25519 keypair (`0600` private key + public key PEM) |
 | `codeproof doctor [PATH]` | Check `codeproof.toml`, `git`, stack test tools, and active tree-sitter grammars |
 | `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
-| `codeproof bench` | Evaluate `regression` (144), `dev` (96), `heldout` JSON, or `all` with 95% Wilson CIs; `--perf --files N` times the analysis on a generated repository |
+| `codeproof bench` | Evaluate `regression` (192), `dev` (96), `heldout` JSON, or `all` with 95% Wilson CIs; `--perf --files N` times the analysis on a generated repository |
 | `codeproof index [PATH]` | Show the repository symbol index: imports resolved, external or abstained (with reasons), and which definitions assert (`--format json`) |
 | `codeproof impact [PATH] --base <REF>` | List the test files a change since `REF` can reach through imports, package scope and abstentions; untraceable changes select every test |
 | `codeproof watch [PATH]` | Re-run verification automatically when source files change |
@@ -288,7 +290,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.29.0
+- uses: Marioiubas/codeproof@v0.30.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

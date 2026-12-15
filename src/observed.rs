@@ -50,6 +50,7 @@ pub fn parse_observed_tests(stdout: &str, stderr: &str, complete: bool) -> Optio
         passed: passed.into_iter().collect(),
         failed: failed.into_iter().collect(),
         ignored: ignored.into_iter().collect(),
+        located: Vec::new(),
     })
 }
 
@@ -184,21 +185,46 @@ pub enum Observation {
     NotObserved,
 }
 
+/// True when a results file's path names the repository file `file`:
+/// `./spec/a_spec.rb` and `/ci/work/spec/a_spec.rb` both name `spec/a_spec.rb`.
+fn same_file(reported: &str, file: &str) -> bool {
+    let norm = |p: &str| p.replace('\\', "/").trim_start_matches("./").to_string();
+    let (r, f) = (norm(reported), norm(file));
+    let ends = |long: &str, short: &str| long == short || long.ends_with(&format!("/{short}"));
+    !r.is_empty() && !f.is_empty() && (ends(&r, &f) || ends(&f, &r))
+}
+
 impl ObservedTests {
     /// Looks up a test by the name CodeProof extracted from source.
     ///
     /// Matching is by leaf name (or full name for TAP-style titles), so two
     /// tests sharing a name in different modules are indistinguishable here.
+    /// Prefer [`ObservedTests::observe_at`] when the test's file is known.
     pub fn observe(&self, test_name: &str) -> Observation {
-        let hit = |set: &[String]| {
-            set.iter()
-                .any(|full| full == test_name || leaf_name(full) == test_name)
+        self.lookup(test_name, None)
+    }
+
+    /// As [`ObservedTests::observe`], but a result that names its file
+    /// counts only for a test in that file.
+    pub fn observe_at(&self, test_name: &str, file: &str) -> Observation {
+        self.lookup(test_name, Some(file))
+    }
+
+    fn lookup(&self, test_name: &str, file: Option<&str>) -> Observation {
+        let named = |full: &str| full == test_name || leaf_name(full) == test_name;
+        let hit = |set: &[String], outcome: &str| {
+            set.iter().any(|full| named(full))
+                || self.located.iter().any(|r| {
+                    r.outcome == outcome
+                        && named(&r.name)
+                        && file.is_none_or(|f| same_file(&r.file, f))
+                })
         };
-        if hit(&self.failed) {
+        if hit(&self.failed, "failed") {
             Observation::Failed
-        } else if hit(&self.passed) {
+        } else if hit(&self.passed, "passed") {
             Observation::Passed
-        } else if hit(&self.ignored) {
+        } else if hit(&self.ignored, "ignored") {
             Observation::Ignored
         } else {
             Observation::NotObserved

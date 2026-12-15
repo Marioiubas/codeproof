@@ -175,7 +175,7 @@ impl FileHelpers {
     }
 
     /// Records `name`'s callees as written, for the symbol index.
-    fn record_call_sites(&mut self, name: &str, sites: BTreeSet<String>) {
+    pub(crate) fn record_call_sites(&mut self, name: &str, sites: BTreeSet<String>) {
         if !sites.is_empty() && !self.asserting.contains(name) {
             self.call_sites
                 .entry(name.to_string())
@@ -185,7 +185,7 @@ impl FileHelpers {
     }
 
     /// Records `name`'s callees, for [`FileHelpers::resolve`].
-    fn record_calls(&mut self, name: &str, callees: BTreeSet<String>) {
+    pub(crate) fn record_calls(&mut self, name: &str, callees: BTreeSet<String>) {
         if !callees.is_empty() && !self.asserting.contains(name) {
             self.calls
                 .entry(name.to_string())
@@ -483,6 +483,16 @@ pub fn package_scope(
         }
         // One Java package is one directory; only test classes share.
         Language::Java => Some((format!("java:{dir}"), shares_if(is_test))),
+        Language::Kotlin => Some((format!("kt:{dir}"), shares_if(is_test))),
+        Language::CSharp => Some((format!("cs:{dir}"), shares_if(is_test))),
+        // Every file of a `spec/` or `test/` tree (`spec/support/*.rb`).
+        Language::Ruby => {
+            let parts: Vec<&str> = dir.split('/').collect();
+            match parts.iter().position(|d| matches!(*d, "spec" | "test")) {
+                Some(i) => Some((format!("rb:{}", parts[..=i].join("/")), Share::All)),
+                None => Some((format!("rb:{dir}"), shares_if(is_test))),
+            }
+        }
         // Test modules and `conftest.py` files of one directory.
         Language::Python => Some((
             format!("py:{dir}"),
@@ -509,7 +519,7 @@ pub fn package_scope(
 
 /// A callee as written, without whitespace (`thing\n  .check` →
 /// `thing.check`) or optional-chaining marks.
-fn as_written(callee: &str) -> String {
+pub(crate) fn as_written(callee: &str) -> String {
     callee
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -1180,6 +1190,9 @@ pub fn file_helpers(
         Language::Go => go_file_helpers(root, source),
         Language::Rust => rust_file_helpers(root, source),
         Language::Java => java_file_helpers(root, source),
+        Language::Kotlin => crate::analyzer::kotlin::file_helpers(root, source),
+        Language::CSharp => crate::analyzer::csharp::file_helpers(root, source),
+        Language::Ruby => crate::analyzer::ruby::file_helpers(root, source),
         Language::Python => python_file_helpers(root, source),
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             js_file_helpers(root, source)

@@ -107,7 +107,8 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
             }
             Language::Java => java_node(n, source, &mut s, &mut binds),
             Language::Go => go_node(n, source, &mut s, &mut binds),
-            Language::Rust => {}
+            // Not indexed yet: helpers resolve within a directory scope.
+            Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => {}
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
@@ -781,7 +782,7 @@ fn family(l: Language) -> Option<&'static str> {
         Language::JavaScript | Language::TypeScript | Language::Tsx => Some("javascript"),
         Language::Java => Some("java"),
         Language::Go => Some("go"),
-        Language::Rust => None,
+        Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => None,
     }
 }
 

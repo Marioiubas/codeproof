@@ -1,0 +1,9 @@
+# pytest-check soft assertions: `check.equal(a, b)`, `check.is_true(x)`.
+name = "pytest-check"
+language = "python"
+assertions = [
+  "check.equal", "check.not_equal", "check.is_", "check.is_not", "check.is_true",
+  "check.is_false", "check.is_none", "check.is_not_none", "check.is_in", "check.is_not_in",
+  "check.is_instance", "check.greater", "check.greater_equal", "check.less",
+  "check.less_equal", "check.almost_equal", "check.raises",
+]

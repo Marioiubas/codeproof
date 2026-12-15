@@ -470,3 +470,11 @@ criticality = "critical"
 files = ["src/index/mod.rs", "src/dataflow/helpers.rs"]
 tests = ["CP-57"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-58"
+title = "More languages: Kotlin, C# and Ruby tests and production code are analysed with CP001-CP008 semantics and mutation operators; results files (JUnit XML, CTRF, TRX, RSpec JSON) are evidence only when written by this run; framework packs add assertion vocabularies as data"
+criticality = "critical"
+files = ["src/analyzer/kotlin.rs", "src/analyzer/csharp.rs", "src/analyzer/ruby.rs", "src/results_import.rs", "src/packs.rs"]
+tests = ["CP-58"]
+min_assertions = 10

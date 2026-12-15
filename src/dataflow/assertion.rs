@@ -18,6 +18,9 @@ pub enum Family {
     Rust,
     Java,
     Go,
+    Kotlin,
+    CSharp,
+    Ruby,
 }
 
 /// What an assertion checks, with operands as written.
@@ -71,7 +74,7 @@ thread_local! {
 pub fn check_always_passes(family: Family, check: &Check) -> bool {
     match check {
         Check::Equal(a, b) => {
-            same_operand(a, b)
+            (same_operand(a, b) && !(family == Family::Ruby && ruby_sends_message(a)))
                 || (literal_bool(b) == Some(true) && truth(family, a) == Some(true))
                 || (literal_bool(a) == Some(true) && truth(family, b) == Some(true))
                 || (literal_bool(b) == Some(false) && truth(family, a) == Some(false))
@@ -92,6 +95,214 @@ pub fn parse(family: Family, text: &str) -> Option<Check> {
         Family::Rust => parse_rust(text),
         Family::Java => parse_java(text),
         Family::Go => parse_go(text),
+        Family::Kotlin => parse_kotlin(text),
+        Family::CSharp => parse_csharp(text),
+        Family::Ruby => parse_ruby(text),
+    }
+}
+
+/// Kotlin: JUnit and `kotlin.test` calls read as in Java (named arguments
+/// `expected = a` included), and Kotest matchers, infix (`a shouldBe b`)
+/// or called (`a.shouldBe(b)`).
+fn parse_kotlin(text: &str) -> Option<Check> {
+    for (op, equal) in [(" shouldNotBe ", false), (" shouldBe ", true)] {
+        if let Some((a, b)) = split_top(text, &[op]) {
+            let (a, b) = (a.to_string(), b.to_string());
+            return Some(if equal {
+                Check::Equal(a, b)
+            } else {
+                Check::NotEqual(a, b)
+            });
+        }
+    }
+    if let Some((callee, args, rest)) = split_call(text)
+        && rest.trim().is_empty()
+        && let Some((subject, method)) = callee.rsplit_once('.')
+        && matches!(method.trim(), "shouldBe" | "shouldNotBe")
+    {
+        let (a, b) = (subject.trim().to_string(), args.trim().to_string());
+        return Some(if method.trim() == "shouldBe" {
+            Check::Equal(a, b)
+        } else {
+            Check::NotEqual(a, b)
+        });
+    }
+    // `assertEquals(expected = 1, actual = x)`: drop the argument names,
+    // then read it as JUnit. Named arguments may come in either order;
+    // equality is symmetric, so the order does not matter.
+    let (callee, args, rest) = split_call(text)?;
+    let unnamed: Vec<String> = split_args(args)
+        .iter()
+        .map(|a| match a.split_once('=') {
+            Some((name, v))
+                if !v.starts_with('=')
+                    && !name.ends_with(['!', '<', '>', '='])
+                    && name.trim().chars().all(|c| c.is_alphanumeric() || c == '_') =>
+            {
+                v.trim().to_string()
+            }
+            _ => a.to_string(),
+        })
+        .collect();
+    parse_java(&format!("{callee}({}){rest}", unnamed.join(", ")))
+}
+
+/// C#: xUnit (`Assert.Equal`), NUnit (`Assert.That(a, Is.EqualTo(b))`,
+/// `Assert.AreEqual`), MSTest (`Assert.AreEqual`, `Assert.IsTrue`),
+/// FluentAssertions (`a.Should().Be(b)`) and Shouldly (`a.ShouldBe(b)`).
+fn parse_csharp(text: &str) -> Option<Check> {
+    let (callee, args, rest) = split_call(text)?;
+    let callee_ng = strip_generic(callee);
+    // FluentAssertions: `subject.Should().Be(x)`.
+    if let Some(subject) = callee_ng.strip_suffix(".Should")
+        && args.trim().is_empty()
+    {
+        let chain = rest.trim().strip_prefix('.')?;
+        let (name, arg, after) = split_call(chain)?;
+        if !after.trim().is_empty() {
+            return None;
+        }
+        let first = split_args(arg).first().map(|s| s.to_string());
+        let subject = subject.trim().to_string();
+        return match strip_generic(name) {
+            "Be" | "BeSameAs" | "Equal" => Some(Check::Equal(subject, first?)),
+            "NotBe" | "NotBeSameAs" => Some(Check::NotEqual(subject, first?)),
+            "BeTrue" => Some(Check::Equal(subject, "true".into())),
+            "BeFalse" => Some(Check::Equal(subject, "false".into())),
+            _ => None,
+        };
+    }
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    let args = split_args(args);
+    // Shouldly: `subject.ShouldBe(x)`.
+    if let Some((subject, method)) = callee_ng.rsplit_once('.')
+        && matches!(
+            method,
+            "ShouldBe" | "ShouldNotBe" | "ShouldBeTrue" | "ShouldBeFalse"
+        )
+        && !subject.trim_end().ends_with("Assert")
+    {
+        let s = subject.trim().to_string();
+        return match method {
+            "ShouldBe" => Some(Check::Equal(s, args.first()?.to_string())),
+            "ShouldNotBe" => Some(Check::NotEqual(s, args.first()?.to_string())),
+            "ShouldBeTrue" => Some(Check::Equal(s, "true".into())),
+            _ => Some(Check::Equal(s, "false".into())),
+        };
+    }
+    let (class, method) = callee_ng.rsplit_once('.')?;
+    if !matches!(last_segment(class), "Assert" | "ClassicAssert") {
+        return None;
+    }
+    match method {
+        "Equal" | "AreEqual" | "Same" | "AreSame" | "StrictEqual" => Some(Check::Equal(
+            args.first()?.to_string(),
+            args.get(1)?.to_string(),
+        )),
+        "NotEqual" | "AreNotEqual" | "NotSame" | "AreNotSame" | "NotStrictEqual" => Some(
+            Check::NotEqual(args.first()?.to_string(), args.get(1)?.to_string()),
+        ),
+        "True" | "IsTrue" => Some(Check::Truthy(args.first()?.to_string())),
+        "False" | "IsFalse" => Some(Check::Falsy(args.first()?.to_string())),
+        "That" => match args.len() {
+            1 => Some(Check::Truthy(args[0].to_string())),
+            _ => {
+                let (name, inner, after) = split_call(args[1])?;
+                if !after.trim().is_empty() {
+                    return None;
+                }
+                match name.trim() {
+                    "Is.EqualTo" | "Is.SameAs" => {
+                        Some(Check::Equal(args[0].to_string(), inner.trim().to_string()))
+                    }
+                    "Is.Not.EqualTo" => Some(Check::NotEqual(
+                        args[0].to_string(),
+                        inner.trim().to_string(),
+                    )),
+                    _ => None,
+                }
+            }
+        },
+        _ => None,
+    }
+}
+
+/// `Assert.Equal<int>` → `Assert.Equal`.
+fn strip_generic(callee: &str) -> &str {
+    let c = callee.trim();
+    match c.find('<') {
+        Some(i) if c.ends_with('>') => &c[..i],
+        _ => c,
+    }
+}
+
+/// `name args` or `name(args)` (Ruby calls need no parentheses):
+/// the name and the argument text.
+fn ruby_call(text: &str) -> Option<(&str, &str)> {
+    let t = text.trim();
+    let end = t
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '?' || c == '!'))
+        .unwrap_or(t.len());
+    let (name, rest) = t.split_at(end);
+    if name.is_empty() {
+        return None;
+    }
+    if rest.starts_with('(') {
+        let (_, args, after) = split_call(t)?;
+        if after.trim().is_empty() {
+            return Some((name, args));
+        }
+        return None;
+    }
+    if rest.is_empty() || rest.starts_with([' ', '\t']) {
+        return Some((name, rest.trim()));
+    }
+    None
+}
+
+/// Ruby: Minitest (`assert_equal a, b`, `assert x`, `refute x`) and RSpec
+/// (`expect(a).to eq(b)`, `expect(a).not_to eq b`, `be(true)`,
+/// `be_truthy`).
+fn parse_ruby(text: &str) -> Option<Check> {
+    if let Some((callee, args, rest)) = split_call(text)
+        && callee == "expect"
+    {
+        let subject = args.trim().to_string();
+        let rest = rest.trim().strip_prefix('.')?;
+        let (positive, matcher) = if let Some(m) = rest.strip_prefix("to_not") {
+            (false, m)
+        } else if let Some(m) = rest.strip_prefix("not_to") {
+            (false, m)
+        } else {
+            (true, rest.strip_prefix("to")?)
+        };
+        let matcher = strip_parens(matcher.trim());
+        let (name, arg) = ruby_call(matcher)?;
+        let arg = strip_parens(arg).to_string();
+        let check = match name {
+            "eq" | "eql" | "equal" | "be" if !arg.is_empty() => Check::Equal(subject, arg),
+            "be_truthy" if arg.is_empty() => Check::Truthy(subject),
+            "be_falsey" | "be_falsy" if arg.is_empty() => Check::Falsy(subject),
+            _ => return None,
+        };
+        return Some(if positive { check } else { check.negated() });
+    }
+    let (name, args) = ruby_call(text)?;
+    let args = split_args(args);
+    match name {
+        "assert_equal" | "assert_same" => Some(Check::Equal(
+            args.first()?.to_string(),
+            args.get(1)?.to_string(),
+        )),
+        "refute_equal" | "refute_same" => Some(Check::NotEqual(
+            args.first()?.to_string(),
+            args.get(1)?.to_string(),
+        )),
+        "assert" => Some(Check::Truthy(args.first()?.to_string())),
+        "refute" => Some(Check::Falsy(args.first()?.to_string())),
+        _ => None,
     }
 }
 
@@ -475,6 +686,10 @@ fn literal_truth(family: Family, e: &str) -> Option<bool> {
         "None" | "null" | "nil" | "undefined" => return Some(false),
         _ => {}
     }
+    if family == Family::Ruby {
+        // Only `nil` and `false` are falsy: `0` and `""` are true.
+        return (number(e).is_some() || is_string_literal(e) || e.starts_with(':')).then_some(true);
+    }
     if family == Family::Python && matches!(e, "[]" | "()" | "{}" | "\"\"" | "''") {
         return Some(false);
     }
@@ -485,6 +700,14 @@ fn literal_truth(family: Family, e: &str) -> Option<bool> {
         return Some(e.len() > 2);
     }
     None
+}
+
+/// Ruby calls need no parentheses: `stack.pop` sends a message each time
+/// it is evaluated, so `expect(stack.pop).to eq(stack.pop)` can fail. Only
+/// a literal or a local name is a pure repeat.
+fn ruby_sends_message(operand: &str) -> bool {
+    let o = strip_parens(operand.trim());
+    number(o).is_none() && (o.contains('.') || o.contains('[') || o.contains("::"))
 }
 
 /// `x == x`, `x is x`, `x === x`: the same pure operand on both sides.

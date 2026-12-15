@@ -1,4 +1,5 @@
 use crate::config::CodeProofConfig;
+use crate::language::Language;
 use crate::model::FindingKind;
 use anyhow::Result;
 use owo_colors::OwoColorize;
@@ -101,6 +102,9 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
     if root.join("pom.xml").exists() {
         checks.push(check_binary("mvn", &["--version"]));
     }
+    let results_configured = config_opt
+        .as_ref()
+        .is_some_and(|c| !c.project.results.is_empty());
     match config_opt.and_then(|cfg| cfg.project.test_command) {
         Some(cmd) => {
             checks.push(DoctorCheck {
@@ -108,7 +112,7 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
                 ok: true,
                 detail: format!("Configured/detected: `{cmd}`"),
             });
-            checks.push(per_test_evidence_check(&cmd));
+            checks.push(per_test_evidence_check(&cmd, results_configured));
         }
         None => checks.push(DoctorCheck {
             name: "test_command".to_string(),
@@ -118,11 +122,7 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
     }
 
     // 4. Tree-sitter grammars
-    checks.push(DoctorCheck {
-        name: "tree-sitter grammars".to_string(),
-        ok: true,
-        detail: "7/7 active (Rust, TypeScript, TSX, JavaScript, Python, Go, Java)".to_string(),
-    });
+    checks.push(grammar_smoke_test());
 
     let healthy = checks.iter().all(|c| c.ok);
     DoctorReport { checks, healthy }
@@ -130,7 +130,15 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
 
 /// Warns when the test command's output will not name individual tests, so
 /// requirements fall back to suite-level evidence.
-fn per_test_evidence_check(cmd: &str) -> DoctorCheck {
+fn per_test_evidence_check(cmd: &str, results_configured: bool) -> DoctorCheck {
+    if results_configured {
+        return DoctorCheck {
+            name: "per-test evidence".to_string(),
+            ok: true,
+            detail: "Read from the results files in [project].results (written by this run only)"
+                .to_string(),
+        };
+    }
     let names_tests = cmd.split("&&").all(|part| {
         let p = part.trim();
         p.starts_with("cargo test")
@@ -145,7 +153,87 @@ fn per_test_evidence_check(cmd: &str) -> DoctorCheck {
         detail: if names_tests {
             "Runner output names each test, so mapped tests are checked individually".to_string()
         } else {
-            "Runner output may not name each test; requirements will rely on the suite exit code. Use cargo test, pytest -rA, go test -v, or node --test --test-reporter=tap".to_string()
+            "Runner output may not name each test; requirements will rely on the suite exit code. Use cargo test, pytest -rA, go test -v, or node --test --test-reporter=tap, or list the JUnit XML / CTRF / TRX / RSpec JSON files it writes in [project].results".to_string()
+        },
+    }
+}
+
+/// One small program per language, which each grammar must load (its ABI
+/// matches the tree-sitter runtime) and parse without an error node.
+const GRAMMAR_SAMPLES: &[(Language, &str)] = &[
+    (Language::Rust, "fn main() { let x = 1 + 2; }"),
+    (
+        Language::TypeScript,
+        "function f(x: number): number { return x + 1; }",
+    ),
+    (Language::Tsx, "const A = () => <div>{1}</div>;"),
+    (Language::JavaScript, "function f(x) { return x + 1; }"),
+    (Language::Python, "def f(x):\n    return x + 1\n"),
+    (
+        Language::Go,
+        "package p\nfunc F(x int) int { return x + 1 }\n",
+    ),
+    (Language::Java, "class A { int f(int x) { return x + 1; } }"),
+    (Language::Kotlin, "fun f(x: Int): Int = x + 1\n"),
+    (
+        Language::CSharp,
+        "class A { int F(int x) { return x + 1; } }",
+    ),
+    (Language::Ruby, "def f(x)\n  x + 1\nend\n"),
+];
+
+/// Loads every grammar and parses a sample with it.
+/// Languages whose cargo feature was off in this build: their files are
+/// not scanned, so say so rather than let a repository look clean.
+fn omitted_languages() -> String {
+    let off: Vec<&str> = GRAMMAR_SAMPLES
+        .iter()
+        .filter(|(l, _)| !l.is_compiled_in())
+        .map(|(l, _)| l.display_name())
+        .collect();
+    if off.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; not in this build, files skipped: {} (cargo features lang-*)",
+            off.join(", ")
+        )
+    }
+}
+
+pub fn grammar_smoke_test() -> DoctorCheck {
+    let mut failed = Vec::new();
+    let samples: Vec<&(Language, &str)> = GRAMMAR_SAMPLES
+        .iter()
+        .filter(|(l, _)| l.is_compiled_in())
+        .collect();
+    for (lang, sample) in &samples {
+        let mut parser = tree_sitter::Parser::new();
+        let ok = parser.set_language(&lang.ts_language()).is_ok()
+            && parser
+                .parse(sample, None)
+                .is_some_and(|t| !t.root_node().has_error());
+        if !ok {
+            failed.push(lang.display_name());
+        }
+    }
+    let names: Vec<&str> = samples.iter().map(|(l, _)| l.display_name()).collect();
+    let total = samples.len();
+    DoctorCheck {
+        name: "tree-sitter grammars".to_string(),
+        ok: failed.is_empty(),
+        detail: if failed.is_empty() {
+            format!(
+                "{total}/{total} load and parse ({}){}",
+                names.join(", "),
+                omitted_languages()
+            )
+        } else {
+            format!(
+                "{}/{total} load and parse; failing: {} (grammar ABI mismatch with the tree-sitter runtime?)",
+                total - failed.len(),
+                failed.join(", ")
+            )
         },
     }
 }

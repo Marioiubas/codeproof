@@ -37,6 +37,7 @@ impl CommandExecution {
                 &self.stderr,
                 !self.output_truncated,
             ),
+            refused_results: Vec::new(),
         }
     }
 }

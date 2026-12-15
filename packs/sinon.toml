@@ -1,0 +1,8 @@
+# Sinon assertions: `sinon.assert.calledWith(spy, …)`.
+name = "sinon"
+language = "javascript"
+assertions = [
+  "sinon.assert.called", "sinon.assert.calledOnce", "sinon.assert.calledTwice",
+  "sinon.assert.calledWith", "sinon.assert.calledOnceWithExactly", "sinon.assert.calledWithExactly",
+  "sinon.assert.notCalled", "sinon.assert.callOrder", "sinon.assert.threw",
+]

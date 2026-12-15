@@ -22,6 +22,14 @@ pub struct CodeProofConfig {
     /// `codeproof.toml` (see [`WorkspaceConfig`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceConfig>,
+    /// `[[framework_pack]]`: the project's own assertion vocabularies, on
+    /// top of the built-in packs (see [`crate::packs`]).
+    #[serde(
+        default,
+        rename = "framework_pack",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub framework_packs: Vec<crate::packs::FrameworkPack>,
 }
 
 /// `[workspace]`: the member projects of a monorepo.
@@ -58,6 +66,11 @@ pub struct ProjectConfig {
     pub container_image: Option<String>,
     #[serde(default = "default_excludes")]
     pub exclude: Vec<String>,
+    /// Results files the test command writes (JUnit XML, CTRF, TRX, RSpec
+    /// JSON), as globs relative to the project root, read for per-test
+    /// evidence. Files older than the run are refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<String>,
 }
 
 impl Default for ProjectConfig {
@@ -69,6 +82,7 @@ impl Default for ProjectConfig {
             coverage_path: None,
             container_image: None,
             exclude: default_excludes(),
+            results: Vec::new(),
         }
     }
 }

@@ -1,0 +1,522 @@
+//! Ruby: RSpec examples, Minitest methods and `test "…" do` blocks, and
+//! the production rules (placeholders, swallowed exceptions, mocks).
+
+use super::common::{self, Assertion, FoundTest};
+use super::{make_finding, node_text};
+use crate::dataflow::assertion::Family;
+use crate::dataflow::helpers::FileHelpers;
+use crate::model::{FileAnalysis, FindingKind, Severity, TestKind};
+use tree_sitter::Node;
+
+pub fn analyze(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    package: Option<&FileHelpers>,
+    out: &mut FileAnalysis,
+) {
+    let h = &file_helpers(root, source).with_package(package);
+    walk(root, source, file, is_test_file, Scope::default(), h, out);
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scope {
+    skipped: bool,
+    focused: bool,
+    /// Inside a Minitest / Test::Unit / ActiveSupport test class.
+    test_class: bool,
+    /// A `before`/`around` hook of an enclosing group asserts (mock
+    /// expectations set up for every example).
+    hook_asserts: bool,
+}
+
+/// The method a call invokes and its receiver: `expect(x).to` →
+/// (`to`, `expect(x)`).
+fn call_parts<'t, 's>(n: Node<'t>, source: &'s str) -> Option<(&'s str, Option<Node<'t>>)> {
+    if n.kind() != "call" {
+        return None;
+    }
+    let m = n.child_by_field_name("method")?;
+    Some((
+        node_text(m, source).trim(),
+        n.child_by_field_name("receiver"),
+    ))
+}
+
+fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
+    let (m, recv) = call_parts(n, source)?;
+    Some(match recv {
+        Some(r) => format!(
+            "{}.{m}",
+            crate::dataflow::helpers::as_written(node_text(r, source))
+        ),
+        None => m.to_string(),
+    })
+}
+
+/// `expect(x).to …`, `is_expected.to …`, `x.should …`, Minitest
+/// `assert_*`/`refute_*`/`flunk`, minitest/spec `_(x).must_*`.
+fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
+    let Some((m, recv)) = call_parts(n, source) else {
+        return Assertion::No;
+    };
+    if m.starts_with("assert")
+        || m.starts_with("refute")
+        || m == "flunk"
+        || m.starts_with("must_")
+        || m.starts_with("wont_")
+        || m == "should"
+        || m == "should_not"
+        // RSpec's old syntax and mocha set expectations checked at teardown.
+        || m == "should_receive"
+        || m == "should_not_receive"
+        || (recv.is_some() && matches!(m, "expects" | "verify"))
+    {
+        return Assertion::Yes;
+    }
+    if matches!(m, "to" | "not_to" | "to_not")
+        && let Some(r) = recv
+    {
+        let root = match r.kind() {
+            "call" => call_parts(r, source).map(|(rm, _)| rm),
+            "identifier" => Some(node_text(r, source).trim()),
+            _ => None,
+        };
+        if root.is_some_and(|rm| {
+            matches!(
+                rm,
+                "expect" | "is_expected" | "expect_any_instance_of" | "are_expected"
+            )
+        }) {
+            return Assertion::Yes;
+        }
+    }
+    Assertion::No
+}
+
+fn string_arg(call: Node<'_>, source: &str) -> Option<String> {
+    let args = call.child_by_field_name("arguments")?;
+    let first = args.named_child(0)?;
+    Some(
+        node_text(first, source)
+            .trim()
+            .trim_matches(['"', '\''])
+            .to_string(),
+    )
+}
+
+/// RSpec metadata on a call: `focus: true`, `:focus`, `skip: "…"`,
+/// `:skip`, `pending: true`, `:pending`. Only symbol and pair arguments
+/// count: the example's description is never read as metadata.
+fn metadata(call: Node<'_>, source: &str) -> (bool, bool) {
+    let Some(args) = call.child_by_field_name("arguments") else {
+        return (false, false);
+    };
+    let (mut focus, mut skip) = (false, false);
+    let mut c = args.walk();
+    for arg in args.named_children(&mut c) {
+        let (key, on) = match arg.kind() {
+            "simple_symbol" => (node_text(arg, source).trim_start_matches(':'), true),
+            "pair" => {
+                let Some(k) = arg.child_by_field_name("key") else {
+                    continue;
+                };
+                let key = node_text(k, source)
+                    .trim()
+                    .trim_start_matches(':')
+                    .trim_end_matches(':')
+                    .trim_matches(['"', '\'']);
+                let value = arg
+                    .child_by_field_name("value")
+                    .map(|v| node_text(v, source).trim())
+                    .unwrap_or("");
+                (key, !matches!(value, "false" | "nil"))
+            }
+            _ => continue,
+        };
+        match key {
+            "focus" | "fit" => focus |= on,
+            "skip" | "pending" => skip |= on,
+            _ => {}
+        }
+    }
+    (focus, skip)
+}
+
+/// Comments naming requirements for an example or test method:
+/// those just above it, and those that tree-sitter-ruby attaches to a
+/// node rather than to its body. A comment above the first statement of a
+/// block or class is a child of the block (not a sibling of the
+/// statement), and so is one on the first line of a method or block body.
+fn comments_of(node: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = common::preceding_comments(node, source);
+    let direct = |n: Node<'_>, out: &mut Vec<String>| {
+        let mut w = n.walk();
+        for c in n.children(&mut w) {
+            if c.kind() == "comment" {
+                out.push(node_text(c, source).to_string());
+            }
+        }
+    };
+    if node.prev_named_sibling().is_none()
+        && let Some(parent) = node.parent()
+        && parent.kind() == "body_statement"
+        && let Some(owner) = parent.parent()
+    {
+        let mut w = owner.walk();
+        for c in owner.children(&mut w) {
+            if c.id() == parent.id() {
+                break;
+            }
+            if c.kind() == "comment" {
+                out.push(node_text(c, source).to_string());
+            }
+        }
+    }
+    if node.kind() == "method" {
+        direct(node, &mut out);
+    } else if let Some(b) = node.child_by_field_name("block") {
+        direct(b, &mut out);
+    }
+    out
+}
+
+fn block_body(call: Node<'_>) -> Option<Node<'_>> {
+    let b = call.child_by_field_name("block")?;
+    Some(b.child_by_field_name("body").unwrap_or(b))
+}
+
+const LEAVES: &[&str] = &["it", "specify", "example", "scenario", "its", "test"];
+const SKIP_LEAVES: &[&str] = &[
+    "xit",
+    "xspecify",
+    "xexample",
+    "xscenario",
+    "skip",
+    "pending",
+];
+const FOCUS_LEAVES: &[&str] = &["fit", "fspecify", "fexample", "fscenario", "focus"];
+const CONTAINERS: &[&str] = &[
+    "describe",
+    "context",
+    "feature",
+    "shared_examples",
+    "shared_examples_for",
+    "shared_context",
+];
+
+fn walk(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    scope: Scope,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) {
+    let mut scope = scope;
+    match node.kind() {
+        "class" => {
+            let sup = node
+                .child_by_field_name("superclass")
+                .map(|s| node_text(s, source))
+                .unwrap_or("");
+            scope.test_class = sup.contains("Test") || sup.contains("Spec");
+        }
+        "call" => {
+            if let Some((m, recv)) = call_parts(node, source) {
+                let on_rspec = recv.is_none_or(|r| node_text(r, source).trim() == "RSpec");
+                let (meta_focus, meta_skip) = metadata(node, source);
+                // `xdescribe`/`fcontext`: the rest of the name must itself be
+                // a container (`feature` is not `f`+`eature`).
+                let prefix = ((m.starts_with('x') || m.starts_with('f'))
+                    && CONTAINERS.contains(&&m[1..]))
+                .then(|| m.as_bytes()[0]);
+                let container = CONTAINERS.contains(&m) || prefix.is_some();
+                if on_rspec && container {
+                    if block_body(node).is_some_and(|b| hook_asserts(b, source)) {
+                        scope.hook_asserts = true;
+                    }
+                    if prefix == Some(b'x') || meta_skip {
+                        scope.skipped = true;
+                    }
+                    if prefix == Some(b'f') || meta_focus {
+                        out.findings.push(make_finding(
+                            FindingKind::FocusedTest,
+                            Severity::High,
+                            file,
+                            node,
+                            m,
+                            format!("Group `{m}` is focused: examples outside it do not run"),
+                            source,
+                        ));
+                        scope.focused = true;
+                    }
+                } else if recv.is_none()
+                    && (LEAVES.contains(&m)
+                        || SKIP_LEAVES.contains(&m)
+                        || FOCUS_LEAVES.contains(&m))
+                    && is_test_file
+                    && (m != "test" || scope.test_class)
+                    && declares_example(node, m, source)
+                {
+                    let body = block_body(node);
+                    let name = string_arg(node, source).unwrap_or_else(|| m.to_string());
+                    let kind = if body.is_none() {
+                        TestKind::Todo
+                    } else if SKIP_LEAVES.contains(&m) || meta_skip || scope.skipped {
+                        TestKind::Skipped
+                    } else if FOCUS_LEAVES.contains(&m) || meta_focus {
+                        TestKind::Focused
+                    } else if body.is_some_and(|b| skips_itself(b, source)) {
+                        TestKind::Skipped
+                    } else {
+                        TestKind::Normal
+                    };
+                    let via = if body.is_none() {
+                        format!("`{m}` without a block")
+                    } else {
+                        m.to_string()
+                    };
+                    record(
+                        FoundTest {
+                            name,
+                            node,
+                            body,
+                            kind,
+                            via,
+                            extra_text: comments_of(node, source),
+                            hook_asserts: scope.hook_asserts,
+                        },
+                        source,
+                        file,
+                        h,
+                        out,
+                    );
+                    return;
+                }
+            }
+        }
+        "method" if scope.test_class => {
+            let name = node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, source).trim().to_string())
+                .unwrap_or_default();
+            if name.starts_with("test_") {
+                let body = node.child_by_field_name("body");
+                let kind = if body.is_some_and(|b| skips_itself(b, source)) {
+                    TestKind::Skipped
+                } else {
+                    TestKind::Normal
+                };
+                record(
+                    FoundTest {
+                        name,
+                        node,
+                        body: body.or(Some(node)),
+                        kind,
+                        via: "skip".into(),
+                        extra_text: comments_of(node, source),
+                        hook_asserts: false,
+                    },
+                    source,
+                    file,
+                    h,
+                    out,
+                );
+                return;
+            }
+        }
+        "method" | "singleton_method" if !is_test_file => {
+            production_method(node, source, file, out);
+        }
+        _ => {}
+    }
+    let mut w = node.walk();
+    for c in node.children(&mut w) {
+        walk(c, source, file, is_test_file, scope, h, out);
+    }
+}
+
+/// True when this `it`/`skip`/… call declares an example: not a wrapper
+/// forwarding its arguments (`it(*args)`), not `skip`/`pending` used as a
+/// statement inside an example, and not another DSL's `skip { … }`
+/// (SimpleCov filters).
+fn declares_example(call: Node<'_>, m: &str, source: &str) -> bool {
+    let first = call
+        .child_by_field_name("arguments")
+        .and_then(|a| a.named_child(0));
+    if first.is_some_and(|f| {
+        matches!(
+            f.kind(),
+            "splat_argument" | "hash_splat_argument" | "block_argument" | "forward_argument"
+        )
+    }) {
+        return false;
+    }
+    if matches!(m, "skip" | "pending") {
+        // `skip "reason" do … end` declares a skipped example.
+        return block_body(call).is_some()
+            && first.is_some_and(|f| matches!(f.kind(), "string" | "simple_symbol"));
+    }
+    let _ = source;
+    true
+}
+
+/// A `before`/`around` hook directly in this group whose block asserts.
+fn hook_asserts(body: Node<'_>, source: &str) -> bool {
+    let mut w = body.walk();
+    body.named_children(&mut w).any(|c| {
+        call_parts(c, source)
+            .is_some_and(|(m, r)| r.is_none() && matches!(m, "before" | "around" | "after"))
+            && common::descendants(c)
+                .into_iter()
+                .any(|d| matches!(assertion_at(d, source), Assertion::Yes))
+    })
+}
+
+/// A `skip` or `pending` statement at the top level of the body.
+fn skips_itself(body: Node<'_>, source: &str) -> bool {
+    let mut w = body.walk();
+    body.named_children(&mut w).any(|c| {
+        let name = match c.kind() {
+            "identifier" => node_text(c, source).trim(),
+            "call" => call_parts(c, source)
+                .filter(|(_, r)| r.is_none())
+                .map(|(m, _)| m)
+                .unwrap_or(""),
+            _ => "",
+        };
+        matches!(name, "skip" | "pending")
+    })
+}
+
+fn record(t: FoundTest<'_>, source: &str, file: &str, h: &FileHelpers, out: &mut FileAnalysis) {
+    common::record_test(
+        t,
+        source,
+        file,
+        Family::Ruby,
+        &|n| assertion_at(n, source),
+        h,
+        &|n| written_callee(n, source),
+        out,
+    );
+}
+
+fn production_method(m: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+    let name = m
+        .child_by_field_name("name")
+        .map(|n| node_text(n, source).trim().to_string())
+        .unwrap_or_default();
+    if common::is_mock_name(&name) {
+        out.findings.push(make_finding(
+            FindingKind::MockedProduction,
+            Severity::High,
+            file,
+            m,
+            &name,
+            format!("Production Ruby method `{name}` appears to be a mock or stub"),
+            source,
+        ));
+    }
+    for n in common::descendants(m) {
+        match n.kind() {
+            "call" => {
+                // `raise NotImplementedError` alone is Ruby's abstract
+                // method; a message that says the work is unfinished is
+                // a placeholder.
+                if let Some((f, None)) = call_parts(n, source)
+                    && matches!(f, "raise" | "fail")
+                    && is_unfinished_message(node_text(n, source))
+                {
+                    out.findings.push(make_finding(
+                        FindingKind::PlaceholderImpl,
+                        Severity::Critical,
+                        file,
+                        n,
+                        &name,
+                        format!("Placeholder raise in `{name}`"),
+                        source,
+                    ));
+                }
+            }
+            "rescue" if n.is_named() => {
+                let exceptions = n
+                    .child_by_field_name("exceptions")
+                    .map(|e| node_text(e, source))
+                    .unwrap_or("");
+                let var = n
+                    .child_by_field_name("variable")
+                    .map(|v| node_text(v, source).trim_start_matches("=>").trim())
+                    .unwrap_or("");
+                let has_comment = {
+                    let mut w = n.walk();
+                    n.children(&mut w).any(|c| c.kind() == "comment")
+                };
+                // An optional dependency (`rescue LoadError`) is skipped on
+                // purpose.
+                if n.child_by_field_name("body").is_none()
+                    && !has_comment
+                    && !exceptions.contains("LoadError")
+                    && !common::is_ignored_name(var)
+                {
+                    out.findings.push(make_finding(
+                        FindingKind::SwallowedError,
+                        Severity::Medium,
+                        file,
+                        n,
+                        &name,
+                        format!("Empty rescue in `{name}` silently swallows exceptions"),
+                        source,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A raise that says the work is unfinished (`TODO`, "not implemented
+/// yet"). `NotImplementedError` naming what is unsupported ("has not
+/// implemented a parser for #{format}") is a deliberate dispatch error.
+fn is_unfinished_message(text: &str) -> bool {
+    // An interpolated message (`"#{kind} is not implemented by #{self.class}"`)
+    // is an abstract method's dispatch error, not unfinished work.
+    common::is_placeholder_message(text, !text.contains("#{"))
+}
+
+/// Helpers this file defines: methods (other than `test_*`) whose body
+/// asserts, and what the others call.
+pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let mut h = FileHelpers::default();
+    for n in common::descendants(root) {
+        if n.kind() != "method" {
+            continue;
+        }
+        let name = n
+            .child_by_field_name("name")
+            .map(|x| node_text(x, source).trim().to_string())
+            .unwrap_or_default();
+        if name.starts_with("test_") {
+            continue;
+        }
+        let mut asserts = false;
+        let mut callees = std::collections::BTreeSet::new();
+        for c in common::descendants(n) {
+            if matches!(assertion_at(c, source), Assertion::Yes) {
+                asserts = true;
+            }
+            if let Some((f, None)) = call_parts(c, source) {
+                callees.insert(f.to_string());
+            }
+        }
+        if asserts {
+            h.asserting.insert(name);
+        } else {
+            h.record_calls(&name, callees);
+        }
+    }
+    h
+}

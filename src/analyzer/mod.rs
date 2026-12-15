@@ -1,8 +1,12 @@
+pub mod common;
+pub mod csharp;
 pub mod decl;
 pub mod go;
 pub mod java;
 pub mod js_ts;
+pub mod kotlin;
 pub mod python;
+pub mod ruby;
 pub mod rust;
 
 use crate::config::CodeProofConfig;
@@ -329,7 +333,10 @@ pub fn analyze_repo_with(
         .and_then(crate::analysis_cache::AnalysisCache::new);
     let (analyses, stats) = with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
         let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
-        let packages = PackageIndex::build_cached(&files, jobs, cache.as_ref());
+        let mut packages = PackageIndex::build_cached(&files, jobs, cache.as_ref());
+        packages.set_packs(
+            crate::packs::vocabulary(&config.framework_packs).map_err(|e| anyhow::anyhow!(e))?,
+        );
         let ts_digest = crate::analysis_cache::digest_debug(&ts_helpers);
         let outcomes = par_map(&files, jobs, |file| {
             let package = packages.for_file(file);
@@ -434,6 +441,8 @@ pub struct PackageIndex {
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
     symbols: crate::index::SymbolIndex,
+    /// Framework-pack assertions per language family (see [`crate::packs`]).
+    packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
 }
 
 fn typed_key(l: Language) -> Option<&'static str> {
@@ -590,12 +599,21 @@ impl PackageIndex {
             typed_value,
             py_overridden,
             symbols,
+            packs: Default::default(),
         }
     }
 
     /// The repository's symbol index.
     pub fn symbol_index(&self) -> &crate::index::SymbolIndex {
         &self.symbols
+    }
+
+    /// Credits the calls of these framework packs as assertions.
+    pub fn set_packs(
+        &mut self,
+        packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
+    ) {
+        self.packs = packs;
     }
 
     /// What `file` can see from the rest of the repository, if anything.
@@ -632,6 +650,20 @@ impl PackageIndex {
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
             out.shadowed.extend(b.shadowed.iter().cloned());
+        }
+        if let Some(names) = self.packs.get(crate::packs::language_family(file.language)) {
+            // Only the names the file could call, so a pack does not change
+            // the cache key of files that never use it.
+            out.imported_asserting.extend(
+                names
+                    .iter()
+                    .filter(|n| {
+                        n.split('.')
+                            .next()
+                            .is_some_and(|first| file.source.contains(first))
+                    })
+                    .cloned(),
+            );
         }
         (!out.is_empty()).then_some(out)
     }
@@ -753,6 +785,15 @@ fn analyze_source_with_helpers(
                     &mut analysis,
                 );
             }
+        }
+        Language::Kotlin => {
+            kotlin::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+        }
+        Language::CSharp => {
+            csharp::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
+        }
+        Language::Ruby => {
+            ruby::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
         }
         Language::Java => {
             java::analyze(root, source, rel_path, is_test_file, package, &mut analysis);

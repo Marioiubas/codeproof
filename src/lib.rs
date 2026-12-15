@@ -75,7 +75,11 @@ pub mod mutation;
 #[doc(hidden)]
 pub mod observed;
 #[doc(hidden)]
+pub mod packs;
+#[doc(hidden)]
 pub mod perf;
+#[doc(hidden)]
+pub mod results_import;
 #[doc(hidden)]
 pub mod runner;
 #[doc(hidden)]
