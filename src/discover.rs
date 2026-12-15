@@ -138,6 +138,9 @@ fn extract_public_symbols(lang: Language, source: &str) -> Vec<String> {
     if parser.set_language(&lang.ts_language()).is_err() {
         return Vec::new();
     }
+    if crate::analyzer::depth_refusal(source).is_some() {
+        return Vec::new();
+    }
     let Some(tree) = parser.parse(source, None) else {
         return Vec::new();
     };

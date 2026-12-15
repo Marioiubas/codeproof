@@ -52,13 +52,77 @@ pub fn color_enabled() -> bool {
     COLOR.load(Ordering::Relaxed)
 }
 
-/// Returns `s` unchanged when colour is enabled, otherwise with ANSI escapes removed.
+/// Returns `s` for the terminal: control characters other than newline,
+/// tab and colour (SGR) sequences are always made visible, whatever the
+/// colour policy; SGR sequences are then removed unless colour is enabled.
 pub fn paint(s: &str) -> String {
+    let safe = neutralize(s);
     if color_enabled() {
-        s.to_string()
+        safe
     } else {
-        strip_ansi(s)
+        strip_ansi(&safe)
     }
+}
+
+/// Makes every C0/C1 control character and DEL visible (as `\u{..}`),
+/// keeping only newline, tab and well-formed SGR colour sequences
+/// (`ESC [ digits/; m`). Repository content can then never move the cursor,
+/// set the window title, write hyperlinks (OSC 8) or reach the clipboard.
+pub fn neutralize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if c == '\u{1b}'
+            && let Some(len) = sgr_len(rest)
+        {
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+            continue;
+        }
+        push_visible(&mut out, c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// Escapes every control character (including newline): for untrusted
+/// single-line fields such as file names, test names and messages.
+pub fn sanitize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == '\t' {
+            out.push(' ');
+        } else if c == '\n' {
+            out.push_str("\\n");
+        } else {
+            push_visible(&mut out, c);
+        }
+    }
+    out
+}
+
+fn push_visible(out: &mut String, c: char) {
+    let control = c.is_control() && c != '\n' && c != '\t';
+    // Bidirectional overrides can reorder what a reviewer reads.
+    let bidi = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    if control || bidi {
+        out.push_str(&format!("\\u{{{:x}}}", c as u32));
+    } else {
+        out.push(c);
+    }
+}
+
+/// Length of a well-formed SGR sequence at the start of `s`, if any.
+fn sgr_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.len() < 3 || b[0] != 0x1b || b[1] != b'[' {
+        return None;
+    }
+    let mut i = 2;
+    while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') && i < 32 {
+        i += 1;
+    }
+    (i < b.len() && b[i] == b'm').then_some(i + 1)
 }
 
 /// Removes ANSI CSI escape sequences (`ESC [ ... final-byte`).
@@ -91,6 +155,17 @@ mod tests {
             "PASS · é"
         );
         assert_eq!(strip_ansi("plain"), "plain");
+    }
+
+    #[test]
+    fn neutralizes_everything_but_sgr() {
+        let osc = "a\u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{7}\u{1b}[2J\u{1b}[31mred\u{1b}[0m\r\u{9b}\u{202e}z\n";
+        let n = neutralize(osc);
+        assert!(!n.contains('\u{7}') && !n.contains('\r') && !n.contains('\u{9b}'));
+        assert!(!n.contains("\u{1b}]") && !n.contains("\u{1b}[2J"));
+        assert!(n.contains("\u{1b}[31mred\u{1b}[0m") && n.ends_with('\n'));
+        assert_eq!(strip_ansi(&n).matches('\u{1b}').count(), 0);
+        assert_eq!(sanitize("a\nb\u{1b}"), "a\\nb\\u{1b}");
     }
 
     #[test]

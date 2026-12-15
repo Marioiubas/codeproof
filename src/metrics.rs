@@ -27,6 +27,9 @@ pub fn compute_quality_metrics(
         if parser.set_language(&file.language.ts_language()).is_err() {
             continue;
         }
+        if crate::analyzer::depth_refusal(&file.source).is_some() {
+            continue;
+        }
         let Some(tree) = parser.parse(&file.source, None) else {
             continue;
         };

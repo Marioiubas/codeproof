@@ -71,6 +71,36 @@ enum OutputFormat {
     Html,
 }
 
+/// The lowest finding severity that makes `scan` exit 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum FailOn {
+    Critical,
+    High,
+    Medium,
+    Low,
+    /// Never fail on findings (unanalysed files still exit 3).
+    None,
+}
+
+impl FailOn {
+    fn blocks(self, s: Severity) -> bool {
+        let rank = |s: Severity| match s {
+            Severity::Critical => 0,
+            Severity::High => 1,
+            Severity::Medium => 2,
+            Severity::Low => 3,
+        };
+        let limit = match self {
+            Self::Critical => 0,
+            Self::High => 1,
+            Self::Medium => 2,
+            Self::Low => 3,
+            Self::None => return false,
+        };
+        rank(s) <= limit
+    }
+}
+
 /// Formats `scan` can produce.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ScanFormat {
@@ -229,6 +259,9 @@ enum Commands {
         /// Optional file path to write the rendered output to
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Exit 1 when a finding of this severity or worse is reported
+        #[arg(long, value_enum, default_value_t = FailOn::High)]
+        fail_on: FailOn,
     },
     /// Run AST-guided mutation testing in isolated workspace copies
     Mutate {
@@ -595,6 +628,7 @@ fn run() -> Result<ExitCode> {
             format,
             diff,
             output,
+            fail_on,
         } => {
             let mut scan = scan_only(&path, config.as_deref())?;
             if let Some(ref base) = diff {
@@ -604,18 +638,29 @@ fn run() -> Result<ExitCode> {
             }
             let rendered = match format {
                 ScanFormat::Terminal => format!(
-                    "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n\n{}",
+                    "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n{}\n{}",
                     scan.files.len(),
                     scan.tests.len(),
                     scan.suppressed_findings,
+                    scan.unanalyzed
+                        .iter()
+                        .map(|(p, r)| format!(
+                            "INCONCLUSIVE {}: not analysed: {}\n",
+                            codeproof::term::sanitize(p),
+                            r
+                        ))
+                        .collect::<String>(),
                     render_findings_terminal(&scan.findings)
                 ),
                 ScanFormat::Sarif => format!(
                     "{}\n",
-                    codeproof::sarif::render_sarif_findings(
+                    codeproof::sarif::render_sarif_findings_at(
                         &scan.findings,
                         None,
-                        env!("CARGO_PKG_VERSION")
+                        env!("CARGO_PKG_VERSION"),
+                        &codeproof::sarif::repo_prefix(&codeproof::verifier::resolve_project_root(
+                            &path
+                        )?)
                     )?
                 ),
                 ScanFormat::Json => format!(
@@ -624,6 +669,7 @@ fn run() -> Result<ExitCode> {
                         "files_scanned": scan.files.len(),
                         "test_cases_found": scan.tests.len(),
                         "suppressed_findings": scan.suppressed_findings,
+                        "unanalyzed": scan.unanalyzed.iter().map(|(p, r)| serde_json::json!({"file": p, "reason": r})).collect::<Vec<_>>(),
                         "findings": scan.findings
                     }))?
                 ),
@@ -635,6 +681,9 @@ fn run() -> Result<ExitCode> {
                         scan.suppressed_findings,
                         scan.findings.len()
                     );
+                    for (p, r) in &scan.unanalyzed {
+                        md.push_str(&format!("- **INCONCLUSIVE** `{p}` — not analysed: {r}\n"));
+                    }
                     for f in &scan.findings {
                         md.push_str(&format!(
                             "- **{}** `{}:{}` — {}\n",
@@ -648,12 +697,11 @@ fn run() -> Result<ExitCode> {
                 }
             };
             emit_output(rendered, output.as_deref())?;
-            let has_blocker = scan
-                .findings
-                .iter()
-                .any(|f| matches!(f.severity, Severity::Critical | Severity::High));
+            let has_blocker = scan.findings.iter().any(|f| fail_on.blocks(f.severity));
             Ok(if has_blocker {
                 ExitCode::from(1)
+            } else if !scan.unanalyzed.is_empty() {
+                ExitCode::from(3)
             } else {
                 ExitCode::SUCCESS
             })

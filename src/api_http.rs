@@ -24,8 +24,10 @@
 //!   preflight this server never answers), and the `Host` header must name
 //!   a loopback host when no token is set, which defeats DNS rebinding.
 //! - Bodies are capped at 1 MiB and headers at 16 KiB. `Content-Length` is
-//!   required (no chunked uploads), and a slow client is cut off after 30
-//!   seconds. Connections are handled one at a time.
+//!   required (no chunked uploads), and a client that has not sent its
+//!   whole request 30 seconds after connecting is cut off, however slowly
+//!   it trickles bytes. Connections are served concurrently, at most 32 at
+//!   a time; beyond that a client is answered 503 at once.
 
 use crate::api::{self, API_VERSION, ApiConfig, ApiError, ApiRequest, ApiResponse};
 use anyhow::{Context, Result, bail};
@@ -33,11 +35,33 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 1 << 20;
 const MAX_HEADERS: usize = 16 << 10;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CONNECTIONS: usize = 32;
+
+/// Reads from a stream until an absolute deadline, whatever the pace of
+/// the peer: each read waits at most for the time that is left.
+struct DeadlineReader<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request deadline passed",
+            ));
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        (&mut &*self.stream).read(buf)
+    }
+}
 
 /// Request params that name files.
 const PATH_KEYS: &[&str] = &[
@@ -96,8 +120,12 @@ impl Request {
 }
 
 /// `Err((status, message))` for a request that cannot be read.
-fn read_request(stream: &TcpStream) -> std::result::Result<Request, (u16, String)> {
-    let mut reader = BufReader::new(stream.take((MAX_HEADERS + MAX_BODY) as u64));
+fn read_request(
+    stream: &TcpStream,
+    deadline: Instant,
+) -> std::result::Result<Request, (u16, String)> {
+    let mut reader =
+        BufReader::new(DeadlineReader { stream, deadline }.take((MAX_HEADERS + MAX_BODY) as u64));
     let mut head = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -346,7 +374,8 @@ fn reason(status: u16) -> &'static str {
 fn handle_connection(mut stream: TcpStream, cfg: &HttpConfig) -> Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let (status, body) = match read_request(&stream) {
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let (status, body) = match read_request(&stream, deadline) {
         Ok(req) => respond(&req, cfg),
         Err((status, msg)) => (
             status,
@@ -365,24 +394,57 @@ fn handle_connection(mut stream: TcpStream, cfg: &HttpConfig) -> Result<()> {
     Ok(())
 }
 
-/// Serves requests on `listener`, one connection at a time. Stops after
-/// `max_requests` connections when given (used by tests).
+fn busy(mut stream: TcpStream) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    let body = br#"{"error":{"code":"busy","message":"too many concurrent connections"}}"#;
+    let _ = write!(
+        stream,
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 1\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(body);
+}
+
+/// Serves requests on `listener`, each connection on its own thread (at
+/// most [`MAX_CONNECTIONS`] at once), so one slow client cannot hold up
+/// the others. Stops after `max_requests` connections when given (used by
+/// tests), once those connections are answered.
 pub fn serve(listener: TcpListener, cfg: &HttpConfig, max_requests: Option<usize>) -> Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let addr = listener.local_addr()?;
     check_bind(&addr, cfg)?;
-    for (i, conn) in listener.incoming().enumerate() {
-        match conn {
-            Ok(stream) => {
-                if let Err(e) = handle_connection(stream, cfg) {
-                    eprintln!("api: {e:#}");
+    let active = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for (i, conn) in listener.incoming().enumerate() {
+            match conn {
+                Ok(stream) => {
+                    if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        busy(stream);
+                    } else {
+                        let active = Arc::clone(&active);
+                        scope.spawn(move || {
+                            let outcome =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    handle_connection(stream, cfg)
+                                }));
+                            match outcome {
+                                Ok(Err(e)) => eprintln!("api: {e:#}"),
+                                Err(_) => eprintln!("api: a request handler panicked"),
+                                Ok(Ok(())) => {}
+                            }
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
                 }
+                Err(e) => eprintln!("api: accept failed: {e}"),
             }
-            Err(e) => eprintln!("api: accept failed: {e}"),
+            if max_requests.is_some_and(|m| i + 1 >= m) {
+                break;
+            }
         }
-        if max_requests.is_some_and(|m| i + 1 >= m) {
-            break;
-        }
-    }
+    });
     Ok(())
 }
 

@@ -43,6 +43,10 @@ pub fn generate_mutants(
         if parser.set_language(&file.language.ts_language()).is_err() {
             continue;
         }
+        // Too deeply nested: no mutants (the file is reported unanalysed).
+        if crate::analyzer::depth_refusal(&file.source).is_some() {
+            continue;
+        }
         let Some(tree) = parser.parse(&file.source, None) else {
             continue;
         };

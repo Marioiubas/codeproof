@@ -23,6 +23,71 @@ pub struct ScannedFile {
     pub source: String,
 }
 
+/// Files nested deeper than this are not parsed: the tree walkers recurse,
+/// and an adversarial file must not be able to exhaust the stack.
+pub const MAX_NESTING_DEPTH: usize = 2_000;
+
+/// Upper bound on the syntactic nesting depth of `source`, computed without
+/// parsing: the deepest run of open brackets, or of indentation levels.
+/// String and comment contents are counted too, so the bound is conservative.
+pub fn nesting_depth(source: &str) -> usize {
+    let mut brackets = 0usize;
+    let mut max = 0usize;
+    for b in source.bytes() {
+        match b {
+            b'(' | b'[' | b'{' => {
+                brackets += 1;
+                max = max.max(brackets);
+            }
+            b')' | b']' | b'}' => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
+    }
+    // Indentation levels (Python blocks nest without brackets).
+    let mut indents: Vec<usize> = vec![0];
+    for line in source.lines() {
+        let body = line.trim_start_matches([' ', '\t']);
+        if body.is_empty() || body.starts_with('#') {
+            continue;
+        }
+        let width = line.len() - body.len();
+        while indents.len() > 1 && width < *indents.last().unwrap_or(&0) {
+            indents.pop();
+        }
+        if width > *indents.last().unwrap_or(&0) {
+            indents.push(width);
+        }
+        max = max.max(indents.len() - 1);
+    }
+    max
+}
+
+/// Why `source` is not parsed, if it is nested beyond [`MAX_NESTING_DEPTH`].
+pub fn depth_refusal(source: &str) -> Option<String> {
+    let depth = nesting_depth(source);
+    (depth > MAX_NESTING_DEPTH).then(|| {
+        format!("too deeply nested to analyse safely (depth {depth} > {MAX_NESTING_DEPTH})")
+    })
+}
+
+/// Runs `f` on a thread with a large stack, so recursion over deep but
+/// admissible syntax trees cannot overflow the caller's (often 8 MB) stack.
+pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    const STACK: usize = 256 * 1024 * 1024;
+    std::thread::scope(|s| {
+        match std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(s, f)
+        {
+            Ok(h) => match h.join() {
+                Ok(v) => v,
+                Err(p) => std::panic::resume_unwind(p),
+            },
+            Err(e) => panic!("could not start an analysis thread: {e}"),
+        }
+    })
+}
+
 /// Builds a compiled `GlobSet` from exclude patterns.
 pub fn build_exclude_globset(excludes: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
@@ -41,6 +106,7 @@ pub fn build_exclude_globset(excludes: &[String]) -> Result<GlobSet> {
 pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec<ScannedFile>> {
     let excludes = build_exclude_globset(&config.project.exclude)?;
     let mut files = Vec::new();
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
     let walker = WalkBuilder::new(root)
         .hidden(false)
@@ -55,8 +121,15 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
             Err(_) => continue,
         };
         let path = entry.path();
-        if !path.is_file() {
+        // Symlinks are never followed: a link could point outside the
+        // repository (its target would be read and reported) or loop.
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
+        }
+        // A file reached through a linked directory is outside the tree too.
+        match fs::canonicalize(path) {
+            Ok(c) if c.starts_with(&canonical_root) => {}
+            _ => continue,
         }
         let rel = path
             .strip_prefix(root)
@@ -94,44 +167,47 @@ pub fn analyze_repo(
     config: &CodeProofConfig,
 ) -> Result<(Vec<ScannedFile>, Vec<FileAnalysis>)> {
     let files = collect_source_files(root, config)?;
-    let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
-    let packages = package_helpers(&files);
-    let mut analyses = Vec::with_capacity(files.len());
-    for file in &files {
-        // Contain analyzer panics to the file that caused them, so one
-        // pathological input yields a clear error naming the file instead of
-        // aborting the whole process with exit 101.
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            analyze_source_with_helpers(
-                &file.rel_path,
-                file.language,
-                &file.source,
-                Some(&ts_helpers),
-                packages.get(&file.rel_path),
-            )
-        }));
-        let analysis = match outcome {
-            Ok(result) => result?,
-            Err(payload) => {
-                let msg = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_string())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "unknown panic".to_string());
-                anyhow::bail!(
-                    "internal analyzer error in {}: {msg}. This is a CodeProof bug; please report it.",
-                    file.rel_path
-                );
-            }
-        };
-        analyses.push(analysis);
-    }
+    let analyses = with_large_stack(|| -> Result<Vec<FileAnalysis>> {
+        let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
+        let packages = package_helpers(&files);
+        let mut analyses = Vec::with_capacity(files.len());
+        for file in &files {
+            // Contain analyzer panics to the file that caused them, so one
+            // pathological input yields a clear error naming the file instead of
+            // aborting the whole process with exit 101.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                analyze_source_with_helpers(
+                    &file.rel_path,
+                    file.language,
+                    &file.source,
+                    Some(&ts_helpers),
+                    packages.get(&file.rel_path),
+                )
+            }));
+            let analysis = match outcome {
+                Ok(result) => result?,
+                Err(payload) => {
+                    let msg = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown panic".to_string());
+                    anyhow::bail!(
+                        "internal analyzer error in {}: {msg}. This is a CodeProof bug; please report it.",
+                        file.rel_path
+                    );
+                }
+            };
+            analyses.push(analysis);
+        }
+        Ok(analyses)
+    })?;
     Ok((files, analyses))
 }
 
 /// Parses and analyzes a single source file using its tree-sitter grammar.
 pub fn analyze_source(rel_path: &str, language: Language, source: &str) -> Result<FileAnalysis> {
-    analyze_source_with_helpers(rel_path, language, source, None, None)
+    with_large_stack(|| analyze_source_with_helpers(rel_path, language, source, None, None))
 }
 
 /// Helpers each file can see from the other files of its package (see
@@ -166,6 +242,9 @@ pub fn package_helpers(
             None => continue,
         };
         if share == Share::Nothing && typed.is_none() && f.language != Language::Python {
+            continue;
+        }
+        if depth_refusal(&f.source).is_some() {
             continue;
         }
         let mut parser = Parser::new();
@@ -267,6 +346,18 @@ fn analyze_source_with_helpers(
     ts_helpers: Option<&std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>>,
     package: Option<&crate::dataflow::helpers::FileHelpers>,
 ) -> Result<FileAnalysis> {
+    let is_test_file = Language::is_test_file(Path::new(rel_path));
+    if let Some(reason) = depth_refusal(source) {
+        return Ok(FileAnalysis {
+            path: rel_path.to_string(),
+            language,
+            is_test_file,
+            findings: Vec::new(),
+            tests: Vec::new(),
+            suppressed_findings: 0,
+            unanalyzed: Some(reason),
+        });
+    }
     let mut parser = Parser::new();
     parser
         .set_language(&language.ts_language())
@@ -280,7 +371,6 @@ fn analyze_source_with_helpers(
         .parse(source, None)
         .with_context(|| format!("Failed to parse {rel_path}"))?;
 
-    let is_test_file = Language::is_test_file(Path::new(rel_path));
     let mut analysis = FileAnalysis {
         path: rel_path.to_string(),
         language,
@@ -288,6 +378,7 @@ fn analyze_source_with_helpers(
         findings: Vec::new(),
         tests: Vec::new(),
         suppressed_findings: 0,
+        unanalyzed: None,
     };
 
     let root = tree.root_node();

@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.25.0] - 2026-12-15
+
+Hostile inputs, hermetic execution, safe outputs. Repository content can no longer abort, hang, escape or inject into CodeProof. Before this release, a single 24 KB file of nested parentheses killed the process (exit 134).
+
+### Changed (breaking)
+- **Too-deeply-nested files are not analysed.** A file nested beyond 2,000 levels (brackets or indentation) is reported as unanalysed instead of parsed. `verify` adds an INCONCLUSIVE gate per such file, and `scan` lists it and exits `3` when nothing blocks. `FileAnalysis` gains `unanalyzed` and `ScanResult` gains `unanalyzed`. Analysis runs on a 256 MB stack, so admissible depths cannot overflow it.
+- **Symlinks are never followed** by source discovery. A file whose canonical path leaves the project root is skipped, so a link such as `key.py -> ~/.ssh/id_rsa` is no longer read and quoted in findings.
+- **`scan --fail-on <critical|high|medium|low|none>`** (default `high`, the previous behaviour) sets the lowest blocking severity.
+- **SARIF** locations carry `uriBaseId: "%SRCROOT%"`, are relative to the git top level (a project in a subdirectory gets its prefix), and are percent-encoded. `originalUriBaseIds` describes the base. `render_sarif_findings_at`, `repo_prefix` and `encode_uri_path` are new.
+- **The GitHub Action** maps a scan exit `3` to INCONCLUSIVE, adds a `warnings` output, and annotates a scan PASS that still carries non-blocking findings.
+
+### Fixed
+- **Test commands:** the whole process group is killed after the command exits, not only on timeout, so a background child (`cmd &`) can neither outlive the run nor keep writing. Output readers wait only until the deadline (plus 2 s). A pipe held open past it (for example by a `setsid` descendant) is a timeout, never a pass.
+- **Mutation sandboxes:** mutants are written only to regular files whose canonical path lies in the workspace, opened with `O_NOFOLLOW`. Relative symlinks copied into a sandbox are re-validated against the sandbox root.
+- **Terminal output:** control characters (C0, C1, DEL) and bidirectional overrides from repository content are shown as visible `\u{..}` escapes whatever the colour policy. `--color never` used to strip only CSI sequences, so OSC 8 links, title changes and clipboard writes reached the terminal. Finding messages, snippets and paths are sanitised at the source too.
+- **SQLite contracts** drain stdout and stderr while the query runs, capped at 16 MiB. A result larger than the pipe buffer used to deadlock and be reported as a timeout.
+- **HTTP API:** each request has an absolute 30 s deadline, however slowly the client trickles bytes (the old per-read timeout let a slow client hold the server indefinitely). Connections are served concurrently (at most 32, then 503), so `/v1/version` answers while a slow client waits.
+- **Isolated mode** mounts the repository's `.git` read-only in the container. docs/THREAT_MODEL.md section 6 documents the residual risks.
+
 ## [0.24.0] - 2026-12-14
 
 Statistics are estimates, never proof. Every statistical and judgment path now enforces a minimum sample, a non-degenerate interval and coverage, and the bench measures itself honestly. This closes audit findings G4, G5, G6, G9, O4, O5 and O9 ([docs/AUDIT_0.22.md](docs/AUDIT_0.22.md)).

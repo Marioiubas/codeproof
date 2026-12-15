@@ -95,6 +95,16 @@ impl ContractAdapter for SqliteContractAdapter {
             }
         };
 
+        // Drain both pipes while waiting: a result larger than the pipe
+        // buffer would otherwise block sqlite3 and read as a timeout.
+        const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+        let out_pipe = child.stdout.take();
+        let err_pipe = child.stderr.take();
+        let out_reader =
+            std::thread::spawn(move || crate::runner::read_bounded(out_pipe, MAX_RESULT_BYTES));
+        let err_reader =
+            std::thread::spawn(move || crate::runner::read_bounded(err_pipe, 64 * 1024));
+
         let status = match child.wait_timeout(Duration::from_millis(timeout_ms)) {
             Ok(Some(st)) => st,
             Ok(None) => {
@@ -112,19 +122,18 @@ impl ContractAdapter for SqliteContractAdapter {
             }
         };
 
-        let output = match child.wait_with_output() {
-            Ok(o) => o,
-            Err(err) => {
-                return error_result(
-                    spec,
-                    raw_db,
-                    start,
-                    &format!("Failed reading output: {err}"),
-                );
-            }
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let (stdout, out_truncated) = out_reader.join().unwrap_or_default();
+        let (stderr, _) = err_reader.join().unwrap_or_default();
+        if out_truncated {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                &format!("SQLite result exceeds {MAX_RESULT_BYTES} bytes; narrow the query"),
+            );
+        }
+        let stdout = stdout.trim().to_string();
+        let stderr = stderr.trim().to_string();
 
         if !status.success() {
             return ContractResult {
