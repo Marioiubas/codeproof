@@ -750,3 +750,214 @@ require_exposure = true
         );
     }
 }
+
+mod infra_v2 {
+    use super::{check, run};
+    use serde_json::{Value, json};
+
+    fn deployment(image: &str, replicas: u64) -> Value {
+        json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "api", "namespace": "prod", "labels": {"app": "api"}},
+            "spec": {"replicas": replicas, "template": {"spec": {"containers": [
+                {"name": "api", "image": image}
+            ]}}}
+        })
+    }
+
+    fn live_of(obj: &Value) -> Value {
+        // The API server adds fields; they are not drift.
+        let mut l = obj.clone();
+        l["metadata"]["uid"] = json!("u-1");
+        l["spec"]["revisionHistoryLimit"] = json!(10);
+        l["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"] = json!("IfNotPresent");
+        l["status"] = json!({"readyReplicas": 3});
+        l
+    }
+
+    fn report(dir: &std::path::Path, planned: Value, live: Value) -> Value {
+        let m = dir.join("plan.json");
+        let l = dir.join("live.json");
+        let o = dir.join("out.json");
+        std::fs::write(&m, planned.to_string()).unwrap();
+        std::fs::write(&l, live.to_string()).unwrap();
+        run(&[
+            "infra",
+            "manifests",
+            m.to_str().unwrap(),
+            "--live",
+            l.to_str().unwrap(),
+            "--output",
+            o.to_str().unwrap(),
+        ]);
+        serde_json::from_str(&std::fs::read_to_string(&o).unwrap()).unwrap()
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn live_state_drift_is_observed_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = json!({"kind": "List", "items": [deployment("registry/api@sha256:aa", 3)]});
+        let same = json!({"kind": "List", "items": [
+            live_of(&deployment("registry/api@sha256:aa", 3)),
+            {"kind": "ConfigMap", "metadata": {"name": "extra", "namespace": "prod"}, "data": {}}
+        ]});
+        let r = report(dir.path(), planned.clone(), same);
+        let d = check(&r, "k8s.drift.Deployment.prod.api");
+        assert_eq!(d["verdict"], "pass", "{d}");
+        assert_eq!(d["kind"], "observed");
+        let s = check(&r, "k8s.drift");
+        assert_eq!(s["measurements"]["unmanaged_objects"], 1.0);
+
+        // Someone changed the image and scaled down by hand.
+        let drifted =
+            json!({"kind": "List", "items": [live_of(&deployment("registry/api:hotfix", 1))]});
+        let r = report(dir.path(), planned.clone(), drifted);
+        let d = check(&r, "k8s.drift.Deployment.prod.api");
+        assert_eq!(d["verdict"], "fail", "{d}");
+        let why = d["reasons"].to_string();
+        assert!(why.contains("spec.replicas"), "{why}");
+        assert!(why.contains("containers[0].image"), "{why}");
+
+        // Not deployed at all.
+        let r = report(dir.path(), planned, json!({"kind": "List", "items": []}));
+        let d = check(&r, "k8s.drift.Deployment.prod.api");
+        assert_eq!(d["verdict"], "fail");
+        assert!(d["reasons"].to_string().contains("not found"));
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn terraform_refresh_drift_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = json!({
+            "format_version": "1.2", "terraform_version": "1.9.0",
+            "resource_changes": [],
+            "resource_drift": [
+                {"address": "aws_s3_bucket.logs", "change": {"actions": ["update"]}},
+                {"address": "aws_iam_role.ci", "change": {"actions": ["no-op"]}}
+            ]
+        });
+        let p = dir.path().join("plan.json");
+        let o = dir.path().join("o.json");
+        std::fs::write(&p, plan.to_string()).unwrap();
+        run(&[
+            "infra",
+            "manifests",
+            p.to_str().unwrap(),
+            "--output",
+            o.to_str().unwrap(),
+        ]);
+        let r: Value = serde_json::from_str(&std::fs::read_to_string(&o).unwrap()).unwrap();
+        let d = check(&r, "terraform.drift");
+        assert_eq!(d["verdict"], "fail");
+        assert_eq!(d["measurements"]["drifted"], 1.0);
+        assert!(d["reasons"].to_string().contains("aws_s3_bucket.logs"));
+    }
+
+    fn import(dir: &std::path::Path, engine: &str, doc: Value, extra: &[&str]) -> Value {
+        let f = dir.join("in.json");
+        let o = dir.join("o.json");
+        std::fs::write(&f, doc.to_string()).unwrap();
+        let mut args = vec![
+            "import",
+            engine,
+            f.to_str().unwrap(),
+            "--output",
+            o.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out = run(&args);
+        assert!(o.exists(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_str(&std::fs::read_to_string(&o).unwrap()).unwrap()
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn opa_and_kyverno_results_import_with_their_evidence_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let conftest = json!([
+            {"filename": "deploy.json", "namespace": "main", "successes": 4,
+             "failures": [{"msg": "containers must not run as root"}], "warnings": []},
+            {"filename": "svc.json", "namespace": "main", "successes": 2,
+             "failures": [], "warnings": [{"msg": "no owner label"}]},
+            {"filename": "empty.json", "namespace": "main", "successes": 0}
+        ]);
+        let r = import(dir.path(), "opa", conftest, &[]);
+        let deploy = check(&r, "policy.conftest.deploy.json.main");
+        assert_eq!(deploy["verdict"], "fail");
+        assert_eq!(deploy["kind"], "static");
+        assert_eq!(
+            check(&r, "policy.conftest.svc.json.main")["verdict"],
+            "pass"
+        );
+        assert_eq!(
+            check(&r, "policy.conftest.empty.json.main")["verdict"],
+            "inconclusive"
+        );
+
+        let eval = json!({"result": [{"expressions": [
+            {"value": [], "text": "data.k8s.deny"},
+            {"value": ["no limits on api"], "text": "data.k8s.warn_limits"},
+            {"value": 42, "text": "data.k8s.count"}
+        ]}]});
+        let r = import(dir.path(), "opa", eval, &[]);
+        assert_eq!(check(&r, "policy.opa.data.k8s.deny")["verdict"], "pass");
+        assert_eq!(
+            check(&r, "policy.opa.data.k8s.warn_limits")["verdict"],
+            "fail"
+        );
+        assert_eq!(
+            check(&r, "policy.opa.data.k8s.count")["verdict"],
+            "inconclusive"
+        );
+
+        let cluster = json!({
+            "apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+            "metadata": {"name": "polr-ns-prod", "namespace": "prod", "uid": "9f1"},
+            "results": [
+                {"policy": "require-labels", "rule": "check-team", "result": "pass",
+                 "resources": [{"kind": "Pod", "namespace": "prod", "name": "a"}]},
+                {"policy": "require-labels", "rule": "check-team", "result": "fail",
+                 "message": "label team is required",
+                 "resources": [{"kind": "Pod", "namespace": "prod", "name": "b"}]},
+                {"policy": "disallow-latest", "rule": "tag", "result": "pass"},
+                {"policy": "restrict-hostpath", "rule": "hp", "result": "error"},
+                {"policy": "only-skipped", "rule": "r", "result": "skip"}
+            ]
+        });
+        let r = import(dir.path(), "kyverno", cluster.clone(), &[]);
+        let labels = check(&r, "policy.kyverno.require-labels.check-team");
+        assert_eq!(labels["verdict"], "fail");
+        assert_eq!(labels["kind"], "observed", "a report read from a cluster");
+        assert!(labels["reasons"].to_string().contains("Pod prod/b"));
+        assert_eq!(
+            check(&r, "policy.kyverno.disallow-latest.tag")["verdict"],
+            "pass"
+        );
+        assert_eq!(
+            check(&r, "policy.kyverno.restrict-hostpath.hp")["verdict"],
+            "inconclusive"
+        );
+        assert_eq!(
+            check(&r, "policy.kyverno.only-skipped.r")["verdict"],
+            "info"
+        );
+
+        // `kyverno apply` over files has no uid: static, unless overridden.
+        let mut offline = cluster;
+        offline["metadata"].as_object_mut().unwrap().remove("uid");
+        let r = import(dir.path(), "kyverno", offline.clone(), &[]);
+        assert_eq!(
+            check(&r, "policy.kyverno.disallow-latest.tag")["kind"],
+            "static"
+        );
+        let r = import(dir.path(), "kyverno", offline, &["--evidence", "observed"]);
+        assert_eq!(
+            check(&r, "policy.kyverno.disallow-latest.tag")["kind"],
+            "observed"
+        );
+        // Never "proven": these are not formal results.
+        assert!(!r.to_string().contains("proven"));
+    }
+}

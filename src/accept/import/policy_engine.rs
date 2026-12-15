@@ -1,0 +1,352 @@
+//! Policy-engine results as acceptance evidence: OPA/Rego (through
+//! `conftest test -o json` or `opa eval --format json`) and Kyverno
+//! (`PolicyReport` / `ClusterPolicyReport`, from the cluster or from
+//! `kyverno apply --policy-report -o json`).
+//!
+//! The evidence kind follows where the result came from. A policy run over
+//! files (conftest, `opa eval`, `kyverno apply`) describes what the
+//! manifests ask for: `static`. A PolicyReport read back from a cluster
+//! (it has `metadata.uid`) describes admitted resources: `observed`.
+//! `--evidence` overrides either.
+//!
+//! - conftest: one check per file, `policy.conftest.<file>`; any failure
+//!   fails it, warnings are reasons. A file no policy evaluated (no
+//!   successes and no failures) is inconclusive.
+//! - `opa eval`: one check per query expression, `policy.opa.<query>`. A
+//!   set or array of deny messages passes when empty; a boolean passes when
+//!   true; any other value cannot be judged and is inconclusive.
+//! - Kyverno: one check per policy rule, `policy.kyverno.<policy>.<rule>`,
+//!   over every resource it reported on: any `fail` fails it, any `error`
+//!   makes it inconclusive, `skip` alone is informational.
+
+use crate::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
+    sha256_hex,
+};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Engine {
+    /// `conftest test -o json` or `opa eval --format json`
+    Opa,
+    /// Kyverno PolicyReport / ClusterPolicyReport JSON
+    Kyverno,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum EvidenceOverride {
+    Static,
+    Observed,
+}
+
+#[derive(Debug, Clone)]
+pub struct PolicyImportOptions {
+    pub engine: Engine,
+    pub subject: Option<String>,
+    pub evidence: Option<EvidenceOverride>,
+}
+
+fn id_part(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if t.is_empty() { "_".into() } else { t }
+}
+
+fn msgs(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|m| match m.get("msg") {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => match m {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    },
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
+    let mut checks = Vec::new();
+    for file in v {
+        let name = file
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("input");
+        let ns = file
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("main");
+        let successes = file.get("successes").and_then(Value::as_u64).unwrap_or(0);
+        let failures = msgs(file.get("failures"));
+        let warnings = msgs(file.get("warnings"));
+        let exceptions = msgs(file.get("exceptions"));
+        let mut c = Check::new(
+            format!("policy.conftest.{}.{}", id_part(name), id_part(ns)),
+            format!("Rego policies in `{ns}` over {name}"),
+            kind,
+        )
+        .measure("successes", successes as f64)
+        .measure("failures", failures.len() as f64)
+        .measure("warnings", warnings.len() as f64)
+        .measure("exceptions", exceptions.len() as f64)
+        .attr("engine", "conftest")
+        .attr("file", name.to_string());
+        for f in &failures {
+            c = c.reason(format!("deny: {f}"));
+        }
+        for w in &warnings {
+            c = c.reason(format!("warn: {w}"));
+        }
+        for e in &exceptions {
+            c = c.reason(format!("exception: {e}"));
+        }
+        let verdict = if !failures.is_empty() {
+            CheckVerdict::Fail
+        } else if successes == 0 && warnings.is_empty() && exceptions.is_empty() {
+            c = c.reason("no policy evaluated this file");
+            CheckVerdict::Inconclusive
+        } else {
+            CheckVerdict::Pass
+        };
+        checks.push(c.verdict(verdict));
+    }
+    checks
+}
+
+fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
+    let results = v
+        .get("result")
+        .and_then(Value::as_array)
+        .context("`opa eval` output has no `result` array (an undefined query has none)")?;
+    let mut checks = Vec::new();
+    let mut n = 0usize;
+    for r in results {
+        for e in r
+            .get("expressions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            n += 1;
+            let text = e
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("expression{n}"));
+            let mut c = Check::new(
+                format!("policy.opa.{}", id_part(&text)),
+                format!("Rego query `{text}`"),
+                kind,
+            )
+            .attr("engine", "opa")
+            .attr("query", text.clone());
+            let verdict = match e.get("value") {
+                Some(Value::Array(a)) => {
+                    c = c.measure("violations", a.len() as f64);
+                    for m in msgs(Some(&Value::Array(a.clone()))).iter().take(10) {
+                        c = c.reason(format!("deny: {m}"));
+                    }
+                    if a.is_empty() {
+                        CheckVerdict::Pass
+                    } else {
+                        CheckVerdict::Fail
+                    }
+                }
+                Some(Value::Object(o)) if o.is_empty() => CheckVerdict::Pass,
+                Some(Value::Bool(true)) => CheckVerdict::Pass,
+                Some(Value::Bool(false)) => {
+                    c = c.reason("the query evaluated to false");
+                    CheckVerdict::Fail
+                }
+                other => {
+                    c = c.reason(format!(
+                        "the query's value {} is neither a deny set nor a boolean",
+                        other
+                            .map(Value::to_string)
+                            .unwrap_or_else(|| "(none)".into())
+                    ));
+                    CheckVerdict::Inconclusive
+                }
+            };
+            checks.push(c.verdict(verdict));
+        }
+    }
+    if checks.is_empty() {
+        bail!("`opa eval` output has no expressions: the query was undefined");
+    }
+    Ok(checks)
+}
+
+fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
+    // (policy, rule) -> (pass, fail, warn, error, skip, messages)
+    let mut rules: BTreeMap<(String, String), [usize; 5]> = BTreeMap::new();
+    let mut why: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for rep in reports {
+        for r in rep
+            .get("results")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let policy = r.get("policy").and_then(Value::as_str).unwrap_or("?");
+            let rule = r.get("rule").and_then(Value::as_str).unwrap_or("?");
+            let key = (policy.to_string(), rule.to_string());
+            let slot = match r.get("result").and_then(Value::as_str) {
+                Some("pass") => 0,
+                Some("fail") => 1,
+                Some("warn") => 2,
+                Some("error") => 3,
+                Some("skip") => 4,
+                _ => 3,
+            };
+            rules.entry(key.clone()).or_default()[slot] += 1;
+            if slot != 0 && slot != 4 {
+                let res = r
+                    .get("resources")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .map(|o| {
+                        format!(
+                            "{} {}/{}",
+                            o.get("kind").and_then(Value::as_str).unwrap_or("?"),
+                            o.get("namespace").and_then(Value::as_str).unwrap_or("-"),
+                            o.get("name").and_then(Value::as_str).unwrap_or("?")
+                        )
+                    })
+                    .unwrap_or_default();
+                let msg = r.get("message").and_then(Value::as_str).unwrap_or("");
+                let label = ["pass", "fail", "warn", "error", "skip"][slot];
+                let list = why.entry(key).or_default();
+                if list.len() < 5 {
+                    list.push(format!("{label}: {res}: {msg}"));
+                }
+            }
+        }
+    }
+    let mut checks = Vec::new();
+    for ((policy, rule), [pass, fail, warn, error, skip]) in rules {
+        let mut c = Check::new(
+            format!("policy.kyverno.{}.{}", id_part(&policy), id_part(&rule)),
+            format!("Kyverno {policy}/{rule}"),
+            kind,
+        )
+        .measure("pass", pass as f64)
+        .measure("fail", fail as f64)
+        .measure("warn", warn as f64)
+        .measure("error", error as f64)
+        .measure("skip", skip as f64)
+        .attr("engine", "kyverno");
+        for w in why
+            .get(&(policy.clone(), rule.clone()))
+            .cloned()
+            .unwrap_or_default()
+        {
+            c = c.reason(w);
+        }
+        let verdict = if fail > 0 {
+            CheckVerdict::Fail
+        } else if error > 0 {
+            CheckVerdict::Inconclusive
+        } else if pass + warn > 0 {
+            CheckVerdict::Pass
+        } else {
+            c = c.reason("the rule matched no resource (skipped everywhere)");
+            CheckVerdict::Info
+        };
+        checks.push(c.verdict(verdict));
+    }
+    checks
+}
+
+/// Imports one policy-engine result file.
+pub fn import(path: &Path, opts: &PolicyImportOptions) -> Result<AcceptanceReport> {
+    let raw = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let v: Value =
+        serde_json::from_slice(&raw).with_context(|| format!("{} is not JSON", path.display()))?;
+    let forced = opts.evidence.map(|e| match e {
+        EvidenceOverride::Static => EvidenceKind::Static,
+        EvidenceOverride::Observed => EvidenceKind::Observed,
+    });
+    let (checks, source_kind, limitation) = match opts.engine {
+        Engine::Opa => {
+            let kind = forced.unwrap_or(EvidenceKind::Static);
+            if let Some(arr) = v.as_array() {
+                (
+                    conftest(arr, kind),
+                    "conftest",
+                    "Covers the Rego policies conftest loaded, over the files it was given",
+                )
+            } else {
+                (
+                    opa_eval(&v, kind)?,
+                    "opa-eval",
+                    "Covers the evaluated query only, over the input it was given",
+                )
+            }
+        }
+        Engine::Kyverno => {
+            let reports: Vec<&Value> = match v.get("kind").and_then(Value::as_str) {
+                Some("PolicyReport" | "ClusterPolicyReport") => vec![&v],
+                Some(k) if k.ends_with("List") => v
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().collect())
+                    .unwrap_or_default(),
+                _ => bail!(
+                    "{} is not a Kyverno PolicyReport, ClusterPolicyReport or a list of them",
+                    path.display()
+                ),
+            };
+            let from_cluster = reports.iter().any(|r| r.pointer("/metadata/uid").is_some());
+            let kind = forced.unwrap_or(if from_cluster {
+                EvidenceKind::Observed
+            } else {
+                EvidenceKind::Static
+            });
+            (
+                kyverno(&reports, kind),
+                "kyverno",
+                "Covers the Kyverno policies that ran and the resources they reported on; a resource no policy matched is not in the report",
+            )
+        }
+    };
+    if checks.is_empty() {
+        bail!("{} holds no policy results", path.display());
+    }
+    let digest = sha256_hex(&raw);
+    let default_name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "policy".into());
+    let mut report = AcceptanceReport::new(
+        Subject {
+            kind: SubjectKind::Infrastructure,
+            name: opts.subject.clone().unwrap_or(default_name),
+            version: None,
+            digest: None,
+        },
+        checks,
+    );
+    report.sources.push(SourceRef {
+        kind: source_kind.into(),
+        path: path.to_string_lossy().into_owned(),
+        digest: format!("sha256:{digest}"),
+    });
+    report.limitations.push(limitation.into());
+    report.refresh_verdict();
+    Ok(report)
+}

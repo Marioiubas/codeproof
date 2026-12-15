@@ -22,6 +22,14 @@
 //!
 //! All of this is `static` evidence: it describes what the manifest asks for,
 //! not what the cluster or cloud did with it.
+//!
+//! Drift (v0.31) is `observed`: with `--live`, every object of a Kubernetes
+//! manifest is looked up in a live dump (`kubectl get … -o json`) by kind,
+//! namespace and name, and its `spec`, `data`, `stringData` and labels must
+//! appear in the live object as written (`k8s.drift.<Kind>.<namespace>.<name>`).
+//! Fields the API server adds are not drift; a missing object is. A
+//! Terraform plan's own `resource_drift` (what `terraform plan` found
+//! changed outside Terraform during refresh) becomes `terraform.drift`.
 
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
@@ -601,7 +609,215 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         summary = summary.attr("terraform_version", v);
     }
     checks.push(summary);
+    checks.extend(terraform_drift(plan));
     checks
+}
+
+fn object_key(obj: &Value) -> Option<(String, String, String)> {
+    Some((
+        obj.get("kind")?.as_str()?.to_string(),
+        obj.pointer("/metadata/namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_string(),
+        obj.pointer("/metadata/name")?.as_str()?.to_string(),
+    ))
+}
+
+/// Paths where `want` is not contained in `have`: objects by key (extra
+/// keys in `have` are allowed), arrays element by element with equal
+/// length, scalars by value (numbers numerically).
+fn subset_diffs(want: &Value, have: Option<&Value>, path: &str, out: &mut Vec<String>) {
+    let Some(have) = have else {
+        out.push(format!("{path}: missing"));
+        return;
+    };
+    match (want, have) {
+        (Value::Object(w), Value::Object(h)) => {
+            for (k, v) in w {
+                subset_diffs(v, h.get(k), &format!("{path}.{k}"), out);
+            }
+        }
+        (Value::Array(w), Value::Array(h)) => {
+            if w.len() != h.len() {
+                out.push(format!(
+                    "{path}: {} item(s) planned, {} live",
+                    w.len(),
+                    h.len()
+                ));
+                return;
+            }
+            for (i, (a, b)) in w.iter().zip(h).enumerate() {
+                subset_diffs(a, Some(b), &format!("{path}[{i}]"), out);
+            }
+        }
+        (Value::Number(a), Value::Number(b)) if a.as_f64() == b.as_f64() => {}
+        (a, b) if a == b => {}
+        (a, b) => out.push(format!("{path}: planned {a}, live {b}")),
+    }
+}
+
+/// `observed` drift checks: each object of `planned` against `live`.
+pub fn kubernetes_drift(planned: &Value, live: &Value) -> Vec<Check> {
+    let mut want = Vec::new();
+    flatten(planned, &mut want);
+    let mut have = Vec::new();
+    flatten(live, &mut have);
+    let live_by_key: std::collections::BTreeMap<_, &Value> = have
+        .iter()
+        .filter_map(|o| Some((object_key(o)?, o)))
+        .collect();
+    let mut checks = Vec::new();
+    let mut planned_keys = BTreeSet::new();
+    for obj in &want {
+        let Some(key) = object_key(obj) else { continue };
+        planned_keys.insert(key.clone());
+        let (kind, ns, name) = &key;
+        let mut c = Check::new(
+            format!("k8s.drift.{kind}.{ns}.{name}"),
+            format!("Live {kind} {ns}/{name} matches the manifest"),
+            EvidenceKind::Observed,
+        );
+        let Some(l) = live_by_key.get(&key) else {
+            checks.push(
+                c.verdict(CheckVerdict::Fail)
+                    .reason("not found in the live state"),
+            );
+            continue;
+        };
+        let mut diffs = Vec::new();
+        for field in ["spec", "data", "stringData"] {
+            if let Some(w) = obj.get(field) {
+                subset_diffs(w, l.get(field), field, &mut diffs);
+            }
+        }
+        if let Some(w) = obj.pointer("/metadata/labels") {
+            subset_diffs(
+                w,
+                l.pointer("/metadata/labels"),
+                "metadata.labels",
+                &mut diffs,
+            );
+        }
+        c = c.measure("differences", diffs.len() as f64);
+        if diffs.is_empty() {
+            c = c
+                .verdict(CheckVerdict::Pass)
+                .reason("every planned field is present in the live object as written");
+        } else {
+            for d in diffs.iter().take(5) {
+                c = c.reason(d.clone());
+            }
+            if diffs.len() > 5 {
+                c = c.reason(format!("… and {} more", diffs.len() - 5));
+            }
+            c = c.verdict(CheckVerdict::Fail);
+        }
+        checks.push(c);
+    }
+    let unmanaged: Vec<String> = live_by_key
+        .keys()
+        .filter(|k| !planned_keys.contains(*k))
+        .map(|(k, n, m)| format!("{k} {n}/{m}"))
+        .collect();
+    let mut summary = Check::new(
+        "k8s.drift",
+        "Live state compared with the manifest",
+        EvidenceKind::Observed,
+    )
+    .measure("planned_objects", planned_keys.len() as f64)
+    .measure("live_objects", live_by_key.len() as f64)
+    .measure("unmanaged_objects", unmanaged.len() as f64)
+    .measure(
+        "drifted_objects",
+        checks
+            .iter()
+            .filter(|c| c.verdict == CheckVerdict::Fail)
+            .count() as f64,
+    )
+    .verdict(if planned_keys.is_empty() {
+        CheckVerdict::Inconclusive
+    } else {
+        CheckVerdict::Info
+    });
+    if planned_keys.is_empty() {
+        summary = summary.reason("the manifest names no objects to compare");
+    }
+    if !unmanaged.is_empty() {
+        summary = summary.reason(format!(
+            "{} live object(s) are not in the manifest: {}",
+            unmanaged.len(),
+            unmanaged
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    checks.push(summary);
+    checks
+}
+
+/// `terraform.drift` from a plan's `resource_drift`.
+fn terraform_drift(plan: &Value) -> Option<Check> {
+    let drift = plan.get("resource_drift")?.as_array()?;
+    let addrs: Vec<String> = drift
+        .iter()
+        .filter(|d| {
+            strings(d.pointer("/change/actions"))
+                .iter()
+                .any(|a| a != "no-op")
+        })
+        .filter_map(|d| d.get("address")?.as_str().map(str::to_string))
+        .collect();
+    let mut c = Check::new(
+        "terraform.drift",
+        "Resources changed outside Terraform (found during refresh)",
+        EvidenceKind::Observed,
+    )
+    .measure("drifted", addrs.len() as f64);
+    c = if addrs.is_empty() {
+        c.verdict(CheckVerdict::Pass)
+            .reason("refresh found no changes made outside Terraform")
+    } else {
+        for a in addrs.iter().take(10) {
+            c = c.reason(format!("{a} changed outside Terraform"));
+        }
+        c.verdict(CheckVerdict::Fail)
+    };
+    Some(c)
+}
+
+/// Checks one manifest file against a live-state dump and returns an
+/// acceptance report with the static checks and the drift checks.
+pub fn check_with_live(
+    path: &Path,
+    live: &Path,
+    name: Option<&str>,
+    opts: &ManifestOptions,
+) -> Result<AcceptanceReport> {
+    let mut report = check(path, name, opts)?;
+    let (m, _) = load(path)?;
+    let Manifest::Kubernetes(planned) = m else {
+        bail!(
+            "--live compares Kubernetes objects; a Terraform plan carries its own drift (`resource_drift`)"
+        );
+    };
+    let raw = std::fs::read(live).with_context(|| format!("Failed to read {}", live.display()))?;
+    let live_v: Value = serde_json::from_slice(&raw)
+        .with_context(|| format!("{} is not JSON (`kubectl get … -o json`)", live.display()))?;
+    report.checks.extend(kubernetes_drift(&planned, &live_v));
+    report.sources.push(SourceRef {
+        kind: "kubernetes-live".into(),
+        path: live.to_string_lossy().into_owned(),
+        digest: format!("sha256:{}", sha256_hex(&raw)),
+    });
+    report.limitations.push(
+        "Drift compares the fields the manifest sets; a field the manifest leaves out is not compared, and the live dump is as fresh as when it was taken".into(),
+    );
+    report.refresh_verdict();
+    Ok(report)
 }
 
 /// Checks one manifest file and returns an acceptance report about it.

@@ -1116,7 +1116,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
 // import
 // ---------------------------------------------------------------------------
 
-use codeproof::accept::import::{aegisq, formal};
+use codeproof::accept::import::{aegisq, formal, policy_engine};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ImportSource {
@@ -1127,6 +1127,26 @@ pub enum ImportSource {
     Formal(FormalArgs),
     /// OpenTelemetry spans (OTLP/JSON) as agent-trace JSONL for `eval agent`
     Otel(OtelArgs),
+    /// OPA/Rego results: `conftest test -o json` or `opa eval --format json`
+    Opa(PolicyEngineArgs),
+    /// Kyverno PolicyReport / ClusterPolicyReport JSON
+    Kyverno(PolicyEngineArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PolicyEngineArgs {
+    /// The result JSON
+    pub file: PathBuf,
+    /// Subject the result is about (default: the file name)
+    #[arg(long)]
+    pub subject: Option<String>,
+    /// Evidence kind (default: static for results over files, observed for a
+    /// PolicyReport read from a cluster)
+    #[arg(long, value_enum)]
+    pub evidence: Option<codeproof::accept::import::policy_engine::EvidenceOverride>,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1176,9 +1196,25 @@ pub struct AegisqArgs {
     pub output: Option<PathBuf>,
 }
 
+fn import_policy_engine(p: PolicyEngineArgs, engine: policy_engine::Engine) -> Result<ExitCode> {
+    let report = policy_engine::import(
+        &p.file,
+        &policy_engine::PolicyImportOptions {
+            engine,
+            subject: p.subject,
+            evidence: p.evidence,
+        },
+    )?;
+    finish(&report, p.output.as_deref())
+}
+
 pub fn run_import(src: ImportSource) -> Result<ExitCode> {
     let a = match src {
         ImportSource::Aegisq(a) => a,
+        ImportSource::Opa(p) => return import_policy_engine(p, policy_engine::Engine::Opa),
+        ImportSource::Kyverno(p) => {
+            return import_policy_engine(p, policy_engine::Engine::Kyverno);
+        }
         ImportSource::Otel(o) => {
             let text = std::fs::read_to_string(&o.file)
                 .with_context(|| format!("Failed to read {}", o.file.display()))?;
@@ -1442,6 +1478,10 @@ pub enum InfraCommand {
         /// Port that may be open to the internet in a Terraform plan; repeatable
         #[arg(long = "allow-open-port")]
         allow_open_ports: Vec<u16>,
+        /// Live state (`kubectl get … -o json`) to compare the manifest with
+        /// (observed drift)
+        #[arg(long)]
+        live: Option<PathBuf>,
         /// Write the acceptance report here (default: stdout)
         #[arg(long, short)]
         output: Option<PathBuf>,
@@ -1461,6 +1501,7 @@ pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
             skip,
             require_digest,
             allow_open_ports,
+            live,
             output,
         } => {
             let opts = codeproof::accept::manifests::ManifestOptions {
@@ -1468,7 +1509,15 @@ pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
                 require_digest,
                 allow_open_ports: allow_open_ports.into_iter().collect(),
             };
-            let report = codeproof::accept::manifests::check(&manifest, name.as_deref(), &opts)?;
+            let report = match &live {
+                Some(l) => codeproof::accept::manifests::check_with_live(
+                    &manifest,
+                    l,
+                    name.as_deref(),
+                    &opts,
+                )?,
+                None => codeproof::accept::manifests::check(&manifest, name.as_deref(), &opts)?,
+            };
             finish(&report, output.as_deref())
         }
     }
