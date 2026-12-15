@@ -376,11 +376,32 @@ fn test_manifest_freshness_checks_and_60_case_benchmark() {
     // 2. Run the regression bench (60 locked cases, plus the 48
     // test-declaration cases of 0.26.0) and verify real measured metrics
     let bench = run_benchmark();
-    assert_eq!(bench.total_cases, 144);
-    assert_eq!(bench.defective_cases, 77);
-    assert_eq!(bench.clean_cases, 67);
+    // ... plus 16 cases per language compiled in since 0.30.0.
+    let (pd, pc) = polyglot_cases();
+    assert_eq!(bench.total_cases, 144 + pd + pc);
+    assert_eq!(bench.defective_cases, 77 + pd);
+    assert_eq!(bench.clean_cases, 67 + pc);
     // Scored per (case, rule) since 0.24.0: the five CP003 detections that
     // co-occur with an expected CP004 count against precision.
     assert!(bench.precision.unwrap() >= 0.85);
     assert!(bench.recall.unwrap() >= 0.90);
+}
+
+/// The 0.30 regression cases per compiled-in language: (defective, clean).
+fn polyglot_cases() -> (usize, usize) {
+    let mut d = 0;
+    let mut c = 0;
+    if cfg!(feature = "lang-kotlin") {
+        d += 9;
+        c += 7;
+    }
+    if cfg!(feature = "lang-csharp") {
+        d += 9;
+        c += 7;
+    }
+    if cfg!(feature = "lang-ruby") {
+        d += 10;
+        c += 6;
+    }
+    (d, c)
 }

@@ -376,11 +376,36 @@ fn binary_operator(node: Node<'_>) -> Option<Node<'_>> {
         .or_else(|| (node.child_count() == 3).then(|| node.child(1)).flatten())
 }
 
+/// The Kotlin grammar reads a call with explicit type arguments and a
+/// trailing lambda (`buildList<String> { … }`) as `buildList < String > {…}`.
+/// Those brackets are written against the name (no space before them), the
+/// `<` opens on a type name and the `>` closes one; mutating them cannot
+/// compile.
+fn kotlin_type_bracket(node: Node<'_>, op_node: Node<'_>, op: &str, source: &str) -> bool {
+    if !matches!(op, "<" | ">") {
+        return false;
+    }
+    let start = op_node.start_byte();
+    if source[..start].ends_with(char::is_whitespace) {
+        return false;
+    }
+    match op {
+        "<" => source[op_node.end_byte()..].starts_with(|c: char| c.is_ascii_uppercase()),
+        _ => node
+            .child(0)
+            .and_then(|l| l.utf8_text(source.as_bytes()).ok())
+            .is_some_and(|l| l.contains('<')),
+    }
+}
+
 fn try_kotlin_mutation(node: Node<'_>, file: &str, source: &str, out: &mut Vec<Mutant>) {
     match node.kind() {
         "binary_expression" => {
             if let Some(op_node) = binary_operator(node) {
                 let op = op_node.utf8_text(source.as_bytes()).unwrap_or("");
+                if kotlin_type_bracket(node, op_node, op, source) {
+                    return;
+                }
                 let allow_add = !touches_string(node, source, &['"']);
                 if let Some((repl, op_name)) = c_like_binary_replacement(op, allow_add) {
                     push_mutant(out, file, op_node, op, repl, op_name);

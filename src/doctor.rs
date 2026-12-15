@@ -183,6 +183,24 @@ const GRAMMAR_SAMPLES: &[(Language, &str)] = &[
 ];
 
 /// Loads every grammar and parses a sample with it.
+/// Languages whose cargo feature was off in this build: their files are
+/// not scanned, so say so rather than let a repository look clean.
+fn omitted_languages() -> String {
+    let off: Vec<&str> = GRAMMAR_SAMPLES
+        .iter()
+        .filter(|(l, _)| !l.is_compiled_in())
+        .map(|(l, _)| l.display_name())
+        .collect();
+    if off.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; not in this build, files skipped: {} (cargo features lang-*)",
+            off.join(", ")
+        )
+    }
+}
+
 pub fn grammar_smoke_test() -> DoctorCheck {
     let mut failed = Vec::new();
     let samples: Vec<&(Language, &str)> = GRAMMAR_SAMPLES
@@ -205,7 +223,11 @@ pub fn grammar_smoke_test() -> DoctorCheck {
         name: "tree-sitter grammars".to_string(),
         ok: failed.is_empty(),
         detail: if failed.is_empty() {
-            format!("{total}/{total} load and parse ({})", names.join(", "))
+            format!(
+                "{total}/{total} load and parse ({}){}",
+                names.join(", "),
+                omitted_languages()
+            )
         } else {
             format!(
                 "{}/{total} load and parse; failing: {} (grammar ABI mismatch with the tree-sitter runtime?)",

@@ -2,7 +2,7 @@
 //! production rules (placeholders, swallowed exceptions, mocks).
 
 use super::common::{self, Assertion, FoundTest};
-use super::{contains_placeholder_phrase, make_finding, node_text};
+use super::{make_finding, node_text};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestKind};
@@ -71,7 +71,8 @@ fn is_assertion_name(name: &str) -> bool {
     // (`.expect(…)`, `.expectClean()`).
     name.starts_with("assert")
         || name.starts_with("should")
-        || name.starts_with("expect")
+        // … but not `expectedTotal()`, a value for the test to compare.
+        || (name.starts_with("expect") && !name.starts_with("expected"))
         || matches!(
             name,
             "fail"
@@ -131,8 +132,8 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
             }
             let mut cur = Some(n);
             while let Some(c) = cur.filter(|c| c.kind() == "call_expression") {
-                if let Some((name, _)) = call_parts(c, source)
-                    && is_assertion_name(name)
+                if let Some((name, recv)) = call_parts(c, source)
+                    && (is_assertion_name(name) || is_chained_check(name, recv))
                 {
                     return Assertion::Yes;
                 }
@@ -146,6 +147,19 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
         _ => {}
     }
     Assertion::No
+}
+
+/// Fluent checks that fail the test, by their chain: MockMvc
+/// `.andExpect(…)`, Espresso `onView(…).check(matches(…))`, RestAssured
+/// `….then().statusCode(200)`.
+fn is_chained_check(name: &str, recv: Option<&str>) -> bool {
+    let Some(chain) = recv else { return false };
+    match name {
+        "andExpect" | "andExpectAll" => true,
+        "check" => chain.contains("onView(") || chain.contains("onData("),
+        "statusCode" | "body" | "contentType" | "header" | "time" => chain.contains(".then()"),
+        _ => false,
+    }
 }
 
 fn annotations(fun: Node<'_>, source: &str) -> Vec<String> {
@@ -176,7 +190,7 @@ fn has_modifier(fun: Node<'_>, source: &str, word: &str) -> bool {
 
 fn fun_name(fun: Node<'_>, source: &str) -> String {
     fun.child_by_field_name("name")
-        .map(|n| node_text(n, source).trim().to_string())
+        .map(|n| node_text(n, source).trim().trim_matches('`').to_string())
         .unwrap_or_else(|| "<anonymous>".into())
 }
 
@@ -364,7 +378,13 @@ fn walk(
             let name = fun_name(node, source);
             if let Some((kind, via)) = junit_test(node, source) {
                 let mut extra = common::preceding_comments(node, source);
-                extra.extend(annotations(node, source));
+                let anns = annotations(node, source);
+                // JUnit 4 `@Test(expected = E::class)` fails unless E is thrown.
+                let expects_throw = anns.iter().any(|a| {
+                    let c: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+                    c.starts_with("@Test(") && c.contains("expected=")
+                });
+                extra.extend(anns);
                 let t = FoundTest {
                     name,
                     node,
@@ -372,7 +392,7 @@ fn walk(
                     kind,
                     via,
                     extra_text: extra,
-                    hook_asserts: false,
+                    hook_asserts: expects_throw,
                 };
                 record(t, source, file, h, out);
                 return;
@@ -404,8 +424,7 @@ fn record(t: FoundTest<'_>, source: &str, file: &str, h: &FileHelpers, out: &mut
 
 fn production_fun(fun: Node<'_>, name: &str, source: &str, file: &str, out: &mut FileAnalysis) {
     let is_override = has_modifier(fun, source, "override");
-    let lower = name.to_ascii_lowercase();
-    if lower.starts_with("mock") || lower.starts_with("fake") || lower.starts_with("stub") {
+    if common::is_mock_name(name) {
         out.findings.push(make_finding(
             FindingKind::MockedProduction,
             Severity::High,
@@ -458,9 +477,9 @@ fn production_fun(fun: Node<'_>, name: &str, source: &str, file: &str, out: &mut
                     continue;
                 }
                 let compact: String = txt.chars().filter(|c| !c.is_whitespace()).collect();
-                let bare = compact.ends_with("NotImplementedError()")
+                let bare = compact.starts_with("throwNotImplementedError(")
                     || (compact.ends_with("UnsupportedOperationException()") && !is_override);
-                if bare || contains_placeholder_phrase(txt) {
+                if bare || common::is_placeholder_message(txt, true) {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
                         Severity::Critical,

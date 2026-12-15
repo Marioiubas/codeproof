@@ -14,7 +14,7 @@
 //! results = ["build/test-results/test/*.xml"]
 //! ```
 
-use crate::model::ObservedTests;
+use crate::model::{LocatedResult, ObservedTests};
 use globset::{Glob, GlobSetBuilder};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -37,6 +37,9 @@ pub struct Imported {
 /// Reads the results files under `root` matching `patterns` that were
 /// written at or after `since`.
 pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
+    // The run is over when its results are read: a later timestamp cannot
+    // have been written by it.
+    let until = SystemTime::now();
     let mut out = Imported::default();
     if patterns.is_empty() {
         return out;
@@ -63,6 +66,7 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
         .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | "node_modules")))
         .build();
     let (mut passed, mut failed, mut ignored) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mut located = BTreeSet::new();
     let mut formats = BTreeSet::new();
     let mut complete = true;
     let mut read = 0usize;
@@ -95,7 +99,13 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
             continue;
         }
         match meta.modified() {
-            Ok(m) if is_fresh(m, since) => {}
+            Ok(m) if is_fresh(m, since) && !is_future(m, until) => {}
+            Ok(m) if is_future(m, until) => {
+                out.refused.push(format!(
+                    "{rel_s}: modified after this run ended (clock skew or a restored file)"
+                ));
+                continue;
+            }
             Ok(_) => {
                 out.refused
                     .push(format!("{rel_s}: written before this test run (stale)"));
@@ -115,7 +125,20 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
         match parse(&text) {
             Some((format, results)) => {
                 formats.insert(format);
-                for (name, outcome) in results {
+                for (name, outcome, file) in results {
+                    if let Some(file) = file.filter(|f| !f.trim().is_empty()) {
+                        located.insert(LocatedResult {
+                            name,
+                            file,
+                            outcome: match outcome {
+                                Outcome::Passed => "passed",
+                                Outcome::Failed => "failed",
+                                Outcome::Ignored => "ignored",
+                            }
+                            .to_string(),
+                        });
+                        continue;
+                    }
                     match outcome {
                         Outcome::Passed => passed.insert(name),
                         Outcome::Failed => failed.insert(name),
@@ -137,6 +160,7 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
             passed: passed.into_iter().collect(),
             failed: failed.into_iter().collect(),
             ignored: ignored.into_iter().collect(),
+            located: located.into_iter().collect(),
         });
     }
     out
@@ -145,6 +169,13 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
 /// True for the formats this module reads (as opposed to runner output).
 pub fn is_file_format(format: &str) -> bool {
     matches!(format, "junit-xml" | "ctrf" | "trx" | "rspec-json")
+}
+
+/// Modified more than a second after `until`.
+fn is_future(modified: SystemTime, until: SystemTime) -> bool {
+    modified
+        .duration_since(until)
+        .is_ok_and(|d| d > std::time::Duration::from_secs(1))
 }
 
 /// Written at or after `since`, to the second: file systems with coarse
@@ -177,6 +208,13 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                 passed: join(a.passed, b.passed),
                 failed: join(a.failed, b.failed),
                 ignored: join(a.ignored, b.ignored),
+                located: a
+                    .located
+                    .into_iter()
+                    .chain(b.located)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
             })
         }
     }
@@ -189,7 +227,8 @@ enum Outcome {
     Ignored,
 }
 
-type Results = Vec<(String, Outcome)>;
+/// Name, outcome and, when the format reports it, the test's source file.
+type Results = Vec<(String, Outcome, Option<String>)>;
 
 /// Recognises the format by content and reads it.
 fn parse(text: &str) -> Option<(&'static str, Results)> {
@@ -223,7 +262,11 @@ fn parse_ctrf(tests: &[serde_json::Value]) -> Results {
                 "failed" => Outcome::Failed,
                 _ => Outcome::Ignored,
             };
-            (!name.is_empty()).then_some((name, outcome))
+            let file = t
+                .get("filePath")
+                .and_then(|f| f.as_str())
+                .map(str::to_string);
+            (!name.is_empty()).then_some((name, outcome, file))
         })
         .collect()
 }
@@ -238,7 +281,11 @@ fn parse_rspec(examples: &[serde_json::Value]) -> Results {
                 "failed" => Outcome::Failed,
                 _ => Outcome::Ignored,
             };
-            (!name.is_empty()).then_some((name, outcome))
+            let file = e
+                .get("file_path")
+                .and_then(|f| f.as_str())
+                .map(str::to_string);
+            (!name.is_empty()).then_some((name, outcome, file))
         })
         .collect()
 }
@@ -258,7 +305,7 @@ fn parse_trx(text: &str) -> Results {
         let no_args = full.split('(').next().unwrap_or(&full).trim();
         let leaf = no_args.rsplit('.').next().unwrap_or(no_args).trim();
         if !leaf.is_empty() {
-            out.push((leaf.to_string(), outcome));
+            out.push((leaf.to_string(), outcome, None));
         }
     }
     out
@@ -279,13 +326,18 @@ fn parse_junit(text: &str) -> Results {
         } else {
             Outcome::Passed
         };
-        // JUnit Platform names methods `adds()` and repetitions `adds()[1]`.
+        // JUnit Platform names methods `adds()`, repetitions `adds()[1]`
+        // and parameterised ones `param(int)[1]`; a `(` inside pytest's
+        // `test_x[a(1)]` parameters is not a signature.
         let mut n = name.trim();
-        if let Some(i) = n.find("()") {
-            n = &n[..i];
+        if let Some(i) = n.find('(')
+            && n.find('[').is_none_or(|b| i < b)
+        {
+            n = n[..i].trim_end();
         }
+        let file = attr(tag, "file");
         if !n.is_empty() {
-            out.push((n.to_string(), outcome));
+            out.push((n.to_string(), outcome, file));
         }
     }
     out
@@ -377,8 +429,9 @@ mod tests {
             passed: vec![],
             failed: vec![],
             ignored: vec![],
+            located: vec![],
         };
-        for (n, out) in r {
+        for (n, out, _) in r {
             match out {
                 Outcome::Passed => o.passed.push(n),
                 Outcome::Failed => o.failed.push(n),
@@ -477,6 +530,7 @@ mod tests {
             passed: vec!["a".into()],
             failed: vec![],
             ignored: vec![],
+            located: vec![],
         };
         let b = ObservedTests {
             formats: vec!["junit-xml".into()],
@@ -484,6 +538,7 @@ mod tests {
             passed: vec!["b".into()],
             failed: vec!["c".into()],
             ignored: vec![],
+            located: vec![],
         };
         let m = merge(Some(a), Some(b)).unwrap();
         assert_eq!(m.formats, vec!["junit-xml", "libtest"]);

@@ -770,6 +770,20 @@ pub struct ObservedTests {
     pub passed: Vec<String>,
     pub failed: Vec<String>,
     pub ignored: Vec<String>,
+    /// Results that name the file the test is in (RSpec JSON `file_path`,
+    /// CTRF `filePath`, JUnit `file`). They credit only a test in that file,
+    /// so two tests sharing a description cannot stand in for each other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub located: Vec<LocatedResult>,
+}
+
+/// One test result with the source file it reports.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LocatedResult {
+    pub name: String,
+    pub file: String,
+    /// `passed`, `failed` or `ignored`.
+    pub outcome: String,
 }
 
 /// Explicit policy verdict distinguishing observed failure from inconclusive/missing evidence.

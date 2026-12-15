@@ -1029,7 +1029,7 @@ fn evaluate_single_requirement(
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
                 for t in &active_tests {
-                    match obs.observe(&t.name) {
+                    match obs.observe_at(&t.name, &t.file) {
                         Observation::Passed => {}
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ignored | Observation::NotObserved => {

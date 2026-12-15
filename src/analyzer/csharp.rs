@@ -2,7 +2,7 @@
 //! (placeholders, swallowed exceptions, mocks).
 
 use super::common::{self, Assertion, FoundTest};
-use super::{contains_placeholder_phrase, make_finding, node_text};
+use super::{make_finding, node_text};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestKind};
@@ -24,7 +24,16 @@ pub fn analyze(
         let name = method_name(n, source);
         if let Some((kind, via)) = test_attribute(n, source) {
             let mut extra = common::preceding_comments(n, source);
-            extra.extend(attributes(n, source));
+            let attrs = attributes(n, source);
+            // MSTest `[ExpectedException(typeof(E))]` fails unless E is thrown.
+            let expects_throw = attrs.iter().any(|a| {
+                let name = a.split('(').next().unwrap_or("").trim();
+                matches!(
+                    name.rsplit('.').next().unwrap_or(name),
+                    "ExpectedException" | "ExpectedExceptionAttribute"
+                )
+            });
+            extra.extend(attrs);
             let t = FoundTest {
                 name,
                 node: n,
@@ -32,7 +41,7 @@ pub fn analyze(
                 kind,
                 via,
                 extra_text: extra,
-                hook_asserts: false,
+                hook_asserts: expects_throw,
             };
             common::record_test(
                 t,
@@ -158,6 +167,11 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
         let name = name.split('<').next().unwrap_or(name).trim();
         let class = recv.map(|r| node_text(r, source).trim()).unwrap_or("");
         let class_last = class.rsplit('.').next().unwrap_or(class);
+        // `Assert.Inconclusive`, `Assert.Ignore` and `Assert.Pass` end the
+        // test without checking anything.
+        if class_last == "Assert" && matches!(name, "Inconclusive" | "Ignore" | "Pass") {
+            return Assertion::No;
+        }
         if matches!(
             class_last,
             "Assert"
@@ -168,6 +182,8 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
                 | "DirectoryAssert"
                 // Shouldly: `Should.Throw<T>(…)`, `Should.NotThrow(…)`.
                 | "Should"
+                // NSubstitute: `Received.InOrder(() => …)`.
+                | "Received"
         ) {
             return Assertion::Yes;
         }
@@ -182,7 +198,17 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
                     | "DidNotReceive"
                     | "ReceivedWithAnyArgs"
                     | "DidNotReceiveWithAnyArgs"
+                    // Moq property and event verification.
+                    | "VerifySet"
+                    | "VerifyGet"
+                    | "VerifyAdd"
+                    | "VerifyRemove"
+                    // HttpClient: throws unless the status is 2xx.
+                    | "EnsureSuccessStatusCode"
             )
+            // FakeItEasy: `A.CallTo(…).MustHaveHappenedOnceExactly()`.
+            || name.starts_with("MustHaveHappened")
+            || name.starts_with("MustNotHaveHappened")
         {
             return Assertion::Yes;
         }
@@ -213,10 +239,35 @@ fn has_modifier(n: Node<'_>, source: &str, word: &str) -> bool {
         .any(|c| c.kind() == "modifier" && node_text(c, source).trim() == word)
 }
 
+/// C# marks no interface implementation: an explicit implementation
+/// (`void IDisposable.Dispose() { }`), any method of a type with a base
+/// list (`class C : IObserver<int>`), or a hook in an abstract class may be
+/// empty on purpose.
+fn implements_or_hooks(m: Node<'_>, source: &str) -> bool {
+    let mut w = m.walk();
+    if m.children(&mut w)
+        .any(|c| c.kind() == "explicit_interface_specifier")
+    {
+        return true;
+    }
+    let mut p = m.parent();
+    while let Some(n) = p {
+        if matches!(
+            n.kind(),
+            "class_declaration" | "struct_declaration" | "record_declaration"
+        ) {
+            let mut w = n.walk();
+            return n.children(&mut w).any(|c| c.kind() == "base_list")
+                || has_modifier(n, source, "abstract");
+        }
+        p = n.parent();
+    }
+    false
+}
+
 fn production_method(m: Node<'_>, name: &str, source: &str, file: &str, out: &mut FileAnalysis) {
     let is_override = has_modifier(m, source, "override");
-    let lower = name.to_ascii_lowercase();
-    if lower.starts_with("mock") || lower.starts_with("fake") || lower.starts_with("stub") {
+    if common::is_mock_name(name) {
         out.findings.push(make_finding(
             FindingKind::MockedProduction,
             Severity::High,
@@ -233,6 +284,7 @@ fn production_method(m: Node<'_>, name: &str, source: &str, file: &str, out: &mu
         && !is_override
         && !has_modifier(m, source, "virtual")
         && !has_modifier(m, source, "partial")
+        && !implements_or_hooks(m, source)
         && !super::has_explanatory_comment(body, source)
     {
         out.findings.push(make_finding(
@@ -253,7 +305,9 @@ fn production_method(m: Node<'_>, name: &str, source: &str, file: &str, out: &mu
                 // `NotImplementedException` is the generated stub;
                 // `NotSupportedException` a deliberate refusal unless its
                 // message says otherwise.
-                if txt.contains("NotImplementedException") || contains_placeholder_phrase(txt) {
+                if txt.contains("NotImplementedException")
+                    || common::is_placeholder_message(txt, true)
+                {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
                         Severity::Critical,

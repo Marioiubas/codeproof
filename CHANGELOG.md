@@ -21,7 +21,33 @@ More languages and frameworks. Kotlin, C# and Ruby are analysed with the same ru
 ### Fixed (corpus triage)
 The first scan of the new corpus repositories raised false positives, now fixed and pinned by `corpus_false_positives_stay_fixed`: Android Lint `.expect*()` chains, Kotlin `check()` and `assertFailsWith<E> { }`, Shouldly `Should.Throw`, RSpec `it(*args)` wrappers, SimpleCov `skip { }` filters, expectations in `before` hooks, and `raise NotImplementedError` with an interpolated dispatch message.
 
+### Fixed (adversarial debug pass)
+An adversarial review of the first build confirmed these. `debug_pass_findings_stay_fixed` and `debug_pass_results_matching` cover them:
+- A Capybara `feature` group was reported as focused (`f` + `eature`). Only `fdescribe`/`fcontext`/`ffeature` and the like are.
+- RSpec metadata was read from the whole argument text, so a description such as "sets focus: true" marked an example focused or skipped. Metadata is now read from symbol and `key: value` arguments only, and `:skip` and `:pending` symbols are recognised.
+- An error message that only mentioned a domain word (`"Todo #{id} not found"`, `raise TodoAlreadyDone`) was a Critical placeholder in Kotlin, C# and Ruby. A message is now a placeholder only when it says so: `TODO`/`FIXME`/`TBD` in capitals, a message that is only `todo`/`stub`/`placeholder` or starts with `todo:`, or "not implemented" phrasing. Names such as `stubborn_retry` are no longer mocks.
+- Empty C# interface implementations were placeholders: explicit implementations (`void IDisposable.Dispose() { }`), methods of a type with a base list, and hooks in an abstract class may be empty.
+- A Ruby `# @req(…)` comment above the first test of a class or group, or on the first line of a test body, was not read, so the requirement matched no test.
+- Kotlin backtick test names kept their backticks, so runner results never matched them.
+- JUnit XML names with parameter types (`param(int)[1]`, `withDir(Path)`) never matched. The name is now cut at the first `(`.
+- A result that names its file (RSpec JSON `file_path`, CTRF `filePath`, JUnit `file`) credited any test with the same description. It now credits only a test in that file.
+- A results file dated after the run (clock skew, or a restored cache) was accepted as fresh. It is now refused.
+- Kotlin generic calls with a trailing lambda (`buildList<String> { … }`) produced mutants that cannot compile.
+- Tests that check through MockMvc `andExpect`, Espresso `check`, RestAssured `then()`, JUnit 4 `@Test(expected = …)`, MSTest `[ExpectedException]`, FakeItEasy `MustHaveHappened…`, Moq `VerifySet`/`VerifyGet`, NSubstitute `Received.InOrder`, `EnsureSuccessStatusCode`, mocha `expects`, `Minitest::Mock#verify` and `should_receive` were reported as assertionless.
+- `val expected = expectedTotal()` counted as a Kotlin assertion, and `Assert.Inconclusive`/`Assert.Ignore`/`Assert.Pass` as C# assertions.
+- `expect(stack.pop).to eq(stack.pop)` was reported as tautological. In Ruby a dotted operand sends a message each time it is evaluated.
+- `doctor` now names the languages left out of a build, whose files are skipped.
+
 ### Known limitations
+- Not fixed from the debug pass:
+  - Tautology folding misses C# named arguments (`Assert.Equal(expected: 1, actual: 1)`), `Assert.That(true, Is.True)`, `Assert.Null(null)` and Ruby `assert_nil nil`.
+  - `NotImplementedException` in C# property accessors and constructors is not reported.
+  - Ruby `rescue => e; nil` and `x rescue nil` are not reported as swallowed.
+  - Kotest `config(enabled = false)` and `ExpectSpec` leaves are not read.
+  - `x.Should();` with no matcher counts as an assertion.
+  - Ruby endless methods and C# expression-bodied properties get no mutants.
+  - TRX and JUnit results without a `file` attribute still match by leaf name.
+  - Java shares the substring placeholder check and the missing mock APIs.
 - The new languages have no data-flow rules (`CP009`, `CP012`, `CP013`) and are not in the symbol index, so helpers in other files are credited by package scope as before 0.29.
 - Packs add assertion names only; skip and focus vocabularies are still built in.
 - PHP is not supported.

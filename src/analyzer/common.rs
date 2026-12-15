@@ -231,3 +231,80 @@ pub(crate) fn is_ignored_name(name: &str) -> bool {
         "ignored" | "ignore" | "expected" | "unused" | "_" | "_e" | "_ex" | "_ignored"
     )
 }
+
+/// The contents of the string literals in `text` (`"…"`, `'…'`, `` `…` ``,
+/// with C# `$"…"`/`@"…"` reading as `"…"`).
+fn string_literals(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let q = bytes[i];
+        if matches!(q, b'"' | b'\'' | b'`') {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != q {
+                j += if bytes[j] == b'\\' { 2 } else { 1 };
+            }
+            let end = j.min(bytes.len());
+            out.push(&text[start..end]);
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// True when a thrown or raised error's message says the code is
+/// unfinished. Ordinary messages that merely mention a domain word
+/// (`"Todo 5 not found"`, `"stub resolver offline"`) are not placeholders:
+/// - `TODO`, `FIXME`, `TBD` or `XXX` written in capitals as a word;
+/// - a message that is only `todo`, `stub`, `placeholder` or `fixme`, or
+///   starts with one followed by `:` (`"todo: wire up"`);
+/// - "not implemented", "not yet implemented", "unimplemented",
+///   "implement me", "to be implemented" (unless `generic` is false, for
+///   messages built by interpolation in abstract dispatch).
+pub(crate) fn is_placeholder_message(text: &str, generic: bool) -> bool {
+    string_literals(text).into_iter().any(|lit| {
+        let words = lit.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        if words
+            .clone()
+            .any(|w| matches!(w, "TODO" | "FIXME" | "TBD" | "XXX"))
+        {
+            return true;
+        }
+        let lower = lit.trim().to_ascii_lowercase();
+        let bare = lower.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        for marker in ["todo", "fixme", "stub", "placeholder", "tbd"] {
+            if bare == marker || lower.starts_with(&format!("{marker}:")) {
+                return true;
+            }
+        }
+        generic
+            && [
+                "not implemented",
+                "not yet implemented",
+                "unimplemented",
+                "implement me",
+                "to be implemented",
+            ]
+            .iter()
+            .any(|p| lower.contains(p))
+    })
+}
+
+/// A name that says it is a mock, fake or stub: the prefix must end a word
+/// (`mockUser`, `FakeClock`, `stub_api`, `Stub`), so `stubborn_retry` and
+/// `faker` are not.
+pub(crate) fn is_mock_name(name: &str) -> bool {
+    ["mock", "fake", "stub"].iter().any(|p| {
+        name.len() >= p.len()
+            && name.is_char_boundary(p.len())
+            && name[..p.len()].eq_ignore_ascii_case(p)
+            && name[p.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| c == '_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+    })
+}

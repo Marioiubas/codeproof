@@ -727,3 +727,393 @@ fn corpus_false_positives_stay_fixed() {
     );
     assert!(clean(&f, "lib/dispatcher.rb", "call"), "{f:?}");
 }
+
+const DBG_RB_SPEC: &str = r##"
+feature "User signs in" do
+  scenario "with valid details" do
+    expect(page).to have_content("Welcome")
+  end
+end
+
+RSpec.describe Form do
+  it "sets focus: true on the input element" do
+    expect(form.html).to include("autofocus")
+  end
+
+  it "honours the skip: option" do
+    expect(form.skip?).to eq(true)
+  end
+
+  it "is skipped by symbol", :skip do
+    expect(1).to eq(2)
+  end
+
+  it "is pending by symbol", :pending do
+    expect(1).to eq(2)
+  end
+
+  it "pops twice" do
+    expect(stack.pop).to eq(stack.pop)
+  end
+
+  it "mocks with mocha" do
+    Mailer.expects(:deliver).once
+    Signup.run
+  end
+
+  it "uses a minitest mock" do
+    mock = Minitest::Mock.new
+    mock.expect(:call, true)
+    Service.new(mock).run
+    mock.verify
+  end
+
+  it "uses the old syntax" do
+    Mailer.should_receive(:deliver)
+    Signup.run
+  end
+end
+"##;
+
+const DBG_RB_LIB: &str = r##"
+class TodosController
+  def show(id)
+    raise ActiveRecord::RecordNotFound, "Todo #{id} not found"
+  end
+
+  def complete(todo)
+    raise TodoAlreadyDone if todo.done?
+  end
+
+  def stubborn_retry
+    3
+  end
+
+  def later
+    raise "TODO: wire up the mailer"
+  end
+end
+"##;
+
+const DBG_KT_MAIN: &str = r#"
+class Todos {
+    fun find(id: Int): Todo = todos[id] ?: throw NoSuchElementException("Todo $id not found")
+    fun names(): List<String> = buildList<String> { add("a") }
+    fun later(): Int = throw IllegalStateException("TODO: implement")
+}
+"#;
+
+const DBG_KT_TEST: &str = r#"
+import org.junit.Test
+
+class WebTest {
+    @Test
+    fun mvc() {
+        mockMvc.perform(get("/")).andExpect(status().isOk)
+    }
+
+    @Test
+    fun espresso() {
+        onView(withId(R.id.title)).check(matches(isDisplayed()))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun throwsJunit4() {
+        service.run()
+    }
+
+    @Test
+    fun restAssured() {
+        given().get("/health").then().statusCode(200)
+    }
+
+    @Test
+    fun onlyComputesExpected() {
+        val expected = expectedTotal()
+        service.run()
+    }
+}
+"#;
+
+const DBG_CS_MAIN: &str = r#"
+using System;
+
+public class Todos : IDisposable, IObserver<int>
+{
+    public void Dispose() { }
+    void IDisposable.Dispose() { }
+    public void OnCompleted() { }
+    public void OnError(Exception e) { }
+    public Todo Find(int id) => todos[id] ?? throw new KeyNotFoundException($"Todo {id} not found");
+    public int Later() => throw new InvalidOperationException("TODO: implement");
+}
+
+public abstract class Base
+{
+    protected void Template() { }
+}
+
+public class Plain
+{
+    public void Run() { }
+}
+"#;
+
+const DBG_CS_TEST: &str = r#"
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+[TestClass]
+public class ServiceTests
+{
+    [TestMethod]
+    [ExpectedException(typeof(ArgumentNullException))]
+    public void ThrowsOnNull()
+    {
+        new Service(null);
+    }
+
+    [TestMethod]
+    public void FakeItEasy()
+    {
+        Run();
+        A.CallTo(() => repo.Save()).MustHaveHappenedOnceExactly();
+    }
+
+    [TestMethod]
+    public void MoqSetter()
+    {
+        Run();
+        mock.VerifySet(m => m.Name = "x");
+    }
+
+    [TestMethod]
+    public void InOrder()
+    {
+        Run();
+        Received.InOrder(() => repo.Save());
+    }
+
+    [TestMethod]
+    public async Task Http()
+    {
+        var response = await client.GetAsync("/");
+        response.EnsureSuccessStatusCode();
+    }
+
+    [TestMethod]
+    public void OnlyInconclusive()
+    {
+        Assert.Inconclusive("Not implemented");
+    }
+}
+"#;
+
+/// Findings confirmed by the 0.30 adversarial debug pass (CP-58).
+// @req(CP-58)
+#[test]
+fn debug_pass_findings_stay_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("spec/form_spec.rb", DBG_RB_SPEC),
+            ("app/controllers/todos_controller.rb", DBG_RB_LIB),
+            ("src/main/kotlin/Todos.kt", DBG_KT_MAIN),
+            ("src/test/kotlin/WebTest.kt", DBG_KT_TEST),
+            ("src/App/Todos.cs", DBG_CS_MAIN),
+            ("tests/App.Tests/ServiceTests.cs", DBG_CS_TEST),
+        ],
+    );
+    let f = scan(dir.path());
+    let spec = "spec/form_spec.rb";
+    // A Capybara `feature` is not `f` + `eature`.
+    assert!(clean(&f, spec, "feature"), "{f:?}");
+    // The description is not metadata; symbols are.
+    assert!(
+        clean(&f, spec, "sets focus: true on the input element"),
+        "{f:?}"
+    );
+    assert!(clean(&f, spec, "honours the skip: option"), "{f:?}");
+    assert!(
+        has(&f, "skipped_test", spec, "is skipped by symbol"),
+        "{f:?}"
+    );
+    assert!(
+        has(&f, "skipped_test", spec, "is pending by symbol"),
+        "{f:?}"
+    );
+    // `stack.pop` sends a message each time: not a tautology.
+    assert!(clean(&f, spec, "pops twice"), "{f:?}");
+    assert!(clean(&f, spec, "mocks with mocha"), "{f:?}");
+    assert!(clean(&f, spec, "uses a minitest mock"), "{f:?}");
+    assert!(clean(&f, spec, "uses the old syntax"), "{f:?}");
+
+    // A domain word in an error message is not a placeholder; TODO is.
+    let rb = "app/controllers/todos_controller.rb";
+    assert!(clean(&f, rb, "show"), "{f:?}");
+    assert!(clean(&f, rb, "complete"), "{f:?}");
+    assert!(clean(&f, rb, "stubborn_retry"), "{f:?}");
+    assert!(has(&f, "placeholder_impl", rb, "later"), "{f:?}");
+    let kt = "src/main/kotlin/Todos.kt";
+    assert!(clean(&f, kt, "find"), "{f:?}");
+    assert!(has(&f, "placeholder_impl", kt, "later"), "{f:?}");
+    let cs = "src/App/Todos.cs";
+    assert!(clean(&f, cs, "Find"), "{f:?}");
+    assert!(has(&f, "placeholder_impl", cs, "Later"), "{f:?}");
+
+    // Interface implementations and abstract hooks may be empty.
+    for m in ["Dispose", "OnCompleted", "OnError", "Template"] {
+        assert!(clean(&f, cs, m), "{m}: {f:?}");
+    }
+    assert!(has(&f, "placeholder_impl", cs, "Run"), "{f:?}");
+
+    let kt_test = "src/test/kotlin/WebTest.kt";
+    for t in ["mvc", "espresso", "throwsJunit4", "restAssured"] {
+        assert!(clean(&f, kt_test, t), "{t}: {f:?}");
+    }
+    assert!(
+        has(&f, "assertionless_test", kt_test, "onlyComputesExpected"),
+        "{f:?}"
+    );
+    let cs_test = "tests/App.Tests/ServiceTests.cs";
+    for t in ["ThrowsOnNull", "FakeItEasy", "MoqSetter", "InOrder", "Http"] {
+        assert!(clean(&f, cs_test, t), "{t}: {f:?}");
+    }
+    assert!(
+        has(&f, "assertionless_test", cs_test, "OnlyInconclusive"),
+        "{f:?}"
+    );
+
+    // No mutant inside `buildList<String> { … }`: it could not compile.
+    use codeproof::analyzer::ScannedFile;
+    use codeproof::language::Language;
+    let file = ScannedFile {
+        abs_path: kt.into(),
+        rel_path: kt.to_string(),
+        language: Language::Kotlin,
+        source: DBG_KT_MAIN.to_string(),
+    };
+    let mutants =
+        codeproof::mutation::operators::generate_mutants(&[file], None, 100, None).selected;
+    let line = DBG_KT_MAIN
+        .lines()
+        .position(|l| l.contains("buildList"))
+        .unwrap()
+        + 1;
+    assert!(
+        !mutants.iter().any(|m| m.line == line),
+        "{:?}",
+        mutants
+            .iter()
+            .map(|m| (m.line, m.operator.clone()))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// One repository with one requirement, verified with a results file.
+#[cfg(unix)]
+fn verify_results(files: &[(&str, &str)], tests: &str, command: &str) -> (i32, serde_json::Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, files);
+    let prod = files
+        .iter()
+        .find(|(p, _)| !p.contains("test") && !p.contains("spec"))
+        .unwrap()
+        .0;
+    fs::write(
+        root.join("codeproof.toml"),
+        format!(
+            "[project]\nname = \"e2e\"\ntest_command = {command:?}\nresults = [\"build/*\"]\n\n[[requirements]]\nid = \"REQ-1\"\ntitle = \"r\"\ntests = [{tests:?}]\nfiles = [{prod:?}]\n"
+        ),
+    )
+    .unwrap();
+    verify_json(root)
+}
+
+/// Results-file matching found wrong by the 0.30 debug pass (CP-58).
+#[cfg(unix)]
+// @req(CP-58)
+#[test]
+fn debug_pass_results_matching() {
+    // A `# @req` above the first test of a Minitest class maps it.
+    let (_, v) = verify_results(
+        &[
+            (
+                "lib/order.rb",
+                "class Order\n  def total\n    3\n  end\nend\n",
+            ),
+            (
+                "test/order_test.rb",
+                "class OrderTest < Minitest::Test\n  # @req(REQ-1)\n  def test_total\n    assert_equal 3, Order.new.total\n  end\nend\n",
+            ),
+        ],
+        "REQ-1",
+        "mkdir -p build && printf '<testsuite><testcase name=\"test_total\" classname=\"OrderTest\"/></testsuite>' > build/t.xml",
+    );
+    assert_eq!(v["verdict"], "pass", "{v}");
+
+    // Kotlin backtick names, and JUnit names with parameter types.
+    let kt = [
+        (
+            "src/main/kotlin/Calc.kt",
+            "fun add(a: Int, b: Int): Int = a + b\n",
+        ),
+        (
+            "src/test/kotlin/CalcTest.kt",
+            "class CalcTest {\n    @Test fun `adds two numbers`() { assertEquals(2, add(1, 1)) }\n    @ParameterizedTest @ValueSource(ints = [1]) fun param(i: Int) { assertEquals(i + 1, add(i, 1)) }\n}\n",
+        ),
+    ];
+    let (_, v) = verify_results(
+        &kt,
+        "adds two numbers",
+        "mkdir -p build && printf '<testsuite><testcase name=\"adds two numbers()\" classname=\"CalcTest\"/></testsuite>' > build/t.xml",
+    );
+    assert_eq!(v["verdict"], "pass", "{v}");
+    let (_, v) = verify_results(
+        &kt,
+        "param",
+        "mkdir -p build && printf '<testsuite><testcase name=\"param(int)[1]\" classname=\"CalcTest\"/></testsuite>' > build/t.xml",
+    );
+    assert_eq!(v["verdict"], "pass", "{v}");
+
+    // A result naming another file does not credit a same-named example.
+    let rb = [
+        (
+            "lib/order.rb",
+            "class Order\n  def total\n    3\n  end\nend\n",
+        ),
+        (
+            "spec/order_spec.rb",
+            "# @req(REQ-1)\nit \"returns the right value\" do\n  expect(Order.new.total).to eq(3)\nend\n",
+        ),
+        (
+            "spec/user_spec.rb",
+            "it \"returns the right value\" do\n  expect(User.new.name).to eq(\"a\")\nend\n",
+        ),
+    ];
+    let json = |file: &str| {
+        format!(
+            "mkdir -p build && printf '{{\"examples\":[{{\"description\":\"returns the right value\",\"status\":\"passed\",\"file_path\":\"./{file}\"}}]}}' > build/rspec.json"
+        )
+    };
+    let (_, v) = verify_results(&rb, "REQ-1", &json("spec/user_spec.rb"));
+    assert_ne!(v["verdict"], "pass", "{v}");
+    let (_, v) = verify_results(&rb, "REQ-1", &json("spec/order_spec.rb"));
+    assert_eq!(v["verdict"], "pass", "positive control: {v}");
+
+    // A file dated after the run cannot have been written by it.
+    let (code, v) = verify_results(
+        &kt,
+        "adds two numbers",
+        "mkdir -p build && printf '<testsuite><testcase name=\"adds two numbers()\"/></testsuite>' > build/t.xml && touch -d '+2 days' build/t.xml",
+    );
+    assert_eq!(v["verdict"], "inconclusive", "{v}");
+    assert_eq!(code, 3);
+    assert!(
+        v["test_run"]["refused_results"]
+            .to_string()
+            .contains("after this run"),
+        "{v}"
+    );
+}

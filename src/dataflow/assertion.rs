@@ -74,7 +74,7 @@ thread_local! {
 pub fn check_always_passes(family: Family, check: &Check) -> bool {
     match check {
         Check::Equal(a, b) => {
-            same_operand(a, b)
+            (same_operand(a, b) && !(family == Family::Ruby && ruby_sends_message(a)))
                 || (literal_bool(b) == Some(true) && truth(family, a) == Some(true))
                 || (literal_bool(a) == Some(true) && truth(family, b) == Some(true))
                 || (literal_bool(b) == Some(false) && truth(family, a) == Some(false))
@@ -700,6 +700,14 @@ fn literal_truth(family: Family, e: &str) -> Option<bool> {
         return Some(e.len() > 2);
     }
     None
+}
+
+/// Ruby calls need no parentheses: `stack.pop` sends a message each time
+/// it is evaluated, so `expect(stack.pop).to eq(stack.pop)` can fail. Only
+/// a literal or a local name is a pure repeat.
+fn ruby_sends_message(operand: &str) -> bool {
+    let o = strip_parens(operand.trim());
+    number(o).is_none() && (o.contains('.') || o.contains('[') || o.contains("::"))
 }
 
 /// `x == x`, `x is x`, `x === x`: the same pure operand on both sides.
