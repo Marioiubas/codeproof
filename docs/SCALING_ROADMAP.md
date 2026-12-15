@@ -440,6 +440,16 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Grammar crate ABI drift with tree-sitter 0.25. Mitigation: pin versions and add a grammar smoke test in `doctor`.
 - Binary bloat. Mitigation: optional cargo features per language family.
 
+
+**Status: shipped.** Deviations:
+- No `dataflow/<lang>.rs`: CP009, CP012 and CP013 are not implemented for Kotlin, C# or Ruby, and they are not in the symbol index.
+- Framework packs carry assertion vocabularies only. Skip and focus vocabularies are still built in.
+- PHP was not done.
+- Each language has 16 regression fixtures covering CP001–CP006 and CP016 (TP 105, FP 11, TN 87, FN 0 over the 192-case suite; the 95% precision interval is [0.838, 0.946]). There is no held-out corpus for the new languages, so the held-out criterion is not met.
+- The corpus has twelve pinned repositories with every new finding hand-triaged in `docs/BENCHMARKS.md`.
+- Binary size: the default build grows 81% (16.0 → 28.9 MB), outside the 35% budget. The planned mitigation shipped as cargo features (`lang-kotlin`, `lang-csharp`, `lang-ruby`): without them the binary grows 1%. They stay on by default.
+- Grammar crates are pinned in `Cargo.lock`, and `doctor` smoke-tests every compiled grammar.
+
 ---
 
 ## v0.31.0: IntelligenceOS acceptance at scale (models, agents, infrastructure)

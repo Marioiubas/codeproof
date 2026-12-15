@@ -94,6 +94,7 @@ class Sink : Listener { override fun onEvent(e: Event) {} }
 interface Port { fun open() {} }
 "#;
 
+// @req(CP-58)
 #[test]
 fn kotlin_junit_and_kotest() {
     let dir = tempfile::tempdir().unwrap();
@@ -162,6 +163,7 @@ const CS_MAIN: &str = r#"public class Calc {
 public interface IPort { void Open(); }
 "#;
 
+// @req(CP-58)
 #[test]
 fn csharp_xunit_nunit_mstest() {
     let dir = tempfile::tempdir().unwrap();
@@ -282,6 +284,7 @@ const RB_LIB: &str = r##"class Calc
 end
 "##;
 
+// @req(CP-58)
 #[test]
 fn ruby_rspec_and_minitest() {
     let dir = tempfile::tempdir().unwrap();
@@ -338,6 +341,7 @@ fn ruby_rspec_and_minitest() {
     assert!(clean(&f, l, "explained"));
 }
 
+// @req(CP-58)
 #[test]
 fn test_file_conventions_for_new_languages() {
     use codeproof::language::Language;
@@ -377,6 +381,7 @@ fn test_file_conventions_for_new_languages() {
     assert_eq!(Language::from_path(Path::new("a.rb")), Some(Language::Ruby));
 }
 
+// @req(CP-58)
 #[test]
 fn assertion_families_fold_tautologies() {
     use codeproof::dataflow::assertion::{Family, is_tautological};
@@ -416,6 +421,7 @@ fn assertion_families_fold_tautologies() {
     assert!(is_tautological(r, "expect(1).not_to eq(2)"));
 }
 
+// @req(CP-58)
 #[test]
 fn mutation_operators_cover_new_languages() {
     use codeproof::analyzer::ScannedFile;
@@ -477,6 +483,7 @@ fn mutation_operators_cover_new_languages() {
     assert!(!ops.iter().any(|o| o == "arith_add_to_sub"), "{ops:?}");
 }
 
+// @req(CP-58)
 #[test]
 fn framework_packs_credit_vocabularies_and_reject_unknown_languages() {
     let dir = tempfile::tempdir().unwrap();
@@ -532,6 +539,7 @@ fn verify_json(root: &Path) -> (i32, serde_json::Value) {
 }
 
 #[cfg(unix)]
+// @req(CP-58)
 #[test]
 fn results_files_are_evidence_only_when_written_by_this_run() {
     let dir = tempfile::tempdir().unwrap();
@@ -576,6 +584,7 @@ fn results_files_are_evidence_only_when_written_by_this_run() {
     assert!(refused.contains("stale"), "{refused}");
 }
 
+// @req(CP-58)
 #[test]
 fn doctor_smoke_tests_every_grammar() {
     let check = codeproof::doctor::grammar_smoke_test();
@@ -669,6 +678,7 @@ end
 /// Shouldly `Should.Throw`, an RSpec `it(*args)` wrapper, a SimpleCov
 /// `skip {}` filter, an expectation in a `before` hook, and an abstract
 /// dispatch message built with `#{}`.
+// @req(CP-58)
 #[test]
 fn corpus_false_positives_stay_fixed() {
     let dir = tempfile::tempdir().unwrap();

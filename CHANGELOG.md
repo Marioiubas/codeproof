@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.30.0] - 2026-12-15
+
+More languages and frameworks. Kotlin, C# and Ruby are analysed with the same rules as the other seven languages. Any test runner that writes JUnit XML, CTRF, TRX or RSpec JSON now yields per-test `observed` evidence. Projects can add assertion vocabularies as data (framework packs) without code changes. The real-repository corpus doubles to twelve pinned repositories, and every new finding is hand-triaged in `docs/BENCHMARKS.md`.
+
+### Added
+- **Kotlin** (`.kt`, `.kts`): JUnit 4/5 annotations, Kotest specs (`StringSpec`, `FunSpec`, `DescribeSpec`, `BehaviorSpec` and the others: `test`, `it`, `should`, `scenario`, `then`, with `x`/`f` prefixes for skipped and focused), MockK `verify`/`coVerify`/`confirmVerified`, Kotest `shouldBe` infix and chained matchers, kotlin.test `assert*`, `assertFailsWith<E> { }`, and stdlib `check`/`require`. Production rules: `TODO()`, `NotImplementedError`, empty non-override bodies, empty `catch` blocks.
+- **C#** (`.cs`): xUnit `[Fact]`/`[Theory]` (with `Skip =`), NUnit `[Test]`/`[TestCase]`/`[Ignore]`/`[Explicit]`, MSTest `[TestMethod]`/`[DataTestMethod]`/`[Ignore]`. Assertions: `Assert`, `ClassicAssert`, `CollectionAssert`, `StringAssert`, FluentAssertions `.Should()`, Shouldly `ShouldBe` and `Should.Throw`, Moq `Verify`, NSubstitute `Received`/`DidNotReceive`. Production rules: `NotImplementedException`, empty non-override/virtual/partial bodies, empty unfiltered `catch`.
+- **Ruby** (`.rb`): RSpec groups and examples (`describe`/`context`/`feature`/shared groups, `it`/`specify`/`example`/`scenario`/`its`, `x`/`f` prefixes, `skip:`/`focus:` metadata, examples without a block as pending), expectations in `before`/`around`/`after` hooks, and Minitest classes (`test_*` methods, `test "…" do`). Assertions: `expect(…).to`, `is_expected`, `assert*`/`refute*`/`flunk`, `must_*`/`wont_*`. Production rules: `raise NotImplementedError` or a `raise` whose message says the code is unfinished, and an empty `rescue`.
+- Test-file conventions for the three languages: Gradle source sets (`src/test`, `src/jvmTest`, …), `*Test.kt`/`*Spec.kt`/`*IT.kt`; `*.Tests` projects and `*Tests.cs`; `spec/`, `test/`, `*_spec.rb`, `*_test.rb`, `test_*.rb`.
+- Tautological-assertion folding for Kotlin (`x shouldBe x`), C# (`Assert.Equal(1, 1)`, `x.Should().Be(x)`) and Ruby (`expect(x).to eq(x)`, `assert_equal 1, 1`, where only `nil` and `false` are falsy).
+- Mutation operators for Kotlin, C# and Ruby: arithmetic, comparison and logical operators (including Ruby `and`/`or`), negation, and boolean literals. Operators inside strings are never mutated, and Ruby `===` is left alone.
+- **Results files** (`[project] results = ["build/test-results/**/*.xml"]`): JUnit XML, CTRF, Visual Studio TRX and RSpec JSON, detected by content. A file last modified before the test command started is refused as stale, and named in the report. If results files are configured but none from this run could be read, the verdict is inconclusive (exit 3). Limits: 64 MB per file, 10,000 files.
+- **Framework packs** (`[[framework_pack]]` with `name`, `language`, `assertions`): extra assertion names for a language family, credited only in files that mention them. Built-in packs: Gomega, pytest-check, Sinon, Hamkrest. An unknown language is a configuration error (exit 2).
+- **Cargo features** `lang-kotlin`, `lang-csharp`, `lang-ruby`, on by default. A build without them treats those extensions as unsupported. CI checks the build with `--no-default-features`.
+- `doctor` parses a sample in every grammar compiled into the binary, instead of reporting a fixed "7/7".
+- Bench: 48 regression cases (16 per language), bringing the regression suite to 192. Corpus: six repositories added (square/kotlinpoet, JakeWharton/timber, jbogard/MediatR, FluentValidation/FluentValidation, rack/rack, jnunemaker/httparty).
+- `CP-58` and `tests/v300_languages_tests.rs`.
+
+### Fixed (corpus triage)
+The first scan of the new corpus repositories raised false positives, now fixed and pinned by `corpus_false_positives_stay_fixed`: Android Lint `.expect*()` chains, Kotlin `check()` and `assertFailsWith<E> { }`, Shouldly `Should.Throw`, RSpec `it(*args)` wrappers, SimpleCov `skip { }` filters, expectations in `before` hooks, and `raise NotImplementedError` with an interpolated dispatch message.
+
+### Known limitations
+- The new languages have no data-flow rules (`CP009`, `CP012`, `CP013`) and are not in the symbol index, so helpers in other files are credited by package scope as before 0.29.
+- Packs add assertion names only; skip and focus vocabularies are still built in.
+- PHP is not supported.
+- Binary size: the default build is 28.9 MB (16.0 MB in 0.29, +81%); `--no-default-features` is 16.2 MB (+1%). The roadmap's 35% budget holds only without the new grammars; the C# grammar alone accounts for most of the growth.
+- Regression bench: TP 105, FP 11, TN 87, FN 0. The 6 new false positives are tautological-assertion fixtures that also count as assertionless (`CP003`), as with D15–D19. There is no held-out corpus for the new languages yet.
+
 ## [0.29.0] - 2026-12-15
 
 Scale II: a repository symbol index. Python, JavaScript/TypeScript, Java and Go imports are resolved to the files that define them, so a test is credited for an assertion made inside a helper only when its call resolves to that helper and the helper asserts. An unresolved import never grants credit: it is listed as an abstention, with the reason. `codeproof index` shows the index and `codeproof impact --base <REF>` selects the tests a change can reach.
