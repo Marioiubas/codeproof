@@ -25,6 +25,9 @@ An adversarial review of the first build confirmed these. The `debug_pass` tests
 - A remote report that ended before a ComputeMesh source was recorded was attested as signed by the same runner. Checks with `execution_mode = remote` now mark it unattested.
 - `argument_schema` rejected `5.0` as an integer; `tool_sequence` took the first matching transition, so overlapping globs rejected valid runs (it is now a nondeterministic automaton); DSSE payloads decoded from non-canonical base64, so one payload had several spellings.
 
+### Fixed (CI)
+- A policy rule compiled its `checks` glob on every evaluation, about 9 ms per 50-rule decision in a debug build. That made the 10,000-decision family-wise simulation take 150–320 s on CI runners, and `verify`'s own test run timed out. A pattern without glob syntax is now compared as a string; the whole v0.31 test file runs in about 8 s. `literal_and_glob_rule_patterns_select_the_same_checks` pins that literal and glob patterns select the same checks, and that matching stays case-sensitive.
+
 ## [0.30.0] - 2026-12-15
 
 More languages and frameworks. Kotlin, C# and Ruby are analysed with the same rules as the other seven languages. Any test runner that writes JUnit XML, CTRF, TRX or RSpec JSON now yields per-test `observed` evidence. Projects can add assertion vocabularies as data (framework packs) without code changes. The real-repository corpus doubles to twelve pinned repositories, and every new finding is hand-triaged in `docs/BENCHMARKS.md`.

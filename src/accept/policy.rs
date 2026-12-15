@@ -573,9 +573,18 @@ fn combine(checks: &[CheckOutcome], too_few: Option<String>) -> (RuleOutcome, Ve
 }
 
 fn evaluate_rule(rule: &Rule, reports: &[AcceptanceReport]) -> (RuleResult, Vec<CheckOutcome>) {
-    let matcher: GlobMatcher = Glob::new(&rule.checks)
-        .map(|g| g.compile_matcher())
-        .unwrap_or_else(|_| Glob::new("").unwrap().compile_matcher());
+    // A pattern without glob syntax matches exactly one id; comparing it as
+    // a string gives the same answer without compiling a matcher per call.
+    let literal = !rule.checks.contains(['*', '?', '[', ']', '{', '}', '\\']);
+    let matcher: Option<GlobMatcher> = (!literal).then(|| {
+        Glob::new(&rule.checks)
+            .map(|g| g.compile_matcher())
+            .unwrap_or_else(|_| Glob::new("").unwrap().compile_matcher())
+    });
+    let is_match = |id: &str| match &matcher {
+        Some(m) => m.is_match(id),
+        None => id == rule.checks,
+    };
     let mut matched: Vec<&Check> = Vec::new();
     for rep in reports {
         if let Some(kind) = rule.subject
@@ -583,7 +592,7 @@ fn evaluate_rule(rule: &Rule, reports: &[AcceptanceReport]) -> (RuleResult, Vec<
         {
             continue;
         }
-        matched.extend(rep.checks.iter().filter(|c| matcher.is_match(&c.id)));
+        matched.extend(rep.checks.iter().filter(|c| is_match(&c.id)));
     }
 
     let details: Vec<CheckOutcome> = matched

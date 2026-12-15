@@ -1586,3 +1586,30 @@ transitions = [
         assert!(attest::base64_decode("YWJ=").is_none());
     }
 }
+
+// @req(CP-59)
+#[test]
+fn literal_and_glob_rule_patterns_select_the_same_checks() {
+    let policy = Policy::parse(
+        "[policy]\nname = \"p\"\n\n[[rules]]\nid = \"lit\"\nchecks = \"model.c1\"\n\n[[rules]]\nid = \"glob\"\nchecks = \"model.c1*\"\n\n[[rules]]\nid = \"none\"\nchecks = \"model.C1\"\n",
+    )
+    .unwrap();
+    let cs = ["model.c1", "model.c10", "xmodel.c1"]
+        .iter()
+        .map(|id| wilson_check(id, 190, 200))
+        .collect();
+    let results = evaluate(&policy, &[AcceptanceReport::new(model_subject(), cs)]);
+    let matched = |id: &str| {
+        results
+            .iter()
+            .find(|r| r.rule == id)
+            .map(|r| r.matched_checks.clone())
+            .unwrap()
+    };
+    assert_eq!(matched("lit"), vec!["model.c1".to_string()]);
+    assert_eq!(
+        matched("glob"),
+        vec!["model.c1".to_string(), "model.c10".to_string()]
+    );
+    assert!(matched("none").is_empty(), "matching is case-sensitive");
+}
