@@ -1,5 +1,76 @@
 # Changelog
 
+## [0.32.0] - 2026-12-15
+
+Enterprise deployment and ecosystem. CodeProof can run as a shared service for many teams, and its decisions leave an auditable trail. Organisation policy can set a floor that teams cannot lower, and findings reach developers in pull requests and editors. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
+### Added
+- **Shared HTTP server.** In `codeproof api --listen`:
+  - Analysis runs on a fixed pool of workers (`--workers`) behind a bounded queue (`--queue`); a full queue is answered 503 at once.
+  - Connections are capped in total (`--max-connections`, 256) and per client address (`--per-ip`, 64).
+  - Tenants (`--tenants tenants.toml`) each have a token (read from the environment), a request rate (token bucket; 429 with `Retry-After`) and an in-flight cap.
+  - `/healthz` and `/readyz` need no token. `/metrics` serves Prometheus text: requests by route, status and tenant; analysis time; queue depth; busy workers; connections; and in-flight requests per tenant.
+- **Policy layers.** `gate --base-policy org.toml --base-policy team.toml --layer-key org.pub.pem` merges signed layers (purpose `policy-layer`) under the repository's policy.
+  - A layer may only tighten a rule it inherits; a loosening is refused with each change named.
+  - `[policy]` settings combine strictest-wins.
+  - The decision lists every layer with its digest and key id.
+  - `policy resolve` prints the merged policy.
+- **Transparency log.** `gate --log audit.jsonl` appends each decision; `audit append` adds approvals, revocations and policies.
+  - Entries are hash-chained, and `audit verify-log` detects any edit, deletion, insertion or reordering.
+  - `audit checkpoint` signs the size and head of the log; verifying against a checkpoint also detects truncation and replacement.
+  - `audit export --format siem` writes one flat JSON object per entry.
+  - Appends verify the chain first and take a lock file.
+- **Key revocation.** `--revoked revoked.txt` lists key ids.
+  - `gate` refuses (exit 2) when the evidence, approver, layer or signing key is listed.
+  - `check-decision` and `audit verify-log` reject signatures by listed keys.
+- **Fleet view.** `fleet report --repos repos.txt` summarises each repository by its latest stored report: verdict, pass rate, change and trend.
+  - A repository with no readable report is inconclusive.
+  - Unreadable files are listed.
+- **CI and editor integrations.**
+  - `scan --format github` writes workflow-command annotations, escaped so repository text cannot inject commands.
+  - `scan --format gitlab` writes a Code Quality report whose fingerprints survive line moves.
+  - The GitHub Action annotates PRs (`annotations: true`).
+  - There is a GitLab CI template, a Buildkite plugin and pre-commit hooks.
+  - `codeproof lsp` publishes scan findings as editor diagnostics on open and save, and clears them when fixed.
+- 22 tests (CP-60):
+  - log tampering in each form, including a forged entry with recomputed digests;
+  - truncation and replacement caught by a checkpoint;
+  - revoked keys;
+  - loosening layers rejected, and tightening layers merged;
+  - unsigned or edited layers refused;
+  - a gate run with layers, a log and revocation;
+  - the fleet view;
+  - annotation escaping and GitLab fingerprints;
+  - an LSP session that publishes and then clears a diagnostic;
+  - tenants rate-limited and metered;
+  - the tenants file;
+  - 200 concurrent clients all answered;
+  - a slow client and a per-address flood;
+  - analysis requests on the worker pool;
+  - five regression tests from the debug pass;
+  - the configurable test budget, applied and range-checked.
+
+### Fixed (adversarial debug pass)
+- A layer could loosen a family alpha that its base left at the default. Layers now merge effective alphas (0.05 when multiplicity is on) and keep the smaller.
+- Rejected connections were answered on the accept thread, so a flood of silent clients could stall it. Rejections are now answered on their own short-lived threads, with a fallback that does not wait.
+- `check-decision --revoked` checked only the record's signature. It now also checks policy layer keys, the approver key and evidence keys, and names the one that is revoked.
+- `audit append --kind decision` accepted any JSON. It now requires a decision record that matches its digest.
+- The language server cleared one folder's diagnostics when a second folder was opened. Published diagnostics are now tracked per root.
+- The language server mapped diagnostics to the resolved path when the editor named a symlinked root. It now uses the root the editor named.
+- Past 64 rejections at once, a rejected client could get a connection reset instead of its 503 (seen on macOS). The inline answer now reads what the client already sent, without waiting, before closing.
+- `api --queue 0` started a server that refused every analysis. It is now refused at startup, like zero workers or connections.
+- Token comparison no longer leaks the token's length (it compares SHA-256 digests in constant time).
+
+- **`project.test_timeout_secs`** in `codeproof.toml` sets how long `verify`'s test command may run, build included (default 180 s, 1 to 86400). Out-of-range values are refused. This repository sets 900, because its own suite reached about 165 s on macOS runners.
+
+### Changed
+- HTTP connection threads now only read requests and answer cheap routes, on a 512 KiB stack. Analysis runs on the workers, on the 256 MB analysis stack.
+- `HttpConfig` gains `tenants` and `limits`. Code that builds it with a struct literal needs `..HttpConfig::default()`.
+
+### Not in this release
+- KMS/HSM signing backends, the Backstage plugin and OpenTelemetry spans move to 0.33.
+- mTLS and OIDC are not built in; terminate them at a proxy.
+
 ## [0.31.0] - 2026-12-15
 
 Acceptance at scale for models, agents and infrastructure. Gating many statistical checks at once no longer multiplies false accepts, evaluations gate on their worst slice, agent contracts understand paths, URLs, argument schemas and call sequences, infrastructure checks see deployed state, and evaluation runs can be signed. Statistical evidence is still never called proof: the new Intelligence OS v1beta1 detail says, per check, which kind of claim it makes.

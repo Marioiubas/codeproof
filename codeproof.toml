@@ -1,6 +1,9 @@
 [project]
 name = "codeproof"
 test_command = "cargo test"
+# The suite builds and runs in a debug profile inside `verify`; on a slow
+# CI runner that took about 165 s of the default 180 s budget.
+test_timeout_secs = 900
 exclude = [
     "fixtures/**",
     "target/**",
@@ -485,4 +488,12 @@ title = "Acceptance at scale: Holm/BY multiplicity control keeps the family-wise
 criticality = "critical"
 files = ["src/accept/policy.rs", "src/accept/eval/model.rs", "src/accept/eval/agent.rs", "src/accept/manifests.rs", "src/accept/import/policy_engine.rs", "src/accept/attest.rs", "src/accept/intelos.rs"]
 tests = ["CP-59"]
+min_assertions = 10
+
+[[requirements]]
+id = "CP-60"
+title = "Enterprise deployment: a hash-chained transparency log of decisions with signed checkpoints that catch truncation; org → team → repo policy layers that may only tighten, signed and recorded in each decision; key revocation; a fleet view by latest report; GitHub and GitLab annotations that cannot inject commands; a language server; a multi-tenant HTTP server with per-tenant rates and in-flight caps, per-address connection caps, a bounded worker queue, probes and Prometheus metrics"
+criticality = "critical"
+files = ["src/accept/translog.rs", "src/accept/policy_layers.rs", "src/accept/keys.rs", "src/accept/fleet.rs", "src/annotations.rs", "src/lsp.rs", "src/api_http.rs"]
+tests = ["CP-60"]
 min_assertions = 10

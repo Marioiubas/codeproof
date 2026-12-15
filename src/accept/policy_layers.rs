@@ -1,0 +1,257 @@
+//! Organisation policy layers (v0.32): org → team → repo.
+//!
+//! An organisation publishes a base policy, teams and repositories add to
+//! it, and each layer may only make the policy stricter. [`merge`] combines
+//! a base with an override and refuses any change that loosens the base:
+//!
+//! - every base rule stays; a rule with the same id may only tighten:
+//!   a higher `min`, a lower `max`, higher `min_confidence`, `min_n`,
+//!   `min_trials`, `min_checks`, `min_agreement` and `min_level`, a narrower
+//!   `kinds` list, and the same `checks`, `metric` and `subject`;
+//! - new rules may be added;
+//! - `on_inconclusive` may go from `escalate` to `block`, not back;
+//!   `require_all_checks_pass` and `require_signed_evidence` may be turned
+//!   on, not off; `multiplicity` may only get stronger (none → by → holm)
+//!   and `family_alpha` only lower; `subjects` may only narrow;
+//! - protected paths may be added, not removed, and `accept_v1_approvals`
+//!   may be turned off, not on.
+//!
+//! Layers are signed: each file carries an attestation for the purpose
+//! `policy-layer`, checked against the key of the layer above's owner, so a
+//! repository cannot swap the organisation's base. The merged policy's
+//! digest is what a decision records.
+
+use super::policy::{Multiplicity, OnInconclusive, Policy, Rule};
+use anyhow::{Result, bail};
+
+pub const PURPOSE: &str = "policy-layer";
+
+fn strength(m: Multiplicity) -> u8 {
+    match m {
+        Multiplicity::None => 0,
+        Multiplicity::By => 1,
+        Multiplicity::Holm => 2,
+    }
+}
+
+/// Every way `over` loosens `base`, one line each. Only what a layer
+/// states can loosen: rules with a base rule's id, and a `subjects` list
+/// that admits a kind the base does not. Everything else in `[policy]` and
+/// `[protect]` is combined strictest-wins by [`merge`], because a layer
+/// that leaves a field out gets the loosest default.
+pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
+    let mut out = Vec::new();
+    if !base.policy.subjects.is_empty() {
+        for s in &over.policy.subjects {
+            if !base.policy.subjects.contains(s) {
+                out.push(format!("subjects: adds {}", s.label()));
+            }
+        }
+    }
+    for or in &over.rules {
+        if let Some(br) = base.rules.iter().find(|r| r.id == or.id) {
+            rule_loosenings(br, or, &mut out);
+        }
+    }
+    out
+}
+
+fn rule_loosenings(b: &Rule, o: &Rule, out: &mut Vec<String>) {
+    let id = &b.id;
+    if b.checks != o.checks {
+        out.push(format!("rule {id}: checks {:?} → {:?}", b.checks, o.checks));
+    }
+    if b.metric != o.metric {
+        out.push(format!("rule {id}: metric {:?} → {:?}", b.metric, o.metric));
+    }
+    if b.subject != o.subject {
+        out.push(format!("rule {id}: subject changed"));
+    }
+    // (name, base, override, higher is stricter)
+    let floats = [
+        ("min", b.min, o.min, true),
+        ("max", b.max, o.max, false),
+        ("min_confidence", b.min_confidence, o.min_confidence, true),
+        ("min_agreement", b.min_agreement, o.min_agreement, true),
+    ];
+    for (name, bv, ov, up) in floats {
+        match (bv, ov) {
+            (Some(_), None) => out.push(format!("rule {id}: {name} removed")),
+            (Some(x), Some(y)) if (up && y < x) || (!up && y > x) => {
+                out.push(format!("rule {id}: {name} {x} → {y}"));
+            }
+            _ => {}
+        }
+    }
+    let counts = [
+        ("min_n", b.min_n, o.min_n),
+        ("min_trials", b.min_trials, o.min_trials),
+        ("min_checks", Some(b.min_checks), Some(o.min_checks)),
+    ];
+    for (name, bv, ov) in counts {
+        match (bv, ov) {
+            (Some(_), None) => out.push(format!("rule {id}: {name} removed")),
+            (Some(x), Some(y)) if y < x => out.push(format!("rule {id}: {name} {x} → {y}")),
+            _ => {}
+        }
+    }
+    match (b.min_level, o.min_level) {
+        (Some(_), None) => out.push(format!("rule {id}: min_level removed")),
+        (Some(x), Some(y)) if y < x => {
+            out.push(format!(
+                "rule {id}: min_level {} → {}",
+                x.label(),
+                y.label()
+            ));
+        }
+        _ => {}
+    }
+    if !b.kinds.is_empty() {
+        if o.kinds.is_empty() {
+            out.push(format!("rule {id}: kinds dropped (any kind)"));
+        }
+        for k in &o.kinds {
+            if !b.kinds.contains(k) {
+                out.push(format!("rule {id}: kinds adds {}", k.label()));
+            }
+        }
+    }
+}
+
+/// The base tightened by the override, or an error listing every
+/// loosening:
+/// - rules: base rules, each replaced by the override's rule of the same
+///   id (checked to be at least as strict), then the override's new rules;
+/// - `[policy]`: the override's name and version; the stricter of each
+///   setting (block over escalate, either `require_*` flag, the stronger
+///   multiplicity, the lower family alpha, the narrower subject list);
+/// - `[protect]`: the union of protected paths; v1 approvals only if both
+///   layers accept them.
+pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
+    let bad = loosenings(base, over);
+    if !bad.is_empty() {
+        bail!(
+            "policy `{}` loosens `{}`:\n  - {}",
+            over.policy.name,
+            base.policy.name,
+            bad.join("\n  - ")
+        );
+    }
+    let (b, o) = (&base.policy, &over.policy);
+    let mut m = over.clone();
+    m.policy.on_inconclusive = if b.on_inconclusive == OnInconclusive::Block
+        || o.on_inconclusive == OnInconclusive::Block
+    {
+        OnInconclusive::Block
+    } else {
+        OnInconclusive::Escalate
+    };
+    m.policy.require_all_checks_pass = b.require_all_checks_pass || o.require_all_checks_pass;
+    m.policy.require_signed_evidence = b.require_signed_evidence || o.require_signed_evidence;
+    m.policy.multiplicity = if strength(b.multiplicity) >= strength(o.multiplicity) {
+        b.multiplicity
+    } else {
+        o.multiplicity
+    };
+    // An unset family alpha is the default 0.05, not "no bound": compare
+    // effective levels, or a layer could raise the org's alpha by stating
+    // a value the org left at its default.
+    let effective = |p: &crate::accept::policy::PolicyMeta| {
+        (p.multiplicity != Multiplicity::None).then(|| p.family_alpha.unwrap_or(0.05))
+    };
+    m.policy.family_alpha = match (effective(b), effective(o)) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    };
+    if m.policy.multiplicity == Multiplicity::None {
+        m.policy.family_alpha = None;
+    }
+    if o.subjects.is_empty() {
+        m.policy.subjects = b.subjects.clone();
+    }
+    let mut rules: Vec<Rule> = base
+        .rules
+        .iter()
+        .map(|br| {
+            over.rules
+                .iter()
+                .find(|r| r.id == br.id)
+                .cloned()
+                .unwrap_or_else(|| br.clone())
+        })
+        .collect();
+    for r in &over.rules {
+        if !base.rules.iter().any(|b| b.id == r.id) {
+            rules.push(r.clone());
+        }
+    }
+    m.rules = rules;
+    let mut paths = base.protect.paths.clone();
+    for p in &over.protect.paths {
+        if !paths.contains(p) {
+            paths.push(p.clone());
+        }
+    }
+    m.protect.paths = paths;
+    m.protect.accept_v1_approvals =
+        base.protect.accept_v1_approvals && over.protect.accept_v1_approvals;
+    Ok(m)
+}
+
+/// Merges layers in order (org first), each checked against the result of
+/// the ones above it.
+pub fn merge_all(layers: &[Policy]) -> Result<Policy> {
+    let Some((first, rest)) = layers.split_first() else {
+        bail!("no policy layers");
+    };
+    let mut acc = first.clone();
+    for l in rest {
+        acc = merge(&acc, l)?;
+    }
+    Ok(acc)
+}
+
+/// One base layer as a decision records it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LayerRef {
+    pub name: String,
+    pub path: String,
+    pub digest: String,
+    pub key_id: String,
+}
+
+/// Loads base layers (outermost first), each with its attestation
+/// (`<file>.att.json`, purpose [`PURPOSE`]) checked against `key`, and
+/// merges `repo` under them.
+pub fn resolve(
+    bases: &[std::path::PathBuf],
+    key: &std::path::Path,
+    repo: &Policy,
+) -> Result<(Policy, Vec<LayerRef>)> {
+    use anyhow::Context;
+    let mut layers = Vec::new();
+    let mut refs = Vec::new();
+    for b in bases {
+        let mut att_path = b.as_os_str().to_owned();
+        att_path.push(".att.json");
+        let att_path = std::path::PathBuf::from(att_path);
+        let att = super::attest::load(&att_path).with_context(|| {
+            format!(
+                "base policy {} has no attestation {} (sign it with `attest sign --purpose {PURPOSE}`)",
+                b.display(),
+                att_path.display()
+            )
+        })?;
+        super::attest::require(&att, b, PURPOSE, key)?;
+        let lp = Policy::load(b)?;
+        refs.push(LayerRef {
+            name: lp.policy.policy.name.clone(),
+            path: lp.path.clone(),
+            digest: lp.digest.clone(),
+            key_id: att.key_id.clone(),
+        });
+        layers.push(lp.policy);
+    }
+    layers.push(repo.clone());
+    Ok((merge_all(&layers)?, refs))
+}

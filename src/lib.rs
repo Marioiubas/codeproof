@@ -26,11 +26,13 @@
 //! See `docs/ARCHITECTURE.md` for how the pieces fit together.
 
 pub mod accept;
+pub mod annotations;
 pub mod api;
 pub mod api_http;
 pub mod config;
 pub mod html;
 pub mod index;
+pub mod lsp;
 pub mod mcp;
 pub mod model;
 pub mod report;

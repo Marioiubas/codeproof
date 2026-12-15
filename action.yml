@@ -35,6 +35,9 @@ inputs:
   sarif-file:
     description: Where to write the SARIF report (upload it with github/codeql-action/upload-sarif).
     default: codeproof.sarif
+  annotations:
+    description: "In scan mode, annotate the changed lines of the pull request with each finding (\"true\"/\"false\"). No token or permission is needed."
+    default: "true"
 
 outputs:
   verdict:
@@ -73,6 +76,7 @@ runs:
         CP_BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
         CP_MUTATE: ${{ inputs.mutate }}
         CP_SARIF: ${{ inputs.sarif-file }}
+        CP_ANNOTATE: ${{ inputs.annotations }}
         NO_COLOR: "1"
       run: |
         # GitHub runs `shell: bash` with -e; CodeProof exit codes carry the verdict.
@@ -92,6 +96,17 @@ runs:
             codeproof scan "$CP_PATH" "${diff_args[@]}" --format sarif --output "$CP_SARIF"
             code=$?
             codeproof scan "$CP_PATH" "${diff_args[@]}" --format markdown --output "$out/summary.md" || true
+            if [ "$CP_ANNOTATE" = true ]; then
+              # Workflow commands on stdout become annotations. Finding paths
+              # are relative to the project root; GitHub wants them relative
+              # to the workspace.
+              prefix=""
+              if [ "$CP_PATH" != . ] && printf '%s' "$CP_PATH" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
+                prefix="${CP_PATH%/}/"
+              fi
+              codeproof scan "$CP_PATH" "${diff_args[@]}" --format github --fail-on none \
+                | sed "s|^\(::[a-z]* file=\)|\1${prefix}|" || true
+            fi
             case "$code" in 0) verdict=PASS;; 1) verdict=FAIL;; 3) verdict=INCONCLUSIVE;; *) verdict=ERROR;; esac
             warnings=$(grep -c '"ruleId"' "$CP_SARIF" 2>/dev/null || true)
             warnings=${warnings:-0}

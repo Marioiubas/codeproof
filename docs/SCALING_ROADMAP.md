@@ -528,6 +528,25 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - The scope is broad. Mitigation: KMS backends and Backstage may slip to 0.33 without blocking 1.0.
 - The security surface grows with the server. Mitigation: the THREAT_MODEL.md update and an external review are prerequisites for 1.0.
 
+**Status: shipped.** Deviations:
+- **Server.**
+  - mTLS and OIDC are not built in: terminate them at a fronting proxy (documented in OPERATIONS.md and THREAT_MODEL.md section 7).
+  - Tenants share one bounded first-come-first-served queue, with a per-tenant in-flight cap and token bucket, rather than a queue per tenant.
+  - Request deadlines cover reading the request (30 s), not analysis time.
+  - The load test runs 200 concurrent clients against `/v1/version` and asserts all are answered with p99 under 5 s on shared CI runners, not 10k mixed requests at p99 < 50 ms.
+- **Policy layers.**
+  - Signed with the existing `attest sign --purpose policy-layer`, not distributed via `pack`.
+  - `[policy]` settings combine strictest-wins rather than being rejected; only inherited rules (by id) and subject lists can be rejected as loosening.
+- **Transparency log.** A local hash-chained JSONL file with signed checkpoints. Truncation of the tail is detected only against a checkpoint; there are no witnesses. Integrity holds only up to the last externally stored checkpoint.
+- **Debug pass.** An adversarial review found and fixed seven issues (see the 0.32.0 changelog).
+- **Keys.**
+  - KMS/HSM backends slip to 0.33, as the risks allowed.
+  - Revocation is a list of key ids. It is all-or-nothing, since signatures carry no trusted time.
+- **Integrations.**
+  - The GitLab template and Buildkite plugin are exercised in this repository's CI through the same commands (GitLab report, annotations, pre-commit entry), not in GitLab or Buildkite runners.
+  - The LSP scans on open and save through the analysis cache. The 10k-file warm latency target was not measured.
+  - The Backstage plugin and OpenTelemetry spans slip to 0.33.
+
 ---
 
 ## v1.0.0 readiness milestone

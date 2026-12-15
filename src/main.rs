@@ -108,6 +108,10 @@ enum ScanFormat {
     Json,
     Markdown,
     Sarif,
+    /// GitHub Actions workflow commands (inline PR annotations)
+    Github,
+    /// GitLab Code Quality report (JSON)
+    Gitlab,
 }
 
 /// Formats for commands with terminal, JSON and Markdown renderers.
@@ -551,6 +555,24 @@ enum Commands {
         #[command(subcommand)]
         target: accept_cli::ExportTarget,
     },
+    /// Transparency log of gate decisions and approvals: append, verify,
+    /// checkpoint, export
+    Audit {
+        #[command(subcommand)]
+        command: accept_cli::AuditCommand,
+    },
+    /// Organisation policy layers: merge org → team → repo, only stricter
+    Policy {
+        #[command(subcommand)]
+        command: accept_cli::PolicyCommand,
+    },
+    /// Fleet view over many repositories' stored reports
+    Fleet {
+        #[command(subcommand)]
+        command: accept_cli::FleetCommand,
+    },
+    /// Language server over stdio: scan findings as editor diagnostics
+    Lsp,
     /// Start the Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio
     Mcp {
         /// Restrict all MCP tool file access to this workspace root (defaults to current working directory)
@@ -788,6 +810,16 @@ fn run() -> Result<ExitCode> {
                         "unanalyzed": scan.unanalyzed.iter().map(|(p, r)| serde_json::json!({"file": p, "reason": r})).collect::<Vec<_>>(),
                         "findings": scan.findings
                     }))?
+                ),
+                ScanFormat::Github => {
+                    codeproof::annotations::github(&scan.findings, &scan.unanalyzed)
+                }
+                ScanFormat::Gitlab => format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&codeproof::annotations::gitlab(
+                        &scan.findings,
+                        &scan.unanalyzed
+                    ))?
                 ),
                 ScanFormat::Markdown => {
                     let mut md = format!(
@@ -1309,6 +1341,13 @@ fn run() -> Result<ExitCode> {
         Commands::Attest { command } => accept_cli::run_attest(command),
         Commands::Remediation(a) => accept_cli::run_remediation(a),
         Commands::Pack { command } => accept_cli::run_pack(command),
+        Commands::Audit { command } => accept_cli::run_audit(command),
+        Commands::Policy { command } => accept_cli::run_policy(command),
+        Commands::Fleet { command } => accept_cli::run_fleet(command),
+        Commands::Lsp => {
+            let code = codeproof::lsp::serve(std::io::stdin().lock(), std::io::stdout().lock())?;
+            Ok(ExitCode::from(code as u8))
+        }
         Commands::Remote(a) => accept_cli::run_remote(a),
         Commands::Monitor(a) => accept_cli::run_monitor(a),
         Commands::Golden { command } => accept_cli::run_golden(command),

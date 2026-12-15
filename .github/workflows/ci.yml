@@ -148,6 +148,18 @@ jobs:
           test "$VERDICT" = FAIL
           python3 -c 'import json; d=json.load(open("demo.sarif")); assert d["version"]=="2.1.0" and d["runs"][0]["results"], "empty SARIF"'
 
+      - name: GitLab report, annotations and pre-commit hook on the fixture
+        run: |
+          set -u
+          codeproof scan fixtures/demo-auth --format gitlab --fail-on none --output gl.json
+          python3 -c 'import json; d=json.load(open("gl.json")); assert d and all(i["fingerprint"] and i["location"]["path"] for i in d), d'
+          codeproof scan fixtures/demo-auth --format github --fail-on none > gh.txt
+          grep -q '^::error file=' gh.txt
+          # The pre-commit hook's entry must block the planted defects.
+          if (cd fixtures/demo-auth && codeproof scan . --fail-on high >/dev/null); then
+            echo "the pre-commit entry passed a fixture with planted defects"; exit 1
+          fi
+
       - name: Verify mode on CodeProof itself must pass
         uses: ./
         with:
