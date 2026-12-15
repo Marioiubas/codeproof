@@ -25,7 +25,7 @@ Scale II: a repository symbol index. Python, JavaScript/TypeScript, Java and Go 
 - On 20,000 generated files (4 workers, cold, no cache) a scan takes 1.62 s against 1.17 s in 0.28 (+38%); on one worker 4.67 s against 3.83 s (+22%). The index build itself takes about 150 ms; most of the rest is extracting symbols from JavaScript production files, which 0.28 did not parse. Warm scans reuse cached symbols.
 
 ### Corpus
-- gson `SqlTypesGsonTest:54` is no longer assertionless: it calls `DefaultTypeAdaptersTest.testNullSerializationAndDeserialization`, which asserts. No other finding changed in gson, ripgrep, cobra, flask, express or requests.
+- gson `SqlTypesGsonTest:54` is no longer assertionless: it calls `DefaultTypeAdaptersTest.testNullSerializationAndDeserialization`, which asserts. No other finding changed in gson, ripgrep, cobra, flask, express or requests. The corpus baseline is lowered for it, and for flask `ignored_production_return` (11 → 10), a drop that 0.28 already produced but the baseline (last written in 0.22) did not record.
 - Index coverage: gson 1,148 imports resolved, 1,662 external, 20 abstained; flask 347 resolved, 7 abstained; express 142 resolved, 5 abstained; requests 3 abstained; cobra 2 Go modules.
 
 ### Deviations from the roadmap
