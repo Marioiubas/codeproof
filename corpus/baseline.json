@@ -27,7 +27,7 @@
   "gson": {
     "files": 271,
     "findings": {
-      "assertionless_test": 11,
+      "assertionless_test": 12,
       "disconnected_assertion": 1,
       "skipped_test": 18,
       "weak_oracle": 6

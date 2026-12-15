@@ -52,7 +52,7 @@ fn assertionless_in(report: &serde_json::Value, file: &str) -> bool {
 const PY_CHECKS: &str = "def assert_ok(x):\n    assert x > 0\n";
 const GO_MOD: &str = "module example.com/m\n\ngo 1.22\n";
 const GO_TESTUTIL: &str = "package testutil\n\nimport \"testing\"\n\nfunc Equal(t *testing.T, a, b int) {\n\tif a != b {\n\t\tt.Errorf(\"%d != %d\", a, b)\n\t}\n}\n";
-const JS_EXPECT: &str = "const assert = require('assert');\nfunction expectOk(v) {\n  assert.ok(v);\n}\nmodule.exports = { expectOk };\n";
+const JS_EXPECT: &str = "const { assert } = require('chai');\nfunction expectOk(v) {\n  assert.ok(v);\n}\nmodule.exports = { expectOk };\n";
 const JAVA_CHECKS: &str = "package com.acme.testing;\n\nimport static org.junit.Assert.assertTrue;\n\npublic final class Checks {\n  public static void checkValid(int x) {\n    assertTrue(x > 0);\n  }\n}\n";
 
 fn cases() -> Vec<Case> {
@@ -276,7 +276,7 @@ fn cases() -> Vec<Case> {
             files: &[
                 (
                     "helpers/expect.js",
-                    "import assert from 'assert';\nexport function expectOk(v) {\n  assert.ok(v);\n}\n",
+                    "import { assert } from 'chai';\nexport function expectOk(v) {\n  assert.ok(v);\n}\n",
                 ),
                 (
                     "src/a.test.js",
@@ -291,7 +291,7 @@ fn cases() -> Vec<Case> {
             files: &[
                 (
                     "helpers/expect.js",
-                    "import assert from 'assert';\nexport function expectOk(v) {\n  assert.ok(v);\n}\n",
+                    "import { assert } from 'chai';\nexport function expectOk(v) {\n  assert.ok(v);\n}\n",
                 ),
                 (
                     "src/a.test.js",
@@ -501,6 +501,210 @@ fn cases() -> Vec<Case> {
             test: "calc/calc_test.go",
             assertionless: true,
         },
+        // ---------------------------------------------------------------
+        // Adversarial debug pass: none of these may be credited.
+        Case {
+            name: "js: a production module importing node's assert is not a test helper",
+            files: &[
+                (
+                    "lib/parse.js",
+                    "const assert = require('assert');\nfunction parse(i) {\n  assert(typeof i === 'string');\n  return i.split(',');\n}\nmodule.exports = { parse };\n",
+                ),
+                (
+                    "test/parse.test.js",
+                    "const { parse } = require('../lib/parse');\n\ntest('parses', () => {\n  parse('a,b');\n});\n",
+                ),
+            ],
+            test: "test/parse.test.js",
+            assertionless: true,
+        },
+        Case {
+            name: "python: a method call on a value is not the same-named helper",
+            files: &[
+                (
+                    "app/core.py",
+                    "class Thing:\n    def check(self, x):\n        return x\n",
+                ),
+                (
+                    "testing/support.py",
+                    "def check(x):\n    assert x\n\ndef run_it(thing, x):\n    thing.check(x)\n",
+                ),
+                (
+                    "tests/test_a.py",
+                    "from app.core import Thing\nfrom testing.support import run_it\n\ndef test_collision():\n    run_it(Thing(), 0)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
+        Case {
+            name: "js: a method call on a parameter is not the same-named helper",
+            files: &[
+                (
+                    "support/helpers.js",
+                    "const { assert } = require('chai');\nfunction check(x) { assert.ok(x); }\nfunction build(api) { api.check(); }\nmodule.exports = { check, build };\n",
+                ),
+                (
+                    "test/a.test.js",
+                    "const { build } = require('../support/helpers');\nconst api = { check() { return 1; } };\n\ntest('collision', () => {\n  build(api);\n});\n",
+                ),
+            ],
+            test: "test/a.test.js",
+            assertionless: true,
+        },
+        Case {
+            name: "go: an interface method call is not the same-named helper",
+            files: &[
+                ("go.mod", GO_MOD),
+                (
+                    "testutil/util.go",
+                    "package testutil\n\nimport \"testing\"\n\nfunc Equal(t *testing.T, a, b int) {\n\tif a != b {\n\t\tt.Fatalf(\"no\")\n\t}\n}\n\ntype Cmp interface{ Equal(a, b int) bool }\n\nfunc Use(c Cmp) {\n\tc.Equal(1, 2)\n}\n",
+                ),
+                (
+                    "app/app.go",
+                    "package app\n\ntype C struct{}\n\nfunc (C) Equal(a, b int) bool { return a == b }\n",
+                ),
+                (
+                    "app/app_test.go",
+                    "package app\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/testutil\"\n)\n\nfunc TestCollision(t *testing.T) {\n\ttestutil.Use(C{})\n}\n",
+                ),
+            ],
+            test: "app/app_test.go",
+            assertionless: true,
+        },
+        Case {
+            name: "python: an imported helper redefined in the test file",
+            files: &[
+                ("testing/support.py", "def check(x):\n    assert x\n"),
+                (
+                    "tests/test_a.py",
+                    "from testing.support import check\n\ndef check(x):\n    return x\n\ndef test_redefined():\n    check(0)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
+        Case {
+            name: "python: an imported helper rebound to a local",
+            files: &[
+                ("testing/support.py", "def check(x):\n    assert x\n"),
+                (
+                    "tests/test_a.py",
+                    "from testing.support import check\n\ndef test_local():\n    check = print\n    check(0)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
+        Case {
+            name: "python: a name imported twice, the second does not assert",
+            files: &[
+                ("testing/a.py", "def check(x):\n    assert x\n"),
+                ("testing/b.py", "def check(x):\n    return x\n"),
+                (
+                    "tests/test_b.py",
+                    "from testing.a import check\nfrom testing.b import check\n\ndef test_rebound():\n    check(0)\n",
+                ),
+            ],
+            test: "tests/test_b.py",
+            assertionless: true,
+        },
+        Case {
+            name: "python: a re-export overridden in the package",
+            files: &[
+                (
+                    "testing/__init__.py",
+                    "from .a import check\nfrom .b import check\n",
+                ),
+                ("testing/a.py", "def check(x):\n    assert x\n"),
+                ("testing/b.py", "def check(x):\n    return x\n"),
+                (
+                    "tests/test_a.py",
+                    "from testing import check\n\ndef test_reexport():\n    check(0)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
+        Case {
+            name: "python: a function named like an asserting method",
+            files: &[
+                (
+                    "testing/support.py",
+                    "class Matcher:\n    def matches(self, x):\n        assert x\n\ndef matches(x):\n    return bool(x)\n",
+                ),
+                (
+                    "tests/test_a.py",
+                    "from testing.support import matches\n\ndef test_m():\n    matches(0)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: true,
+        },
+        Case {
+            name: "java: an unrelated call named like an imported class's asserting method",
+            files: &[
+                (
+                    "src/main/java/com/acme/Reader.java",
+                    "package com.acme;\n\npublic class Reader {\n    public String read() { return \"x\"; }\n}\n",
+                ),
+                (
+                    "src/testFixtures/java/com/acme/testing/Fixtures.java",
+                    "package com.acme.testing;\n\nimport static org.junit.Assert.assertNotNull;\n\npublic class Fixtures {\n    public static final String NAME = \"n\";\n    public static String read(String p) {\n        assertNotNull(p);\n        return p;\n    }\n}\n",
+                ),
+                (
+                    "src/test/java/com/acme/ReaderTest.java",
+                    "package com.acme;\n\nimport com.acme.testing.Fixtures;\nimport org.junit.Test;\n\npublic class ReaderTest {\n    @Test\n    public void readsSomething() {\n        Reader reader = new Reader();\n        String name = Fixtures.NAME;\n        reader.read();\n    }\n}\n",
+                ),
+            ],
+            test: "src/test/java/com/acme/ReaderTest.java",
+            assertionless: true,
+        },
+        Case {
+            name: "go: err.Error() in a support package is not a failure",
+            files: &[
+                ("go.mod", GO_MOD),
+                (
+                    "testutil/util.go",
+                    "package testutil\n\nfunc Describe(err error) string {\n\tif err == nil {\n\t\treturn \"\"\n\t}\n\treturn err.Error()\n}\n",
+                ),
+                (
+                    "app/app_test.go",
+                    "package app\n\nimport (\n\t\"errors\"\n\t\"testing\"\n\n\t\"example.com/m/testutil\"\n)\n\nfunc TestDescribe(t *testing.T) {\n\ttestutil.Describe(errors.New(\"x\"))\n}\n",
+                ),
+            ],
+            test: "app/app_test.go",
+            assertionless: true,
+        },
+        // Positive controls for the summary rules.
+        Case {
+            name: "python: a helper asserts if any resolved callee asserts",
+            files: &[
+                (
+                    "testing/support.py",
+                    "def quiet(x):\n    return x\n\ndef loud(x):\n    assert x\n\ndef both(x):\n    quiet(x)\n    loud(x)\n",
+                ),
+                (
+                    "tests/test_a.py",
+                    "from testing.support import both\n\ndef test_both():\n    both(1)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: false,
+        },
+        Case {
+            name: "python: an import of a helper with an unresolved callee does not shadow a scope helper",
+            files: &[
+                ("tests/helpers.py", "def check(x):\n    assert x\n"),
+                ("testing/support.py", "def check(x):\n    verify_thing(x)\n"),
+                (
+                    "tests/test_a.py",
+                    "from testing.support import check\n\ndef test_a():\n    check(1)\n",
+                ),
+            ],
+            test: "tests/test_a.py",
+            assertionless: false,
+        },
     ]
 }
 
@@ -708,4 +912,94 @@ fn impact_selects_a_test_whose_imports_were_abstained_on() {
     .unwrap();
     let r = impact(root);
     assert_eq!(selected(&r), ["tests/test_dyn.py"], "{r}");
+}
+
+// @req(CP-57)
+#[test]
+fn an_ambiguous_module_is_abstained_on() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        &[
+            ("a/util.py", "def f():\n    return 1\n"),
+            ("b/util.py", "def f():\n    return 2\n"),
+            (
+                "tests/test_u.py",
+                "import util\n\ndef test_u():\n    assert util.f() == 1\n",
+            ),
+        ],
+    );
+    let r = index_json(dir.path());
+    let reasons: Vec<&str> = r["abstentions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, ["ambiguous module"]);
+}
+
+// @req(CP-57)
+#[test]
+fn impact_follows_reexports_parent_conftests_and_transitive_abstentions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        &[
+            (
+                "src/math.ts",
+                "export function add(a: number, b: number) { return a + b; }\n",
+            ),
+            ("src/index.ts", "export { add } from './math';\n"),
+            (
+                "test/add.test.ts",
+                "import { add } from '../src';\n\ntest('add', () => {\n  expect(add(1, 2)).toBe(3);\n});\n",
+            ),
+            (
+                "py/tests/conftest.py",
+                "import pytest\n\n@pytest.fixture\ndef value():\n    return 1\n",
+            ),
+            (
+                "py/tests/unit/test_v.py",
+                "def test_v(value):\n    assert value == 1\n",
+            ),
+            (
+                "app/loader.py",
+                "import importlib\n\ndef load(name):\n    return importlib.import_module('plugins.' + name)\n",
+            ),
+            ("plugins/fast.py", "def run():\n    return 1\n"),
+            (
+                "tests/test_loader.py",
+                "from app.loader import load\n\ndef test_load():\n    assert load('fast').run() == 1\n",
+            ),
+        ],
+    );
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    write(
+        root,
+        &[
+            (
+                "src/math.ts",
+                "export function add(a: number, b: number) { return b + a; }\n",
+            ),
+            (
+                "py/tests/conftest.py",
+                "import pytest\n\n@pytest.fixture\ndef value():\n    return 2\n",
+            ),
+            ("plugins/fast.py", "def run():\n    return 2\n"),
+        ],
+    );
+    let r = impact(root);
+    let sel = selected(&r);
+    for t in [
+        "test/add.test.ts",
+        "py/tests/unit/test_v.py",
+        "tests/test_loader.py",
+    ] {
+        assert!(sel.iter().any(|s| s == t), "{t} not selected: {r}");
+    }
+    assert_eq!(r["everything"], false);
 }

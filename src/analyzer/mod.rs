@@ -632,14 +632,6 @@ impl PackageIndex {
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
             out.shadowed.extend(b.shadowed.iter().cloned());
-            // Java matches assertion helpers by method name.
-            if file.language == Language::Java {
-                out.asserting.extend(
-                    b.asserting
-                        .iter()
-                        .map(|c| c.rsplit('.').next().unwrap_or(c).to_string()),
-                );
-            }
         }
         (!out.is_empty()).then_some(out)
     }

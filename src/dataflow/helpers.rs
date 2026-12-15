@@ -69,6 +69,12 @@ pub struct FileHelpers {
     /// same-named helper of the package scope is not what it calls.
     #[serde(default)]
     pub shadowed: BTreeSet<String>,
+    /// Each non-asserting function's callees exactly as written
+    /// (`thing.check`, `h.check`, `check`), for the symbol index, which
+    /// must not resolve `thing.check` to a function named `check`. Per
+    /// file, like `foreign`.
+    #[serde(default)]
+    pub call_sites: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl FileHelpers {
@@ -139,11 +145,14 @@ impl FileHelpers {
     /// shares the helper's name.
     pub fn is_asserting_call(&self, callee: &str) -> bool {
         let callee = callee.trim();
-        if self.imported_asserting.contains(callee) {
-            return true;
-        }
+        // A name the file rebinds, or imports from a definition that does
+        // not assert, is never credited, even if one of its bindings
+        // asserts.
         if self.shadowed.contains(callee) {
             return false;
+        }
+        if self.imported_asserting.contains(callee) {
+            return true;
         }
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
         if !self.asserting.contains(base) {
@@ -163,6 +172,16 @@ impl FileHelpers {
         self.no_return.contains(base)
             && !self.asserting.contains(base)
             && !self.returns_value.contains(base)
+    }
+
+    /// Records `name`'s callees as written, for the symbol index.
+    fn record_call_sites(&mut self, name: &str, sites: BTreeSet<String>) {
+        if !sites.is_empty() && !self.asserting.contains(name) {
+            self.call_sites
+                .entry(name.to_string())
+                .or_default()
+                .extend(sites);
+        }
     }
 
     /// Records `name`'s callees, for [`FileHelpers::resolve`].
@@ -252,20 +271,39 @@ pub fn is_python_stdlib(top: &str) -> bool {
     )
 }
 
+/// True if a Go function body fails the test: a `testing` failure method
+/// on a test receiver (`t.Errorf`, `b.Fatal`, `s.T().FailNow`), testify, or
+/// `panic`. `err.Error()` is a string conversion, not a failure, so the
+/// receiver of the failure methods must look like a `*testing.T`.
 fn go_text_asserts(text: &str) -> bool {
-    [
+    if text.contains("assert.") || text.contains("require.") || text.contains("panic(") {
+        return true;
+    }
+    const FAILURES: &[&str] = &[
         ".Error(",
         ".Errorf(",
         ".Fatal(",
         ".Fatalf(",
         ".Fail(",
         ".FailNow(",
-        "assert.",
-        "require.",
-        "panic(",
-    ]
-    .iter()
-    .any(|m| text.contains(m))
+    ];
+    FAILURES.iter().any(|m| {
+        text.match_indices(m).any(|(i, _)| {
+            let before = &text[..i];
+            if before.ends_with("T()") {
+                return true;
+            }
+            let recv: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            matches!(recv.as_str(), "t" | "b" | "tb" | "f" | "tt" | "T" | "TB")
+        })
+    })
 }
 
 /// Collects Go helpers from a parsed `_test.go` file.
@@ -290,16 +328,19 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         // What it calls, by function name, so a helper that
                         // calls an asserting helper asserts too.
                         let mut callees = BTreeSet::new();
+                        let mut sites = BTreeSet::new();
                         let mut inner = vec![body];
                         while let Some(c) = inner.pop() {
                             if c.kind() == "call_expression"
                                 && let Some(f) = c.child_by_field_name("function")
                             {
                                 callees.insert(base_name(node_text(f, source)).to_string());
+                                sites.insert(as_written(node_text(f, source)));
                             }
                             let mut w = c.walk();
                             inner.extend(c.children(&mut w));
                         }
+                        h.record_call_sites(&name, sites);
                         h.record_calls(&name, callees);
                     }
                 }
@@ -466,6 +507,16 @@ pub fn package_scope(
     }
 }
 
+/// A callee as written, without whitespace (`thing\n  .check` →
+/// `thing.check`) or optional-chaining marks.
+fn as_written(callee: &str) -> String {
+    callee
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .replace("?.", ".")
+}
+
 fn base_name(callee: &str) -> &str {
     callee.rsplit(['.', ':']).next().unwrap_or(callee).trim()
 }
@@ -506,6 +557,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if !is_test && let Some(body) = n.child_by_field_name("body") {
                 let mut asserts = false;
                 let mut callees = BTreeSet::new();
+                let mut sites = BTreeSet::new();
                 let mut inner = vec![body];
                 while let Some(c) = inner.pop() {
                     if c.kind() == "method_invocation" {
@@ -513,7 +565,12 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             asserts = true;
                         }
                         if let Some(m) = c.child_by_field_name("name") {
-                            callees.insert(node_text(m, source).trim().to_string());
+                            let m = node_text(m, source).trim().to_string();
+                            sites.insert(match c.child_by_field_name("object") {
+                                Some(o) => format!("{}.{m}", as_written(node_text(o, source))),
+                                None => m.clone(),
+                            });
+                            callees.insert(m);
                         }
                     }
                     let mut w = c.walk();
@@ -522,6 +579,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 if asserts {
                     h.asserting.insert(name);
                 } else {
+                    h.record_call_sites(&name, sites);
                     h.record_calls(&name, callees);
                 }
             }
@@ -805,6 +863,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if !python_is_test_function(n, source, "") {
                 let mut asserts = false;
                 let mut callees = BTreeSet::new();
+                let mut sites = BTreeSet::new();
                 let mut inner = vec![body];
                 while let Some(c) = inner.pop() {
                     match c.kind() {
@@ -818,6 +877,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             }
                             if let Some(f) = c.child_by_field_name("function") {
                                 callees.insert(base_name(node_text(f, source)).to_string());
+                                sites.insert(as_written(node_text(f, source)));
                             }
                         }
                         // A nested function is a helper of its own.
@@ -830,6 +890,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 if asserts {
                     h.asserting.insert(name);
                 } else {
+                    h.record_call_sites(&name, sites);
                     h.record_calls(&name, callees);
                 }
             }
@@ -978,6 +1039,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             let name = node_text(name, source).trim().to_string();
             let mut asserts = false;
             let mut callees = BTreeSet::new();
+            let mut sites = BTreeSet::new();
             let mut inner = vec![body];
             while let Some(c) = inner.pop() {
                 if c.kind() == "call_expression"
@@ -988,6 +1050,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         asserts = true;
                     }
                     callees.insert(base_name(text).to_string());
+                    sites.insert(as_written(text));
                 }
                 let mut w = c.walk();
                 inner.extend(c.children(&mut w));
@@ -995,6 +1058,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if asserts {
                 h.asserting.insert(name);
             } else {
+                h.record_call_sites(&name, sites);
                 h.record_calls(&name, callees);
             }
         }

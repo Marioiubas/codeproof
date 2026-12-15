@@ -49,6 +49,13 @@ pub struct FileSymbols {
     /// package it can use without an import.
     #[serde(default)]
     pub references: BTreeSet<String>,
+    /// Names the file binds more than once, in any scope: two imports,
+    /// an import and a definition or assignment, a function and a method
+    /// (Python, JavaScript), or overloads (Java, Go methods). What such a
+    /// name refers to at a call depends on scope and order, so it is
+    /// never credited.
+    #[serde(default)]
+    pub rebound: BTreeSet<String>,
 }
 
 /// One import binding.
@@ -90,30 +97,129 @@ fn unquote(s: &str) -> String {
 /// Reads a file's definitions and imports.
 pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSymbols {
     let mut s = FileSymbols::default();
+    let mut binds: BTreeMap<String, usize> = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         match language {
-            Language::Python => python_node(n, source, &mut s),
+            Language::Python => python_node(n, source, &mut s, &mut binds),
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
-                js_node(n, source, &mut s)
+                js_node(n, source, &mut s, &mut binds)
             }
-            Language::Java => java_node(n, source, &mut s),
-            Language::Go => go_node(n, source, &mut s),
+            Language::Java => java_node(n, source, &mut s, &mut binds),
+            Language::Go => go_node(n, source, &mut s, &mut binds),
             Language::Rust => {}
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
+    for imp in &s.imports {
+        if !imp.local.is_empty() && matches!(imp.kind, ImportKind::Name(_) | ImportKind::Module) {
+            *binds.entry(imp.local.clone()).or_default() += 1;
+        }
+    }
+    s.rebound = binds
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(k, _)| k)
+        .collect();
     s.imports
         .sort_by(|a, b| (a.line, &a.local).cmp(&(b.line, &b.local)));
     s
 }
 
-fn python_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
+fn bind(binds: &mut BTreeMap<String, usize>, name: &str) {
+    let name = name.trim();
+    if !name.is_empty() {
+        *binds.entry(name.to_string()).or_default() += 1;
+    }
+}
+
+/// Every identifier a binding target names (`a`, `a, b`, `[a, *b]`,
+/// `{a, b: c}`), skipping attributes, subscripts and object keys.
+fn bind_targets(n: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
     match n.kind() {
-        "function_definition" => {
+        "identifier" | "shorthand_property_identifier_pattern" => bind(binds, node_text(n, source)),
+        "attribute" | "subscript" | "member_expression" | "subscript_expression" => {}
+        "pair_pattern" => {
+            if let Some(v) = n.child_by_field_name("value") {
+                bind_targets(v, source, binds);
+            }
+        }
+        "assignment_pattern" | "default_parameter" | "typed_default_parameter" => {
+            if let Some(l) = n
+                .child_by_field_name("left")
+                .or_else(|| n.child_by_field_name("name"))
+            {
+                bind_targets(l, source, binds);
+            }
+        }
+        "typed_parameter" => {
+            let mut w = n.walk();
+            if let Some(c) = n.named_children(&mut w).next() {
+                bind_targets(c, source, binds);
+            }
+        }
+        _ => {
+            let mut w = n.walk();
+            for c in n.named_children(&mut w) {
+                // Type annotations and default values bind nothing.
+                if matches!(c.kind(), "type" | "type_annotation") {
+                    continue;
+                }
+                bind_targets(c, source, binds);
+            }
+        }
+    }
+}
+
+/// True for a definition at the top level of a module, possibly decorated
+/// or exported.
+fn top_level(n: Node<'_>) -> bool {
+    let mut p = n.parent();
+    while let Some(x) = p.filter(|x| {
+        matches!(
+            x.kind(),
+            "decorated_definition"
+                | "export_statement"
+                | "lexical_declaration"
+                | "variable_declaration"
+        )
+    }) {
+        p = x.parent();
+    }
+    p.is_none_or(|x| matches!(x.kind(), "module" | "program"))
+}
+
+fn python_node(
+    n: Node<'_>,
+    source: &str,
+    s: &mut FileSymbols,
+    binds: &mut BTreeMap<String, usize>,
+) {
+    match n.kind() {
+        "function_definition" | "class_definition" => {
             if let Some(name) = n.child_by_field_name("name") {
-                s.defined.insert(node_text(name, source).trim().to_string());
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                if n.kind() == "function_definition" && top_level(n) {
+                    s.defined.insert(name);
+                }
+            }
+        }
+        "parameters" | "lambda_parameters" => bind_targets(n, source, binds),
+        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+            if let Some(l) = n.child_by_field_name("left") {
+                bind_targets(l, source, binds);
+            }
+        }
+        "named_expression" => {
+            if let Some(l) = n.child_by_field_name("name") {
+                bind_targets(l, source, binds);
+            }
+        }
+        "as_pattern" => {
+            if let Some(a) = n.child_by_field_name("alias") {
+                bind_targets(a, source, binds);
             }
         }
         "import_statement" => {
@@ -216,22 +322,57 @@ fn js_is_function(v: Node<'_>) -> bool {
     )
 }
 
-fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
+fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
     match n.kind() {
-        "function_declaration" | "generator_function_declaration" | "method_definition" => {
+        "function_declaration" | "generator_function_declaration" | "class_declaration" => {
             if let Some(name) = n.child_by_field_name("name") {
-                s.defined.insert(node_text(name, source).trim().to_string());
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                if n.kind() != "class_declaration" && top_level(n) {
+                    s.defined.insert(name);
+                }
+            }
+        }
+        "method_definition" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                bind(binds, node_text(name, source));
+            }
+        }
+        "formal_parameters" | "catch_clause" => {
+            if let Some(p) = n.child_by_field_name("parameter") {
+                bind_targets(p, source, binds);
+            } else if n.kind() == "formal_parameters" {
+                bind_targets(n, source, binds);
+            }
+        }
+        "arrow_function" => {
+            if let Some(p) = n
+                .child_by_field_name("parameter")
+                .filter(|p| p.kind() == "identifier")
+            {
+                bind(binds, node_text(p, source));
             }
         }
         "variable_declarator" => {
-            let (Some(name), Some(value)) = (
-                n.child_by_field_name("name"),
-                n.child_by_field_name("value"),
-            ) else {
+            let Some(name) = n.child_by_field_name("name") else {
                 return;
             };
+            let Some(value) = n.child_by_field_name("value") else {
+                bind_targets(name, source, binds);
+                return;
+            };
+            let is_require = value.kind() == "call_expression"
+                && value
+                    .child_by_field_name("function")
+                    .is_some_and(|f| node_text(f, source).trim() == "require");
+            // A `require` binding is counted as an import below.
+            if !is_require {
+                bind_targets(name, source, binds);
+            }
             if js_is_function(value) && name.kind() == "identifier" {
-                s.defined.insert(node_text(name, source).trim().to_string());
+                if top_level(n) {
+                    s.defined.insert(node_text(name, source).trim().to_string());
+                }
                 return;
             }
             // `const x = require('./m')`, `const {a, b: c} = require('./m')`
@@ -293,6 +434,12 @@ fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
             }
         }
         "assignment_expression" => {
+            if let Some(l) = n
+                .child_by_field_name("left")
+                .filter(|l| l.kind() == "identifier")
+            {
+                bind(binds, node_text(l, source));
+            }
             // `exports.f = function () {}`, `module.exports.f = () => {}`
             if let (Some(l), Some(r)) = (
                 n.child_by_field_name("left"),
@@ -363,6 +510,61 @@ fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
                 }
             }
         }
+        "export_statement" => {
+            // `export { a, b as c } from './m'`, `export * from './m'`,
+            // `export * as ns from './m'`: re-exports, which import.
+            let Some(src) = n.child_by_field_name("source") else {
+                return;
+            };
+            let spec = unquote(node_text(src, source));
+            let mut w = n.walk();
+            let mut named = false;
+            for c in n.named_children(&mut w) {
+                match c.kind() {
+                    "export_clause" => {
+                        named = true;
+                        let mut w2 = c.walk();
+                        for e in c.named_children(&mut w2) {
+                            let Some(name) = e.child_by_field_name("name") else {
+                                continue;
+                            };
+                            let name = unquote(node_text(name, source));
+                            let local = e
+                                .child_by_field_name("alias")
+                                .map(|a| unquote(node_text(a, source)))
+                                .unwrap_or_else(|| name.clone());
+                            s.imports.push(Import {
+                                local,
+                                spec: spec.clone(),
+                                kind: ImportKind::Name(name),
+                                line: line_of(n),
+                            });
+                        }
+                    }
+                    "namespace_export" => {
+                        named = true;
+                        let mut w2 = c.walk();
+                        if let Some(id) = c.named_children(&mut w2).last() {
+                            s.imports.push(Import {
+                                local: unquote(node_text(id, source)),
+                                spec: spec.clone(),
+                                kind: ImportKind::Module,
+                                line: line_of(n),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !named {
+                s.imports.push(Import {
+                    local: "*".into(),
+                    spec,
+                    kind: ImportKind::Star,
+                    line: line_of(n),
+                });
+            }
+        }
         "call_expression" => {
             // `import(x)` and `require(x)` outside a declaration.
             if let Some(f) = n.child_by_field_name("function") {
@@ -384,7 +586,7 @@ fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
     }
 }
 
-fn java_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
+fn java_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
     match n.kind() {
         "type_identifier" | "identifier" => {
             let t = node_text(n, source).trim();
@@ -394,7 +596,9 @@ fn java_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
         }
         "method_declaration" => {
             if let Some(name) = n.child_by_field_name("name") {
-                s.defined.insert(node_text(name, source).trim().to_string());
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
             }
         }
         "package_declaration" => {
@@ -454,11 +658,18 @@ fn java_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
     }
 }
 
-fn go_node(n: Node<'_>, source: &str, s: &mut FileSymbols) {
+fn go_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
     match n.kind() {
         "function_declaration" => {
             if let Some(name) = n.child_by_field_name("name") {
-                s.defined.insert(node_text(name, source).trim().to_string());
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "method_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                bind(binds, node_text(name, source));
             }
         }
         "package_clause" => {
@@ -609,8 +820,11 @@ fn module_id(input: &IndexInput<'_>) -> Option<String> {
 #[derive(Default)]
 struct Module {
     files: BTreeSet<String>,
-    /// name → (asserts directly, callees, defining file)
+    /// name → (asserts directly, callees as written, defining file)
     defs: BTreeMap<String, (bool, BTreeSet<String>, String)>,
+    /// Names defined more than once (in two files of a Go package, or
+    /// rebound in their file): their summary is unknown.
+    ambiguous: BTreeSet<String>,
     go_package: Option<String>,
 }
 
@@ -693,7 +907,10 @@ impl SymbolIndex {
                 // validates its input (`expect(JsonToken.NULL)`) is not a
                 // test helper.
                 let asserts = support && input.helpers.asserting.contains(d);
-                let callees = input.helpers.calls.get(d).cloned().unwrap_or_default();
+                let callees = input.helpers.call_sites.get(d).cloned().unwrap_or_default();
+                if input.symbols.rebound.contains(d) || m.defs.contains_key(d) {
+                    m.ambiguous.insert(d.clone());
+                }
                 let e = m.defs.entry(d.clone()).or_insert((
                     false,
                     BTreeSet::new(),
@@ -819,21 +1036,41 @@ impl SymbolIndex {
         let lookup =
             |fam: &'static str, from_file: &str, module: &str, callee: &str| -> Option<DefRef> {
                 let ms = modules.get(fam)?;
-                if ms.get(module).is_some_and(|m| m.defs.contains_key(callee)) {
+                let has =
+                    |id: &str, name: &str| ms.get(id).is_some_and(|m| m.defs.contains_key(name));
+                let bound = resolved.get(from_file);
+                // `recv.name(...)`: only through a binding named `recv`
+                // (`h.check` for `import helpers as h`, `Checks.positive`
+                // for an imported class, `this.positive` in Java). A method
+                // call on a value (`thing.check`) is never resolved to a
+                // function that merely shares its name.
+                if let Some((recv, name)) = callee.rsplit_once('.') {
+                    if fam == "java"
+                        && (recv == "this" || module.rsplit('.').next() == Some(recv))
+                        && has(module, name)
+                    {
+                        return Some((fam, module.to_string(), name.to_string()));
+                    }
+                    for (local, kind, ids) in bound? {
+                        if *kind == ImportKind::Module && local == recv {
+                            let id = ids.first()?;
+                            return has(id, name).then(|| (fam, id.clone(), name.to_string()));
+                        }
+                    }
+                    return None;
+                }
+                if has(module, callee) {
                     return Some((fam, module.to_string(), callee.to_string()));
                 }
-                for (local, kind, ids) in resolved.get(from_file)? {
+                for (local, kind, ids) in bound? {
                     match kind {
                         ImportKind::Name(n) if local == callee => {
                             let id = ids.first()?;
-                            return ms
-                                .get(id)
-                                .filter(|m| m.defs.contains_key(n))
-                                .map(|_| (fam, id.clone(), n.clone()));
+                            return has(id, n).then(|| (fam, id.clone(), n.clone()));
                         }
                         ImportKind::Star => {
                             for id in ids {
-                                if ms.get(id).is_some_and(|m| m.defs.contains_key(callee)) {
+                                if has(id, callee) {
                                     return Some((fam, id.clone(), callee.to_string()));
                                 }
                             }
@@ -841,21 +1078,16 @@ impl SymbolIndex {
                         _ => {}
                     }
                 }
-                // Java and Go record a call by its method name alone
-                // (`Base.positive(x)` → `positive`): resolve it through the
-                // classes or packages the file sees, when exactly one has it.
-                if matches!(fam, "java" | "go") {
-                    let mut hits = resolved
-                        .get(from_file)?
-                        .iter()
-                        .filter_map(|(_, kind, ids)| {
-                            (*kind == ImportKind::Module)
-                                .then(|| ids.first())
-                                .flatten()
-                                .filter(|id| {
-                                    ms.get(*id).is_some_and(|m| m.defs.contains_key(callee))
-                                })
-                        });
+                // Java: an unqualified call can be an inherited method
+                // (`positive(x)` in a subclass of `Base`): resolve it
+                // through the classes the file sees, when exactly one has it.
+                if fam == "java" {
+                    let mut hits = bound?.iter().filter_map(|(_, kind, ids)| {
+                        (*kind == ImportKind::Module)
+                            .then(|| ids.first())
+                            .flatten()
+                            .filter(|id| has(id, callee))
+                    });
                     if let (Some(id), None) = (hits.next(), hits.next()) {
                         return Some((fam, id.clone(), callee.to_string()));
                     }
@@ -872,15 +1104,24 @@ impl SymbolIndex {
         for (fam, ms) in &modules {
             for (id, m) in ms {
                 for (name, (asserts, callees, file)) in &m.defs {
+                    if m.ambiguous.contains(name) {
+                        graph.insert((fam, id.clone(), name.clone()), (false, Vec::new(), false));
+                        continue;
+                    }
                     let mut refs = Vec::new();
                     let mut complete = true;
                     for c in callees {
                         if let Some(r) = lookup(fam, file, id, c) {
-                            refs.push(r);
+                            if !refs.contains(&r) {
+                                refs.push(r);
+                            }
                         } else {
+                            let binding = c.split('.').next().unwrap_or(c);
                             let known_inert = (*fam == "python"
                                 && PY_BUILTINS.contains(&c.as_str()))
-                                || foreign_of.get(file.as_str()).is_some_and(|f| f.contains(c));
+                                || foreign_of
+                                    .get(file.as_str())
+                                    .is_some_and(|f| f.contains(binding));
                             complete &= known_inert;
                         }
                     }
@@ -891,39 +1132,59 @@ impl SymbolIndex {
         // Asserts: a least fixpoint over the resolved callees (an
         // unresolved callee cannot take away an assertion that a resolved
         // one makes).
-        let mut asserts: BTreeSet<DefRef> = graph
+        // callee → callers, for worklists: each definition is settled once.
+        let mut callers: BTreeMap<&DefRef, Vec<&DefRef>> = BTreeMap::new();
+        for (k, (_, refs, _)) in &graph {
+            for r in refs {
+                callers.entry(r).or_default().push(k);
+            }
+        }
+        // Asserts: a least fixpoint over the resolved callees (an
+        // unresolved callee cannot take away an assertion that a resolved
+        // one makes).
+        let mut asserts: BTreeSet<DefRef> = BTreeSet::new();
+        let mut work: Vec<&DefRef> = graph
             .iter()
             .filter(|(_, (a, _, _))| *a)
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k)
             .collect();
-        loop {
-            let newly: Vec<DefRef> = graph
-                .iter()
-                .filter(|(k, _)| !asserts.contains(*k))
-                .filter(|(_, (_, refs, _))| refs.iter().any(|r| asserts.contains(r)))
-                .map(|(k, _)| k.clone())
-                .collect();
-            if newly.is_empty() {
-                break;
+        while let Some(r) = work.pop() {
+            if asserts.insert(r.clone()) {
+                for c in callers.get(r).into_iter().flatten() {
+                    if !asserts.contains(*c) {
+                        work.push(c);
+                    }
+                }
             }
-            asserts.extend(newly);
         }
         // Does not assert: every callee resolved and does not assert; a
         // cycle never gets here, so recursion stays unknown.
-        let mut quiet: BTreeSet<DefRef> = BTreeSet::new();
-        loop {
-            let newly: Vec<DefRef> = graph
-                .iter()
-                .filter(|(k, _)| !asserts.contains(*k) && !quiet.contains(*k))
-                .filter(|(_, (_, refs, complete))| {
-                    *complete && refs.iter().all(|r| quiet.contains(r))
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
-            if newly.is_empty() {
-                break;
+        let mut pending: BTreeMap<&DefRef, usize> = BTreeMap::new();
+        let mut work: Vec<&DefRef> = Vec::new();
+        for (k, (_, refs, complete)) in &graph {
+            if asserts.contains(k) || !*complete {
+                continue;
             }
-            quiet.extend(newly);
+            if refs.is_empty() {
+                work.push(k);
+            } else {
+                pending.insert(k, refs.len());
+            }
+        }
+        let mut quiet: BTreeSet<DefRef> = BTreeSet::new();
+        while let Some(r) = work.pop() {
+            if !quiet.insert(r.clone()) {
+                continue;
+            }
+            for c in callers.get(r).into_iter().flatten() {
+                if let Some(n) = pending.get_mut(*c) {
+                    *n -= 1;
+                    if *n == 0 {
+                        pending.remove(*c);
+                        work.push(c);
+                    }
+                }
+            }
         }
         let summary = |r: &DefRef| {
             if asserts.contains(r) {
@@ -951,6 +1212,10 @@ impl SymbolIndex {
                 .or_default()
                 .push(r.2.as_str());
         }
+        let rebound_in: BTreeMap<&str, &BTreeSet<String>> = inputs
+            .iter()
+            .map(|i| (i.rel_path, &i.symbols.rebound))
+            .collect();
         // What each file's imports bind.
         for input in inputs {
             let Some(fam) = family(input.language) else {
@@ -959,7 +1224,22 @@ impl SymbolIndex {
             let Some(ms) = modules.get(fam) else { continue };
             let mut b = FileBindings::default();
             let mut deps = BTreeSet::new();
+            let rebound = &input.symbols.rebound;
             for (local, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
+                // A name bound twice in the file (two imports, an import and
+                // a definition, a parameter or a local) is credited to
+                // neither binding.
+                if rebound.contains(local) {
+                    for id in ids {
+                        if let Some(m) = ms.get(id) {
+                            deps.extend(m.files.iter().cloned());
+                        }
+                    }
+                    if matches!(kind, ImportKind::Name(_)) {
+                        b.shadowed.insert(local.clone());
+                    }
+                    continue;
+                }
                 for id in ids {
                     let Some(m) = ms.get(id) else { continue };
                     deps.extend(m.files.iter().cloned());
@@ -972,15 +1252,29 @@ impl SymbolIndex {
                             // `import`-then-use module): follow the
                             // module's own binding of the name, a few hops.
                             let mut hops = 0;
+                            let mut ambiguous = false;
                             while !graph.contains_key(&r) && hops < 4 {
                                 hops += 1;
-                                let Some(next) = ms.get(&r.1).and_then(|m| {
+                                // The module's own binding of the name; a
+                                // name it binds twice is not followed.
+                                let Some((file, next)) = ms.get(&r.1).and_then(|m| {
                                     m.files.iter().find_map(|f| {
-                                        resolved.get(f.as_str())?.iter().find(|(l, _, _)| *l == r.2)
+                                        resolved
+                                            .get(f.as_str())?
+                                            .iter()
+                                            .find(|(l, _, _)| *l == r.2)
+                                            .map(|x| (f, x))
                                     })
                                 }) else {
                                     break;
                                 };
+                                if rebound_in
+                                    .get(file.as_str())
+                                    .is_some_and(|rb| rb.contains(&r.2))
+                                {
+                                    ambiguous = true;
+                                    break;
+                                }
                                 match &next.1 {
                                     ImportKind::Name(n2) => {
                                         let Some(id2) = next.2.first() else { break };
@@ -1002,6 +1296,12 @@ impl SymbolIndex {
                                     _ => break,
                                 }
                             }
+                            if ambiguous {
+                                if matches!(fam, "python" | "javascript") {
+                                    b.shadowed.insert(local.clone());
+                                }
+                                continue;
+                            }
                             if !graph.contains_key(&r) {
                                 continue;
                             }
@@ -1022,12 +1322,22 @@ impl SymbolIndex {
                         }
                         ImportKind::Star => {
                             for d in asserting_defs.into_iter().flatten() {
-                                b.asserting.insert((*d).to_string());
+                                // A name the file defines or binds itself is
+                                // not the star import's.
+                                if !rebound.contains(*d) && !input.symbols.defined.contains(*d) {
+                                    b.asserting.insert((*d).to_string());
+                                }
                             }
                         }
                         ImportKind::Dynamic => {}
                     }
                 }
+            }
+            // A name with an asserting and a non-asserting binding is not
+            // credited.
+            let both: Vec<String> = b.asserting.intersection(&b.shadowed).cloned().collect();
+            for n in both {
+                b.asserting.remove(&n);
             }
             deps.remove(input.rel_path);
             if !deps.is_empty() {
@@ -1092,15 +1402,12 @@ const TEST_FRAMEWORKS: &[&str] = &[
     // Python
     "pytest",
     "unittest",
-    // JavaScript
-    "assert",
-    "node:assert",
+    // JavaScript (not `assert`, `node:assert`, `expect` or `should`:
+    // production code imports these for invariants)
     "chai",
     "vitest",
     "@jest/globals",
-    "expect",
     "@testing-library",
-    "should",
 ];
 
 /// True for test code: a test file, a file under a test-support directory,
@@ -1586,7 +1893,24 @@ pub fn impact_report(
             .cloned()
             .collect();
         let importers = ix.importers(&changed_set);
-        let abstained: BTreeSet<&str> = ix.abstentions.iter().map(|a| a.file.as_str()).collect();
+        // A file that, directly or through what it imports, has an import
+        // that could not be resolved: it may depend on anything.
+        let abstained_files: BTreeSet<String> =
+            ix.abstentions.iter().map(|a| a.file.clone()).collect();
+        let mut abstained: BTreeSet<String> = ix.importers(&abstained_files).into_keys().collect();
+        abstained.extend(abstained_files);
+        // A changed `conftest.py` provides fixtures to every test below it.
+        let conftest_dirs: Vec<(String, &str)> = changed_set
+            .iter()
+            .filter(|c| c.rsplit('/').next() == Some("conftest.py"))
+            .map(|c| {
+                (
+                    c.rsplit_once('/')
+                        .map_or(String::new(), |(d, _)| format!("{d}/")),
+                    c.as_str(),
+                )
+            })
+            .collect();
         let changed_scopes: BTreeMap<String, &str> = changed_set
             .iter()
             .filter_map(|c| {
@@ -1615,14 +1939,19 @@ pub fn impact_report(
                 })
             {
                 Some("same Go package as a changed file".to_string())
-            } else if abstained.contains(t.rel_path.as_str())
+            } else if let Some((_, c)) = conftest_dirs
+                .iter()
+                .find(|(d, _)| t.language == Language::Python && t.rel_path.starts_with(d.as_str()))
+            {
+                Some(format!("uses fixtures of {}", crate::term::sanitize(c)))
+            } else if abstained.contains(&t.rel_path)
                 && changed_set.iter().any(|c| {
                     source
                         .get(c.as_str())
                         .is_some_and(|f| family(f.language) == family(t.language))
                 })
             {
-                Some("one of its imports could not be resolved".to_string())
+                Some("an import it depends on could not be resolved".to_string())
             } else {
                 None
             };
