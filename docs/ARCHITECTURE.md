@@ -119,6 +119,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   Asserting is the least fixpoint over resolved callees; "does not assert"
   needs every callee resolved and quiet, so recursion and unresolved calls
   stay Unknown and never grant or remove credit.
+  Callees are resolved as written (`h.check` only through a binding `h`),
+  and a name bound more than once in its file (imports, definitions,
+  parameters, locals, methods, overloads) is Unknown. Fixpoints run as
+  worklists over reverse call edges, so each definition settles once.
 - **Bindings.** Each file gets the import names that bind an asserting
   definition (`imported_asserting`) and, for Python and JS, those that bind
   a definition known not to assert (`shadowed`). `FileHelpers::is_asserting_call`

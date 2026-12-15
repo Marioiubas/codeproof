@@ -10,22 +10,36 @@ Scale II: a repository symbol index. Python, JavaScript/TypeScript, Java and Go 
   - **JavaScript/TypeScript:** relative ESM `import` and CommonJS `require`, including destructuring, `index` files and extension-less specifiers. Bare specifiers are external; `@/`, `~/` and `#` aliases are abstained on (tsconfig `paths` are not read).
   - **Java:** packages, single-type, static and on-demand imports, nested classes, and the other classes of a file's own package.
   - **Go:** the nearest `go.mod` module path; packages are directories, named by their package clause; dot imports bind every name.
-- **Function summaries:** a definition asserts if it asserts directly (only test-support code: test files, test directories, or files importing a test framework) or calls a resolved definition that asserts. It does not assert only when every callee is resolved and does not assert; recursion and unresolved callees stay Unknown.
-- **Resolved helper crediting:** a test's call to a name bound by an import credits the assertion only if that binding resolves to an asserting definition. A Python or JavaScript name imported from a repository module that is known not to assert is no longer credited by a same-named helper elsewhere.
+- **Function summaries:** a definition asserts if it asserts directly (only test-support code: test files, test directories, or files importing a test framework other than Node's `assert`, `expect` or `should`) or calls a resolved definition that asserts. It does not assert only when every callee is resolved and does not assert; recursion and unresolved callees stay Unknown.
+  - Callees are resolved as written: `h.check` only through a binding named `h`, `Checks.positive` through an imported class, `this.positive` within the class. A method call on a value (`thing.check`) is never resolved to a function that merely shares its name.
+  - A name defined or bound more than once is Unknown: two imports of one name, an import plus a definition, parameter or local, a function sharing its name with a method, Java overloads.
+- **Resolved helper crediting:** a test's call to a name bound by an import credits the assertion only if that binding resolves to an asserting definition. Java matches it as written (`Checks.positive`, or `positive` for a static import). A Python or JavaScript name imported from a repository module that is known not to assert, or bound twice in the test file, is no longer credited by a same-named helper elsewhere; a re-export bound twice is not followed.
 - **`codeproof index [PATH] [--format terminal|json] [--jobs N]`:** per-language files, modules, definitions, imports (resolved, external, abstained), definitions that assert, do not, or are unknown, and every abstention with its file, line, import and reason (index report schema 1.0).
-- **`codeproof impact [PATH] --base <REF> [--format terminal|json]`:** the test files a change since `REF` can reach: changed tests, tests importing a changed file transitively, tests in the same package scope (or Go directory), and tests of the same language with an abstained import. A changed Rust file, build file or configuration file selects every test. Selection is file-level.
-- `CP-57` and `tests/v290_index_tests.rs`: 32 interprocedural fixtures (15 Python, 6 JavaScript, 5 Java, 6 Go: helpers two hops away, re-exports, same-named functions in another module, shadowed names, dynamic imports, recursion), of which the 0.28 analyzer gets 22 wrong.
+- **`codeproof impact [PATH] --base <REF> [--format terminal|json]`:** the test files a change since `REF` can reach: changed tests, tests importing a changed file transitively (JS/TS `export … from` re-exports included), tests in the same package scope (or Go directory), Python tests below a changed `conftest.py`, and tests of the same language that import, directly or transitively, a file with an abstained import. A changed Rust file, build file or configuration file selects every test. Selection is file-level.
+- `CP-57` and `tests/v290_index_tests.rs`: 45 interprocedural fixtures (23 Python, 8 JavaScript, 6 Java, 8 Go: helpers two hops away, re-exports, same-named functions and methods in another module, shadowed and rebound names, dynamic imports, recursion), of which the 0.28 analyzer gets 23 wrong.
 
 ### Changed
 - **Python CP012:** a discarded call to an imported asserting helper is an assertion, not an ignored return.
 - **Go helpers record their callees,** so a helper that asserts through another helper is credited.
+- **Go helper failures need a test receiver:** `t.Errorf`, `b.Fatal`, `s.T().FailNow` and the like count; `err.Error()` no longer makes a helper "asserting". testify and `panic` still count.
 - The analysis cache rule-set version is now `2026-12-analysis-2`, so 0.28 entries are not reused.
+
+### Fixed (adversarial debug pass)
+An adversarial review of the first build reproduced these, each now a fixture:
+- A production JavaScript module importing Node's `assert` for input validation was treated as a test helper, so a test that only called it was credited.
+- Callees were recorded by their last name, so `thing.check(x)` inside a helper resolved to an asserting `check` in the helper's module (Python, JavaScript, Go).
+- An asserting import won over a later redefinition, a local rebinding, a second import or a `try`/`except ImportError` fallback of the same name; a package re-export took the first of two bindings.
+- Java credit was widened to bare method names of any bound class, so an unrelated `reader.read()` counted as an assertion.
+- A top-level function and a method of the same name were merged; Java overloads likewise.
+- A Go support package's `err.Error()` made its function "asserting".
+- Summaries were settled by rescanning the whole graph per round: a 20,000-function call chain took 83 s; it now takes under a second.
+- `impact` missed tests reached through `export … from`, through a parent `conftest.py`, or through an abstained import in a dependency.
 
 ### Performance
 - On 20,000 generated files (4 workers, cold, no cache) a scan takes 1.62 s against 1.17 s in 0.28 (+38%); on one worker 4.67 s against 3.83 s (+22%). The index build itself takes about 150 ms; most of the rest is extracting symbols from JavaScript production files, which 0.28 did not parse. Warm scans reuse cached symbols.
 
 ### Corpus
-- gson `SqlTypesGsonTest:54` is no longer assertionless: it calls `DefaultTypeAdaptersTest.testNullSerializationAndDeserialization`, which asserts. No other finding changed in gson, ripgrep, cobra, flask, express or requests. The corpus baseline is lowered for it, and for flask `ignored_production_return` (11 → 10), a drop that 0.28 already produced but the baseline (last written in 0.22) did not record.
+- No finding changed in gson, ripgrep, cobra, flask, express or requests, checked finding by finding against 0.28. gson `SqlTypesGsonTest:54` (which delegates to an asserting `DefaultTypeAdaptersTest` method through a private overload of its own name) stays assertionless: overloads are Unknown. The corpus baseline is lowered for flask `ignored_production_return` (11 → 10), a drop that 0.28 already produced but the baseline (last written in 0.22) did not record.
 - Index coverage: gson 1,148 imports resolved, 1,662 external, 20 abstained; flask 347 resolved, 7 abstained; express 142 resolved, 5 abstained; requests 3 abstained; cobra 2 Go modules.
 
 ### Deviations from the roadmap
@@ -33,7 +47,7 @@ Scale II: a repository symbol index. Python, JavaScript/TypeScript, Java and Go 
 - `verify --diff` mutation is not yet scoped by the impact selection; `impact` reports the selection only. The diff-scoped mutation criterion (≤20% of mutants, ≥95% agreement) is therefore not met in this release.
 - Summaries record asserts / does not assert / unknown only; returns-receiver, void, pure and throws are not computed.
 - tsconfig `paths` are not read; such imports are abstained on.
-- The corpus criterion was met with one justified removal (gson); CP012 counts in ripgrep and cobra did not change.
+- The corpus criterion is not met: no CP003 or CP012 count fell in gson, ripgrep or cobra. Resolution in this release removes credit at least as often as it grants it.
 
 ## [0.28.0] - 2026-12-15
 
