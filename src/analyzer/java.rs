@@ -266,7 +266,8 @@ fn count_java_assertions(
     });
     if node.kind() == "method_invocation"
         && !is_chain_inner
-        && crate::dataflow::helpers::java_counts_as_assertion(node, source, &h.asserting)
+        && (crate::dataflow::helpers::java_counts_as_assertion(node, source, &h.asserting)
+            || java_calls_imported_asserting(node, source, h))
     {
         let full = node_text(node, source);
         if crate::dataflow::assertion::is_tautological(
@@ -336,4 +337,34 @@ fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
         }
     }
     comments
+}
+
+/// True if this call, or one of its chain, is a call the symbol index
+/// resolved to an asserting helper, exactly as written: `Checks.positive`
+/// for an imported class, `positive` for a static import.
+fn java_calls_imported_asserting(call: Node<'_>, source: &str, h: &FileHelpers) -> bool {
+    if h.imported_asserting.is_empty() {
+        return false;
+    }
+    let mut cur = Some(call);
+    while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
+        if let Some(n) = c.child_by_field_name("name") {
+            let name = node_text(n, source).trim();
+            let callee = match c.child_by_field_name("object") {
+                Some(o) => format!(
+                    "{}.{name}",
+                    node_text(o, source)
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect::<String>()
+                ),
+                None => name.to_string(),
+            };
+            if h.is_asserting_call(&callee) && h.imported_asserting.contains(&callee) {
+                return true;
+            }
+        }
+        cur = c.child_by_field_name("object");
+    }
+    false
 }

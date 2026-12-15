@@ -462,3 +462,11 @@ criticality = "critical"
 files = ["src/analyzer/mod.rs", "src/analysis_cache.rs", "src/workspace.rs", "src/perf.rs", "src/git_diff.rs"]
 tests = ["CP-56"]
 min_assertions = 15
+
+[[requirements]]
+id = "CP-57"
+title = "Scale II: a repository symbol index resolves Python, JS/TS, Java and Go imports; a helper's assertion is credited only through a resolved binding to a definition that asserts, unresolved imports are abstained on with a reason, and `impact` selects the tests a change can reach"
+criticality = "critical"
+files = ["src/index/mod.rs", "src/dataflow/helpers.rs"]
+tests = ["CP-57"]
+min_assertions = 10

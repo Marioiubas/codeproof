@@ -8,7 +8,21 @@ use super::*;
 
 /// Runs conservative intraprocedural data-flow analysis on Python test files.
 pub fn analyze_python_dataflow(root: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
-    let imports = collect_python_imports(root, source);
+    analyze_python_dataflow_with_package(root, source, file, None, out);
+}
+
+/// [`analyze_python_dataflow`], with the helpers the file sees from its
+/// package and imports: a call to an asserting helper is an assertion, not
+/// a discarded return value.
+pub fn analyze_python_dataflow_with_package(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    package: Option<&helpers::FileHelpers>,
+    out: &mut FileAnalysis,
+) {
+    let mut imports = collect_python_imports(root, source);
+    imports.helpers = Some(helpers::python_file_helpers(root, source).with_package(package));
     visit_python_tests(root, source, file, &imports, out);
 }
 
@@ -16,6 +30,7 @@ pub fn analyze_python_dataflow(root: Node<'_>, source: &str, file: &str, out: &m
 pub(super) struct PyImportTable {
     symbols: BTreeMap<String, String>,
     modules: BTreeSet<String>,
+    helpers: Option<helpers::FileHelpers>,
 }
 
 pub(super) fn is_python_stdlib_or_test_mod(mod_name: &str) -> bool {
@@ -304,7 +319,21 @@ pub(super) fn analyze_python_block<'a>(
                         }
                     } else if expr.kind() == "call" {
                         let txt = node_text(expr, source).trim();
-                        if txt.starts_with("self.assert") {
+                        let via_helper = expr.child_by_field_name("function").is_some_and(|f| {
+                            imports
+                                .helpers
+                                .as_ref()
+                                .is_some_and(|h| h.is_asserting_call(node_text(f, source).trim()))
+                        });
+                        if via_helper {
+                            // An asserting helper: an assertion whose
+                            // subject is not known here.
+                            state.assertions.push(AssertionRecord {
+                                node: stmt,
+                                origin: ValueOrigin::Unknown,
+                                text: txt,
+                            });
+                        } else if txt.starts_with("self.assert") {
                             let mut ids = Vec::new();
                             collect_py_identifiers(expr, source, &mut ids);
                             for id in ids {

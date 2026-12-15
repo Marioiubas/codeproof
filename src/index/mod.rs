@@ -1,0 +1,2004 @@
+//! Repository symbol index (v0.29): which definition a name a file imports
+//! refers to, and whether that definition asserts.
+//!
+//! Helpers used to be matched by name within a package scope
+//! ([`crate::dataflow::helpers::package_scope`]). That misses helpers
+//! imported from another package (`from tests.support import
+//! assert_valid`, `testutil.Equal(t, ...)`, `import static
+//! com.acme.Checks.checkValid`) and credits a same-named helper from the
+//! scope even when the file imports a different, non-asserting function
+//! under that name.
+//!
+//! The index reads every file's imports and definitions, resolves each
+//! import to a module of the repository, and summarizes every definition
+//! as **asserts**, **does not assert** or **unknown**, bottom-up over the
+//! call graph:
+//!
+//! - a definition asserts if its body asserts or it calls a definition that
+//!   asserts (resolved through its module or its file's imports);
+//! - it does not assert if every callee is resolved and does not assert
+//!   (a recursive cycle that never asserts stays unknown);
+//! - anything else is unknown, and an unknown summary changes nothing.
+//!
+//! What a file imports is then credited exactly as imported
+//! ([`FileBindings`]): `h.check` for `import helpers as h`, `check` for
+//! `from helpers import check`. A name explicitly imported from a
+//! definition that provably does not assert shadows a same-named scope
+//! helper (Python and JavaScript, where an import rebinds the name).
+//!
+//! Imports that look local but cannot be resolved, ambiguous modules and
+//! dynamic imports are reported as abstentions, never guessed.
+
+use crate::analyzer::node_text;
+use crate::dataflow::helpers::FileHelpers;
+use crate::language::Language;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use tree_sitter::Node;
+
+/// What one file declares and imports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSymbols {
+    /// Names of the functions and methods the file defines.
+    pub defined: BTreeSet<String>,
+    pub imports: Vec<Import>,
+    /// Java: the `package` declaration. Go: the `package` clause.
+    pub package: Option<String>,
+    /// Java: capitalized names the file mentions, the classes of its own
+    /// package it can use without an import.
+    #[serde(default)]
+    pub references: BTreeSet<String>,
+    /// Names the file binds more than once, in any scope: two imports,
+    /// an import and a definition or assignment, a function and a method
+    /// (Python, JavaScript), or overloads (Java, Go methods). What such a
+    /// name refers to at a call depends on scope and order, so it is
+    /// never credited.
+    #[serde(default)]
+    pub rebound: BTreeSet<String>,
+}
+
+/// One import binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Import {
+    /// The name the file uses (`h` in `import helpers as h`).
+    pub local: String,
+    /// The module as written: a dotted Python module (leading dots for a
+    /// relative import), a JS specifier, a Java class, a Go import path.
+    pub spec: String,
+    pub kind: ImportKind,
+    /// 1-based line of the import.
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImportKind {
+    /// One definition of the module, by its name there.
+    Name(String),
+    /// The module itself, used as `local.f(...)`.
+    Module,
+    /// Every name of the module (`from m import *`, `import static C.*`).
+    Star,
+    /// An import computed at run time (`importlib.import_module(x)`,
+    /// `require(x)`, `import(x)`): never resolved.
+    Dynamic,
+}
+
+fn line_of(n: Node<'_>) -> usize {
+    n.start_position().row + 1
+}
+
+fn unquote(s: &str) -> String {
+    s.trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .to_string()
+}
+
+/// Reads a file's definitions and imports.
+pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSymbols {
+    let mut s = FileSymbols::default();
+    let mut binds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match language {
+            Language::Python => python_node(n, source, &mut s, &mut binds),
+            Language::JavaScript | Language::TypeScript | Language::Tsx => {
+                js_node(n, source, &mut s, &mut binds)
+            }
+            Language::Java => java_node(n, source, &mut s, &mut binds),
+            Language::Go => go_node(n, source, &mut s, &mut binds),
+            Language::Rust => {}
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    for imp in &s.imports {
+        if !imp.local.is_empty() && matches!(imp.kind, ImportKind::Name(_) | ImportKind::Module) {
+            *binds.entry(imp.local.clone()).or_default() += 1;
+        }
+    }
+    s.rebound = binds
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(k, _)| k)
+        .collect();
+    s.imports
+        .sort_by(|a, b| (a.line, &a.local).cmp(&(b.line, &b.local)));
+    s
+}
+
+fn bind(binds: &mut BTreeMap<String, usize>, name: &str) {
+    let name = name.trim();
+    if !name.is_empty() {
+        *binds.entry(name.to_string()).or_default() += 1;
+    }
+}
+
+/// Every identifier a binding target names (`a`, `a, b`, `[a, *b]`,
+/// `{a, b: c}`), skipping attributes, subscripts and object keys.
+fn bind_targets(n: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
+    match n.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => bind(binds, node_text(n, source)),
+        "attribute" | "subscript" | "member_expression" | "subscript_expression" => {}
+        "pair_pattern" => {
+            if let Some(v) = n.child_by_field_name("value") {
+                bind_targets(v, source, binds);
+            }
+        }
+        "assignment_pattern" | "default_parameter" | "typed_default_parameter" => {
+            if let Some(l) = n
+                .child_by_field_name("left")
+                .or_else(|| n.child_by_field_name("name"))
+            {
+                bind_targets(l, source, binds);
+            }
+        }
+        "typed_parameter" => {
+            let mut w = n.walk();
+            if let Some(c) = n.named_children(&mut w).next() {
+                bind_targets(c, source, binds);
+            }
+        }
+        _ => {
+            let mut w = n.walk();
+            for c in n.named_children(&mut w) {
+                // Type annotations and default values bind nothing.
+                if matches!(c.kind(), "type" | "type_annotation") {
+                    continue;
+                }
+                bind_targets(c, source, binds);
+            }
+        }
+    }
+}
+
+/// True for a definition at the top level of a module, possibly decorated
+/// or exported.
+fn top_level(n: Node<'_>) -> bool {
+    let mut p = n.parent();
+    while let Some(x) = p.filter(|x| {
+        matches!(
+            x.kind(),
+            "decorated_definition"
+                | "export_statement"
+                | "lexical_declaration"
+                | "variable_declaration"
+        )
+    }) {
+        p = x.parent();
+    }
+    p.is_none_or(|x| matches!(x.kind(), "module" | "program"))
+}
+
+fn python_node(
+    n: Node<'_>,
+    source: &str,
+    s: &mut FileSymbols,
+    binds: &mut BTreeMap<String, usize>,
+) {
+    match n.kind() {
+        "function_definition" | "class_definition" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                if n.kind() == "function_definition" && top_level(n) {
+                    s.defined.insert(name);
+                }
+            }
+        }
+        "parameters" | "lambda_parameters" => bind_targets(n, source, binds),
+        "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+            if let Some(l) = n.child_by_field_name("left") {
+                bind_targets(l, source, binds);
+            }
+        }
+        "named_expression" => {
+            if let Some(l) = n.child_by_field_name("name") {
+                bind_targets(l, source, binds);
+            }
+        }
+        "as_pattern" => {
+            if let Some(a) = n.child_by_field_name("alias") {
+                bind_targets(a, source, binds);
+            }
+        }
+        "import_statement" => {
+            let mut w = n.walk();
+            for c in n.children_by_field_name("name", &mut w) {
+                let (spec, local) = match c.kind() {
+                    "aliased_import" => (
+                        c.child_by_field_name("name")
+                            .map(|x| node_text(x, source).trim().to_string()),
+                        c.child_by_field_name("alias")
+                            .map(|x| node_text(x, source).trim().to_string()),
+                    ),
+                    _ => {
+                        let t = node_text(c, source).trim().to_string();
+                        (Some(t.clone()), Some(t))
+                    }
+                };
+                if let (Some(spec), Some(local)) = (spec, local) {
+                    s.imports.push(Import {
+                        local,
+                        spec,
+                        kind: ImportKind::Module,
+                        line: line_of(n),
+                    });
+                }
+            }
+        }
+        "import_from_statement" => {
+            let Some(module) = n.child_by_field_name("module_name") else {
+                return;
+            };
+            let spec = node_text(module, source)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>();
+            let mut star = false;
+            let mut w = n.walk();
+            for c in n.children(&mut w) {
+                if c.kind() == "wildcard_import" {
+                    star = true;
+                }
+            }
+            if star {
+                s.imports.push(Import {
+                    local: "*".into(),
+                    spec,
+                    kind: ImportKind::Star,
+                    line: line_of(n),
+                });
+                return;
+            }
+            let mut w = n.walk();
+            for c in n.children_by_field_name("name", &mut w) {
+                let (name, local) = match c.kind() {
+                    "aliased_import" => (
+                        c.child_by_field_name("name")
+                            .map(|x| node_text(x, source).trim().to_string()),
+                        c.child_by_field_name("alias")
+                            .map(|x| node_text(x, source).trim().to_string()),
+                    ),
+                    _ => {
+                        let t = node_text(c, source).trim().to_string();
+                        (Some(t.clone()), Some(t))
+                    }
+                };
+                if let (Some(name), Some(local)) = (name, local) {
+                    s.imports.push(Import {
+                        local,
+                        spec: spec.clone(),
+                        kind: ImportKind::Name(name),
+                        line: line_of(n),
+                    });
+                }
+            }
+        }
+        "call" => {
+            if let Some(f) = n.child_by_field_name("function") {
+                let t = node_text(f, source).trim();
+                if matches!(
+                    t,
+                    "importlib.import_module" | "__import__" | "import_module"
+                ) {
+                    s.imports.push(Import {
+                        local: String::new(),
+                        spec: node_text(n, source).trim().chars().take(80).collect(),
+                        kind: ImportKind::Dynamic,
+                        line: line_of(n),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn js_is_function(v: Node<'_>) -> bool {
+    matches!(
+        v.kind(),
+        "arrow_function" | "function_expression" | "function" | "generator_function"
+    )
+}
+
+fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
+    match n.kind() {
+        "function_declaration" | "generator_function_declaration" | "class_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                if n.kind() != "class_declaration" && top_level(n) {
+                    s.defined.insert(name);
+                }
+            }
+        }
+        "method_definition" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                bind(binds, node_text(name, source));
+            }
+        }
+        "formal_parameters" | "catch_clause" => {
+            if let Some(p) = n.child_by_field_name("parameter") {
+                bind_targets(p, source, binds);
+            } else if n.kind() == "formal_parameters" {
+                bind_targets(n, source, binds);
+            }
+        }
+        "arrow_function" => {
+            if let Some(p) = n
+                .child_by_field_name("parameter")
+                .filter(|p| p.kind() == "identifier")
+            {
+                bind(binds, node_text(p, source));
+            }
+        }
+        "variable_declarator" => {
+            let Some(name) = n.child_by_field_name("name") else {
+                return;
+            };
+            let Some(value) = n.child_by_field_name("value") else {
+                bind_targets(name, source, binds);
+                return;
+            };
+            let is_require = value.kind() == "call_expression"
+                && value
+                    .child_by_field_name("function")
+                    .is_some_and(|f| node_text(f, source).trim() == "require");
+            // A `require` binding is counted as an import below.
+            if !is_require {
+                bind_targets(name, source, binds);
+            }
+            if js_is_function(value) && name.kind() == "identifier" {
+                if top_level(n) {
+                    s.defined.insert(node_text(name, source).trim().to_string());
+                }
+                return;
+            }
+            // `const x = require('./m')`, `const {a, b: c} = require('./m')`
+            if value.kind() == "call_expression"
+                && value
+                    .child_by_field_name("function")
+                    .is_some_and(|f| node_text(f, source).trim() == "require")
+            {
+                let arg = value
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0));
+                let Some(arg) = arg.filter(|a| a.kind() == "string") else {
+                    s.imports.push(Import {
+                        local: String::new(),
+                        spec: node_text(value, source).trim().chars().take(80).collect(),
+                        kind: ImportKind::Dynamic,
+                        line: line_of(n),
+                    });
+                    return;
+                };
+                let spec = unquote(node_text(arg, source));
+                match name.kind() {
+                    "identifier" => s.imports.push(Import {
+                        local: node_text(name, source).trim().to_string(),
+                        spec,
+                        kind: ImportKind::Module,
+                        line: line_of(n),
+                    }),
+                    "object_pattern" => {
+                        let mut w = name.walk();
+                        for p in name.named_children(&mut w) {
+                            let (imported, local) = match p.kind() {
+                                "shorthand_property_identifier_pattern" => {
+                                    let t = node_text(p, source).trim().to_string();
+                                    (t.clone(), t)
+                                }
+                                "pair_pattern" => match (
+                                    p.child_by_field_name("key"),
+                                    p.child_by_field_name("value"),
+                                ) {
+                                    (Some(k), Some(v)) if v.kind() == "identifier" => (
+                                        node_text(k, source).trim().to_string(),
+                                        node_text(v, source).trim().to_string(),
+                                    ),
+                                    _ => continue,
+                                },
+                                _ => continue,
+                            };
+                            s.imports.push(Import {
+                                local,
+                                spec: spec.clone(),
+                                kind: ImportKind::Name(imported),
+                                line: line_of(n),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "assignment_expression" => {
+            if let Some(l) = n
+                .child_by_field_name("left")
+                .filter(|l| l.kind() == "identifier")
+            {
+                bind(binds, node_text(l, source));
+            }
+            // `exports.f = function () {}`, `module.exports.f = () => {}`
+            if let (Some(l), Some(r)) = (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            ) && l.kind() == "member_expression"
+                && js_is_function(r)
+                && let Some(p) = l.child_by_field_name("property")
+            {
+                s.defined.insert(node_text(p, source).trim().to_string());
+            }
+        }
+        "import_statement" => {
+            let Some(src) = n.child_by_field_name("source") else {
+                return;
+            };
+            let spec = unquote(node_text(src, source));
+            let mut w = n.walk();
+            for clause in n.named_children(&mut w) {
+                if clause.kind() != "import_clause" {
+                    continue;
+                }
+                let mut w2 = clause.walk();
+                for c in clause.named_children(&mut w2) {
+                    match c.kind() {
+                        "identifier" => s.imports.push(Import {
+                            local: node_text(c, source).trim().to_string(),
+                            spec: spec.clone(),
+                            kind: ImportKind::Name("default".into()),
+                            line: line_of(n),
+                        }),
+                        "namespace_import" => {
+                            let mut w3 = c.walk();
+                            if let Some(id) =
+                                c.named_children(&mut w3).find(|x| x.kind() == "identifier")
+                            {
+                                s.imports.push(Import {
+                                    local: node_text(id, source).trim().to_string(),
+                                    spec: spec.clone(),
+                                    kind: ImportKind::Module,
+                                    line: line_of(n),
+                                });
+                            }
+                        }
+                        "named_imports" => {
+                            let mut w3 = c.walk();
+                            for spec_node in c.named_children(&mut w3) {
+                                if spec_node.kind() != "import_specifier" {
+                                    continue;
+                                }
+                                let Some(name) = spec_node.child_by_field_name("name") else {
+                                    continue;
+                                };
+                                let name = unquote(node_text(name, source));
+                                let local = spec_node
+                                    .child_by_field_name("alias")
+                                    .map(|a| node_text(a, source).trim().to_string())
+                                    .unwrap_or_else(|| name.clone());
+                                s.imports.push(Import {
+                                    local,
+                                    spec: spec.clone(),
+                                    kind: ImportKind::Name(name),
+                                    line: line_of(n),
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        "export_statement" => {
+            // `export { a, b as c } from './m'`, `export * from './m'`,
+            // `export * as ns from './m'`: re-exports, which import.
+            let Some(src) = n.child_by_field_name("source") else {
+                return;
+            };
+            let spec = unquote(node_text(src, source));
+            let mut w = n.walk();
+            let mut named = false;
+            for c in n.named_children(&mut w) {
+                match c.kind() {
+                    "export_clause" => {
+                        named = true;
+                        let mut w2 = c.walk();
+                        for e in c.named_children(&mut w2) {
+                            let Some(name) = e.child_by_field_name("name") else {
+                                continue;
+                            };
+                            let name = unquote(node_text(name, source));
+                            let local = e
+                                .child_by_field_name("alias")
+                                .map(|a| unquote(node_text(a, source)))
+                                .unwrap_or_else(|| name.clone());
+                            s.imports.push(Import {
+                                local,
+                                spec: spec.clone(),
+                                kind: ImportKind::Name(name),
+                                line: line_of(n),
+                            });
+                        }
+                    }
+                    "namespace_export" => {
+                        named = true;
+                        let mut w2 = c.walk();
+                        if let Some(id) = c.named_children(&mut w2).last() {
+                            s.imports.push(Import {
+                                local: unquote(node_text(id, source)),
+                                spec: spec.clone(),
+                                kind: ImportKind::Module,
+                                line: line_of(n),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !named {
+                s.imports.push(Import {
+                    local: "*".into(),
+                    spec,
+                    kind: ImportKind::Star,
+                    line: line_of(n),
+                });
+            }
+        }
+        "call_expression" => {
+            // `import(x)` and `require(x)` outside a declaration.
+            if let Some(f) = n.child_by_field_name("function") {
+                let t = node_text(f, source).trim();
+                let arg = n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0));
+                if (t == "import" || t == "require") && arg.is_none_or(|a| a.kind() != "string") {
+                    s.imports.push(Import {
+                        local: String::new(),
+                        spec: node_text(n, source).trim().chars().take(80).collect(),
+                        kind: ImportKind::Dynamic,
+                        line: line_of(n),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn java_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
+    match n.kind() {
+        "type_identifier" | "identifier" => {
+            let t = node_text(n, source).trim();
+            if t.starts_with(|c: char| c.is_ascii_uppercase()) {
+                s.references.insert(t.to_string());
+            }
+        }
+        "method_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "package_declaration" => {
+            let t = node_text(n, source)
+                .trim()
+                .trim_start_matches("package")
+                .trim_end_matches(';')
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>();
+            s.package = Some(t);
+        }
+        "import_declaration" => {
+            let body = node_text(n, source)
+                .trim()
+                .trim_start_matches("import")
+                .trim_end_matches(';')
+                .trim();
+            let (is_static, path) = match body.strip_prefix("static") {
+                Some(rest) if rest.starts_with(char::is_whitespace) => (true, rest.trim()),
+                _ => (false, body),
+            };
+            let path: String = path.chars().filter(|c| !c.is_whitespace()).collect();
+            let line = line_of(n);
+            if let Some(owner) = path.strip_suffix(".*") {
+                s.imports.push(Import {
+                    local: "*".into(),
+                    spec: owner.to_string(),
+                    // `import static C.*` imports C's members; `import p.*`
+                    // imports the classes of package p.
+                    kind: if is_static {
+                        ImportKind::Star
+                    } else {
+                        ImportKind::Module
+                    },
+                    line,
+                });
+            } else if let Some((owner, last)) = path.rsplit_once('.') {
+                if is_static {
+                    s.imports.push(Import {
+                        local: last.to_string(),
+                        spec: owner.to_string(),
+                        kind: ImportKind::Name(last.to_string()),
+                        line,
+                    });
+                } else {
+                    s.imports.push(Import {
+                        local: last.to_string(),
+                        spec: path.clone(),
+                        kind: ImportKind::Module,
+                        line,
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn go_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
+    match n.kind() {
+        "function_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "method_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                bind(binds, node_text(name, source));
+            }
+        }
+        "package_clause" => {
+            let mut w = n.walk();
+            if let Some(id) = n
+                .named_children(&mut w)
+                .find(|c| c.kind() == "package_identifier")
+            {
+                s.package = Some(node_text(id, source).trim().to_string());
+            }
+        }
+        "import_spec" => {
+            let Some(path) = n.child_by_field_name("path") else {
+                return;
+            };
+            let spec = unquote(node_text(path, source));
+            let local = match n.child_by_field_name("name") {
+                Some(a) => node_text(a, source).trim().to_string(),
+                // Filled in from the imported package's clause on
+                // resolution; the last path segment until then.
+                None => spec.rsplit('/').next().unwrap_or(&spec).to_string(),
+            };
+            if local == "_" {
+                return;
+            }
+            let kind = if local == "." {
+                ImportKind::Star
+            } else {
+                ImportKind::Module
+            };
+            s.imports.push(Import {
+                local,
+                spec,
+                kind,
+                line: line_of(n),
+            });
+        }
+        _ => {}
+    }
+}
+
+/// One file as the index sees it.
+pub struct IndexInput<'a> {
+    pub rel_path: &'a str,
+    /// The file's absolute path (to find Go's `go.mod`).
+    pub abs_path: &'a Path,
+    pub language: Language,
+    pub helpers: &'a FileHelpers,
+    pub symbols: &'a FileSymbols,
+}
+
+/// A definition's summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Summary {
+    Asserts,
+    NoAssert,
+    Unknown,
+}
+
+/// What a file's imports contribute to its helpers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileBindings {
+    /// Callees, exactly as written, that reach an asserting definition
+    /// (`check`, `h.check`, `testutil.Equal`).
+    pub asserting: BTreeSet<String>,
+    /// Bare names bound by an import to a definition that provably does
+    /// not assert (Python and JavaScript only).
+    pub shadowed: BTreeSet<String>,
+}
+
+/// Why an import was not resolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Abstention {
+    pub file: String,
+    pub line: usize,
+    pub import: String,
+    pub reason: String,
+}
+
+/// Counts for one language family.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LanguageStats {
+    pub files: usize,
+    pub modules: usize,
+    pub definitions: usize,
+    pub imports: usize,
+    pub resolved: usize,
+    pub external: usize,
+    pub abstained: usize,
+    pub asserting: usize,
+    pub not_asserting: usize,
+    pub unknown: usize,
+}
+
+/// The repository's symbol index.
+#[derive(Debug, Default)]
+pub struct SymbolIndex {
+    bindings: BTreeMap<String, FileBindings>,
+    /// file → files of the modules it imports (resolved only).
+    imports: BTreeMap<String, BTreeSet<String>>,
+    pub stats: BTreeMap<&'static str, LanguageStats>,
+    pub abstentions: Vec<Abstention>,
+}
+
+fn family(l: Language) -> Option<&'static str> {
+    match l {
+        Language::Python => Some("python"),
+        Language::JavaScript | Language::TypeScript | Language::Tsx => Some("javascript"),
+        Language::Java => Some("java"),
+        Language::Go => Some("go"),
+        Language::Rust => None,
+    }
+}
+
+fn module_id(input: &IndexInput<'_>) -> Option<String> {
+    let rel = input.rel_path;
+    let stem_path = rel.rsplit_once('.').map_or(rel, |(p, _)| p);
+    match family(input.language)? {
+        "python" => {
+            let dotted = stem_path.replace('/', ".");
+            Some(
+                dotted
+                    .strip_suffix(".__init__")
+                    .unwrap_or(&dotted)
+                    .to_string(),
+            )
+        }
+        "javascript" => Some(stem_path.to_string()),
+        "java" => {
+            let stem = stem_path.rsplit('/').next().unwrap_or(stem_path);
+            Some(match &input.symbols.package {
+                Some(p) if !p.is_empty() => format!("{p}.{stem}"),
+                _ => stem.to_string(),
+            })
+        }
+        "go" => {
+            // Only a package's non-test files can be imported.
+            if rel.ends_with("_test.go") {
+                return None;
+            }
+            Some(rel.rsplit_once('/').map_or("", |(d, _)| d).to_string())
+        }
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Module {
+    files: BTreeSet<String>,
+    /// name → (asserts directly, callees as written, defining file)
+    defs: BTreeMap<String, (bool, BTreeSet<String>, String)>,
+    /// Names defined more than once (in two files of a Go package, or
+    /// rebound in their file): their summary is unknown.
+    ambiguous: BTreeSet<String>,
+    go_package: Option<String>,
+}
+
+type DefRef = (&'static str, String, String);
+
+enum Resolved {
+    Module(String),
+    Modules(Vec<String>),
+    External,
+    Abstain(&'static str),
+}
+
+const PY_BUILTINS: &[&str] = &[
+    "print",
+    "len",
+    "str",
+    "int",
+    "float",
+    "bool",
+    "list",
+    "dict",
+    "set",
+    "tuple",
+    "range",
+    "isinstance",
+    "getattr",
+    "setattr",
+    "hasattr",
+    "sorted",
+    "enumerate",
+    "zip",
+    "map",
+    "filter",
+    "min",
+    "max",
+    "sum",
+    "any",
+    "all",
+    "repr",
+    "format",
+    "open",
+    "type",
+    "super",
+    "iter",
+    "next",
+    "abs",
+    "round",
+    "id",
+    "hash",
+];
+
+impl SymbolIndex {
+    /// Builds the index over `inputs` (in file order: the result does not
+    /// depend on it, but abstentions are listed in it).
+    pub fn build(inputs: &[IndexInput<'_>], jobs: usize) -> Self {
+        let mut ix = SymbolIndex::default();
+        // Modules, per family.
+        let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
+        let mut file_module: BTreeMap<&str, (&'static str, String)> = BTreeMap::new();
+        for input in inputs {
+            let Some(fam) = family(input.language) else {
+                continue;
+            };
+            let support = is_test_support(input);
+            ix.stats.entry(fam).or_default().files += 1;
+            let Some(id) = module_id(input) else {
+                continue;
+            };
+            let m = modules
+                .entry(fam)
+                .or_default()
+                .entry(id.clone())
+                .or_default();
+            m.files.insert(input.rel_path.to_string());
+            if fam == "go" {
+                m.go_package = input.symbols.package.clone();
+            }
+            for d in &input.symbols.defined {
+                // Only test code asserts: a production method that
+                // validates its input (`expect(JsonToken.NULL)`) is not a
+                // test helper.
+                let asserts = support && input.helpers.asserting.contains(d);
+                let callees = input.helpers.call_sites.get(d).cloned().unwrap_or_default();
+                if input.symbols.rebound.contains(d) || m.defs.contains_key(d) {
+                    m.ambiguous.insert(d.clone());
+                }
+                let e = m.defs.entry(d.clone()).or_insert((
+                    false,
+                    BTreeSet::new(),
+                    input.rel_path.to_string(),
+                ));
+                e.0 |= asserts;
+                e.1.extend(callees);
+            }
+            file_module.insert(input.rel_path, (fam, id));
+        }
+        for (fam, ms) in &modules {
+            let st = ix.stats.entry(fam).or_default();
+            st.modules = ms.len();
+            st.definitions = ms.values().map(|m| m.defs.len()).sum();
+        }
+        let go_mods = GoModules::default();
+        let tables = Tables::new(&modules);
+        // Each file's import bindings, resolved to module ids.
+        // file → [(local, kind, module ids)]
+        type Bound = (String, ImportKind, Vec<String>);
+        // Per file: (family, bindings, stats delta, abstentions), computed
+        // in parallel and merged in file order so the result is identical
+        // at any `--jobs`.
+        let per_file = crate::analyzer::par_map(inputs, jobs, |input| {
+            let fam = family(input.language)?;
+            let mut st = LanguageStats::default();
+            let mut abst: Vec<Abstention> = Vec::new();
+            let ms = modules.get(fam);
+            let empty: BTreeMap<String, Module> = BTreeMap::new();
+            let ms = ms.unwrap_or(&empty);
+            let mut out = Vec::new();
+            // Java: the other classes of the file's own package are in
+            // scope without an import.
+            if fam == "java" {
+                let pkg = input.symbols.package.clone().unwrap_or_default();
+                let own = module_id(input);
+                for id in tables.java_by_package.get(&pkg).into_iter().flatten() {
+                    let class = id.rsplit('.').next().unwrap_or(id);
+                    if Some(id) != own.as_ref() && input.symbols.references.contains(class) {
+                        out.push((class.to_string(), ImportKind::Module, vec![id.clone()]));
+                    }
+                }
+            }
+            for imp in &input.symbols.imports {
+                st.imports += 1;
+                let r = if imp.kind == ImportKind::Dynamic {
+                    Resolved::Abstain("dynamic import")
+                } else {
+                    match fam {
+                        "python" => resolve_python(input.rel_path, imp, ms, &tables),
+                        "javascript" => resolve_js(input.rel_path, &imp.spec, ms),
+                        "java" => resolve_java(imp, ms, &tables),
+                        "go" => go_mods.resolve(input, &imp.spec, ms),
+                        _ => Resolved::External,
+                    }
+                };
+                match r {
+                    Resolved::Module(id) => {
+                        st.resolved += 1;
+                        let mut kind = imp.kind.clone();
+                        let mut local = imp.local.clone();
+                        // `from pkg import sub`: a submodule, not a name.
+                        if fam == "python"
+                            && let ImportKind::Name(n) = &imp.kind
+                            && !ms.get(&id).is_some_and(|m| m.defs.contains_key(n))
+                        {
+                            let sub = format!("{id}.{n}");
+                            if ms.contains_key(&sub) {
+                                out.push((local, ImportKind::Module, vec![sub]));
+                                continue;
+                            }
+                        }
+                        // Go: the package's own name, unless aliased.
+                        if fam == "go"
+                            && imp.kind == ImportKind::Module
+                            && let Some(p) = ms.get(&id).and_then(|m| m.go_package.clone())
+                            && local == imp.spec.rsplit('/').next().unwrap_or("")
+                        {
+                            local = p;
+                        }
+                        if matches!(kind, ImportKind::Name(_)) && fam == "go" {
+                            kind = ImportKind::Module;
+                        }
+                        out.push((local, kind, vec![id]));
+                    }
+                    Resolved::Modules(ids) => {
+                        st.resolved += 1;
+                        // `import p.*` (Java): each class under its name.
+                        for id in ids {
+                            let class = id.rsplit('.').next().unwrap_or(&id).to_string();
+                            out.push((class, ImportKind::Module, vec![id]));
+                        }
+                    }
+                    Resolved::External => st.external += 1,
+                    Resolved::Abstain(reason) => {
+                        st.abstained += 1;
+                        abst.push(Abstention {
+                            file: input.rel_path.to_string(),
+                            line: imp.line,
+                            import: crate::term::sanitize(&imp.spec),
+                            reason: reason.to_string(),
+                        });
+                    }
+                }
+            }
+            Some((fam, out, st, abst))
+        });
+        let mut resolved: BTreeMap<&str, Vec<Bound>> = BTreeMap::new();
+        for (input, item) in inputs.iter().zip(per_file) {
+            let Some((fam, out, st, abst)) = item else {
+                continue;
+            };
+            let t = ix.stats.entry(fam).or_default();
+            t.imports += st.imports;
+            t.resolved += st.resolved;
+            t.external += st.external;
+            t.abstained += st.abstained;
+            ix.abstentions.extend(abst);
+            resolved.insert(input.rel_path, out);
+        }
+
+        // Summaries, bottom-up over the call graph.
+        let lookup =
+            |fam: &'static str, from_file: &str, module: &str, callee: &str| -> Option<DefRef> {
+                let ms = modules.get(fam)?;
+                let has =
+                    |id: &str, name: &str| ms.get(id).is_some_and(|m| m.defs.contains_key(name));
+                let bound = resolved.get(from_file);
+                // `recv.name(...)`: only through a binding named `recv`
+                // (`h.check` for `import helpers as h`, `Checks.positive`
+                // for an imported class, `this.positive` in Java). A method
+                // call on a value (`thing.check`) is never resolved to a
+                // function that merely shares its name.
+                if let Some((recv, name)) = callee.rsplit_once('.') {
+                    if fam == "java"
+                        && (recv == "this" || module.rsplit('.').next() == Some(recv))
+                        && has(module, name)
+                    {
+                        return Some((fam, module.to_string(), name.to_string()));
+                    }
+                    for (local, kind, ids) in bound? {
+                        if *kind == ImportKind::Module && local == recv {
+                            let id = ids.first()?;
+                            return has(id, name).then(|| (fam, id.clone(), name.to_string()));
+                        }
+                    }
+                    return None;
+                }
+                if has(module, callee) {
+                    return Some((fam, module.to_string(), callee.to_string()));
+                }
+                for (local, kind, ids) in bound? {
+                    match kind {
+                        ImportKind::Name(n) if local == callee => {
+                            let id = ids.first()?;
+                            return has(id, n).then(|| (fam, id.clone(), n.clone()));
+                        }
+                        ImportKind::Star => {
+                            for id in ids {
+                                if has(id, callee) {
+                                    return Some((fam, id.clone(), callee.to_string()));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // Java: an unqualified call can be an inherited method
+                // (`positive(x)` in a subclass of `Base`): resolve it
+                // through the classes the file sees, when exactly one has it.
+                if fam == "java" {
+                    let mut hits = bound?.iter().filter_map(|(_, kind, ids)| {
+                        (*kind == ImportKind::Module)
+                            .then(|| ids.first())
+                            .flatten()
+                            .filter(|id| has(id, callee))
+                    });
+                    if let (Some(id), None) = (hits.next(), hits.next()) {
+                        return Some((fam, id.clone(), callee.to_string()));
+                    }
+                }
+                None
+            };
+        let foreign_of: BTreeMap<&str, &BTreeSet<String>> = inputs
+            .iter()
+            .map(|i| (i.rel_path, &i.helpers.foreign))
+            .collect();
+        // def → resolved callees (None if any callee is unresolved).
+        // def → (asserts directly, resolved callees, every callee resolved)
+        let mut graph: BTreeMap<DefRef, (bool, Vec<DefRef>, bool)> = BTreeMap::new();
+        for (fam, ms) in &modules {
+            for (id, m) in ms {
+                for (name, (asserts, callees, file)) in &m.defs {
+                    if m.ambiguous.contains(name) {
+                        graph.insert((fam, id.clone(), name.clone()), (false, Vec::new(), false));
+                        continue;
+                    }
+                    let mut refs = Vec::new();
+                    let mut complete = true;
+                    for c in callees {
+                        if let Some(r) = lookup(fam, file, id, c) {
+                            if !refs.contains(&r) {
+                                refs.push(r);
+                            }
+                        } else {
+                            let binding = c.split('.').next().unwrap_or(c);
+                            let known_inert = (*fam == "python"
+                                && PY_BUILTINS.contains(&c.as_str()))
+                                || foreign_of
+                                    .get(file.as_str())
+                                    .is_some_and(|f| f.contains(binding));
+                            complete &= known_inert;
+                        }
+                    }
+                    graph.insert((fam, id.clone(), name.clone()), (*asserts, refs, complete));
+                }
+            }
+        }
+        // Asserts: a least fixpoint over the resolved callees (an
+        // unresolved callee cannot take away an assertion that a resolved
+        // one makes).
+        // callee → callers, for worklists: each definition is settled once.
+        let mut callers: BTreeMap<&DefRef, Vec<&DefRef>> = BTreeMap::new();
+        for (k, (_, refs, _)) in &graph {
+            for r in refs {
+                callers.entry(r).or_default().push(k);
+            }
+        }
+        // Asserts: a least fixpoint over the resolved callees (an
+        // unresolved callee cannot take away an assertion that a resolved
+        // one makes).
+        let mut asserts: BTreeSet<DefRef> = BTreeSet::new();
+        let mut work: Vec<&DefRef> = graph
+            .iter()
+            .filter(|(_, (a, _, _))| *a)
+            .map(|(k, _)| k)
+            .collect();
+        while let Some(r) = work.pop() {
+            if asserts.insert(r.clone()) {
+                for c in callers.get(r).into_iter().flatten() {
+                    if !asserts.contains(*c) {
+                        work.push(c);
+                    }
+                }
+            }
+        }
+        // Does not assert: every callee resolved and does not assert; a
+        // cycle never gets here, so recursion stays unknown.
+        let mut pending: BTreeMap<&DefRef, usize> = BTreeMap::new();
+        let mut work: Vec<&DefRef> = Vec::new();
+        for (k, (_, refs, complete)) in &graph {
+            if asserts.contains(k) || !*complete {
+                continue;
+            }
+            if refs.is_empty() {
+                work.push(k);
+            } else {
+                pending.insert(k, refs.len());
+            }
+        }
+        let mut quiet: BTreeSet<DefRef> = BTreeSet::new();
+        while let Some(r) = work.pop() {
+            if !quiet.insert(r.clone()) {
+                continue;
+            }
+            for c in callers.get(r).into_iter().flatten() {
+                if let Some(n) = pending.get_mut(*c) {
+                    *n -= 1;
+                    if *n == 0 {
+                        pending.remove(*c);
+                        work.push(c);
+                    }
+                }
+            }
+        }
+        let summary = |r: &DefRef| {
+            if asserts.contains(r) {
+                Summary::Asserts
+            } else if quiet.contains(r) {
+                Summary::NoAssert
+            } else {
+                Summary::Unknown
+            }
+        };
+        for r in graph.keys() {
+            let st = ix.stats.entry(r.0).or_default();
+            match summary(r) {
+                Summary::Asserts => st.asserting += 1,
+                Summary::NoAssert => st.not_asserting += 1,
+                Summary::Unknown => st.unknown += 1,
+            }
+        }
+
+        // The asserting definitions of each module.
+        let mut by_module: BTreeMap<(&'static str, &str), Vec<&str>> = BTreeMap::new();
+        for r in &asserts {
+            by_module
+                .entry((r.0, r.1.as_str()))
+                .or_default()
+                .push(r.2.as_str());
+        }
+        let rebound_in: BTreeMap<&str, &BTreeSet<String>> = inputs
+            .iter()
+            .map(|i| (i.rel_path, &i.symbols.rebound))
+            .collect();
+        // What each file's imports bind.
+        for input in inputs {
+            let Some(fam) = family(input.language) else {
+                continue;
+            };
+            let Some(ms) = modules.get(fam) else { continue };
+            let mut b = FileBindings::default();
+            let mut deps = BTreeSet::new();
+            let rebound = &input.symbols.rebound;
+            for (local, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
+                // A name bound twice in the file (two imports, an import and
+                // a definition, a parameter or a local) is credited to
+                // neither binding.
+                if rebound.contains(local) {
+                    for id in ids {
+                        if let Some(m) = ms.get(id) {
+                            deps.extend(m.files.iter().cloned());
+                        }
+                    }
+                    if matches!(kind, ImportKind::Name(_)) {
+                        b.shadowed.insert(local.clone());
+                    }
+                    continue;
+                }
+                for id in ids {
+                    let Some(m) = ms.get(id) else { continue };
+                    deps.extend(m.files.iter().cloned());
+                    let asserting_defs = by_module.get(&(fam, id.as_str()));
+                    match kind {
+                        ImportKind::Name(n) => {
+                            let mut r = (fam, id.clone(), n.clone());
+                            // A re-export (`from .checks import assert_ok`
+                            // in a package's `__init__.py`, an
+                            // `import`-then-use module): follow the
+                            // module's own binding of the name, a few hops.
+                            let mut hops = 0;
+                            let mut ambiguous = false;
+                            while !graph.contains_key(&r) && hops < 4 {
+                                hops += 1;
+                                // The module's own binding of the name; a
+                                // name it binds twice is not followed.
+                                let Some((file, next)) = ms.get(&r.1).and_then(|m| {
+                                    m.files.iter().find_map(|f| {
+                                        resolved
+                                            .get(f.as_str())?
+                                            .iter()
+                                            .find(|(l, _, _)| *l == r.2)
+                                            .map(|x| (f, x))
+                                    })
+                                }) else {
+                                    break;
+                                };
+                                if rebound_in
+                                    .get(file.as_str())
+                                    .is_some_and(|rb| rb.contains(&r.2))
+                                {
+                                    ambiguous = true;
+                                    break;
+                                }
+                                match &next.1 {
+                                    ImportKind::Name(n2) => {
+                                        let Some(id2) = next.2.first() else { break };
+                                        r = (fam, id2.clone(), n2.clone());
+                                    }
+                                    ImportKind::Module => {
+                                        // A module re-exported under a name.
+                                        if let Some(id2) = next.2.first() {
+                                            for d in by_module
+                                                .get(&(fam, id2.as_str()))
+                                                .into_iter()
+                                                .flatten()
+                                            {
+                                                b.asserting.insert(format!("{local}.{d}"));
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            if ambiguous {
+                                if matches!(fam, "python" | "javascript") {
+                                    b.shadowed.insert(local.clone());
+                                }
+                                continue;
+                            }
+                            if !graph.contains_key(&r) {
+                                continue;
+                            }
+                            match summary(&r) {
+                                Summary::Asserts => {
+                                    b.asserting.insert(local.clone());
+                                }
+                                Summary::NoAssert if matches!(fam, "python" | "javascript") => {
+                                    b.shadowed.insert(local.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                        ImportKind::Module => {
+                            for d in asserting_defs.into_iter().flatten() {
+                                b.asserting.insert(format!("{local}.{d}"));
+                            }
+                        }
+                        ImportKind::Star => {
+                            for d in asserting_defs.into_iter().flatten() {
+                                // A name the file defines or binds itself is
+                                // not the star import's.
+                                if !rebound.contains(*d) && !input.symbols.defined.contains(*d) {
+                                    b.asserting.insert((*d).to_string());
+                                }
+                            }
+                        }
+                        ImportKind::Dynamic => {}
+                    }
+                }
+            }
+            // A name with an asserting and a non-asserting binding is not
+            // credited.
+            let both: Vec<String> = b.asserting.intersection(&b.shadowed).cloned().collect();
+            for n in both {
+                b.asserting.remove(&n);
+            }
+            deps.remove(input.rel_path);
+            if !deps.is_empty() {
+                ix.imports.insert(input.rel_path.to_string(), deps);
+            }
+            if b != FileBindings::default() {
+                ix.bindings.insert(input.rel_path.to_string(), b);
+            }
+        }
+        ix
+    }
+
+    /// What `rel_path`'s imports bind, if anything.
+    pub fn bindings(&self, rel_path: &str) -> Option<&FileBindings> {
+        self.bindings.get(rel_path)
+    }
+
+    /// The files whose modules `rel_path` imports (resolved imports only).
+    pub fn imports_of(&self, rel_path: &str) -> Option<&BTreeSet<String>> {
+        self.imports.get(rel_path)
+    }
+
+    /// Every file that imports one of `files`, directly or transitively,
+    /// with the first file of `files` it reaches.
+    pub fn importers(&self, files: &BTreeSet<String>) -> BTreeMap<String, String> {
+        let mut rev: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (f, deps) in &self.imports {
+            for d in deps {
+                rev.entry(d.as_str()).or_default().push(f.as_str());
+            }
+        }
+        let mut reached: BTreeMap<String, String> = BTreeMap::new();
+        let mut queue: Vec<(String, String)> =
+            files.iter().map(|f| (f.clone(), f.clone())).collect();
+        while let Some((f, origin)) = queue.pop() {
+            for imp in rev.get(f.as_str()).into_iter().flatten() {
+                if !files.contains(*imp) && !reached.contains_key(*imp) {
+                    reached.insert((*imp).to_string(), origin.clone());
+                    queue.push(((*imp).to_string(), origin.clone()));
+                }
+            }
+        }
+        reached
+    }
+}
+
+/// Imports that mark a file as test code wherever it lives.
+const TEST_FRAMEWORKS: &[&str] = &[
+    // Go
+    "testing",
+    "github.com/stretchr/testify",
+    "gotest.tools",
+    "github.com/google/go-cmp",
+    // Java
+    "org.junit",
+    "junit.",
+    "org.testng",
+    "com.google.common.truth",
+    "org.assertj",
+    "org.hamcrest",
+    "org.mockito",
+    // Python
+    "pytest",
+    "unittest",
+    // JavaScript (not `assert`, `node:assert`, `expect` or `should`:
+    // production code imports these for invariants)
+    "chai",
+    "vitest",
+    "@jest/globals",
+    "@testing-library",
+];
+
+/// True for test code: a test file, a file under a test-support directory,
+/// or a file importing a test framework. Only its definitions can assert.
+fn is_test_support(input: &IndexInput<'_>) -> bool {
+    if Language::is_test_file(Path::new(input.rel_path)) {
+        return true;
+    }
+    let dirs = input.rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+    if dirs.split('/').any(|seg| {
+        matches!(
+            seg.to_ascii_lowercase().as_str(),
+            "test"
+                | "tests"
+                | "testing"
+                | "testutil"
+                | "testutils"
+                | "test_utils"
+                | "testhelpers"
+                | "test_helpers"
+                | "__tests__"
+                | "spec"
+                | "specs"
+                | "testdata"
+                | "testlib"
+                | "testsupport"
+        )
+    }) {
+        return true;
+    }
+    input.symbols.imports.iter().any(|i| {
+        TEST_FRAMEWORKS.iter().any(|t| {
+            i.spec == *t
+                || i.spec.starts_with(&format!("{t}/"))
+                || i.spec.starts_with(&format!("{t}."))
+                || (t.ends_with('.') && i.spec.starts_with(t))
+        })
+    })
+}
+
+/// Lookup tables over the modules, so resolving an import never scans
+/// every module.
+#[derive(Default)]
+struct Tables {
+    /// Every dotted suffix of every Python module id → the ids.
+    py_suffix: BTreeMap<String, Vec<String>>,
+    /// Every segment of every Python module id.
+    py_segments: BTreeSet<String>,
+    /// Java package → the ids of its classes.
+    java_by_package: BTreeMap<String, Vec<String>>,
+}
+
+impl Tables {
+    fn new(modules: &BTreeMap<&'static str, BTreeMap<String, Module>>) -> Self {
+        let mut t = Tables::default();
+        for id in modules.get("python").into_iter().flat_map(|m| m.keys()) {
+            let segs: Vec<&str> = id.split('.').collect();
+            for i in 0..segs.len() {
+                t.py_suffix
+                    .entry(segs[i..].join("."))
+                    .or_default()
+                    .push(id.clone());
+            }
+            t.py_segments.extend(segs.iter().map(|s| s.to_string()));
+        }
+        for id in modules.get("java").into_iter().flat_map(|m| m.keys()) {
+            let pkg = id.rsplit_once('.').map_or("", |(p, _)| p);
+            t.java_by_package
+                .entry(pkg.to_string())
+                .or_default()
+                .push(id.clone());
+        }
+        t
+    }
+}
+
+fn resolve_python(file: &str, imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+    let spec = imp.spec.as_str();
+    let dots = spec.chars().take_while(|c| *c == '.').count();
+    if dots > 0 {
+        let rest = &spec[dots..];
+        let mut pkg: Vec<&str> = file.split('/').collect();
+        pkg.pop();
+        for _ in 1..dots {
+            if pkg.pop().is_none() {
+                return Resolved::Abstain("relative import above the repository");
+            }
+        }
+        let mut id = pkg.join(".");
+        if !rest.is_empty() {
+            if !id.is_empty() {
+                id.push('.');
+            }
+            id.push_str(rest);
+        }
+        return if ms.contains_key(&id) {
+            Resolved::Module(id)
+        } else {
+            Resolved::Abstain("unresolved relative import")
+        };
+    }
+    // Absolute: the module, at the root or under a source directory.
+    let found: Vec<&String> = t.py_suffix.get(spec).into_iter().flatten().collect();
+    if found.len() > 1 {
+        // The shortest path wins only when it is the exact module.
+        if let Some(exact) = found.iter().find(|id| id.as_str() == spec) {
+            return Resolved::Module((*exact).clone());
+        }
+        // A source root (`src/`, `lib/`) wins over copies elsewhere
+        // (examples, vendored trees).
+        let rooted: Vec<&&String> = found
+            .iter()
+            .filter(|id| {
+                let prefix = &id[..id.len() - spec.len()];
+                matches!(prefix, "src." | "lib." | "python." | "source.")
+            })
+            .collect();
+        if let [one] = rooted.as_slice() {
+            return Resolved::Module((**one).clone());
+        }
+        return Resolved::Abstain("ambiguous module");
+    }
+    match found.first() {
+        Some(id) => Resolved::Module((*id).clone()),
+        None if t
+            .py_segments
+            .contains(spec.split('.').next().unwrap_or(spec)) =>
+        {
+            Resolved::Abstain("unresolved local import")
+        }
+        None => Resolved::External,
+    }
+}
+
+const JS_EXTS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
+
+fn normalize(path: &str) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            s => out.push(s),
+        }
+    }
+    Some(out.join("/"))
+}
+
+fn resolve_js(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolved {
+    if !(spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == "..") {
+        return if spec.starts_with("@/") || spec.starts_with("~/") || spec.starts_with('#') {
+            Resolved::Abstain("path alias")
+        } else {
+            Resolved::External
+        };
+    }
+    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+    let Some(target) = normalize(&format!("{dir}/{spec}")) else {
+        return Resolved::Abstain("relative import above the repository");
+    };
+    // `./m.js` may name `m.ts` (TypeScript's ESM convention).
+    let stem = target
+        .rsplit_once('.')
+        .filter(|(_, e)| JS_EXTS.contains(e))
+        .map_or(target.as_str(), |(s, _)| s);
+    let index = if target.is_empty() {
+        "index".to_string()
+    } else {
+        format!("{target}/index")
+    };
+    for cand in [stem.to_string(), index] {
+        if ms.contains_key(&cand) {
+            return Resolved::Module(cand);
+        }
+    }
+    Resolved::Abstain("unresolved relative import")
+}
+
+fn resolve_java(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+    let spec = imp.spec.as_str();
+    match &imp.kind {
+        // `import p.*`: every class of package p.
+        ImportKind::Module if imp.local == "*" => {
+            let ids: Vec<String> = t.java_by_package.get(spec).cloned().unwrap_or_default();
+            if ids.is_empty() {
+                java_external_or_abstain(spec, t)
+            } else {
+                Resolved::Modules(ids)
+            }
+        }
+        _ => {
+            // A nested class (`p.Outer.Inner`) lives in its outer class's
+            // file, whose definitions include the nested class's methods.
+            let mut cur = spec;
+            loop {
+                if ms.contains_key(cur) {
+                    return Resolved::Module(cur.to_string());
+                }
+                match cur.rsplit_once('.') {
+                    Some((outer, last))
+                        if last.starts_with(|c: char| c.is_ascii_uppercase())
+                            && outer.rsplit('.').next().is_some_and(|o| {
+                                o.starts_with(|c: char| c.is_ascii_uppercase())
+                            }) =>
+                    {
+                        cur = outer
+                    }
+                    _ => break,
+                }
+            }
+            java_external_or_abstain(spec, t)
+        }
+    }
+}
+
+fn java_external_or_abstain(spec: &str, t: &Tables) -> Resolved {
+    // A class of one of the repository's own packages (or a package under
+    // one) that is not there (generated code): abstain. Anything else is a
+    // library.
+    let pkg = spec.rsplit_once('.').map_or("", |(p, _)| p);
+    let mut cur = pkg;
+    let mut ours = false;
+    while !cur.is_empty() {
+        if t.java_by_package.contains_key(cur) {
+            ours = true;
+            break;
+        }
+        cur = cur.rsplit_once('.').map_or("", |(p, _)| p);
+    }
+    if ours {
+        Resolved::Abstain("unresolved repository class")
+    } else {
+        Resolved::External
+    }
+}
+
+/// Go module paths, read from the `go.mod` files above each Go file.
+#[derive(Default)]
+struct GoModules {
+    cache: std::sync::Mutex<BTreeMap<std::path::PathBuf, Option<(String, String)>>>,
+}
+
+impl GoModules {
+    /// The `(module path, repository-relative directory)` of the `go.mod`
+    /// governing `input`.
+    fn module_of(&self, input: &IndexInput<'_>) -> Option<(String, String)> {
+        let depth = input.rel_path.matches('/').count();
+        let mut dir = input.abs_path.parent()?.to_path_buf();
+        let mut rel: Vec<&str> = input.rel_path.split('/').collect();
+        rel.pop();
+        for _ in 0..=depth {
+            if let Some(hit) = self.cache.lock().ok()?.get(&dir).cloned() {
+                if hit.is_some() {
+                    return hit;
+                }
+            } else {
+                let found = std::fs::read_to_string(dir.join("go.mod"))
+                    .ok()
+                    .and_then(|text| {
+                        text.lines().find_map(|l| {
+                            l.trim()
+                                .strip_prefix("module")
+                                .filter(|r| r.starts_with(char::is_whitespace))
+                                .map(|r| unquote(r.trim()))
+                        })
+                    })
+                    .map(|m| (m, rel.join("/")));
+                self.cache.lock().ok()?.insert(dir.clone(), found.clone());
+                if found.is_some() {
+                    return found;
+                }
+            }
+            dir = dir.parent()?.to_path_buf();
+            rel.pop();
+        }
+        None
+    }
+
+    fn resolve(
+        &self,
+        input: &IndexInput<'_>,
+        spec: &str,
+        ms: &BTreeMap<String, Module>,
+    ) -> Resolved {
+        let Some((module, base)) = self.module_of(input) else {
+            return Resolved::External;
+        };
+        let rest = if spec == module {
+            Some("")
+        } else {
+            spec.strip_prefix(&format!("{module}/"))
+        };
+        let Some(rest) = rest else {
+            return Resolved::External;
+        };
+        let dir = [base.as_str(), rest]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("/");
+        if ms.contains_key(&dir) {
+            Resolved::Module(dir)
+        } else {
+            Resolved::Abstain("unresolved package of this module")
+        }
+    }
+}
+
+/// Schema version of [`IndexReport`] and [`ImpactReport`].
+pub const INDEX_REPORT_SCHEMA: &str = "1.0";
+
+/// `codeproof index`: how much of the repository the index resolves.
+#[derive(Debug, Clone, Serialize)]
+pub struct IndexReport {
+    pub schema_version: String,
+    pub languages: BTreeMap<String, LanguageStats>,
+    pub abstentions: Vec<Abstention>,
+}
+
+/// Builds the index of `root` and reports its coverage.
+pub fn index_report(
+    root: &Path,
+    config: &crate::config::CodeProofConfig,
+    jobs: usize,
+) -> anyhow::Result<IndexReport> {
+    let files = crate::analyzer::collect_source_files(root, config)?;
+    let packages = crate::analyzer::with_large_stack(|| {
+        crate::analyzer::PackageIndex::build_cached(&files, jobs, None)
+    });
+    let ix = packages.symbol_index();
+    Ok(IndexReport {
+        schema_version: INDEX_REPORT_SCHEMA.to_string(),
+        languages: ix
+            .stats
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect(),
+        abstentions: ix.abstentions.clone(),
+    })
+}
+
+/// How many abstentions a terminal report lists.
+pub const ABSTENTIONS_SHOWN: usize = 50;
+
+/// Renders an [`IndexReport`] as a table.
+pub fn render_index(report: &IndexReport) -> String {
+    let mut out = String::from("Symbol index\n\n");
+    out.push_str("| Language | Files | Modules | Definitions | Imports | Resolved | External | Abstained | Assert | No assert | Unknown |\n");
+    out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    for (lang, s) in &report.languages {
+        out.push_str(&format!(
+            "| {lang} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            s.files,
+            s.modules,
+            s.definitions,
+            s.imports,
+            s.resolved,
+            s.external,
+            s.abstained,
+            s.asserting,
+            s.not_asserting,
+            s.unknown
+        ));
+    }
+    out.push_str("\nRust is not indexed: its helpers are still matched by name within a crate or test tree.\n");
+    if !report.abstentions.is_empty() {
+        out.push_str(&format!(
+            "\nAbstained on {} import(s): nothing was credited or shadowed through them.\n",
+            report.abstentions.len()
+        ));
+        let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
+        for a in &report.abstentions {
+            *by_reason.entry(a.reason.as_str()).or_default() += 1;
+        }
+        for (r, n) in by_reason {
+            out.push_str(&format!("- {r}: {n}\n"));
+        }
+        out.push('\n');
+        for a in report.abstentions.iter().take(ABSTENTIONS_SHOWN) {
+            out.push_str(&format!(
+                "  {}:{}  {}  ({})\n",
+                crate::term::sanitize(&a.file),
+                a.line,
+                a.import,
+                a.reason
+            ));
+        }
+        if report.abstentions.len() > ABSTENTIONS_SHOWN {
+            out.push_str(&format!(
+                "  … and {} more (--format json lists all)\n",
+                report.abstentions.len() - ABSTENTIONS_SHOWN
+            ));
+        }
+    }
+    out
+}
+
+/// A test file a change can affect, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SelectedTest {
+    pub file: String,
+    pub reason: String,
+}
+
+/// `codeproof impact`: the test files a change can affect.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImpactReport {
+    pub schema_version: String,
+    pub base: String,
+    pub changed_files: Vec<String>,
+    pub selected: Vec<SelectedTest>,
+    pub test_files: usize,
+    /// True when the selection is every test file (a change the index
+    /// cannot scope).
+    pub everything: bool,
+}
+
+fn is_inert_document(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    lower.starts_with("docs/")
+        || [".md", ".rst", ".txt", ".adoc"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        || matches!(
+            name,
+            "license" | "licence" | "notice" | "authors" | ".gitignore"
+        )
+}
+
+/// Selects the test files `base..worktree` can affect. Conservative:
+/// whatever the index cannot scope selects more, never less.
+///
+/// A test file is selected when it changed; when it imports, directly or
+/// transitively, a changed file; when it shares helpers with a changed
+/// file (same package scope); when one of its own imports was abstained
+/// on; or, for every test file, when the change touches a Rust file or a
+/// non-source file other than documentation.
+pub fn impact_report(
+    root: &Path,
+    config: &crate::config::CodeProofConfig,
+    base: &str,
+    jobs: usize,
+) -> anyhow::Result<ImpactReport> {
+    use crate::dataflow::helpers::package_scope;
+    let changed = crate::git_diff::changed_files(root, base)?;
+    let files = crate::analyzer::collect_source_files(root, config)?;
+    let packages = crate::analyzer::with_large_stack(|| {
+        crate::analyzer::PackageIndex::build_cached(&files, jobs, None)
+    });
+    let ix = packages.symbol_index();
+    let is_test = |f: &crate::analyzer::ScannedFile| Language::is_test_file(Path::new(&f.rel_path));
+    let tests: Vec<&crate::analyzer::ScannedFile> = files.iter().filter(|f| is_test(f)).collect();
+    let source: BTreeMap<&str, &crate::analyzer::ScannedFile> =
+        files.iter().map(|f| (f.rel_path.as_str(), f)).collect();
+    let mut selected: BTreeMap<String, String> = BTreeMap::new();
+    let mut everything: Option<String> = None;
+    for c in &changed {
+        match source.get(c.as_str()) {
+            Some(f) if f.language == Language::Rust => {
+                everything.get_or_insert(format!("{c} changed (Rust is not indexed)"));
+            }
+            Some(_) => {}
+            None if is_inert_document(c) => {}
+            // A deleted source file, or a build file, config or fixture:
+            // what depends on it is unknown.
+            None => {
+                everything.get_or_insert(format!("{c} changed (not indexed source)"));
+            }
+        }
+    }
+    if let Some(reason) = &everything {
+        for t in &tests {
+            selected.insert(t.rel_path.clone(), reason.clone());
+        }
+    } else {
+        let changed_set: BTreeSet<String> = changed
+            .iter()
+            .filter(|c| source.contains_key(c.as_str()))
+            .cloned()
+            .collect();
+        let importers = ix.importers(&changed_set);
+        // A file that, directly or through what it imports, has an import
+        // that could not be resolved: it may depend on anything.
+        let abstained_files: BTreeSet<String> =
+            ix.abstentions.iter().map(|a| a.file.clone()).collect();
+        let mut abstained: BTreeSet<String> = ix.importers(&abstained_files).into_keys().collect();
+        abstained.extend(abstained_files);
+        // A changed `conftest.py` provides fixtures to every test below it.
+        let conftest_dirs: Vec<(String, &str)> = changed_set
+            .iter()
+            .filter(|c| c.rsplit('/').next() == Some("conftest.py"))
+            .map(|c| {
+                (
+                    c.rsplit_once('/')
+                        .map_or(String::new(), |(d, _)| format!("{d}/")),
+                    c.as_str(),
+                )
+            })
+            .collect();
+        let changed_scopes: BTreeMap<String, &str> = changed_set
+            .iter()
+            .filter_map(|c| {
+                let f = source.get(c.as_str())?;
+                let (scope, _) = package_scope(f.language, &f.rel_path)?;
+                Some((scope, c.as_str()))
+            })
+            .collect();
+        for t in &tests {
+            let reason = if changed_set.contains(&t.rel_path) {
+                Some("changed".to_string())
+            } else if let Some(origin) = importers.get(&t.rel_path) {
+                Some(format!("imports {}", crate::term::sanitize(origin)))
+            } else if let Some(c) = package_scope(t.language, &t.rel_path)
+                .and_then(|(scope, _)| changed_scopes.get(&scope).copied())
+            {
+                Some(format!(
+                    "shares a package with {}",
+                    crate::term::sanitize(c)
+                ))
+            } else if t.language == Language::Go
+                && changed_set.iter().any(|c| {
+                    c.ends_with(".go")
+                        && c.rsplit_once('/').map(|(d, _)| d)
+                            == t.rel_path.rsplit_once('/').map(|(d, _)| d)
+                })
+            {
+                Some("same Go package as a changed file".to_string())
+            } else if let Some((_, c)) = conftest_dirs
+                .iter()
+                .find(|(d, _)| t.language == Language::Python && t.rel_path.starts_with(d.as_str()))
+            {
+                Some(format!("uses fixtures of {}", crate::term::sanitize(c)))
+            } else if abstained.contains(&t.rel_path)
+                && changed_set.iter().any(|c| {
+                    source
+                        .get(c.as_str())
+                        .is_some_and(|f| family(f.language) == family(t.language))
+                })
+            {
+                Some("an import it depends on could not be resolved".to_string())
+            } else {
+                None
+            };
+            if let Some(r) = reason {
+                selected.insert(t.rel_path.clone(), r);
+            }
+        }
+    }
+    Ok(ImpactReport {
+        schema_version: INDEX_REPORT_SCHEMA.to_string(),
+        base: crate::term::sanitize(base),
+        changed_files: changed.iter().map(|c| crate::term::sanitize(c)).collect(),
+        selected: selected
+            .into_iter()
+            .map(|(file, reason)| SelectedTest {
+                file: crate::term::sanitize(&file),
+                reason,
+            })
+            .collect(),
+        test_files: tests.len(),
+        everything: everything.is_some(),
+    })
+}
+
+/// Renders an [`ImpactReport`].
+pub fn render_impact(report: &ImpactReport) -> String {
+    let mut out = format!(
+        "Test impact against {}: {} changed file(s), {} of {} test file(s) selected{}\n\n",
+        report.base,
+        report.changed_files.len(),
+        report.selected.len(),
+        report.test_files,
+        if report.everything { " (all)" } else { "" }
+    );
+    for t in &report.selected {
+        out.push_str(&format!("  {}  ({})\n", t.file, t.reason));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_handles_dots_and_escapes() {
+        assert_eq!(normalize("a/./b/../c").as_deref(), Some("a/c"));
+        assert_eq!(normalize("../x"), None);
+    }
+}

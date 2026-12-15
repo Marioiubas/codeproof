@@ -104,6 +104,33 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   member (with `--affected`, changed ones and the root config) make a
   passing workspace INCONCLUSIVE.
 
+## Symbol index (`index`)
+
+- **Extraction.** On the same workers and parse as the analysis, each
+  Python, JS/TS, Java and Go file yields its definitions (with direct
+  asserts and callees), imports (name, module, star or dynamic, with line)
+  and package. This is cached with the file's package-index contribution.
+- **Resolution.** `SymbolIndex::build` gives every file a module id and
+  resolves each import to module ids, to External, or to an abstention
+  with a reason (dynamic, relative outside the repo, ambiguous, unresolved
+  local, path alias). Resolution runs on the workers and is merged in file
+  order, so the index is the same at any `--jobs`.
+- **Summaries.** Only test-support definitions can assert directly.
+  Asserting is the least fixpoint over resolved callees; "does not assert"
+  needs every callee resolved and quiet, so recursion and unresolved calls
+  stay Unknown and never grant or remove credit.
+  Callees are resolved as written (`h.check` only through a binding `h`),
+  and a name bound more than once in its file (imports, definitions,
+  parameters, locals, methods, overloads) is Unknown. Fixpoints run as
+  worklists over reverse call edges, so each definition settles once.
+- **Bindings.** Each file gets the import names that bind an asserting
+  definition (`imported_asserting`) and, for Python and JS, those that bind
+  a definition known not to assert (`shadowed`). `FileHelpers::is_asserting_call`
+  checks these before the leaf-name fallback.
+- **Impact.** `index::impact_report` maps changed files to test files
+  through the reverse import closure, package scope and abstentions; a
+  change it cannot trace (Rust, build or config files) selects every test.
+
 ## Trust boundaries
 
 The repository being verified is untrusted input; see `docs/THREAT_MODEL.md`.

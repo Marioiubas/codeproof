@@ -19,7 +19,7 @@
     "files": 83,
     "findings": {
       "assertionless_test": 2,
-      "ignored_production_return": 11,
+      "ignored_production_return": 10,
       "swallowed_error": 1
     },
     "tests": 391
