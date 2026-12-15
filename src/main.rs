@@ -137,6 +137,9 @@ enum ExecModeArg {
     StaticOnly,
     TrustedLocal,
     Isolated,
+    /// Through the Sandbox broker (`broker exec`); set `CODEPROOF_BROKER` and
+    /// `CODEPROOF_BROKER_NETWORK` to choose the binary and egress ids
+    Brokered,
 }
 
 impl From<ExecModeArg> for ExecutionMode {
@@ -145,6 +148,7 @@ impl From<ExecModeArg> for ExecutionMode {
             ExecModeArg::StaticOnly => ExecutionMode::StaticOnly,
             ExecModeArg::TrustedLocal => ExecutionMode::TrustedLocal,
             ExecModeArg::Isolated => ExecutionMode::Isolated,
+            ExecModeArg::Brokered => ExecutionMode::Brokered,
         }
     }
 }

@@ -93,6 +93,9 @@ pub fn resolve_execution_policy(
     match mode {
         ExecutionMode::StaticOnly => Ok(ExecutionPolicy::static_only()),
         ExecutionMode::TrustedLocal => Ok(ExecutionPolicy::trusted_local()),
+        ExecutionMode::Brokered => Ok(ExecutionPolicy::brokered(
+            crate::broker_exec::BrokerConfig::from_env(),
+        )),
         ExecutionMode::Isolated => match container_image {
             Some(img) => {
                 let mut cfg = ContainerIsolationConfig::for_image(img);
@@ -1547,6 +1550,9 @@ fn build_report_limitations(
                 .as_deref()
                 .unwrap_or("auto"),
         ));
+    }
+    if manifest.environment.execution_mode == ExecutionMode::Brokered {
+        notes.push("ExecutionMode::Brokered ran commands through the Sandbox broker (`broker.exec/v1`): OS sandbox on the shared host kernel, egress only to the broker's named grants, a copy of the tree without `.git`; see the broker's audit log for the session. It is not a boundary for hostile multi-tenant code.".to_string());
     }
 
     if runtime_status != RuntimeEvidenceStatus::Passed {
