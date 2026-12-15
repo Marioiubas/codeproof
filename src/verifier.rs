@@ -585,8 +585,14 @@ fn run_baseline_tests(
         return Ok(None);
     };
     policy.ensure_can_execute()?;
+    let started = std::time::SystemTime::now();
     let exec = run_command_with_policy(cmd, root, policy, None, &[])?;
-    Ok(Some(exec.into_summary(cmd)))
+    let mut summary = exec.into_summary(cmd);
+    let imported = crate::results_import::import(root, &config.project.results, started);
+    summary.observed_tests =
+        crate::results_import::merge(summary.observed_tests.take(), imported.observed);
+    summary.refused_results = imported.refused;
+    Ok(Some(summary))
 }
 
 fn path_matches_spec(file_path: &str, pattern: &str) -> bool {
@@ -1333,7 +1339,28 @@ fn evaluate_thresholds(
                 );
             }
         }
-        RuntimeEvidenceStatus::Passed => {}
+        RuntimeEvidenceStatus::Passed => {
+            // Results files were configured as the per-test evidence, and
+            // none could be used: the run's own results are missing.
+            if let Some(tr) = test_run
+                && !config.project.results.is_empty()
+                && !tr.observed_tests.as_ref().is_some_and(|o| {
+                    o.formats
+                        .iter()
+                        .any(|f| crate::results_import::is_file_format(f))
+                })
+            {
+                let why = if tr.refused_results.is_empty() {
+                    "no file matched".to_string()
+                } else {
+                    tr.refused_results.join("; ")
+                };
+                inconclusive.push(format!(
+                    "Configured results files ({}) yielded no results for this run: {why}",
+                    config.project.results.join(", ")
+                ));
+            }
+        }
     }
 
     let placeholders = findings

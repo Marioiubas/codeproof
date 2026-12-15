@@ -754,6 +754,10 @@ pub struct TestRunSummary {
     /// Per-test outcomes parsed from runner output, when the format names each test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_tests: Option<ObservedTests>,
+    /// Configured results files that were not read, with the reason
+    /// (written before the run, unreadable, unrecognised).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_results: Vec<String>,
 }
 
 /// Individual test outcomes observed in test-runner output.

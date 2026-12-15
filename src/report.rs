@@ -368,6 +368,9 @@ pub fn render_markdown(report: &VerificationReport) -> String {
             },
             tr.duration_ms
         ));
+        for r in &tr.refused_results {
+            out.push_str(&format!("- **Results file not used:** {r}\n"));
+        }
     }
     if !report.contract_results.is_empty() {
         out.push_str("### Behavioral Contracts\n\n");

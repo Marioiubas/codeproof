@@ -1,0 +1,4 @@
+# Gomega matchers (Ginkgo suites): `Expect(x).To(Equal(y))`, `Ω(x).Should(…)`.
+name = "gomega"
+language = "go"
+assertions = ["Expect", "Ω", "Eventually", "Consistently", "ExpectWithOffset", "EventuallyWithOffset"]

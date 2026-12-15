@@ -1,0 +1,4 @@
+# Hamkrest and AssertK (Kotlin): `assert.that(x, equalTo(y))`, `assertk.assertThat(x)`.
+name = "hamkrest"
+language = "kotlin"
+assertions = ["assert.that", "assertk.assertThat"]

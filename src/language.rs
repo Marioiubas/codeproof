@@ -135,11 +135,15 @@ fn is_kotlin_test_file(path: &Path, normalized: &str) -> bool {
     if normalized.contains("src/main/") || normalized.contains("main/kotlin/") {
         return false;
     }
-    let segs: Vec<&str> = normalized.split('/').collect();
+    // `src/jvmTest/`, `src/commonTest/`, `src/androidUnitTest/`: a Gradle
+    // test source set, named in camel case (so `src/latest/` is not one).
+    let original = path.to_string_lossy().replace('\\', "/");
+    let segs: Vec<&str> = original.split('/').collect();
     let in_test_set = segs.windows(2).any(|w| {
-        // `src/jvmTest/`, `src/commonTest/`, `src/androidUnitTest/`: a
-        // Gradle test source set.
-        w[0] == "src" && w[1].len() > 4 && w[1].ends_with("test")
+        w[0] == "src"
+            && w[1].len() > 4
+            && w[1].ends_with("Test")
+            && w[1].starts_with(|c: char| c.is_ascii_lowercase())
     });
     in_test_set
         || stem.ends_with("Test")
