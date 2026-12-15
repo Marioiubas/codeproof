@@ -127,13 +127,14 @@ impl FileHelpers {
         if !self.asserting.contains(base) {
             return false;
         }
-        match callee.split_once('.') {
-            Some((recv, _)) => {
-                let recv = recv.trim().trim_end_matches('?');
-                !self.foreign.contains(recv) && !is_library_receiver(recv)
-            }
-            None => true,
-        }
+        // The binding the call goes through: the receiver of `x.f()`, or
+        // the name itself (`render` imported from a package).
+        let binding = callee
+            .split_once('.')
+            .map_or(callee, |(recv, _)| recv)
+            .trim()
+            .trim_end_matches('?');
+        !self.foreign.contains(binding)
     }
     pub fn returns_nothing(&self, callee: &str) -> bool {
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
@@ -153,32 +154,22 @@ impl FileHelpers {
     }
 }
 
-/// Receivers that name a runtime global or a standard-library module in
-/// JavaScript or Python, never a test helper module.
-pub fn is_library_receiver(recv: &str) -> bool {
-    is_python_stdlib(recv)
-        || matches!(
-            recv,
-            "console"
-                | "document"
-                | "window"
-                | "globalThis"
-                | "JSON"
-                | "Math"
-                | "Object"
-                | "Array"
-                | "Promise"
-                | "Reflect"
-                | "Number"
-                | "String"
-                | "Date"
-                | "process"
-                | "fs"
-                | "child_process"
-                | "ReactDOM"
-                | "React"
-        )
-}
+/// JavaScript runtime globals: a call through one is never a helper call.
+const JS_GLOBALS: &[&str] = &[
+    "console",
+    "document",
+    "window",
+    "globalThis",
+    "JSON",
+    "Math",
+    "Object",
+    "Array",
+    "Promise",
+    "Reflect",
+    "Number",
+    "String",
+    "Date",
+];
 
 /// Top-level Python standard-library modules (and the test frameworks),
 /// whose calls are neither production code nor test helpers.
@@ -213,7 +204,6 @@ pub fn is_python_stdlib(top: &str) -> bool {
             | "multiprocessing"
             | "asyncio"
             | "urllib"
-            | "http"
             | "copy"
             | "pickle"
             | "csv"
@@ -221,19 +211,9 @@ pub fn is_python_stdlib(top: &str) -> bool {
             | "hashlib"
             | "base64"
             | "uuid"
-            | "decimal"
-            | "fractions"
-            | "statistics"
-            | "struct"
-            | "signal"
-            | "platform"
             | "inspect"
             | "textwrap"
-            | "string"
-            | "enum"
-            | "abc"
             | "contextlib"
-            | "operator"
             | "warnings"
             | "traceback"
             | "zipfile"
@@ -241,25 +221,12 @@ pub fn is_python_stdlib(top: &str) -> bool {
             | "gzip"
             | "configparser"
             | "argparse"
-            | "queue"
             | "heapq"
             | "bisect"
             | "weakref"
-            | "types"
-            | "secrets"
             | "ssl"
-            | "select"
-            | "email"
-            | "xml"
-            | "html"
             | "shlex"
-            | "difflib"
-            | "pprint"
-            | "codecs"
-            | "locale"
             | "gc"
-            | "atexit"
-            | "builtins"
     )
 }
 
@@ -787,7 +754,10 @@ pub fn python_call_asserts(call_text: &str) -> bool {
 /// (`assert`, `raise AssertionError`, [`python_call_asserts`]), and what
 /// each calls.
 pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
-    let mut h = FileHelpers::default();
+    let mut h = FileHelpers {
+        foreign: python_stdlib_bindings(root, source),
+        ..FileHelpers::default()
+    };
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "function_definition"
@@ -833,6 +803,51 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h
 }
 
+/// Names a Python file binds to standard-library modules or their members
+/// at the top level: `import subprocess`, `import subprocess as sp`,
+/// `from subprocess import run`.
+fn python_stdlib_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        let text = node_text(item, source).trim();
+        match item.kind() {
+            "import_statement" => {
+                for part in text.trim_start_matches("import").split(',') {
+                    let part = part.trim();
+                    let (module, local) = match part.split_once(" as ") {
+                        Some((m, l)) => (m.trim(), l.trim()),
+                        None => (part, part.split('.').next().unwrap_or(part)),
+                    };
+                    if is_python_stdlib(module.split('.').next().unwrap_or(module)) {
+                        out.insert(local.to_string());
+                    }
+                }
+            }
+            "import_from_statement" => {
+                let Some(rest) = text.strip_prefix("from ") else {
+                    continue;
+                };
+                let Some((module, names)) = rest.split_once(" import ") else {
+                    continue;
+                };
+                if !is_python_stdlib(module.trim().split('.').next().unwrap_or("")) {
+                    continue;
+                }
+                for n in names.trim_matches(|c| c == '(' || c == ')').split(',') {
+                    let n = n.trim();
+                    let local = n.split_once(" as ").map_or(n, |(_, l)| l).trim();
+                    if !local.is_empty() && local != "*" {
+                        out.insert(local.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// True for a JavaScript/TypeScript callee that asserts: `expect(...)`,
 /// `assert`/`assert.*`, `expect.assertions`, a supertest-style
 /// `request(app)...expect(...)` chain, or a should.js chain.
@@ -843,6 +858,32 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
         || fn_text.starts_with("expect.") && fn_text.contains("assertions")
         || fn_text.ends_with(".expect") && fn_text.contains(')')
         || fn_text.contains(".should.")
+        || fn_text.strip_prefix("t.").is_some_and(|m| {
+            // AVA's and tap's assertions on the test's `t`.
+            matches!(
+                m,
+                "is" | "not"
+                    | "deepEqual"
+                    | "notDeepEqual"
+                    | "like"
+                    | "true"
+                    | "false"
+                    | "truthy"
+                    | "falsy"
+                    | "assert"
+                    | "regex"
+                    | "notRegex"
+                    | "throws"
+                    | "throwsAsync"
+                    | "notThrows"
+                    | "notThrowsAsync"
+                    | "snapshot"
+                    | "equal"
+                    | "same"
+                    | "ok"
+                    | "match"
+            )
+        })
 }
 
 /// The body of a function or arrow expression.
@@ -924,6 +965,8 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         stack.extend(n.children(&mut w));
     }
     h.foreign = js_package_bindings(root, source);
+    h.foreign
+        .extend(JS_GLOBALS.iter().map(|g| (*g).to_string()));
     h
 }
 
@@ -931,11 +974,32 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
 /// `require`: `import ReactDOM from 'react-dom'`, `import * as fs from
 /// 'node:fs'`, `const cp = require('child_process')`.
 fn js_package_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    // Path aliases (`@/test/helpers`, `~/utils`, `#helpers`) and test
+    // support modules on the module path (`test-utils`) are the project's
+    // own, not a package's.
     let is_package = |spec: &str| {
         let spec = spec
             .trim()
             .trim_matches(|c| c == '"' || c == '\'' || c == '`');
-        !spec.is_empty() && !spec.starts_with('.') && !spec.starts_with('/')
+        let local_segment = spec.split('/').any(|seg| {
+            matches!(
+                seg,
+                "test"
+                    | "tests"
+                    | "__tests__"
+                    | "spec"
+                    | "helpers"
+                    | "utils"
+                    | "fixtures"
+                    | "support"
+            ) || seg.ends_with("-utils")
+                || seg.ends_with("-helpers")
+                || seg.ends_with("_helpers")
+        });
+        !spec.is_empty()
+            && !spec.starts_with(['.', '/', '~', '#'])
+            && !spec.starts_with("@/")
+            && !local_segment
     };
     let mut out = BTreeSet::new();
     let mut w = root.walk();

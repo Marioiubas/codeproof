@@ -46,7 +46,25 @@ impl Check {
 
 /// True when the assertion in `text` cannot fail.
 pub fn is_tautological(family: Family, text: &str) -> bool {
+    // Assertions are short; a pathological one (a 100k-term chain inside a
+    // macro, which no depth guard sees) is not worth folding.
+    if text.len() > MAX_ASSERTION_LEN {
+        return false;
+    }
+    RUST_QUOTES.with(|q| q.set(family == Family::Rust));
     parse(family, text).is_some_and(|c| check_always_passes(family, &c))
+}
+
+/// Longest assertion text the model reads.
+const MAX_ASSERTION_LEN: usize = 4096;
+
+/// Deepest nesting of `not`/`!`/`and`/`or` that [`truth`] folds.
+const MAX_FOLD_DEPTH: usize = 64;
+
+thread_local! {
+    /// In Rust, `'` opens a char literal only (`'a'`, `'\n'`); a lifetime
+    /// (`&'static str`) opens nothing.
+    static RUST_QUOTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// True when `check` holds whatever the code under test does.
@@ -59,10 +77,7 @@ pub fn check_always_passes(family: Family, check: &Check) -> bool {
                 || (literal_bool(b) == Some(false) && truth(family, a) == Some(false))
                 || (literal_bool(a) == Some(false) && truth(family, b) == Some(false))
         }
-        Check::NotEqual(a, b) => {
-            let (a, b) = (strip_parens(a), strip_parens(b));
-            is_literal(a) && is_literal(b) && norm(a) != norm(b)
-        }
+        Check::NotEqual(a, b) => literal_equal(strip_parens(a), strip_parens(b)) == Some(false),
         Check::Truthy(a) => truth(family, a) == Some(true),
         Check::Falsy(a) => truth(family, a) == Some(false),
     }
@@ -85,9 +100,14 @@ fn parse_python(text: &str) -> Option<Check> {
         && rest.starts_with([' ', '(', '\t'])
     {
         let args = split_args(rest.trim());
-        // `assert (x, "msg")` is a non-empty tuple; `assert x, "msg"` is
-        // an expression and a message.
-        return Some(Check::Truthy(args.first()?.to_string()));
+        let first = args.first()?;
+        // `assert (x, "msg")` asserts a non-empty tuple, which is always
+        // true; `assert x, "msg"` is an expression and a message.
+        let inner = strip_parens(first);
+        if inner.len() < first.len() && split_args(inner).len() >= 2 {
+            return Some(Check::Truthy("True".into()));
+        }
+        return Some(Check::Truthy(first.to_string()));
     }
     let (callee, args, _) = split_call(text)?;
     let method = last_segment(callee);
@@ -177,6 +197,13 @@ fn parse_js_chain(actual: &str, rest: &str) -> Option<Check> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
+    if segments
+        .iter()
+        .any(|s| matches!(*s, "resolves" | "rejects"))
+    {
+        // The operand is a promise's eventual value, not the promise.
+        return None;
+    }
     let negated = segments.contains(&"not");
     let actual = actual.to_string();
     let check = match *segments.last()? {
@@ -229,14 +256,24 @@ fn parse_java(text: &str) -> Option<Check> {
         } else {
             (args.first()?.to_string(), rest.to_string())
         };
-        let mut last = None;
+        let mut calls = Vec::new();
         let mut cur = chain.trim().to_string();
         while let Some(stripped) = cur.strip_prefix('.') {
             let (name, a, after) = split_call(stripped)?;
-            last = Some((name.to_string(), a.to_string()));
+            calls.push((name.to_string(), a.to_string()));
             cur = after.trim().to_string();
         }
-        let (name, arg) = last?;
+        let (name, arg) = calls.pop()?;
+        // Only descriptions may come before the check: `extracting(...)`
+        // and the like change the subject.
+        if !calls.iter().all(|(n, _)| {
+            matches!(
+                n.as_str(),
+                "as" | "describedAs" | "withFailMessage" | "overridingErrorMessage"
+            )
+        }) {
+            return None;
+        }
         let arg = arg.trim().to_string();
         return match name.as_str() {
             "isEqualTo" | "isSameAs" | "containsExactly" => Some(Check::Equal(subject, arg)),
@@ -256,10 +293,15 @@ fn parse_java(text: &str) -> Option<Check> {
         | "assertNotSame" => {
             // JUnit 4 puts a message first, JUnit 5 last; a third
             // non-message argument is a delta.
+            // Without types, `assertEquals(m, x, y)` with a non-literal
+            // message reads only as JUnit 4 when the last two agree.
             let (a, b) = match args.len() {
                 2 => (args[0], args[1]),
                 3 if is_msg(args[0]) && !is_msg(args[2]) => (args[1], args[2]),
-                3 => (args[0], args[1]),
+                3 if is_msg(args[2]) || number(args[2]).is_some() => (args[0], args[1]),
+                3 if same_operand(args[1], args[2]) => (args[1], args[2]),
+                3 => return None,
+                4 if is_msg(args[3]) => (args[0], args[1]),
                 4 => (args[1], args[2]),
                 _ => return None,
             };
@@ -324,6 +366,23 @@ fn parse_go(text: &str) -> Option<Check> {
         return None;
     }
     let args = split_args(args);
+    // `Equalf` and the like take a format after the operands.
+    let method = method
+        .strip_suffix('f')
+        .filter(|m| {
+            matches!(
+                *m,
+                "Equal"
+                    | "EqualValues"
+                    | "Exactly"
+                    | "Same"
+                    | "NotEqual"
+                    | "NotSame"
+                    | "True"
+                    | "False"
+            )
+        })
+        .unwrap_or(method);
     // The first argument is the `*testing.T` (`_` once canonicalised).
     let pair = || Some((args.get(1)?.to_string(), args.get(2)?.to_string()));
     match method {
@@ -341,6 +400,17 @@ fn parse_go(text: &str) -> Option<Check> {
 /// from its text alone: literals, negation, a pure operand compared with
 /// itself, and `and`/`or` of those.
 pub fn truth(family: Family, expr: &str) -> Option<bool> {
+    if expr.len() > MAX_ASSERTION_LEN {
+        return None;
+    }
+    truth_at(family, expr, 0)
+}
+
+fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
+    if depth > MAX_FOLD_DEPTH {
+        return None;
+    }
+    let truth = |family: Family, e: &str| truth_at(family, e, depth + 1);
     let e = strip_parens(expr.trim());
     if e.is_empty() {
         return None;
@@ -374,10 +444,8 @@ pub fn truth(family: Family, expr: &str) -> Option<bool> {
         let (l, r) = (strip_parens(l), strip_parens(r));
         let equal = if same_operand(l, r) {
             Some(true)
-        } else if is_literal(l) && is_literal(r) {
-            Some(norm(l) == norm(r))
         } else {
-            None
+            literal_equal(l, r)
         }?;
         return Some(if op { equal } else { !equal });
     }
@@ -410,7 +478,7 @@ fn literal_truth(family: Family, e: &str) -> Option<bool> {
     if family == Family::Python && matches!(e, "[]" | "()" | "{}" | "\"\"" | "''") {
         return Some(false);
     }
-    if let Ok(n) = e.replace('_', "").parse::<f64>() {
+    if let Some(n) = number(e) {
         return Some(n != 0.0);
     }
     if matches!(family, Family::Python | Family::JavaScript) && is_string_literal(e) {
@@ -422,15 +490,54 @@ fn literal_truth(family: Family, e: &str) -> Option<bool> {
 /// `x == x`, `x is x`, `x === x`: the same pure operand on both sides.
 fn same_operand(a: &str, b: &str) -> bool {
     let (a, b) = (strip_parens(a.trim()), strip_parens(b.trim()));
-    crate::analyzer::is_pure_repeat(a) && norm(a) == norm(b)
+    // A fresh object (`[]`, `{}`, `new Foo`) is a new identity each time,
+    // and `i++` changes between the sides.
+    let fresh =
+        a.starts_with(['[', '{']) || a.starts_with("new ") || a.contains("++") || a.contains("--");
+    crate::analyzer::is_pure_repeat(a) && !fresh && norm(a) == norm(b)
 }
 
-fn is_literal(e: &str) -> bool {
-    let e = e.trim();
-    literal_bool(e).is_some()
-        || matches!(e, "None" | "null" | "nil" | "undefined")
-        || e.replace('_', "").parse::<f64>().is_ok()
-        || is_string_literal(e)
+/// A numeric literal's value: decimal (with `_` separators), or hex.
+fn number(e: &str) -> Option<f64> {
+    let t = e.trim();
+    let (neg, body) = match t.strip_prefix('-') {
+        Some(b) => (true, b.trim()),
+        None => (false, t),
+    };
+    let v = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        i64::from_str_radix(&hex.replace('_', ""), 16).ok()? as f64
+    } else {
+        if !body.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+            || !body
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | 'e' | 'E' | '+' | '-'))
+        {
+            return None;
+        }
+        body.replace('_', "").parse::<f64>().ok()?
+    };
+    Some(if neg { -v } else { v })
+}
+
+/// Whether two literals are equal, compared by value within one kind
+/// (numbers, strings, booleans, null): `None` across kinds, where the
+/// answer depends on the language's coercions (`1 == '1'`, `0 == False`).
+fn literal_equal(a: &str, b: &str) -> Option<bool> {
+    let (a, b) = (a.trim(), b.trim());
+    if let (Some(x), Some(y)) = (number(a), number(b)) {
+        return Some(x == y);
+    }
+    if is_string_literal(a) && is_string_literal(b) {
+        return Some(a[1..a.len() - 1] == b[1..b.len() - 1]);
+    }
+    if let (Some(x), Some(y)) = (literal_bool(a), literal_bool(b)) {
+        return Some(x == y);
+    }
+    let null = |e: &str| matches!(e, "None" | "null" | "nil" | "undefined");
+    if null(a) && null(b) {
+        return Some(a == b);
+    }
+    None
 }
 
 fn is_string_literal(e: &str) -> bool {
@@ -515,12 +622,14 @@ fn closes_at_end(e: &str) -> bool {
 
 /// Walks a source fragment, skipping string literals.
 struct Scanner<'a> {
+    s: &'a str,
     chars: std::str::CharIndices<'a>,
 }
 
 impl<'a> Scanner<'a> {
     fn new(s: &'a str) -> Self {
         Self {
+            s,
             chars: s.char_indices(),
         }
     }
@@ -528,6 +637,22 @@ impl<'a> Scanner<'a> {
     /// The next character outside a string literal.
     fn next_code(&mut self) -> Option<(usize, char)> {
         let (i, c) = self.chars.next()?;
+        let rust = RUST_QUOTES.with(std::cell::Cell::get);
+        if c == '\'' && rust {
+            // A char literal is `'x'` or an escape; anything else is a
+            // lifetime or label.
+            let rest = &self.s[i + 1..];
+            let mut it = rest.chars();
+            let first = it.next();
+            let is_char = match first {
+                Some('\\') => true,
+                Some(_) => it.next() == Some('\''),
+                None => false,
+            };
+            if !is_char {
+                return Some((i, c));
+            }
+        }
         if matches!(c, '"' | '\'' | '`') {
             // A Rust lifetime or char literal is short; any quote opens a
             // literal that ends at the next unescaped quote of its kind.
@@ -628,16 +753,13 @@ fn split_top<'a>(e: &'a str, ops: &[&str]) -> Option<(&'a str, &'a str)> {
 fn split_comparison(family: Family, e: &str) -> Option<(&str, bool, &str)> {
     let mut depth = 0i32;
     let mut it = Scanner::new(e);
-    let bytes = e.as_bytes();
     while let Some((i, c)) = it.next_code() {
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth -= 1,
+            // The first `=`/`!` of an operator is reached first, so `<=`,
+            // `>=` and the tail of `==` never match here.
             '=' | '!' if depth == 0 => {
-                let prev = if i > 0 { bytes[i - 1] } else { b' ' };
-                if matches!(prev, b'<' | b'>' | b'=' | b'!') {
-                    continue;
-                }
                 let rest = &e[i..];
                 for (op, eq) in [("===", true), ("!==", false), ("==", true), ("!=", false)] {
                     if rest.starts_with(op) {

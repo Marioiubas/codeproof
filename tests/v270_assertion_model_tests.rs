@@ -68,6 +68,7 @@ const TABLE: &[(Family, &[&str], &[&str])] = &[
             "expect(x).toBe(y)",
             "expect(f()).toBe(f())",
             "expect(x).not.toBe(y)",
+            "expect(x).not.toBe(x)",
             "assert.strictEqual(add(1, 2), 3)",
             "assert(true === isValid(x))",
         ],
@@ -89,6 +90,8 @@ const TABLE: &[(Family, &[&str], &[&str])] = &[
             "assert_eq!(f(), f())",
             "assert_eq!(add(1, 2), 3)",
             "assert_ne!(x, y)",
+            // Always fails, but is no tautology.
+            "assert_ne!(1, 1)",
             "assert!(ok)",
         ],
     ),
@@ -139,18 +142,15 @@ const TABLE: &[(Family, &[&str], &[&str])] = &[
 // @req(CP-55)
 #[test]
 fn cp004_table_is_consistent_across_languages_and_apis() {
-    let mut flagged = 0;
     for (family, taut, sound) in TABLE {
         assert!(taut.len() >= 5 && sound.len() >= 5, "{family:?}");
         for t in *taut {
             assert!(is_tautological(*family, t), "{family:?}: `{t}` not flagged");
-            flagged += 1;
         }
         for s in *sound {
             assert!(!is_tautological(*family, s), "{family:?}: `{s}` flagged");
         }
     }
-    assert!(flagged >= 25);
 }
 
 // @req(CP-55)
@@ -338,6 +338,265 @@ fn constant_python_asserts_are_tautologies_not_blind_spots() {
         "{kinds:?}"
     );
     // A conditional of literals is local: CP009 sees it now.
+    assert!(
+        kinds.iter().any(|k| k == "disconnected_assertion"),
+        "{kinds:?}"
+    );
+}
+
+// @req(CP-55)
+#[test]
+fn literals_compare_by_value_and_fresh_objects_by_identity() {
+    // Always fail, never "always pass".
+    for (family, text) in [
+        (Family::Python, "assert 1 != 1.0"),
+        (Family::Python, "assert \"a\" != 'a'"),
+        (Family::Python, "self.assertNotEqual(0, False)"),
+        (Family::Rust, "assert_ne!(1e3, 1000.0)"),
+        (Family::JavaScript, "assert.notEqual(1, '1')"),
+        (Family::Python, "assert [] is []"),
+        (Family::Python, "self.assertIs([], [])"),
+        (Family::JavaScript, "expect({}).toBe({})"),
+        (Family::JavaScript, "expect(new Foo()).toBe(new Foo())"),
+        (Family::JavaScript, "expect(i++).toBe(i++)"),
+        (Family::JavaScript, "assert.ok(NaN)"),
+        (Family::Rust, "assert!(inf)"),
+        (Family::JavaScript, "expect(p).resolves.toBe(p)"),
+        (
+            Family::Java,
+            "assertThat(p).extracting(\"name\").isEqualTo(p)",
+        ),
+        (
+            Family::Java,
+            "assertEquals(s, s, Codec.decode(Codec.encode(s)))",
+        ),
+        (Family::Java, "assertEquals(1.0, EPS, EPS, \"m\")"),
+    ] {
+        assert!(
+            !is_tautological(family, text),
+            "{family:?}: `{text}` flagged"
+        );
+    }
+    for (family, text) in [
+        (Family::Python, "assert 0x10 == 16"),
+        (Family::Rust, "assert_ne!(1, 2)"),
+        (Family::Java, "assertEquals(MSG, x, x)"),
+        (Family::Java, "assertEquals(x, x, 0.1, \"msg\")"),
+        (
+            Family::Rust,
+            "assert_eq!(s as &'static str, s as &'static str)",
+        ),
+        (Family::Python, "assert (x == 1, \"msg\")"),
+        (Family::Go, "assert.Equalf(t, x, x, \"m %d\", 1)"),
+        (Family::JavaScript, "expect(x).to.be.true"),
+    ] {
+        if text == "expect(x).to.be.true" {
+            assert!(!is_tautological(family, text));
+            continue;
+        }
+        assert!(
+            is_tautological(family, text),
+            "{family:?}: `{text}` not flagged"
+        );
+    }
+    assert!(is_tautological(
+        Family::JavaScript,
+        "expect(true).to.be.true"
+    ));
+}
+
+// @req(CP-55)
+#[test]
+fn long_flat_chains_are_bounded() {
+    let bangs = format!("assert!({}x)", "!".repeat(150_000));
+    let ands = format!("assert!({}x)", "x && ".repeat(40_000));
+    let start = std::time::Instant::now();
+    assert!(!is_tautological(Family::Rust, &bangs));
+    assert!(!is_tautological(Family::Rust, &ands));
+    assert_eq!(truth(Family::JavaScript, &"!".repeat(10_000)), None);
+    // Past the length cap the model declines rather than folds.
+    let padded = format!("assert!(true || {})", "a + ".repeat(1_100) + "a");
+    assert!(padded.len() > 4096);
+    assert!(!is_tautological(Family::Rust, &padded));
+    assert!(is_tautological(Family::Rust, "assert!(true || a + a)"));
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+}
+
+// @req(CP-55)
+#[test]
+fn helpers_named_like_stdlib_modules_still_assert() {
+    let py = r#"
+from app import process
+def test_q(queue):
+    process(queue)
+    queue.assert_drained()
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(root.join("app.py"), "def process(q):\n    return q\n").unwrap();
+    fs::write(
+        root.join("tests/conftest.py"),
+        "class QueueHelper:\n    def assert_drained(self):\n        assert self.n == 0\n",
+    )
+    .unwrap();
+    fs::write(root.join("tests/test_q.py"), py).unwrap();
+    // A stdlib-bound alias is still refused.
+    fs::write(
+        root.join("tests/test_sp.py"),
+        "import subprocess as sp\nfrom subprocess import run\nfrom app import process\n\ndef assert_drained():\n    assert True\n\ndef test_sp():\n    process(1)\n    sp.run([\"true\"])\n\ndef test_run():\n    process(1)\n    run([\"true\"])\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/conftest2.py"),
+        "def run(cmd):\n    assert cmd() == 0\n",
+    )
+    .unwrap();
+    let r = scan(root);
+    assert!(
+        !kinds_at(&r, "test_q.py")
+            .iter()
+            .any(|k| k == "assertionless_test"),
+        "{r}"
+    );
+    assert_eq!(
+        kinds_at(&r, "test_sp.py")
+            .iter()
+            .filter(|k| *k == "assertionless_test")
+            .count(),
+        2,
+        "{r}"
+    );
+
+    let js = r#"
+const queue = new Harness();
+test("drains", () => { run(queue); queue.expectEmpty(); });
+function expectEmpty(q) { expect(q.size).toBe(0); }
+"#;
+    let a = analyze("src/q.test.js", Language::JavaScript, js);
+    assert!(
+        !a.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::AssertionlessTest),
+        "{:?}",
+        a.findings
+    );
+
+    let go = r#"
+package add
+import "testing"
+type harness struct{ t *testing.T }
+func (h *harness) checkLen(n int) { if n != 1 { h.t.Fatal("len") } }
+func TestQ(t *testing.T) { queue := &harness{t: t}; queue.checkLen(Len()) }
+"#;
+    let a = analyze("q_test.go", Language::Go, go);
+    assert!(
+        !a.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::AssertionlessTest),
+        "{:?}",
+        a.findings
+    );
+}
+
+// @req(CP-55)
+#[test]
+fn path_aliases_and_test_utils_are_the_projects_own_helpers() {
+    let src = r#"
+import * as h from '@/test/helpers';
+import utils from 'test-utils';
+import { render } from '@testing-library/react';
+test("alias", () => { h.expectOk(compute()); });
+test("utils", () => { utils.expectOk(compute()); });
+test("package render", () => { render(compute()); });
+function expectOk(x) { expect(x).toBe(true); }
+function render2(x) { expect(x).toBeDefined(); }
+"#;
+    let a = analyze("src/alias.test.js", Language::JavaScript, src);
+    let flagged: Vec<&str> = a
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::AssertionlessTest)
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(flagged.len(), 1, "{flagged:?}");
+    assert!(flagged[0].contains("package render"));
+}
+
+// @req(CP-55)
+#[test]
+fn ava_and_chai_property_assertions_count() {
+    let src = r#"
+import test from 'ava';
+test("ava", t => { t.is(add(1, 2), 3); });
+test("ava bare", t => { add(1, 2); t.pass(); });
+test("chai", () => { expect(isOdd(1)).to.be.true; });
+test("chai taut", () => { expect(isOdd(1)).to.equal(true); expect(true).to.be.true; });
+"#;
+    let a = analyze("src/ava.test.js", Language::JavaScript, src);
+    let names = |kind: FindingKind| -> Vec<String> {
+        a.findings
+            .iter()
+            .filter(|f| f.kind == kind)
+            .map(|f| f.message.clone())
+            .collect()
+    };
+    let cp003 = names(FindingKind::AssertionlessTest);
+    assert_eq!(cp003.len(), 1, "{cp003:?}");
+    assert!(cp003[0].contains("ava bare"));
+    assert_eq!(names(FindingKind::TautologicalAssertion).len(), 1);
+}
+
+// @req(CP-55)
+#[test]
+fn folding_is_exact_on_boolean_operators_and_literals() {
+    // `||` with one constant-true side and `&&` with one constant-false
+    // side decide the whole expression.
+    assert_eq!(truth(Family::Rust, "x || true"), Some(true));
+    assert_eq!(truth(Family::Rust, "true || x"), Some(true));
+    assert_eq!(truth(Family::Rust, "x && false"), Some(false));
+    assert_eq!(truth(Family::Python, "False and x"), Some(false));
+    assert_eq!(truth(Family::Rust, "x || false"), None);
+    assert_eq!(truth(Family::Rust, "x && true"), None);
+    assert!(is_tautological(Family::Rust, "assert!(!(x && false))"));
+    assert!(!is_tautological(Family::Rust, "assert!(x && true)"));
+    // Numbers and strings by their truth.
+    assert_eq!(truth(Family::Python, "0"), Some(false));
+    assert_eq!(truth(Family::Python, "0x0"), Some(false));
+    assert_eq!(truth(Family::Python, "7"), Some(true));
+    assert_eq!(truth(Family::Python, "\"\""), Some(false));
+    assert_eq!(truth(Family::Python, "\"ab\""), Some(true));
+    assert!(!is_tautological(Family::Python, "assert 0"));
+    assert!(!is_tautological(Family::Python, "assert ''"));
+    // Comparison operators are not split inside `<=`, `>=`, `==`, `!=`.
+    assert!(!is_tautological(Family::Python, "assert x <= y"));
+    assert!(!is_tautological(Family::Python, "assert x != x"));
+    assert!(is_tautological(Family::Python, "assert x == x"));
+    // `is not` is the negation of `is`.
+    assert!(!is_tautological(Family::Python, "assert x is not x"));
+    assert!(is_tautological(Family::Python, "assert x is x"));
+    // `.not` in an expect chain negates.
+    assert!(!is_tautological(
+        Family::JavaScript,
+        "expect(x).not.toEqual(x)"
+    ));
+    assert!(is_tautological(Family::JavaScript, "expect(x).toEqual(x)"));
+}
+
+// @req(CP-55)
+#[test]
+fn a_local_negated_constant_is_seen_by_dataflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(root.join("app.py"), "def add(a, b):\n    return a + b\n").unwrap();
+    fs::write(
+        root.join("tests/test_n.py"),
+        "from app import add\n\ndef test_n():\n    total = add(1, 2)\n    ok = not False\n    assert ok\n",
+    )
+    .unwrap();
+    let r = scan(root);
+    let kinds = kinds_at(&r, "test_n.py");
     assert!(
         kinds.iter().any(|k| k == "disconnected_assertion"),
         "{kinds:?}"

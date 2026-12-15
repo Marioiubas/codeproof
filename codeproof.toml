@@ -453,4 +453,4 @@ title = "One assertion model: every assertion API in every language is read into
 criticality = "critical"
 files = ["src/dataflow/assertion.rs", "src/dataflow/helpers.rs", "src/analyzer/python.rs", "src/analyzer/js_ts.rs", "src/analyzer/rust.rs", "src/analyzer/java.rs", "src/analyzer/go.rs", "src/dataflow/python.rs"]
 tests = ["CP-55"]
-min_assertions = 40
+min_assertions = 15

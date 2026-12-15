@@ -526,6 +526,37 @@ fn count_js_assertions(
         }
     }
 
+    // Chai property assertions: `expect(x).to.be.true;` is a statement
+    // with no call at its end.
+    if node.kind() == "expression_statement"
+        && let Some(expr) = node.named_child(0)
+        && expr.kind() == "member_expression"
+    {
+        let text = node_text(expr, source).trim();
+        let last = text.rsplit('.').next().unwrap_or("");
+        if text.starts_with("expect(")
+            && matches!(
+                last,
+                "true" | "false" | "ok" | "null" | "undefined" | "exist" | "empty" | "NaN"
+            )
+        {
+            if assertion::is_tautological(Family::JavaScript, text) {
+                out.findings.push(make_finding(
+                    FindingKind::TautologicalAssertion,
+                    Severity::High,
+                    file,
+                    node,
+                    test_name,
+                    format!("Tautological assertion `{text}` in `{test_name}`"),
+                    source,
+                ));
+            } else {
+                count += 1;
+            }
+            return count;
+        }
+    }
+
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         count += count_js_assertions(child, callback, source, file, test_name, ctx, builders, out);

@@ -313,6 +313,8 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - The `assert_eq!(f(), f())` miss across several tests was not reproduced: a call compared with itself is a repeatability check and is never CP004, which is the 0.22 rule.
 - Bench: regression 144 cases (36 new: 22 defective, 14 clean), TP 77, FP 5 (unchanged), TN 67, FN 0. CP004 is at n=26, CP003 at n=19. The previous release got 21 of the 36 wrong.
 - Corpus: one change, flask `ignored_production_return` 11 → 10. The removed finding is `gc.disable()` in `test_app_freed_on_zero_refcount`, a standard-library call that was taken for production code. No count rose.
+- Debug pass: an adversarial review found ten regressions (quadratic cost on huge assertions, stdlib-named receivers refused, path-alias imports taken for packages, JUnit message/delta pairing, literal comparison by text, `resolves`/`extracting` chains, Rust lifetimes) and seven pre-existing gaps (tuple assert, aliased stdlib imports, AVA, Chai properties, testify `f` variants). All are fixed with regression tests. The stdlib list ends at 51 modules, not the 75 first drafted.
+- Known limitations: the NaN idiom `x != x` is CP004 by design; Go suite-style `s.Equal`, `x.should.equal(x)`, `assertTrue(Boolean.TRUE)` and destructured `require` are not read yet.
 
 ---
 
