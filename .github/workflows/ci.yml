@@ -66,6 +66,10 @@ jobs:
       - name: Generate SARIF report
         run: cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
 
+      - name: Show SARIF results on failure
+        if: failure()
+        run: python3 -c 'import json,sys; d=json.load(open("codeproof.sarif")); [print(r["ruleId"], r["level"], r["message"]["text"][:400]) for r in d["runs"][0]["results"]]' || true
+
       - name: Upload SARIF to code scanning
         # Fork PRs get a read-only token, so only upload from this repository.
         if: matrix.os == 'ubuntu-latest' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
