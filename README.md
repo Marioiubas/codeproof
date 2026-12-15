@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.26.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.27.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.26.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.27.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.26.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.27.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.26.0`)
+## Core Capabilities (`v0.27.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
@@ -159,7 +159,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies |
 | `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)` |
 | `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …) |
-| `CP004` | `tautological_assertion` | High | AST | Self-comparing or literal truth assertions (`assert!(true)`, `expect(1).toBe(1)`) |
+| `CP004` | `tautological_assertion` | High | AST | Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals("msg", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal |
 | `CP005` | `swallowed_error` | Medium | AST | Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}` |
 | `CP006` | `mocked_production` | High | AST | Production symbols prefixed with `mock`/`fake`/`stub` outside test paths |
 | `CP007` | `hardcoded_secret` | Critical | Secret | Embedded private keys, cloud keys, and token literals in production files |
@@ -269,7 +269,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.26.0
+- uses: Marioiubas/codeproof@v0.27.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

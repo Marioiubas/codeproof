@@ -335,7 +335,7 @@ fn count_test_assertions_and_tautologies(
             count += 1;
         }
         if is_assert {
-            if is_tautological_rust_assert(macro_name, node, source) {
+            if is_tautological_rust_assert(node, source) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -365,83 +365,11 @@ fn count_test_assertions_and_tautologies(
     count
 }
 
-fn is_tautological_rust_assert(macro_name: &str, node: Node<'_>, source: &str) -> bool {
-    let mut cursor = node.walk();
-    let Some(tt) = node
-        .children(&mut cursor)
-        .find(|c| c.kind() == "token_tree")
-        .or_else(|| node.child_by_field_name("token_tree"))
-    else {
-        return false;
-    };
-    let raw = node_text(tt, source).trim();
-    let inner = raw
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .or_else(|| raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')))
-        .unwrap_or(raw)
-        .trim();
-
-    if macro_name == "assert" || macro_name == "debug_assert" {
-        let first_arg = split_top_level_comma(inner)
-            .first()
-            .copied()
-            .unwrap_or(inner)
-            .trim();
-        return first_arg == "true";
-    }
-
-    if macro_name == "assert_eq" || macro_name == "debug_assert_eq" {
-        let parts = split_top_level_comma(inner);
-        if parts.len() >= 2 {
-            let lhs = parts[0].trim();
-            let rhs = parts[1].trim();
-            return super::is_pure_repeat(lhs) && lhs == rhs;
-        }
-    }
-
-    false
-}
-
-fn split_top_level_comma(input: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth_paren = 0usize;
-    let mut depth_bracket = 0usize;
-    let mut depth_brace = 0usize;
-    let mut in_str = false;
-    let mut escaped = false;
-    let mut start = 0usize;
-
-    for (idx, ch) in input.char_indices() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_str = true,
-            '(' => depth_paren += 1,
-            ')' => depth_paren = depth_paren.saturating_sub(1),
-            '[' => depth_bracket += 1,
-            ']' => depth_bracket = depth_bracket.saturating_sub(1),
-            '{' => depth_brace += 1,
-            '}' => depth_brace = depth_brace.saturating_sub(1),
-            ',' if depth_paren == 0 && depth_bracket == 0 && depth_brace == 0 => {
-                parts.push(&input[start..idx]);
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    if start <= input.len() {
-        parts.push(&input[start..]);
-    }
-    parts
+fn is_tautological_rust_assert(node: Node<'_>, source: &str) -> bool {
+    crate::dataflow::assertion::is_tautological(
+        crate::dataflow::assertion::Family::Rust,
+        node_text(node, source),
+    )
 }
 
 fn is_empty_block(block: Node<'_>, source: &str) -> bool {

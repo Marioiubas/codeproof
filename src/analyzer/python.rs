@@ -1,4 +1,5 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
 use tree_sitter::Node;
@@ -194,13 +195,7 @@ fn count_python_assertions(
     match node.kind() {
         "assert_statement" => {
             let text = node_text(node, source).trim();
-            let expr = text.strip_prefix("assert").unwrap_or("").trim();
-            let expr = expr.split(',').next().unwrap_or(expr).trim();
-            let tautological = expr == "True"
-                || expr.split_once("==").is_some_and(|(lhs, rhs)| {
-                    super::is_pure_repeat(lhs) && lhs.trim() == rhs.trim()
-                });
-            if tautological {
+            if assertion::is_tautological(Family::Python, text) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -220,6 +215,19 @@ fn count_python_assertions(
                 .child_by_field_name("function")
                 .is_some_and(|f| h.is_asserting_call(node_text(f, source).trim()));
             if crate::dataflow::helpers::python_call_asserts(text) || helper {
+                if !helper && assertion::is_tautological(Family::Python, text) {
+                    out.findings.push(make_finding(
+                        FindingKind::TautologicalAssertion,
+                        Severity::High,
+                        file,
+                        node,
+                        fn_name,
+                        format!("Tautological assertion `{}` in `{fn_name}`", text.trim()),
+                        source,
+                    ));
+                    // Its arguments hold nothing further to count.
+                    return count;
+                }
                 count += 1;
             }
         }

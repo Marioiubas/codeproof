@@ -545,20 +545,7 @@ pub(super) fn is_java_assertion_name(name: &str) -> bool {
 }
 
 pub(super) fn is_tautological_java_text(text: &str) -> bool {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.ends_with("assertTrue(true)") {
-        return true;
-    }
-    if compact.contains("assertEquals(")
-        && let Some(start) = compact.find('(')
-        && let Some(end) = compact.rfind(')')
-    {
-        let args: Vec<&str> = compact[start + 1..end].split(',').collect();
-        if args.len() == 2 && !args[0].is_empty() && args[0] == args[1] {
-            return true;
-        }
-    }
-    false
+    super::assertion::is_tautological(super::assertion::Family::Java, text)
 }
 
 pub(super) fn eval_java_expr(

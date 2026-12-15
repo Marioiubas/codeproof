@@ -24,28 +24,7 @@ pub(super) fn is_python_stdlib_or_test_mod(mod_name: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or("");
-    matches!(
-        top,
-        "pytest"
-            | "unittest"
-            | "mock"
-            | "typing"
-            | "dataclasses"
-            | "os"
-            | "sys"
-            | "json"
-            | "re"
-            | "math"
-            | "time"
-            | "datetime"
-            | "pathlib"
-            | "collections"
-            | "itertools"
-            | "functools"
-            | "tempfile"
-            | "io"
-            | "sqlite3"
-    )
+    super::helpers::is_python_stdlib(top)
 }
 
 pub(super) fn collect_python_imports(root: Node<'_>, source: &str) -> PyImportTable {
@@ -210,19 +189,7 @@ pub(super) fn analyze_python_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                let expr = rec
-                    .text
-                    .strip_prefix("assert")
-                    .unwrap_or(rec.text)
-                    .split(',')
-                    .next()
-                    .unwrap_or("")
-                    .trim();
-                let is_taut = expr == "True"
-                    || expr
-                        .split_once("==")
-                        .is_some_and(|(l, r)| !l.trim().is_empty() && l.trim() == r.trim());
-                if is_taut {
+                if super::assertion::is_tautological(super::assertion::Family::Python, rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -436,6 +403,8 @@ pub(super) fn eval_py_expr(
         }
         "binary_operator"
         | "unary_operator"
+        | "not_operator"
+        | "conditional_expression"
         | "boolean_operator"
         | "comparison_operator"
         | "parenthesized_expression"

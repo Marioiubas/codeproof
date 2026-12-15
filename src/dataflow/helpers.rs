@@ -54,6 +54,11 @@ pub struct FileHelpers {
     /// overrides (Python): such a method is a default meant to be replaced,
     /// so a `raise NotImplementedError` body is not a placeholder.
     pub overridden: BTreeSet<String>,
+    /// Names this file binds to third-party or standard-library modules
+    /// (`import ReactDOM from 'react-dom'`, `import subprocess`): a call
+    /// through one (`ReactDOM.render`) is never a call to a helper, whatever
+    /// its method is named. Per file, so not merged by [`FileHelpers::extend`].
+    pub foreign: BTreeSet<String>,
 }
 
 impl FileHelpers {
@@ -112,9 +117,23 @@ impl FileHelpers {
             && self.overridden.is_empty()
     }
 
+    /// A call to an asserting helper: by its bare name, through `self`/
+    /// `this` or a module path, but never through a binding to another
+    /// library (`ReactDOM.render`, `subprocess.run`), whose method only
+    /// shares the helper's name.
     pub fn is_asserting_call(&self, callee: &str) -> bool {
+        let callee = callee.trim();
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
-        self.asserting.contains(base)
+        if !self.asserting.contains(base) {
+            return false;
+        }
+        match callee.split_once('.') {
+            Some((recv, _)) => {
+                let recv = recv.trim().trim_end_matches('?');
+                !self.foreign.contains(recv) && !is_library_receiver(recv)
+            }
+            None => true,
+        }
     }
     pub fn returns_nothing(&self, callee: &str) -> bool {
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
@@ -132,6 +151,116 @@ impl FileHelpers {
                 .extend(callees);
         }
     }
+}
+
+/// Receivers that name a runtime global or a standard-library module in
+/// JavaScript or Python, never a test helper module.
+pub fn is_library_receiver(recv: &str) -> bool {
+    is_python_stdlib(recv)
+        || matches!(
+            recv,
+            "console"
+                | "document"
+                | "window"
+                | "globalThis"
+                | "JSON"
+                | "Math"
+                | "Object"
+                | "Array"
+                | "Promise"
+                | "Reflect"
+                | "Number"
+                | "String"
+                | "Date"
+                | "process"
+                | "fs"
+                | "child_process"
+                | "ReactDOM"
+                | "React"
+        )
+}
+
+/// Top-level Python standard-library modules (and the test frameworks),
+/// whose calls are neither production code nor test helpers.
+pub fn is_python_stdlib(top: &str) -> bool {
+    matches!(
+        top,
+        "pytest"
+            | "unittest"
+            | "mock"
+            | "typing"
+            | "dataclasses"
+            | "os"
+            | "sys"
+            | "json"
+            | "re"
+            | "math"
+            | "time"
+            | "datetime"
+            | "pathlib"
+            | "collections"
+            | "itertools"
+            | "functools"
+            | "tempfile"
+            | "io"
+            | "sqlite3"
+            | "subprocess"
+            | "shutil"
+            | "logging"
+            | "random"
+            | "socket"
+            | "threading"
+            | "multiprocessing"
+            | "asyncio"
+            | "urllib"
+            | "http"
+            | "copy"
+            | "pickle"
+            | "csv"
+            | "glob"
+            | "hashlib"
+            | "base64"
+            | "uuid"
+            | "decimal"
+            | "fractions"
+            | "statistics"
+            | "struct"
+            | "signal"
+            | "platform"
+            | "inspect"
+            | "textwrap"
+            | "string"
+            | "enum"
+            | "abc"
+            | "contextlib"
+            | "operator"
+            | "warnings"
+            | "traceback"
+            | "zipfile"
+            | "tarfile"
+            | "gzip"
+            | "configparser"
+            | "argparse"
+            | "queue"
+            | "heapq"
+            | "bisect"
+            | "weakref"
+            | "types"
+            | "secrets"
+            | "ssl"
+            | "select"
+            | "email"
+            | "xml"
+            | "html"
+            | "shlex"
+            | "difflib"
+            | "pprint"
+            | "codecs"
+            | "locale"
+            | "gc"
+            | "atexit"
+            | "builtins"
+    )
 }
 
 fn go_text_asserts(text: &str) -> bool {
@@ -794,7 +923,85 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
+    h.foreign = js_package_bindings(root, source);
     h
+}
+
+/// Names bound to a package (not a relative path) by `import` or
+/// `require`: `import ReactDOM from 'react-dom'`, `import * as fs from
+/// 'node:fs'`, `const cp = require('child_process')`.
+fn js_package_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let is_package = |spec: &str| {
+        let spec = spec
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`');
+        !spec.is_empty() && !spec.starts_with('.') && !spec.starts_with('/')
+    };
+    let mut out = BTreeSet::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        match item.kind() {
+            "import_statement" => {
+                if !item
+                    .child_by_field_name("source")
+                    .is_some_and(|s| is_package(node_text(s, source)))
+                {
+                    continue;
+                }
+                let mut stack = vec![item];
+                while let Some(n) = stack.pop() {
+                    match n.kind() {
+                        "import_specifier" => {
+                            if let Some(local) = n
+                                .child_by_field_name("alias")
+                                .or_else(|| n.child_by_field_name("name"))
+                            {
+                                out.insert(node_text(local, source).trim().to_string());
+                            }
+                            continue;
+                        }
+                        "namespace_import" | "import_clause" => {
+                            let mut w2 = n.walk();
+                            for c in n.named_children(&mut w2) {
+                                if c.kind() == "identifier" {
+                                    out.insert(node_text(c, source).trim().to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    let mut w2 = n.walk();
+                    stack.extend(n.named_children(&mut w2));
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut w2 = item.walk();
+                for d in item.named_children(&mut w2) {
+                    if d.kind() != "variable_declarator" {
+                        continue;
+                    }
+                    let (Some(name), Some(value)) = (
+                        d.child_by_field_name("name"),
+                        d.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    let v: String = node_text(value, source)
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect();
+                    if let Some(spec) = v.strip_prefix("require(").and_then(|r| r.strip_suffix(')'))
+                        && is_package(spec)
+                        && name.kind() == "identifier"
+                    {
+                        out.insert(node_text(name, source).trim().to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The helpers a file defines, by language.
