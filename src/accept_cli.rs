@@ -62,6 +62,14 @@ pub struct IntelosArgs {
     /// Public key the decision signature must verify against
     #[arg(long, requires = "decision")]
     pub verify_key: Option<PathBuf>,
+    /// Detail version: v1alpha1 (default) or v1beta1 (evidence kind, claim,
+    /// interval method, n, adjusted level, vacuity and integrity per check)
+    #[arg(long, default_value = "v1alpha1")]
+    pub detail: String,
+    /// Public key a sealed report's signature is checked against (v1beta1
+    /// integrity)
+    #[arg(long, requires = "from")]
+    pub evidence_key: Option<PathBuf>,
     /// Write the envelope here instead of stdout
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -362,13 +370,24 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
 
 pub fn run_export(t: ExportTarget) -> Result<ExitCode> {
     let ExportTarget::Intelos(a) = t;
-    let opts = ExportOptions {
+    let mut opts = ExportOptions {
         subject: a.subject,
         task: a.task,
         repo: a.repo,
         bind_files: a.bind,
+        v1beta1: a.detail == "v1beta1",
+        integrity: None,
     };
+    if !matches!(a.detail.as_str(), "v1alpha1" | "v1beta1") {
+        anyhow::bail!("--detail must be v1alpha1 or v1beta1, not {:?}", a.detail);
+    }
     let env = match (&a.from, &a.decision) {
+        (Some(from), _) if opts.v1beta1 => {
+            let (report, integrity) =
+                codeproof::accept::evidence::load_report_checked(from, a.evidence_key.as_deref())?;
+            opts.integrity = Some(integrity.integrity);
+            intelos::from_acceptance_report(&report, &opts)?
+        }
         (Some(from), _) => intelos::from_acceptance_report(&load_any_report(from)?, &opts)?,
         (None, Some(path)) => {
             let raw = fs::read_to_string(path)
@@ -636,6 +655,13 @@ pub struct EvalModelArgs {
     /// ...and at least this many items were scored
     #[arg(long, requires = "min_score")]
     pub min_samples: Option<usize>,
+    /// Also evaluate each value of this item attribute separately, with a
+    /// worst-slice gate (repeatable)
+    #[arg(long = "slice-by")]
+    pub slice_by: Vec<String>,
+    /// A slice with fewer items makes the worst-slice gate inconclusive
+    #[arg(long, default_value_t = 30)]
+    pub min_slice_n: usize,
     /// Write the acceptance report here instead of stdout
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -870,18 +896,27 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 }),
                 _ => None,
             };
-            let report = model::evaluate_model(
-                &info,
-                &ds,
-                &preds,
-                &model::ModelEvalOptions {
-                    scorer: a.scorer,
-                    tolerance: a.tolerance,
-                    confidence: a.confidence,
-                    threshold,
-                    runner_completed,
-                },
-            );
+            let opts = model::ModelEvalOptions {
+                scorer: a.scorer,
+                tolerance: a.tolerance,
+                confidence: a.confidence,
+                threshold,
+                runner_completed,
+            };
+            let mut report = model::evaluate_model(&info, &ds, &preds, &opts);
+            if !a.slice_by.is_empty() {
+                report.checks.extend(model::slice_checks(
+                    &info,
+                    &ds,
+                    &preds,
+                    &opts,
+                    &model::SliceOptions {
+                        fields: a.slice_by.clone(),
+                        min_slice_n: a.min_slice_n,
+                    },
+                ));
+                report.verdict = codeproof::accept::evidence::overall_verdict(&report.checks);
+            }
             let report = match endpoint_run {
                 Some(run) => serving::annotate(
                     report,
@@ -1100,7 +1135,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
 // import
 // ---------------------------------------------------------------------------
 
-use codeproof::accept::import::{aegisq, formal};
+use codeproof::accept::import::{aegisq, formal, policy_engine};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ImportSource {
@@ -1111,6 +1146,26 @@ pub enum ImportSource {
     Formal(FormalArgs),
     /// OpenTelemetry spans (OTLP/JSON) as agent-trace JSONL for `eval agent`
     Otel(OtelArgs),
+    /// OPA/Rego results: `conftest test -o json` or `opa eval --format json`
+    Opa(PolicyEngineArgs),
+    /// Kyverno PolicyReport / ClusterPolicyReport JSON
+    Kyverno(PolicyEngineArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PolicyEngineArgs {
+    /// The result JSON
+    pub file: PathBuf,
+    /// Subject the result is about (default: the file name)
+    #[arg(long)]
+    pub subject: Option<String>,
+    /// Evidence kind (default: static for results over files, observed for a
+    /// PolicyReport read from a cluster)
+    #[arg(long, value_enum)]
+    pub evidence: Option<codeproof::accept::import::policy_engine::EvidenceOverride>,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1160,9 +1215,25 @@ pub struct AegisqArgs {
     pub output: Option<PathBuf>,
 }
 
+fn import_policy_engine(p: PolicyEngineArgs, engine: policy_engine::Engine) -> Result<ExitCode> {
+    let report = policy_engine::import(
+        &p.file,
+        &policy_engine::PolicyImportOptions {
+            engine,
+            subject: p.subject,
+            evidence: p.evidence,
+        },
+    )?;
+    finish(&report, p.output.as_deref())
+}
+
 pub fn run_import(src: ImportSource) -> Result<ExitCode> {
     let a = match src {
         ImportSource::Aegisq(a) => a,
+        ImportSource::Opa(p) => return import_policy_engine(p, policy_engine::Engine::Opa),
+        ImportSource::Kyverno(p) => {
+            return import_policy_engine(p, policy_engine::Engine::Kyverno);
+        }
         ImportSource::Otel(o) => {
             let text = std::fs::read_to_string(&o.file)
                 .with_context(|| format!("Failed to read {}", o.file.display()))?;
@@ -1426,6 +1497,10 @@ pub enum InfraCommand {
         /// Port that may be open to the internet in a Terraform plan; repeatable
         #[arg(long = "allow-open-port")]
         allow_open_ports: Vec<u16>,
+        /// Live state (`kubectl get … -o json`) to compare the manifest with
+        /// (observed drift)
+        #[arg(long)]
+        live: Option<PathBuf>,
         /// Write the acceptance report here (default: stdout)
         #[arg(long, short)]
         output: Option<PathBuf>,
@@ -1445,6 +1520,7 @@ pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
             skip,
             require_digest,
             allow_open_ports,
+            live,
             output,
         } => {
             let opts = codeproof::accept::manifests::ManifestOptions {
@@ -1452,7 +1528,15 @@ pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
                 require_digest,
                 allow_open_ports: allow_open_ports.into_iter().collect(),
             };
-            let report = codeproof::accept::manifests::check(&manifest, name.as_deref(), &opts)?;
+            let report = match &live {
+                Some(l) => codeproof::accept::manifests::check_with_live(
+                    &manifest,
+                    l,
+                    name.as_deref(),
+                    &opts,
+                )?,
+                None => codeproof::accept::manifests::check(&manifest, name.as_deref(), &opts)?,
+            };
             finish(&report, output.as_deref())
         }
     }
@@ -1493,6 +1577,41 @@ pub enum AttestCommand {
         #[arg(long)]
         attestation: Option<PathBuf>,
     },
+    /// Sign an evaluation report as an in-toto statement (DSSE envelope):
+    /// the report's bytes, its datasets, the runner's digest and the seeds
+    EvalRun {
+        /// The acceptance report the run produced
+        report: PathBuf,
+        /// Runner Ed25519 private key PEM
+        #[arg(long)]
+        key: PathBuf,
+        /// Runner binary or script to record by digest; repeatable
+        #[arg(long = "runner")]
+        runners: Vec<PathBuf>,
+        /// Seed the runner used; repeatable
+        #[arg(long = "seed")]
+        seeds: Vec<String>,
+        /// Where to write the envelope (default: `<report>.intoto.json`)
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Verify an evaluation-run envelope against a public key and the report
+    /// (exit 0 valid, 1 not)
+    VerifyEvalRun {
+        report: PathBuf,
+        /// Ed25519 public key PEM
+        #[arg(long)]
+        key: PathBuf,
+        /// The envelope (default: `<report>.intoto.json`)
+        #[arg(long)]
+        envelope: Option<PathBuf>,
+    },
+}
+
+fn default_intoto(file: &Path) -> PathBuf {
+    let mut s = file.as_os_str().to_owned();
+    s.push(".intoto.json");
+    PathBuf::from(s)
 }
 
 fn default_att(file: &Path) -> PathBuf {
@@ -1522,6 +1641,62 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
                 out.display()
             );
             Ok(ExitCode::SUCCESS)
+        }
+        AttestCommand::EvalRun {
+            report,
+            key,
+            runners,
+            seeds,
+            output,
+        } => {
+            let st = attest::eval_run_statement(
+                &report,
+                &attest::EvalRunInputs {
+                    runner_files: runners,
+                    seeds,
+                },
+            )?;
+            let env = attest::sign_dsse(&st, &key)?;
+            let out = output.unwrap_or_else(|| default_intoto(&report));
+            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&env)?))
+                .with_context(|| format!("Failed to write {}", out.display()))?;
+            eprintln!(
+                "signed eval-run statement for {} with key {} in {}",
+                report.display(),
+                env.signatures[0].keyid,
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AttestCommand::VerifyEvalRun {
+            report,
+            key,
+            envelope,
+        } => {
+            let path = envelope.unwrap_or_else(|| default_intoto(&report));
+            let raw = fs::read_to_string(&path)
+                .with_context(|| format!("Failed to read {}", path.display()))?;
+            let env: attest::DsseEnvelope = serde_json::from_str(&raw)
+                .with_context(|| format!("{} is not a DSSE envelope", path.display()))?;
+            match attest::verify_dsse(&env, &key, Some(&report))? {
+                Ok(st) => {
+                    let remote = &st["predicate"]["remote"];
+                    println!(
+                        "VALID: {} signed as an evaluation run{}",
+                        report.display(),
+                        if remote["worker_attested"] == false {
+                            " (ComputeMesh worker: unsigned at the worker)"
+                        } else {
+                            ""
+                        }
+                    );
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(why) => {
+                    println!("INVALID: {why}");
+                    Ok(ExitCode::from(1))
+                }
+            }
         }
         AttestCommand::Verify {
             file,

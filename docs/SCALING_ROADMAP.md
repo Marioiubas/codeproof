@@ -487,6 +487,8 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Multiplicity correction makes gates more conservative. Mitigation: policy authors choose families explicitly, and defaults are documented.
 - The IntelligenceOS schema needs coordination with that team. Mitigation: ship v1beta1 behind a flag first.
 
+**Status: shipped.** Deviations: multiplicity control is off unless a policy sets `multiplicity`; the family is every statistical bound in the decision, not a policy-chosen family. Checks whose interval cannot be inverted into a p-value (anything but a single-trial binomial rate) enter the family with a conservative p of (1−confidence)/2 when the interval clears the bar, else 1. The FWER simulation uses n=200 per check at the 0.9 bar; the monitor simulation uses 400 series of 100 looks, not 10k. Path scopes are lexical (no symlink resolution: the runner's filesystem is not available); ambiguous spellings (encoded separators, `\` outside Windows paths, nested escapes) are refused rather than interpreted. A rule without a `metric` cannot be corrected, so under `multiplicity` it is unresolved on statistical checks. An adversarial debug pass found and fixed ten issues (see the 0.31.0 changelog). Live drift is a subset comparison of spec, data and labels for Kubernetes only; Terraform drift comes from the plan's `resource_drift`, not a live query. OPA results are read from conftest and `opa eval` output; CodeProof does not evaluate Rego. Envelope v1beta1 is behind `--detail v1beta1`; v1alpha1 stays the default.
+
 ---
 
 ## v0.32.0: Enterprise deployment and ecosystem

@@ -25,6 +25,34 @@ pub enum OnInconclusive {
     Block,
 }
 
+/// How the statistical checks of one decision are corrected for being
+/// many: without a correction, the chance that some null check passes by
+/// luck grows with the number of checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Multiplicity {
+    /// Each check is judged at its own interval's level.
+    #[default]
+    None,
+    /// Holm's step-down procedure: the family-wise error rate (the chance
+    /// that any null check passes) stays at or below `family_alpha`.
+    Holm,
+    /// Benjamini–Yekutieli: the false discovery rate stays at or below
+    /// `family_alpha` under any dependence between checks. Weaker than
+    /// Holm: some null checks may pass.
+    By,
+}
+
+impl Multiplicity {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Holm => "holm",
+            Self::By => "by",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyMeta {
@@ -44,6 +72,13 @@ pub struct PolicyMeta {
     /// is given with `--evidence-key`; anything else blocks.
     #[serde(default)]
     pub require_signed_evidence: bool,
+    /// Correction across every statistical threshold comparison in one
+    /// decision (`none`, `holm` or `by`).
+    #[serde(default)]
+    pub multiplicity: Multiplicity,
+    /// Family error rate for `multiplicity` (default 0.05).
+    #[serde(default)]
+    pub family_alpha: Option<f64>,
 }
 
 fn default_version() -> String {
@@ -183,6 +218,16 @@ impl Policy {
                 anyhow::bail!("rule `{}`: min_confidence must be in (0, 1)", r.id);
             }
         }
+        if let Some(a) = self.policy.family_alpha {
+            if !(a > 0.0 && a < 1.0) {
+                anyhow::bail!("[policy].family_alpha must be in (0, 1), not {a}");
+            }
+            if self.policy.multiplicity == Multiplicity::None {
+                anyhow::bail!(
+                    "[policy].family_alpha has no effect without `multiplicity = \"holm\"` or `\"by\"`"
+                );
+            }
+        }
         if self.rules.is_empty() && !self.policy.require_all_checks_pass {
             anyhow::bail!(
                 "policy `{}` has no rules and does not set require_all_checks_pass; it would accept anything",
@@ -207,6 +252,31 @@ pub struct RuleResult {
     pub outcome: RuleOutcome,
     pub matched_checks: Vec<String>,
     pub reasons: Vec<String>,
+    /// The multiplicity correction applied to this rule's statistical
+    /// comparisons, one entry per check and bound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adjustments: Vec<Adjustment>,
+}
+
+/// One statistical comparison after the decision-wide correction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Adjustment {
+    pub check: String,
+    pub metric: String,
+    /// The bound tested, e.g. `>= 0.9`.
+    pub bound: String,
+    /// One-sided p-value of "the bound does not hold".
+    pub p_value: f64,
+    /// `exact-binomial` (from the successes and n of a single-trial
+    /// proportion) or `interval-bound` (the bound `(1 − confidence) / 2`
+    /// implied by an interval that excludes the threshold; 1 otherwise).
+    pub p_method: String,
+    /// The level this p-value had to meet: `holm` or `by`.
+    pub procedure: String,
+    pub adjusted_alpha: f64,
+    /// Number of statistical comparisons in the family.
+    pub family_size: usize,
+    pub rejected: bool,
 }
 
 /// Evaluates every rule of `policy` against the checks of `reports`.
@@ -227,6 +297,7 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
                 RuleOutcome::Violated
             },
             matched_checks: vec![],
+            adjustments: vec![],
             reasons: bad
                 .into_iter()
                 .map(|s| format!("subject {s} is not covered by this policy"))
@@ -234,8 +305,43 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
         });
     }
 
+    let mut details: Vec<Vec<CheckOutcome>> = Vec::new();
     for rule in &policy.rules {
-        results.push(evaluate_rule(rule, reports));
+        let (mut r, d) = evaluate_rule(rule, reports);
+        // A rule without a metric passes on each check's own verdict, which
+        // no correction can reach: under `multiplicity` it would let every
+        // statistical check through at its own level. Fail closed.
+        if policy.policy.multiplicity != Multiplicity::None
+            && rule.metric.is_none()
+            && r.outcome == RuleOutcome::Satisfied
+        {
+            let uncorrectable: Vec<&str> = reports
+                .iter()
+                .flat_map(|rep| &rep.checks)
+                .filter(|c| c.kind == EvidenceKind::Statistical && r.matched_checks.contains(&c.id))
+                .map(|c| c.id.as_str())
+                .collect();
+            if !uncorrectable.is_empty() {
+                r.outcome = RuleOutcome::Unresolved;
+                r.reasons.push(format!(
+                    "multiplicity = \"{}\" cannot correct statistical checks judged by their own verdict ({}); give this rule a `metric` and a bound",
+                    policy.policy.multiplicity.label(),
+                    uncorrectable.join(", ")
+                ));
+            }
+        }
+        results.push(r);
+        details.push(d);
+    }
+    if policy.policy.multiplicity != Multiplicity::None {
+        let first = results.len() - details.len();
+        correct_for_multiplicity(
+            policy.policy.multiplicity,
+            policy.policy.family_alpha.unwrap_or(0.05),
+            &policy.rules,
+            &mut results[first..],
+            &mut details,
+        );
     }
 
     if policy.policy.require_all_checks_pass {
@@ -244,6 +350,7 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
             outcome: RuleOutcome::Satisfied,
             matched_checks: vec![],
             reasons: vec![],
+            adjustments: vec![],
         };
         for rep in reports {
             for c in &rep.checks {
@@ -270,35 +377,188 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
     results
 }
 
-fn evaluate_rule(rule: &Rule, reports: &[AcceptanceReport]) -> RuleResult {
-    let matcher: GlobMatcher = Glob::new(&rule.checks)
-        .map(|g| g.compile_matcher())
-        .unwrap_or_else(|_| Glob::new("").unwrap().compile_matcher());
-    let mut matched: Vec<&Check> = Vec::new();
-    for rep in reports {
-        if let Some(kind) = rule.subject
-            && rep.subject.kind != kind
-        {
-            continue;
-        }
-        matched.extend(rep.checks.iter().filter(|c| matcher.is_match(&c.id)));
-    }
+/// What one rule concluded about one matched check, kept so the
+/// multiplicity correction can revisit it.
+struct CheckOutcome {
+    check: String,
+    outcome: RuleOutcome,
+    why: String,
+    hypotheses: Vec<Hypothesis>,
+}
 
-    let mut violated = Vec::new();
-    let mut unresolved = Vec::new();
-    if matched.len() < rule.min_checks {
-        unresolved.push(format!(
-            "expected at least {} check(s) matching `{}`, found {}",
-            rule.min_checks,
-            rule.checks,
-            matched.len()
-        ));
+struct Hypothesis {
+    metric: String,
+    bound: String,
+    p: f64,
+    p_method: &'static str,
+}
+
+/// The one-sided p-values of `check`'s statistical comparisons under
+/// `rule`, one per bound. Only checks whose estimate for the rule's metric
+/// is usable take part; anything else is already unresolved.
+fn hypotheses(rule: &Rule, check: &Check) -> Vec<Hypothesis> {
+    let Some(metric) = rule.metric.as_deref() else {
+        return vec![];
+    };
+    let Some(est) = check.estimate.as_ref().filter(|e| e.metric == metric) else {
+        return vec![];
+    };
+    if !est.defects().is_empty() {
+        return vec![];
     }
-    for check in &matched {
-        match evaluate_check(rule, check) {
-            (RuleOutcome::Violated, why) => violated.push(format!("{}: {why}", check.id)),
-            (RuleOutcome::Unresolved, why) => unresolved.push(format!("{}: {why}", check.id)),
-            (RuleOutcome::Satisfied, _) => {}
+    let exact = matches!(est.method.as_str(), "wilson" | "clopper-pearson")
+        && est.trials == 1
+        && (0.0..=1.0).contains(&est.value);
+    let x = (est.value * est.n as f64).round() as usize;
+    let mut out = Vec::new();
+    for (lower_side, bound) in [(true, rule.min), (false, rule.max)] {
+        let Some(t) = bound else { continue };
+        let (p, p_method) = if exact {
+            let p = if lower_side {
+                // H0: rate <= t. Evidence against it: many successes.
+                if t <= 0.0 {
+                    0.0
+                } else if t >= 1.0 {
+                    1.0
+                } else {
+                    super::stats::binomial_upper_tail(x, est.n, t)
+                }
+            } else if t >= 1.0 {
+                0.0
+            } else if t <= 0.0 {
+                1.0
+            } else {
+                super::stats::binomial_lower_tail(x, est.n, t)
+            };
+            (p, "exact-binomial")
+        } else {
+            let excludes = if lower_side {
+                est.lower >= t
+            } else {
+                est.upper <= t
+            };
+            let p = if excludes {
+                (1.0 - est.confidence) / 2.0
+            } else {
+                1.0
+            };
+            (p, "interval-bound")
+        };
+        out.push(Hypothesis {
+            metric: metric.to_string(),
+            bound: format!("{} {t}", if lower_side { ">=" } else { "<=" }),
+            p,
+            p_method,
+        });
+    }
+    out
+}
+
+/// Applies Holm or Benjamini–Yekutieli across every statistical comparison
+/// of the decision. A comparison that is not rejected turns its check from
+/// satisfied into unresolved; a correction never turns anything into a
+/// pass, and violations stand as they are.
+fn correct_for_multiplicity(
+    procedure: Multiplicity,
+    alpha: f64,
+    rules: &[Rule],
+    results: &mut [RuleResult],
+    details: &mut [Vec<CheckOutcome>],
+) {
+    // (rule index, check index, hypothesis index, p)
+    let mut family: Vec<(usize, usize, usize, f64)> = Vec::new();
+    for (ri, checks) in details.iter().enumerate() {
+        for (ci, c) in checks.iter().enumerate() {
+            for (hi, h) in c.hypotheses.iter().enumerate() {
+                family.push((ri, ci, hi, h.p));
+            }
+        }
+    }
+    let m = family.len();
+    if m == 0 {
+        return;
+    }
+    let mut order: Vec<usize> = (0..m).collect();
+    order.sort_by(|&a, &b| family[a].3.total_cmp(&family[b].3));
+    let mut level = vec![0.0; m];
+    let mut rejected = vec![false; m];
+    match procedure {
+        Multiplicity::None => return,
+        Multiplicity::Holm => {
+            let mut still = true;
+            for (rank, &i) in order.iter().enumerate() {
+                level[i] = alpha / (m - rank) as f64;
+                still = still && family[i].3 <= level[i];
+                rejected[i] = still;
+            }
+        }
+        Multiplicity::By => {
+            let c_m: f64 = (1..=m).map(|i| 1.0 / i as f64).sum();
+            let mut k = 0;
+            for (rank, &i) in order.iter().enumerate() {
+                level[i] = (rank + 1) as f64 * alpha / (m as f64 * c_m);
+                if family[i].3 <= level[i] {
+                    k = rank + 1;
+                }
+            }
+            for &i in order.iter().take(k) {
+                rejected[i] = true;
+            }
+        }
+    }
+    for (fi, &(ri, ci, hi, p)) in family.iter().enumerate() {
+        let c = &mut details[ri][ci];
+        let h = &c.hypotheses[hi];
+        results[ri].adjustments.push(Adjustment {
+            check: c.check.clone(),
+            metric: h.metric.clone(),
+            bound: h.bound.clone(),
+            p_value: p,
+            p_method: h.p_method.to_string(),
+            procedure: procedure.label().to_string(),
+            adjusted_alpha: level[fi],
+            family_size: m,
+            rejected: rejected[fi],
+        });
+        if !rejected[fi] && c.outcome == RuleOutcome::Satisfied {
+            c.outcome = RuleOutcome::Unresolved;
+            c.why = format!(
+                "{} {}: p={:.3e} ({}) is above the {}-adjusted level {:.3e} for {m} statistical comparison(s)",
+                h.metric,
+                h.bound,
+                p,
+                h.p_method,
+                procedure.label(),
+                level[fi]
+            );
+        }
+    }
+    for (ri, checks) in details.iter().enumerate() {
+        let (outcome, reasons) = combine(checks, too_few(&rules[ri], checks.len()));
+        results[ri].outcome = outcome;
+        results[ri].reasons = reasons;
+    }
+}
+
+fn too_few(rule: &Rule, found: usize) -> Option<String> {
+    (found < rule.min_checks).then(|| {
+        format!(
+            "expected at least {} check(s) matching `{}`, found {}",
+            rule.min_checks, rule.checks, found
+        )
+    })
+}
+
+/// A rule's outcome from its checks: any violation wins, then anything
+/// unresolved, and a rule with too few matched checks is unresolved.
+fn combine(checks: &[CheckOutcome], too_few: Option<String>) -> (RuleOutcome, Vec<String>) {
+    let mut violated = Vec::new();
+    let mut unresolved: Vec<String> = too_few.into_iter().collect();
+    for c in checks {
+        match c.outcome {
+            RuleOutcome::Violated => violated.push(format!("{}: {}", c.check, c.why)),
+            RuleOutcome::Unresolved => unresolved.push(format!("{}: {}", c.check, c.why)),
+            RuleOutcome::Satisfied => {}
         }
     }
     let outcome = if !violated.is_empty() {
@@ -308,14 +568,56 @@ fn evaluate_rule(rule: &Rule, reports: &[AcceptanceReport]) -> RuleResult {
     } else {
         RuleOutcome::Satisfied
     };
-    let mut reasons = violated;
-    reasons.extend(unresolved);
-    RuleResult {
-        rule: rule.id.clone(),
-        outcome,
-        matched_checks: matched.iter().map(|c| c.id.clone()).collect(),
-        reasons,
+    violated.extend(unresolved);
+    (outcome, violated)
+}
+
+fn evaluate_rule(rule: &Rule, reports: &[AcceptanceReport]) -> (RuleResult, Vec<CheckOutcome>) {
+    // A pattern without glob syntax matches exactly one id; comparing it as
+    // a string gives the same answer without compiling a matcher per call.
+    let literal = !rule.checks.contains(['*', '?', '[', ']', '{', '}', '\\']);
+    let matcher: Option<GlobMatcher> = (!literal).then(|| {
+        Glob::new(&rule.checks)
+            .map(|g| g.compile_matcher())
+            .unwrap_or_else(|_| Glob::new("").unwrap().compile_matcher())
+    });
+    let is_match = |id: &str| match &matcher {
+        Some(m) => m.is_match(id),
+        None => id == rule.checks,
+    };
+    let mut matched: Vec<&Check> = Vec::new();
+    for rep in reports {
+        if let Some(kind) = rule.subject
+            && rep.subject.kind != kind
+        {
+            continue;
+        }
+        matched.extend(rep.checks.iter().filter(|c| is_match(&c.id)));
     }
+
+    let details: Vec<CheckOutcome> = matched
+        .iter()
+        .map(|check| {
+            let (outcome, why) = evaluate_check(rule, check);
+            CheckOutcome {
+                check: check.id.clone(),
+                outcome,
+                why,
+                hypotheses: hypotheses(rule, check),
+            }
+        })
+        .collect();
+    let (outcome, reasons) = combine(&details, too_few(rule, matched.len()));
+    (
+        RuleResult {
+            rule: rule.id.clone(),
+            outcome,
+            matched_checks: matched.iter().map(|c| c.id.clone()).collect(),
+            reasons,
+            adjustments: vec![],
+        },
+        details,
+    )
 }
 
 fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {

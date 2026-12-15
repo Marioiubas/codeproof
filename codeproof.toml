@@ -478,3 +478,11 @@ criticality = "critical"
 files = ["src/analyzer/kotlin.rs", "src/analyzer/csharp.rs", "src/analyzer/ruby.rs", "src/results_import.rs", "src/packs.rs"]
 tests = ["CP-58"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-59"
+title = "Acceptance at scale: Holm/BY multiplicity control keeps the family-wise false-accept rate at the policy level; sliced model evaluation gates on the worst slice; agent contracts v2 (path, URL, argument-schema and sequence scopes; canary coverage); live and refresh drift as observed evidence; OPA and Kyverno import; DSSE eval-run attestations; Intelligence OS v1beta1 envelopes never claim proof for non-formal evidence"
+criticality = "critical"
+files = ["src/accept/policy.rs", "src/accept/eval/model.rs", "src/accept/eval/agent.rs", "src/accept/manifests.rs", "src/accept/import/policy_engine.rs", "src/accept/attest.rs", "src/accept/intelos.rs"]
+tests = ["CP-59"]
+min_assertions = 10

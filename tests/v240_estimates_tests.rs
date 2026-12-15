@@ -971,6 +971,11 @@ fn proven_is_said_only_by_formal_checks() {
                     if before.trim_end().ends_with("not") {
                         continue;
                     }
+                    // Lines that tie the word to formal evidence (the
+                    // v1beta1 claim mapping and its validator).
+                    if lower.contains("formal") {
+                        continue;
+                    }
                     // The legacy `proven` evidence-level alias in model.rs.
                     if rel == "model.rs" && (lower.contains("alias") || lower.contains("`proven`"))
                     {
