@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tree_sitter::Node;
 
+pub mod assertion;
 mod go;
 pub mod helpers;
 mod java;

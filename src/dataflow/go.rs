@@ -383,22 +383,7 @@ pub(super) fn record_go_call_assertion<'a>(
 }
 
 pub(super) fn is_tautological_go_text(text: &str) -> bool {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if (compact.starts_with("assert.True(") || compact.starts_with("require.True("))
-        && compact.ends_with(",true)")
-    {
-        return true;
-    }
-    if (compact.starts_with("assert.Equal(") || compact.starts_with("require.Equal("))
-        && let Some(start) = compact.find('(')
-        && let Some(end) = compact.rfind(')')
-    {
-        let args: Vec<&str> = compact[start + 1..end].split(',').collect();
-        if args.len() >= 3 && !args[1].is_empty() && args[1] == args[2] {
-            return true;
-        }
-    }
-    false
+    super::assertion::is_tautological(super::assertion::Family::Go, text)
 }
 
 pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>) -> ValueOrigin {

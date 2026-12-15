@@ -36,7 +36,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    tree-sitter): discovers test cases and their `@req(ID)` tags, counts real
    assertions, and emits AST rules CP001–CP008 and CP015–CP017. Which
    syntax declares a test (tables, focus, skips, property runners) is decided
-   once in `analyzer::decl`, for the analyzers and data-flow alike. `analyzer` also
+   once in `analyzer::decl`, for the analyzers and data-flow alike. What an
+   assertion checks (equal, not equal, truthy, falsy) is read once in
+   `dataflow::assertion`, whose single rule decides CP004 for every API and
+   language, with constant folding. `analyzer` also
    contains per-file panics so one bad file cannot abort a run.
 3. **Data-flow** (`dataflow`, one module per language): tracks where each
    asserted value comes from inside a test (production call, local constant,

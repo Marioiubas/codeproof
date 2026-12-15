@@ -1208,19 +1208,7 @@ pub(super) fn is_ident_char(b: u8) -> bool {
 }
 
 pub(super) fn is_already_tautological_for_cp004(expr: &str) -> bool {
-    let compact: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
-    if let Some(after) = compact.strip_prefix("expect(")
-        && let Some((actual, rest)) = after.split_once(").")
-    {
-        for matcher in ["toBe(", "toEqual(", "toStrictEqual("] {
-            if let Some(m_rest) = rest.strip_prefix(matcher)
-                && let Some(expected) = m_rest.strip_suffix(')')
-            {
-                return actual == expected || (actual == "true" && expected == "true");
-            }
-        }
-    }
-    compact.contains("assert(true")
+    super::assertion::is_tautological(super::assertion::Family::JavaScript, expr)
 }
 
 pub(super) fn is_ts_test_helper_path(rel_path: &str) -> bool {

@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.27.0] - 2026-12-15
+
+One assertion model. Every assertion API in every language is read into one check, and one rule decides whether it can fail (audit findings A5, A6, A8). Of the 36 assertion fixtures added to the regression bench, the previous release got 21 wrong: it missed 21 of the 22 defects.
+
+### Added
+- **`dataflow::assertion`:** reads an assertion into a `Check` (`Equal`, `NotEqual`, `Truthy`, `Falsy`):
+  - pytest `assert`, unittest `assert*` and numpy/pandas `assert_*_equal`;
+  - node `assert.*`, Jest/Vitest `expect` matchers (with `.not`), Chai `expect`/`assert`, AVA `t.*`;
+  - Rust `assert!`/`assert_eq!`/`assert_ne!`, `debug_` and `prop_` forms, with format arguments;
+  - JUnit with a message first (JUnit 4) or last (JUnit 5) and a delta, AssertJ and Truth chains (after `.as(...)`), Hamcrest `assertThat(x, is(...))`;
+  - testify `Equal`/`EqualValues`/`Exactly`/`Same`/`NotEqual`/`True`/`False`.
+  
+  `truth()` folds constants: literals, `not`/`!`, parentheses, `x == x`, `x is x`, `x === x`, and `and`/`or` of those.
+- **One CP004 rule for every language:** a pure operand compared with itself, a constant-true or constant-false condition, or distinct literals compared as unequal. A call compared with itself (`f() == f()`) stays a repeatability check. The analyzers' and data-flow passes' separate tautology checks are replaced by it.
+
+### Fixed
+- **A5:** an asserting helper is no longer credited through a binding to another library. `ReactDOM.render(...)` (a package import) and `subprocess.run(...)` (a standard-library module) no longer count as calls to a same-named helper. Same-file helpers and helpers reached through `self`/`this` or a relative module stay credited.
+- **A6:** Python `assert not False`, `assert not None` and `assert (x == x)` are CP004. `not` and conditional expressions propagate local values in the data-flow pass, so `assert (1 if True else 0)` is CP009.
+- **A8:** `self.assertEqual(x, x)`, `assert.strictEqual(x, x)`, `expect(x).to.equal(x)`, `assert!(x == x)`, `assertEquals("same", x, x)`, `assertThat(x).isEqualTo(x)`, `assert x is x` and `assert.False(t, false)` are CP004, like their already-detected spellings.
+- **Python standard library:** the module list used to tell production calls from library calls grows from 18 to 51 modules (`subprocess`, `shutil`, `logging`, `gc`, ...). Generic names a project's own package could share (`types`, `string`, `queue`, `http`, ...) are left out.
+
+### Fixed (adversarial debug pass)
+- A long or deeply nested assertion (a 150,000-character `!` chain) no longer takes quadratic time: the model reads at most 4,096 characters and folds at most 64 levels deep; anything longer is left to the other rules.
+- An asserting helper reached through a receiver that happens to share a standard-library or library name (`queue.assert_drained()`, a Go `queue` harness) is credited again. A binding is refused only when the file actually imports it from a library: `import subprocess as sp`, `from subprocess import run`, `import { render } from '@testing-library/react'`.
+- Path-alias and test-support imports (`@/test/helpers`, `~/utils`, `#helpers`, `test-utils`, `../helpers`) are the project's own, not a package.
+- Literals are compared by value: `assert 1 != 1.0`, `assert "a" != 'a'`, `assert_ne!(1e3, 1000.0)` and `assert.notEqual(1, '1')` are not tautologies. `NaN` and infinities are never folded. Fresh objects (`[]`, `{}`, `new Foo()`, `i++`) are never the same operand, so `assert [] is []` and `expect({}).toBe({})` are not CP004.
+- JUnit argument pairing: a message is recognised in first or last position and a numeric delta in third, so `assertEquals(s, s, decode(encode(s)))` and `assertEquals(1.0, EPS, EPS, "m")` are not CP004 while `assertEquals(x, x, 0.1, "msg")` is.
+- `expect(p).resolves.toBe(p)` and AssertJ `extracting(...)` chains compare a derived value and are not CP004. Rust lifetimes (`&'static str`) no longer confuse the string scanner, and testify `Equalf`-style variants are read.
+- Python `assert (x == 1, "msg")` (a non-empty tuple, always true) is CP004. AVA/tap `t.is`/`t.deepEqual` and Chai property assertions (`expect(x).to.be.true`) count as assertions.
+
+### Known limitations
+- `x == x` and `x != x` are read as the same operand even though `NaN != NaN`; a test that relies on the NaN idiom is reported as CP004 by design.
+- Not yet read: Go suite-style `s.Equal(x, x)`, Chai `x.should.equal(x)`, `assertTrue(Boolean.TRUE)`, destructured `require`, and string literals that contain a parenthesis in a repeated call.
+
+### Bench ground truth
+- The regression suite grows from 108 to 144 cases: 22 defective (A01–A22) and 14 clean (B01–B14) fixtures, at least four tautological spellings per family. It reports TP 77, FP 5 (unchanged), TN 67 and FN 0. CP004 is at n=26 and CP003 at n=19. The dev suite is unchanged.
+
+### Corpus
+- flask `ignored_production_return` 11 → 10. The removed finding is `gc.disable()` in `test_app_freed_on_zero_refcount`, a standard-library call that was taken for production code. No other count moved.
+
 ## [0.26.0] - 2026-12-15
 
 Test declarations everywhere. Every mainstream way of declaring, parameterising, focusing and skipping a test is read as a test, so CP003 can no longer be bypassed by syntax (audit findings A4, A7, A9, A10, A11). Of the 48 test-declaration fixtures added to the regression bench, the previous release got 30 wrong: it missed 24 of the 25 defects and flagged 6 of the 23 clean controls.

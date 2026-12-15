@@ -630,19 +630,7 @@ pub(super) fn split_rust_args_top_level(s: &str) -> Vec<&str> {
 }
 
 pub(super) fn is_tautological_rust_text(text: &str) -> bool {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact == "assert!(true)" || compact == "debug_assert!(true)" {
-        return true;
-    }
-    for prefix in ["assert_eq!(", "debug_assert_eq!("] {
-        if let Some(rest) = compact.strip_prefix(prefix)
-            && let Some(inner) = rest.strip_suffix(')')
-            && let Some((lhs, rhs)) = inner.split_once(',')
-        {
-            return lhs == rhs;
-        }
-    }
-    false
+    super::assertion::is_tautological(super::assertion::Family::Rust, text)
 }
 
 /// Collects the locals of a Rust test that something other than the

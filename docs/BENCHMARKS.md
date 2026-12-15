@@ -7,7 +7,7 @@
 > For behaviour on real code, see the `real-repository corpus` CI job (`scripts/corpus.sh`), which scans six pinned public repositories and tracks per-rule finding counts against `corpus/baseline.json`. Those counts are raw and include known false-positive sources listed in the changelog.
 
 
-`codeproof bench` (the `regression` suite) executes an in-process 108-case benchmark suite (`55` deliberately defective cases + `53` clean control cases since 0.26.0; 60 before) spanning Rust, TypeScript, JavaScript, Python, Go, and Java via `src/bench.rs`. The v0.4.0 snapshot below covers the original 60.
+`codeproof bench` (the `regression` suite) executes an in-process 144-case benchmark suite (`77` deliberately defective cases + `67` clean control cases since 0.27.0; 108 in 0.26.0, 60 before) spanning Rust, TypeScript, JavaScript, Python, Go, and Java via `src/bench.rs`. The v0.4.0 snapshot below covers the original 60.
 
 ## Measured Results (`cargo run -- bench`)
 

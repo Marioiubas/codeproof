@@ -6,7 +6,7 @@ CodeProof Bench (`src/bench.rs`) evaluates static AST and TS/JS data-flow accura
 
 | Suite Flag | Cases | Composition | Purpose |
 | --- | --- | --- | --- |
-| `--suite regression` | 108 (55 defective, 53 clean) | `CP001`–`CP008`, `CP016`, `CP017` across Rust, TS, JS, Python, Go, Java | Locked regression baseline: every expected rule must fire (TP 55, FN 0) and no clean case may be flagged (TN 53). The 48 cases added in 0.26.0 (T01–T25, U01–U23) are test-declaration forms; the previous release misclassified 30 of them. |
+| `--suite regression` | 144 (77 defective, 67 clean) | `CP001`–`CP008`, `CP016`, `CP017` across Rust, TS, JS, Python, Go, Java | Locked regression baseline: every expected rule must fire (TP 77, FN 0) and no clean case may be flagged (TN 67). The 48 cases added in 0.26.0 (T01–T25, U01–U23) are test-declaration forms; the previous release misclassified 30 of them. The 36 added in 0.27.0 (A01–A22, B01–B14) are assertion spellings across all five families; the previous release misclassified 21 of them. |
 | `--suite dev` | 80 (41 defective, 39 clean) | `CP009`/`CP012` data-flow cases + edge cases & abstention controls across all 7 languages | Internal development suite used to validate v0.5 rules and clean-control abstention. |
 | `--suite heldout --corpus <FILE.json>` | External | Independently authored JSON array (`{ id, language, file_path, expected_defect, source }`) | Independent generalization check; **detectors must never be tuned on a held-out corpus after measuring it**. |
 
@@ -37,6 +37,7 @@ Before 0.24.0 a defective case counted as one TP as long as its expected rule fi
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | regression | 30 | 5 | 30 | 0 | 85.7% | 100% |
 | regression (0.26.0, 108 cases) | 55 | 5 | 53 | 0 | 91.7% | 100% |
+| regression (0.27.0, 144 cases) | 77 | 5 | 67 | 0 | 93.9% | 100% |
 | dev | 41 | 16 | 39 | 0 | 71.9% | 100% |
 
 The wrong-rule detections are rules that co-occur on the same fixture: CP003 (no assertion) next to an expected CP004 (tautological assertion), and CP009 or CP003/CP004 next to an expected CP012. Whether a co-occurring finding is a defect in its own right is a labelling question the fixtures do not answer, so until they do, the detection counts against precision.

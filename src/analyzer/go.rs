@@ -238,7 +238,10 @@ fn count_go_assertions(
             count += 1;
         } else if is_assert_lib {
             let full = node_text(node, source);
-            if is_tautological_go_assert(&names.canonical_assert_text(full)) {
+            if crate::dataflow::assertion::is_tautological(
+                crate::dataflow::assertion::Family::Go,
+                &names.canonical_assert_text(full),
+            ) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -259,24 +262,6 @@ fn count_go_assertions(
         count += count_go_assertions(child, source, file, fn_name, h, names, out);
     }
     count
-}
-
-/// `compact` is the call in package form (`GoTestNames::canonical_assert_text`).
-fn is_tautological_go_assert(compact: &str) -> bool {
-    let callee = compact.split('(').next().unwrap_or("");
-    if callee.ends_with(".True") && compact.ends_with(",true)") {
-        return true;
-    }
-    if callee.ends_with(".Equal")
-        && let Some(start) = compact.find('(')
-        && let Some(end) = compact.rfind(')')
-    {
-        let args: Vec<&str> = compact[start + 1..end].split(',').collect();
-        if args.len() >= 3 && super::is_pure_repeat(args[1]) && args[1] == args[2] {
-            return true;
-        }
-    }
-    false
 }
 
 fn is_empty_go_block(block: Node<'_>) -> bool {

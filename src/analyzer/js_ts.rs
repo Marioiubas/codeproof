@@ -1,5 +1,6 @@
 use super::decl::{JsDeclaration, js_declaration, js_shadowed_roots};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
+use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase, TestKind};
 use std::collections::BTreeSet;
@@ -490,7 +491,7 @@ fn count_js_assertions(
                 ));
                 return count;
             }
-            if is_tautological_expect(full) {
+            if assertion::is_tautological(Family::JavaScript, full) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -506,7 +507,9 @@ fn count_js_assertions(
             return count;
         } else if is_assert_call {
             let full = node_text(node, source);
-            if asserts_literal_true(node, fn_text) {
+            if asserts_literal_true(node, fn_text)
+                || (!is_helper_call && assertion::is_tautological(Family::JavaScript, full))
+            {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -514,6 +517,37 @@ fn count_js_assertions(
                     node,
                     test_name,
                     format!("Tautological assertion `{full}` in `{test_name}`"),
+                    source,
+                ));
+            } else {
+                count += 1;
+            }
+            return count;
+        }
+    }
+
+    // Chai property assertions: `expect(x).to.be.true;` is a statement
+    // with no call at its end.
+    if node.kind() == "expression_statement"
+        && let Some(expr) = node.named_child(0)
+        && expr.kind() == "member_expression"
+    {
+        let text = node_text(expr, source).trim();
+        let last = text.rsplit('.').next().unwrap_or("");
+        if text.starts_with("expect(")
+            && matches!(
+                last,
+                "true" | "false" | "ok" | "null" | "undefined" | "exist" | "empty" | "NaN"
+            )
+        {
+            if assertion::is_tautological(Family::JavaScript, text) {
+                out.findings.push(make_finding(
+                    FindingKind::TautologicalAssertion,
+                    Severity::High,
+                    file,
+                    node,
+                    test_name,
+                    format!("Tautological assertion `{text}` in `{test_name}`"),
                     source,
                 ));
             } else {
@@ -633,23 +667,6 @@ fn asserts_literal_true(call: Node<'_>, callee: &str) -> bool {
             a.named_children(&mut w).next()
         })
         .is_some_and(|first| first.kind() == "true")
-}
-
-fn is_tautological_expect(expr: &str) -> bool {
-    let compact: String = expr.chars().filter(|c| !c.is_whitespace()).collect();
-    if let Some(after) = compact.strip_prefix("expect(")
-        && let Some((actual, rest)) = after.split_once(").")
-    {
-        for matcher in ["toBe(", "toEqual(", "toStrictEqual("] {
-            if let Some(m_rest) = rest.strip_prefix(matcher)
-                && let Some(expected) = m_rest.strip_suffix(')')
-            {
-                return (super::is_pure_repeat(actual) && actual == expected)
-                    || (actual == "true" && expected == "true");
-            }
-        }
-    }
-    false
 }
 
 fn is_empty_statement_block(block: Node<'_>) -> bool {

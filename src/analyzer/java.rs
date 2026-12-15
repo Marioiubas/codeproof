@@ -268,12 +268,11 @@ fn count_java_assertions(
         && !is_chain_inner
         && crate::dataflow::helpers::java_counts_as_assertion(node, source, &h.asserting)
     {
-        let call_name = node
-            .child_by_field_name("name")
-            .map(|n| node_text(n, source).trim())
-            .unwrap_or("");
         let full = node_text(node, source);
-        if is_tautological_java_assert(call_name, full) {
+        if crate::dataflow::assertion::is_tautological(
+            crate::dataflow::assertion::Family::Java,
+            full,
+        ) {
             out.findings.push(make_finding(
                 FindingKind::TautologicalAssertion,
                 Severity::High,
@@ -293,23 +292,6 @@ fn count_java_assertions(
         count += count_java_assertions(child, source, file, method_name, h, out);
     }
     count
-}
-
-fn is_tautological_java_assert(call_name: &str, full: &str) -> bool {
-    let compact: String = full.chars().filter(|c| !c.is_whitespace()).collect();
-    if call_name == "assertTrue" && compact.ends_with("assertTrue(true)") {
-        return true;
-    }
-    if call_name == "assertEquals"
-        && let Some(start) = compact.find('(')
-        && let Some(end) = compact.rfind(')')
-    {
-        let args: Vec<&str> = compact[start + 1..end].split(',').collect();
-        if args.len() == 2 && super::is_pure_repeat(args[0]) && args[0] == args[1] {
-            return true;
-        }
-    }
-    false
 }
 
 fn collect_java_annotations(method_node: Node<'_>, source: &str) -> Vec<String> {

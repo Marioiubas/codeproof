@@ -376,9 +376,9 @@ fn test_manifest_freshness_checks_and_60_case_benchmark() {
     // 2. Run the regression bench (60 locked cases, plus the 48
     // test-declaration cases of 0.26.0) and verify real measured metrics
     let bench = run_benchmark();
-    assert_eq!(bench.total_cases, 108);
-    assert_eq!(bench.defective_cases, 55);
-    assert_eq!(bench.clean_cases, 53);
+    assert_eq!(bench.total_cases, 144);
+    assert_eq!(bench.defective_cases, 77);
+    assert_eq!(bench.clean_cases, 67);
     // Scored per (case, rule) since 0.24.0: the five CP003 detections that
     // co-occur with an expected CP004 count against precision.
     assert!(bench.precision.unwrap() >= 0.85);
