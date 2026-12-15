@@ -527,17 +527,24 @@ pub struct SliceOptions {
 /// The slice value of an item that lacks the field.
 pub const MISSING_SLICE: &str = "(missing)";
 
-fn slice_id(v: &str) -> String {
-    v.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+/// The check-id form of a slice field or value. Injective: letters, digits
+/// and `-` are kept and every other byte becomes `_xx` (its hex), so
+/// `us.east` (`us_2eeast`) and `us_east` (`us_5feast`) stay distinct.
+pub fn slice_id(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for b in v.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("_{b:02x}"));
+        }
+    }
+    out
 }
+
+/// The check-id form of the slice of items that lack the field; no value
+/// encodes to it.
+pub const MISSING_SLICE_ID: &str = "_missing";
 
 /// Per-slice evaluation: for each field, one `statistical` check per value
 /// (`model.<metric>.slice.<field>.<value>`) with its own Wilson interval,
@@ -561,13 +568,11 @@ pub fn slice_checks(
     let outs = outcomes(ds, preds, opts.scorer, opts.tolerance);
     let mut checks = Vec::new();
     for field in &slices.fields {
-        let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        // `None` is the items without the field, kept apart from a real
+        // value that happens to read "(missing)".
+        let mut groups: BTreeMap<Option<String>, (usize, usize)> = BTreeMap::new();
         for (it, o) in ds.items.iter().zip(&outs) {
-            let key = it
-                .attributes
-                .get(field)
-                .cloned()
-                .unwrap_or_else(|| MISSING_SLICE.to_string());
+            let key = it.attributes.get(field).cloned();
             let g = groups.entry(key).or_default();
             g.1 += 1;
             if *o == Some(true) {
@@ -579,7 +584,11 @@ pub fn slice_checks(
         let mut any_fail = false;
         let mut all_pass = true;
         let field_id = slice_id(field);
-        for (value, (s, n)) in &groups {
+        for (key, (s, n)) in &groups {
+            let value = key.as_deref().unwrap_or(MISSING_SLICE);
+            let value_id = key
+                .as_deref()
+                .map_or_else(|| MISSING_SLICE_ID.to_string(), slice_id);
             let (lo, hi) = wilson_interval(*s, *n, opts.confidence);
             let score = *s as f64 / *n as f64;
             let est = Estimate {
@@ -594,7 +603,7 @@ pub fn slice_checks(
                 dataset_digest: Some(format!("sha256:{}", ds.sha256)),
             };
             let mut c = Check::new(
-                format!("model.{metric}.slice.{field_id}.{}", slice_id(value)),
+                format!("model.{metric}.slice.{field_id}.{value_id}"),
                 format!("{} {metric} where {field} = {value}", model.name),
                 EvidenceKind::Statistical,
             )
@@ -602,7 +611,7 @@ pub fn slice_checks(
             .measure("successes", *s as f64)
             .measure("score", score)
             .attr("slice_field", field.clone())
-            .attr("slice_value", value.clone());
+            .attr("slice_value", value.to_string());
             let v = if !opts.runner_completed {
                 c = c.reason("the runner did not complete; predictions may be partial");
                 CheckVerdict::Inconclusive
@@ -632,7 +641,7 @@ pub fn slice_checks(
                 .verdict(v);
             c.estimate = Some(est.clone());
             if worst.as_ref().is_none_or(|(_, w)| est.lower < w.lower) {
-                worst = Some((value.clone(), est));
+                worst = Some((value.to_string(), est));
             }
             checks.push(model_attrs(c, model, ds));
         }

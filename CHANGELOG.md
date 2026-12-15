@@ -13,6 +13,18 @@ Acceptance at scale for models, agents and infrastructure. Gating many statistic
 - **Intelligence OS v1beta1** (`export intelos --detail v1beta1`, with `--evidence-key` to check the report's seal): per-check `claim` (`proven` only for formal evidence; `estimated`, `observed`, `static`, `judged`), `vacuous`, the estimate (value, interval, confidence, method, n, trials, dataset digest), multiplicity adjustments and evidence integrity. Validation rejects `proven` on non-formal evidence and a passing statistical item without n, an interval and a method. v1alpha1 stays the default.
 - `CP-59` and `tests/v310_acceptance_scale_tests.rs`.
 
+### Fixed (adversarial debug pass)
+An adversarial review of the first build confirmed these. The `debug_pass` tests cover them:
+- `path_scope` could be escaped with an encoded or backslashed separator: `/workspace/a%2fb/../../etc/passwd` and `/workspace/a\b/../../etc/passwd` read `/etc/passwd` on Linux but were inside the root to the checker. An escape that decodes to `/`, `\`, `.` or `%` is now refused, escapes are decoded once, `\` is a separator only in a Windows path (drive letter or `\\`) and is refused elsewhere, and `‥`, `…` and every fullwidth ASCII form are refused as look-alikes. Drive letters compare case-insensitively.
+- Kubernetes drift compared only `spec`, `data`, `stringData` and labels, so a ClusterRoleBinding re-pointed at `cluster-admin`, or a Role widened to `*`, passed. Every top-level field the manifest sets is now compared. `stringData` is compared, base64-encoded, against the live `data` (the API server never returns `stringData`).
+- Under `multiplicity`, a rule without a `metric` passed statistical checks on their own verdicts, which no correction reaches. Such a rule is now unresolved, with a reason that asks for a metric and a bound.
+- Slice check ids collided (`us.east` and `us_east` both became `us_east`), and a literal `(missing)` value was merged with items lacking the field; `monitor` then compared the wrong slice. Slice ids are now injective (`us_2eeast`, `us_5feast`), and items without the field get `_missing`.
+- A Kyverno `warn` result (a failed rule of an unenforced policy) and a conftest file with only warnings imported as PASS. Both are now inconclusive, and a conftest file passes only if some policy passed. Kyverno ids that read the same once joined (`a.b`/`c` and `a`/`b.c`) are kept apart with a digest suffix.
+- `no_disclosure` searched escaped JSON, so a canary containing `\` or `"` never matched its own leak; string leaves are now searched raw, for exposure too.
+- The v1beta1 validator accepted a passing statistical item with a reversed or zero-width interval, a confidence outside (0, 1) or zero trials; export now refuses it.
+- A remote report that ended before a ComputeMesh source was recorded was attested as signed by the same runner. Checks with `execution_mode = remote` now mark it unattested.
+- `argument_schema` rejected `5.0` as an integer; `tool_sequence` took the first matching transition, so overlapping globs rejected valid runs (it is now a nondeterministic automaton); DSSE payloads decoded from non-canonical base64, so one payload had several spellings.
+
 ## [0.30.0] - 2026-12-15
 
 More languages and frameworks. Kotlin, C# and Ruby are analysed with the same rules as the other seven languages. Any test runner that writes JUnit XML, CTRF, TRX or RSpec JSON now yields per-test `observed` evidence. Projects can add assertion vocabularies as data (framework packs) without code changes. The real-repository corpus doubles to twelve pinned repositories, and every new finding is hand-triaged in `docs/BENCHMARKS.md`.

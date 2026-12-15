@@ -116,8 +116,11 @@ fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
         }
         let verdict = if !failures.is_empty() {
             CheckVerdict::Fail
-        } else if successes == 0 && warnings.is_empty() && exceptions.is_empty() {
-            c = c.reason("no policy evaluated this file");
+        } else if !warnings.is_empty() {
+            // A `warn` rule matched: a soft failure for a person to judge.
+            CheckVerdict::Inconclusive
+        } else if successes == 0 {
+            c = c.reason("no policy passed on this file");
             CheckVerdict::Inconclusive
         } else {
             CheckVerdict::Pass
@@ -238,18 +241,23 @@ fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
         }
     }
     let mut checks = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
     for ((policy, rule), [pass, fail, warn, error, skip]) in rules {
-        let mut c = Check::new(
-            format!("policy.kyverno.{}.{}", id_part(&policy), id_part(&rule)),
-            format!("Kyverno {policy}/{rule}"),
-            kind,
-        )
-        .measure("pass", pass as f64)
-        .measure("fail", fail as f64)
-        .measure("warn", warn as f64)
-        .measure("error", error as f64)
-        .measure("skip", skip as f64)
-        .attr("engine", "kyverno");
+        // `a.b`/`c` and `a`/`b.c` read the same once joined: a second
+        // owner of an id gets a digest of the pair appended.
+        let mut id = format!("policy.kyverno.{}.{}", id_part(&policy), id_part(&rule));
+        if !ids.insert(id.clone()) {
+            let d = crate::accept::evidence::sha256_hex(format!("{policy}\0{rule}").as_bytes());
+            id = format!("{id}~{}", &d[..12]);
+            ids.insert(id.clone());
+        }
+        let mut c = Check::new(id, format!("Kyverno {policy}/{rule}"), kind)
+            .measure("pass", pass as f64)
+            .measure("fail", fail as f64)
+            .measure("warn", warn as f64)
+            .measure("error", error as f64)
+            .measure("skip", skip as f64)
+            .attr("engine", "kyverno");
         for w in why
             .get(&(policy.clone(), rule.clone()))
             .cloned()
@@ -257,11 +265,18 @@ fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
         {
             c = c.reason(w);
         }
+        // `warn` is a failed rule whose policy is not enforced: a person
+        // decides, it is not a pass.
         let verdict = if fail > 0 {
             CheckVerdict::Fail
-        } else if error > 0 {
+        } else if error > 0 || warn > 0 {
+            if warn > 0 {
+                c = c.reason(format!(
+                    "{warn} result(s) failed as warnings (policy not enforced)"
+                ));
+            }
             CheckVerdict::Inconclusive
-        } else if pass + warn > 0 {
+        } else if pass > 0 {
             CheckVerdict::Pass
         } else {
             c = c.reason("the rule matched no resource (skipped everywhere)");

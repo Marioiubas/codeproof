@@ -25,8 +25,10 @@
 //!
 //! Drift (v0.31) is `observed`: with `--live`, every object of a Kubernetes
 //! manifest is looked up in a live dump (`kubectl get … -o json`) by kind,
-//! namespace and name, and its `spec`, `data`, `stringData` and labels must
-//! appear in the live object as written (`k8s.drift.<Kind>.<namespace>.<name>`).
+//! namespace and name, and every top-level field it sets (`spec`, `data`,
+//! `rules`, `subjects`, `roleRef`, `webhooks`, …; `stringData` as the
+//! base64 `data` the server stores) and its labels must appear in the live
+//! object as written; lists must have the same length (`k8s.drift.<Kind>.<namespace>.<name>`).
 //! Fields the API server adds are not drift; a missing object is. A
 //! Terraform plan's own `resource_drift` (what `terraform plan` found
 //! changed outside Terraform during refresh) becomes `terraform.drift`.
@@ -686,10 +688,33 @@ pub fn kubernetes_drift(planned: &Value, live: &Value) -> Vec<Check> {
             continue;
         };
         let mut diffs = Vec::new();
-        for field in ["spec", "data", "stringData"] {
-            if let Some(w) = obj.get(field) {
-                subset_diffs(w, l.get(field), field, &mut diffs);
+        // Every top-level field the manifest sets: RBAC objects keep their
+        // content in `rules`, `subjects` and `roleRef`, not in `spec`.
+        let mut planned_fields = obj.as_object().cloned().unwrap_or_default();
+        for skip in ["apiVersion", "kind", "metadata", "status"] {
+            planned_fields.remove(skip);
+        }
+        // The API server stores a Secret's `stringData` base64-encoded in
+        // `data` and never returns `stringData`.
+        if let Some(Value::Object(sd)) = planned_fields.remove("stringData") {
+            let data = planned_fields
+                .entry("data")
+                .or_insert_with(|| Value::Object(Default::default()));
+            if let Value::Object(d) = data {
+                for (k, v) in sd {
+                    let text = v
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string());
+                    d.insert(
+                        k,
+                        Value::from(crate::accept::attest::base64_encode(text.as_bytes())),
+                    );
+                }
             }
+        }
+        for (field, w) in &planned_fields {
+            subset_diffs(w, l.get(field), field, &mut diffs);
         }
         if let Some(w) = obj.pointer("/metadata/labels") {
             subset_diffs(

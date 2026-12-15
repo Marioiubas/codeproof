@@ -119,6 +119,9 @@ impl Envelope {
                             e["id"]
                         );
                     }
+                    if let Some(why) = estimate_defect(est.unwrap_or(&Value::Null)) {
+                        bail!("statistical evidence {} passes with {why}", e["id"]);
+                    }
                 }
             }
         }
@@ -144,6 +147,35 @@ impl Envelope {
         self.validate()?;
         Ok(serde_json::to_string_pretty(self)?)
     }
+}
+
+/// The first defect of a v1beta1 estimate that a passing statistical item
+/// cannot have: the same tests as `Estimate::defects`, on the JSON.
+fn estimate_defect(x: &Value) -> Option<String> {
+    let num = |k: &str| x.get(k).and_then(Value::as_f64);
+    if x.get("trials")
+        .and_then(Value::as_u64)
+        .is_some_and(|t| t == 0)
+    {
+        return Some("a trial count of 0".into());
+    }
+    match num("confidence") {
+        Some(c) if c > 0.0 && c < 1.0 => {}
+        _ => return Some("a confidence level outside (0, 1)".into()),
+    }
+    let bound = |i: usize| {
+        x.get("interval")
+            .and_then(|v| v.get(i))
+            .and_then(Value::as_f64)
+    };
+    match (bound(0), bound(1)) {
+        (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && lo < hi => {}
+        _ => return Some("a missing, malformed or zero-width interval".into()),
+    }
+    if !num("value").is_some_and(f64::is_finite) {
+        return Some("no finite point estimate".into());
+    }
+    None
 }
 
 /// Options for an export.

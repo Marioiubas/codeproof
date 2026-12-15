@@ -174,10 +174,11 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Decodes standard base64 (padding required, no whitespace).
+/// Decodes canonical standard base64 (padding required, no whitespace,
+/// unused bits zero).
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let t = text.as_bytes();
-    if t.len() % 4 != 0 {
+    if !t.len().is_multiple_of(4) {
         return None;
     }
     let val = |c: u8| B64.iter().position(|&x| x == c).map(|p| p as u32);
@@ -196,7 +197,9 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
         let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
         out.extend_from_slice(&bytes[..3 - pad]);
     }
-    Some(out)
+    // Only the canonical encoding: leftover bits in the last character
+    // (`0=` vs `1=`) would let one payload have several spellings.
+    (base64_encode(&out) == text).then_some(out)
 }
 
 /// DSSE pre-authentication encoding.
@@ -264,7 +267,14 @@ pub fn eval_run_statement(report: &Path, inputs: &EvalRunInputs) -> Result<serde
             })
         })
         .collect();
-    let computemesh = r.sources.iter().any(|s| s.kind.starts_with("computemesh"));
+    // A remote run is marked by its source, or, on paths that ended before
+    // a source was recorded, by its checks' execution mode.
+    let computemesh = r.sources.iter().any(|s| s.kind.starts_with("computemesh"))
+        || r.checks.iter().any(|c| {
+            c.attributes
+                .get("execution_mode")
+                .is_some_and(|m| m == "remote")
+        });
     let name = report
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

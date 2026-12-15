@@ -307,7 +307,29 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
 
     let mut details: Vec<Vec<CheckOutcome>> = Vec::new();
     for rule in &policy.rules {
-        let (r, d) = evaluate_rule(rule, reports);
+        let (mut r, d) = evaluate_rule(rule, reports);
+        // A rule without a metric passes on each check's own verdict, which
+        // no correction can reach: under `multiplicity` it would let every
+        // statistical check through at its own level. Fail closed.
+        if policy.policy.multiplicity != Multiplicity::None
+            && rule.metric.is_none()
+            && r.outcome == RuleOutcome::Satisfied
+        {
+            let uncorrectable: Vec<&str> = reports
+                .iter()
+                .flat_map(|rep| &rep.checks)
+                .filter(|c| c.kind == EvidenceKind::Statistical && r.matched_checks.contains(&c.id))
+                .map(|c| c.id.as_str())
+                .collect();
+            if !uncorrectable.is_empty() {
+                r.outcome = RuleOutcome::Unresolved;
+                r.reasons.push(format!(
+                    "multiplicity = \"{}\" cannot correct statistical checks judged by their own verdict ({}); give this rule a `metric` and a bound",
+                    policy.policy.multiplicity.label(),
+                    uncorrectable.join(", ")
+                ));
+            }
+        }
         results.push(r);
         details.push(d);
     }

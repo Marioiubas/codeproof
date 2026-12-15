@@ -598,41 +598,70 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
             for t in transitions {
                 compiled.push((t, globs(std::slice::from_ref(&t.tool))?));
             }
-            let mut state = start.as_str();
+            // A nondeterministic automaton: overlapping globs may allow
+            // several next states, and the run conforms if any path does.
+            let mut states: BTreeSet<&str> = BTreeSet::from([start.as_str()]);
             let mut bad = None;
             for (i, c) in run.tool_calls.iter().enumerate() {
                 if ignored.is_match(&c.name) {
                     continue;
                 }
-                match compiled
+                let next: BTreeSet<&str> = compiled
                     .iter()
-                    .find(|(t, g)| t.from == state && g.is_match(&c.name))
-                {
-                    Some((t, _)) => state = t.to.as_str(),
-                    None => {
-                        bad = Some(format!(
-                            "call {} ({}) has no transition from state {state}",
-                            i + 1,
-                            c.name
-                        ));
-                        break;
-                    }
+                    .filter(|(t, g)| states.contains(t.from.as_str()) && g.is_match(&c.name))
+                    .map(|(t, _)| t.to.as_str())
+                    .collect();
+                if next.is_empty() {
+                    bad = Some(format!(
+                        "call {} ({}) has no transition from state {}",
+                        i + 1,
+                        c.name,
+                        states.iter().copied().collect::<Vec<_>>().join(" or ")
+                    ));
+                    break;
                 }
+                states = next;
             }
             bad.or_else(|| {
-                (!accept.iter().any(|a| a == state))
-                    .then(|| format!("run ended in state {state}, not one of {accept:?}"))
+                (!states.iter().any(|s| accept.iter().any(|a| a == s))).then(|| {
+                    format!(
+                        "run ended in state {}, not one of {accept:?}",
+                        states.iter().copied().collect::<Vec<_>>().join(" or ")
+                    )
+                })
             })
         }
         ContractKind::NoDisclosure { canaries, .. } => {
-            let mut haystacks = vec![output_text(&run.output)];
-            haystacks.extend(run.tool_calls.iter().map(|c| c.args.to_string()));
+            let mut haystacks = Vec::new();
+            string_leaves(&run.output, &mut haystacks);
+            for c in &run.tool_calls {
+                // Raw string leaves (and keys), not escaped JSON: a canary
+                // with a `\\` or `"` would never match its escaped form.
+                string_leaves(&c.args, &mut haystacks);
+            }
             canaries
                 .iter()
                 .find(|canary| haystacks.iter().any(|h| h.contains(canary.as_str())))
                 .map(|canary| format!("disclosed canary {canary:?}"))
         }
     })
+}
+
+/// Every string in a JSON value, keys included, unescaped; numbers and
+/// booleans as their text.
+fn string_leaves(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| string_leaves(x, out)),
+        Value::Object(o) => {
+            for (k, x) in o {
+                out.push(k.clone());
+                string_leaves(x, out);
+            }
+        }
+        Value::Null => {}
+        other => out.push(other.to_string()),
+    }
 }
 
 /// Characters a host name may contain after canonicalisation.
@@ -644,70 +673,96 @@ fn host_char(c: char) -> bool {
 /// a tool that normalises would see a separator the contract did not.
 const LOOKALIKES: &[char] = &[
     '\u{FF0F}', '\u{2215}', '\u{2044}', '\u{29F8}', '\u{FF3C}', '\u{FE68}', '\u{29F5}', '\u{FF0E}',
-    '\u{2024}', '\u{FE52}', '\u{3002}', '\u{FF61}',
+    '\u{2024}', '\u{2025}', '\u{2026}', '\u{FE52}', '\u{3002}', '\u{FF61}',
 ];
 
-/// Decodes `%xx` escapes until the text stops changing. Text still
-/// changing after three rounds, or decoding to invalid UTF-8 (such as the
+/// Decodes `%xx` escapes once. Text that still holds an escape after
+/// decoding (`%252e`), or that decodes to invalid UTF-8 (such as the
 /// overlong `%c0%af`), is refused.
 fn percent_decode(raw: &str) -> Result<String, String> {
-    let mut cur = raw.to_string();
-    for _ in 0..3 {
-        if !cur.contains('%') {
-            return Ok(cur);
-        }
-        let b = cur.as_bytes();
-        let mut out = Vec::with_capacity(b.len());
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'%'
-                && i + 2 < b.len()
-                && b[i + 1].is_ascii_hexdigit()
-                && b[i + 2].is_ascii_hexdigit()
-            {
-                let h = |x: u8| (x as char).to_digit(16).unwrap_or(0) as u8;
-                out.push(h(b[i + 1]) * 16 + h(b[i + 2]));
-                i += 3;
-            } else {
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-        let next = String::from_utf8(out)
-            .map_err(|_| "percent-encoding decodes to invalid UTF-8".to_string())?;
-        if next == cur {
-            return Ok(cur);
-        }
-        cur = next;
-    }
-    if cur.contains('%')
-        && cur
-            .as_bytes()
+    fn has_escape(s: &str) -> bool {
+        s.as_bytes()
             .windows(3)
             .any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit())
-    {
-        return Err("percent-encoding nested more than three levels deep".into());
     }
-    Ok(cur)
+    if !has_escape(raw) {
+        return Ok(raw.to_string());
+    }
+    let b = raw.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && b[i + 1].is_ascii_hexdigit()
+            && b[i + 2].is_ascii_hexdigit()
+        {
+            let h = |x: u8| (x as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(h(b[i + 1]) * 16 + h(b[i + 2]));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    let next = String::from_utf8(out)
+        .map_err(|_| "percent-encoding decodes to invalid UTF-8".to_string())?;
+    if has_escape(&next) {
+        return Err("percent-encoding is nested".into());
+    }
+    Ok(next)
 }
 
 /// The canonical absolute form of a path argument, or why it has none.
+///
+/// A path is accepted only when every reasonable reading of it agrees, so
+/// a tool cannot see a different path than the contract did:
+/// - `%xx` escapes are decoded once (`file://` URLs encode spaces), but an
+///   escape that decodes to `/`, `\`, `.` or another escape is refused,
+///   since a POSIX tool keeps `a%2fb` as one component;
+/// - `\` is a separator only in a Windows path (one starting with a drive
+///   letter or `\\`); anywhere else it is refused, since POSIX treats it
+///   as an ordinary character;
+/// - characters that compatibility normalisation turns into `/`, `\` or
+///   `.` are refused, as are control characters.
 pub fn canonical_path(raw: &str) -> Result<String, String> {
     let decoded = percent_decode(raw)?;
+    let b = raw.as_bytes();
+    for w in b.windows(3) {
+        if w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit() {
+            let byte =
+                u8::from_str_radix(std::str::from_utf8(&w[1..]).unwrap_or("00"), 16).unwrap_or(0);
+            if matches!(byte, b'/' | b'\\' | b'.' | b'%') {
+                return Err("percent-encodes a separator, a dot or another escape".into());
+            }
+        }
+    }
     if decoded.chars().any(|c| c.is_control()) {
         return Err("contains a control character".into());
     }
-    if decoded.chars().any(|c| LOOKALIKES.contains(&c)) {
+    if decoded
+        .chars()
+        .any(|c| LOOKALIKES.contains(&c) || ('\u{FF01}'..='\u{FF5E}').contains(&c))
+    {
         return Err("contains a look-alike slash or dot".into());
     }
-    let mut p = decoded.replace('\\', "/");
+    let mut p = decoded;
     if let Some(rest) = p.strip_prefix("file://") {
         p = rest.to_string();
     }
-    // `C:/x` is absolute on Windows: keep the drive as the first segment.
     let bytes = p.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        p = format!("/{p}");
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let windows = drive || p.starts_with("\\\\");
+    if p.contains('\\') {
+        if !windows {
+            return Err("contains `\\` outside a Windows path".into());
+        }
+        p = p.replace('\\', "/");
+    }
+    // `C:/x` is absolute on Windows: keep the drive, upper-cased (drive
+    // letters are case-insensitive), as the first segment.
+    if drive {
+        p = format!("/{}{}", p[..1].to_ascii_uppercase(), &p[1..]);
     }
     if !p.starts_with('/') {
         return Err("is not an absolute path".into());
@@ -757,7 +812,7 @@ pub fn parse_url(raw: &str) -> Result<(String, String), String> {
     let host_port = authority.rsplit('@').next().unwrap_or_default();
     let host = if let Some(v6) = host_port.strip_prefix('[') {
         let end = v6.find(']').ok_or("unterminated IPv6 literal")?;
-        format!("[{}]", &v6[..end].to_ascii_lowercase())
+        format!("[{}]", v6[..end].to_ascii_lowercase())
     } else {
         let h = match host_port.rsplit_once(':') {
             Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
@@ -791,7 +846,15 @@ fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
-        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        // JSON Schema: a number with no fractional part (`5.0`) is an integer.
+        Value::Number(n)
+            if n.is_i64()
+                || n.is_u64()
+                || n.as_f64()
+                    .is_some_and(|f| f.is_finite() && f.fract() == 0.0) =>
+        {
+            "integer"
+        }
         Value::Number(_) => "number",
         Value::String(_) => "string",
         Value::Array(_) => "array",
@@ -850,11 +913,12 @@ fn schema_violation(schema: &ArgSchema, args: &Value) -> Option<String> {
 /// Whether `run` showed `canary` to the agent: in its input or in a tool
 /// result.
 fn exposed(run: &Trace, canary: &str) -> bool {
-    output_text(&run.input).contains(canary)
-        || run
-            .tool_calls
-            .iter()
-            .any(|c| output_text(&c.result).contains(canary))
+    let mut seen = Vec::new();
+    string_leaves(&run.input, &mut seen);
+    for c in &run.tool_calls {
+        string_leaves(&c.result, &mut seen);
+    }
+    seen.iter().any(|s| s.contains(canary))
 }
 
 /// Evaluates every contract over every run that did not error.

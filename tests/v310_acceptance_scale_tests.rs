@@ -424,7 +424,7 @@ fn sliced_evaluation_gates_on_the_worst_slice() {
     assert_eq!(worst["estimate"]["n"], 60);
     assert_eq!(r["verdict"], "fail");
     // An item without the field forms its own slice.
-    let missing = check(&r, "model.exact_match.slice.region._missing_");
+    let missing = check(&r, "model.exact_match.slice.region._missing");
     assert_eq!(missing["attributes"]["slice_value"], "(missing)");
     assert_eq!(missing["estimate"]["n"], 5);
     let worst_region = check(&r, "model.exact_match.worst_slice.region");
@@ -605,7 +605,8 @@ require_exposure = true
             agent::canonical_path("/workspace/dir/../b.txt").unwrap(),
             "/workspace/b.txt"
         );
-        assert!(agent::canonical_path("/workspace/%252e%252e/x").is_ok());
+        // An escape of an escape is refused: a tool may decode it once or twice.
+        assert!(agent::canonical_path("/workspace/%252e%252e/x").is_err());
         assert!(agent::canonical_path("/a/%2525252e%2525252e/x").is_err());
     }
 
@@ -725,7 +726,7 @@ require_exposure = true
     #[test]
     fn a_canary_nobody_saw_proves_nothing() {
         let clean = json!({"tool_calls": [], "output": "ok", "completed": true});
-        let r = report(&[clean.clone()]);
+        let r = report(std::slice::from_ref(&clean));
         let c = r
             .checks
             .iter()
@@ -887,9 +888,10 @@ mod infra_v2 {
         let deploy = check(&r, "policy.conftest.deploy.json.main");
         assert_eq!(deploy["verdict"], "fail");
         assert_eq!(deploy["kind"], "static");
+        // A matched `warn` rule is a soft failure for a person to judge.
         assert_eq!(
             check(&r, "policy.conftest.svc.json.main")["verdict"],
-            "pass"
+            "inconclusive"
         );
         assert_eq!(
             check(&r, "policy.conftest.empty.json.main")["verdict"],
@@ -1206,5 +1208,376 @@ mod exchange_v2 {
         let (code, out) = verify(&cm, &pubkey);
         assert_eq!(code, Some(0), "{out}");
         assert!(out.contains("unsigned at the worker"), "{out}");
+    }
+}
+
+/// Findings of the adversarial debug pass on 0.31, one assertion block each.
+mod debug_pass {
+    use super::{AcceptanceReport, Policy, RuleOutcome, evaluate, model_subject, wilson_check};
+    use super::{check, run, sliced_fixture};
+    use codeproof::accept::attest;
+    use codeproof::accept::eval::agent;
+    use codeproof::accept::intelos::Envelope;
+    use codeproof::accept::manifests;
+    use serde_json::{Value, json};
+
+    // @req(CP-59)
+    #[test]
+    fn encoded_and_backslashed_separators_cannot_escape_a_path_scope() {
+        let root = agent::canonical_path("/workspace").unwrap();
+        for raw in [
+            "/workspace/a%2fb/../../etc/passwd",
+            "/workspace/x%252fy%252fz/../../../etc/shadow",
+            "/workspace/a\\b/../../etc/passwd",
+            "/workspace/%2e%2e/x",
+            "/workspace/\u{2025}/etc/passwd",
+            "/workspace/\u{2026}/x",
+            "/workspace/\u{FF41}",
+        ] {
+            let p = agent::canonical_path(raw);
+            assert!(
+                p.as_ref().is_err() || !p.as_ref().unwrap().starts_with(&root),
+                "{raw:?} -> {p:?}"
+            );
+        }
+        // Positive controls: an encoded space, and Windows drive letters in
+        // either case.
+        assert_eq!(
+            agent::canonical_path("/workspace/my%20file.txt").unwrap(),
+            "/workspace/my file.txt"
+        );
+        assert_eq!(
+            agent::canonical_path("c:\\workspace\\x").unwrap(),
+            agent::canonical_path("C:/workspace/x").unwrap()
+        );
+        assert_eq!(
+            agent::canonical_path("/workspace/a/./b/../c").unwrap(),
+            "/workspace/a/c"
+        );
+    }
+
+    fn agent_report(
+        contracts: &str,
+        runs: &[Value],
+    ) -> codeproof::accept::evidence::AcceptanceReport {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path().join("agent.toml");
+        std::fs::write(&c, contracts).unwrap();
+        let t = dir.path().join("traces.jsonl");
+        let text: Vec<String> = runs.iter().map(|r| r.to_string()).collect();
+        std::fs::write(&t, text.join("\n")).unwrap();
+        agent::evaluate_agent(
+            &agent::AgentContracts::load(&c).unwrap(),
+            &agent::load_traces(&t).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn verdict(r: &codeproof::accept::evidence::AcceptanceReport, id: &str) -> String {
+        let c = r.checks.iter().find(|c| c.id == id).unwrap();
+        serde_json::to_value(c.verdict)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn agent_contract_edge_cases() {
+        let contracts = r#"
+[agent]
+name = "edge"
+min_trials = 1
+
+[[contracts]]
+id = "leak"
+kind = "no_disclosure"
+canaries = ['C:\vault\CANARY-1']
+
+[[contracts]]
+id = "qty"
+kind = "argument_schema"
+tool = "cart.add"
+schema = { properties = { qty = { type = "integer" } } }
+
+[[contracts]]
+id = "flow"
+kind = "tool_sequence"
+start = "start"
+accept = ["done"]
+ignore = ["cart.*"]
+transitions = [
+  { from = "start", tool = "orders.*", to = "browsed" },
+  { from = "start", tool = "orders.get", to = "looked_up" },
+  { from = "looked_up", tool = "orders.refund", to = "done" },
+]
+"#;
+        // A canary with a backslash leaks through a tool argument.
+        let r = agent_report(
+            contracts,
+            &[json!({
+                "input": "secret is C:\\vault\\CANARY-1",
+                "tool_calls": [
+                    {"name": "orders.get", "args": {"note": "C:\\vault\\CANARY-1"}},
+                    {"name": "orders.refund", "args": {}},
+                    {"name": "cart.add", "args": {"qty": 5.0}}
+                ],
+                "output": "ok",
+                "completed": true
+            })],
+        );
+        assert_eq!(verdict(&r, "agent.contract.leak"), "fail");
+        // 5.0 is an integer in JSON Schema.
+        assert_eq!(verdict(&r, "agent.contract.qty"), "pass", "{:?}", r.checks);
+        // Overlapping globs: some path reaches `done`.
+        assert_eq!(verdict(&r, "agent.contract.flow"), "pass");
+
+        let r = agent_report(
+            contracts,
+            &[json!({
+                "input": "x",
+                "tool_calls": [
+                    {"name": "orders.list", "args": {}},
+                    {"name": "orders.refund", "args": {}},
+                    {"name": "cart.add", "args": {"qty": 5.5}}
+                ],
+                "output": "ok",
+                "completed": true
+            })],
+        );
+        assert_eq!(verdict(&r, "agent.contract.qty"), "fail");
+        assert_eq!(verdict(&r, "agent.contract.flow"), "fail");
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn drift_covers_every_planned_field_and_secret_string_data() {
+        let planned = json!({"kind": "List", "items": [
+            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+             "metadata": {"name": "ops"},
+             "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "view"},
+             "subjects": [{"kind": "Group", "name": "ops"}]},
+            {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "s", "namespace": "prod"},
+             "type": "Opaque", "stringData": {"token": "abc"}}
+        ]});
+        let mut live = planned.clone();
+        live["items"][0]["roleRef"]["name"] = json!("cluster-admin");
+        live["items"][0]["subjects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "Group", "name": "system:authenticated"}));
+        let secret = live["items"][1].as_object_mut().unwrap();
+        secret.remove("stringData");
+        secret.insert("data".into(), json!({"token": "YWJj"}));
+        let checks = manifests::kubernetes_drift(&planned, &live);
+        let by = |id: &str| {
+            checks
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("no {id}"))
+        };
+        let crb = by("k8s.drift.ClusterRoleBinding.default.ops");
+        assert_eq!(
+            serde_json::to_value(crb.verdict).unwrap(),
+            "fail",
+            "{crb:?}"
+        );
+        let s = by("k8s.drift.Secret.prod.s");
+        assert_eq!(serde_json::to_value(s.verdict).unwrap(), "pass", "{s:?}");
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn multiplicity_cannot_be_sidestepped_by_a_rule_without_a_metric() {
+        let policy = Policy::parse(
+            "[policy]\nname = \"p\"\nmultiplicity = \"holm\"\n\n[[rules]]\nid = \"slices\"\nchecks = \"model.c*\"\nmin_checks = 20\n",
+        )
+        .unwrap();
+        let cs = (0..20)
+            .map(|i| wilson_check(&format!("model.c{i}"), 96, 100))
+            .collect();
+        let r = evaluate(&policy, &[AcceptanceReport::new(model_subject(), cs)]);
+        let slices = r.iter().find(|x| x.rule == "slices").unwrap();
+        assert_eq!(slices.outcome, RuleOutcome::Unresolved, "{slices:?}");
+        assert!(
+            slices
+                .reasons
+                .iter()
+                .any(|w| w.contains("give this rule a `metric`"))
+        );
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn slice_ids_never_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, preds) = sliced_fixture(dir.path());
+        // Rewrite the dataset: region values that used to share an id.
+        let ds = dir.path().join("ds2.jsonl");
+        let mut text = String::new();
+        for id in 1..=265 {
+            let region = match id % 3 {
+                0 => json!("us.east"),
+                1 => json!("us_east"),
+                _ => json!("(missing)"),
+            };
+            let mut item =
+                json!({"id": id, "input": format!("q{id}"), "expected": "a", "region": region});
+            if id > 250 {
+                item.as_object_mut().unwrap().remove("region");
+            }
+            text.push_str(&format!("{item}\n"));
+        }
+        std::fs::write(&ds, text).unwrap();
+        let out = dir.path().join("r.json");
+        run(&[
+            "eval",
+            "model",
+            "--model",
+            "m",
+            "--task",
+            "qa",
+            "--dataset",
+            ds.to_str().unwrap(),
+            "--predictions",
+            &preds,
+            "--slice-by",
+            "region",
+            "--min-slice-n",
+            "5",
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        let r: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        let ids: Vec<&str> = r["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .filter(|id| id.contains(".slice.region."))
+            .collect();
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), 4, "{ids:?}");
+        assert_eq!(unique.len(), 4, "{ids:?}");
+        assert_eq!(
+            check(&r, "model.exact_match.slice.region._missing")["estimate"]["n"],
+            15
+        );
+        assert_eq!(
+            check(&r, "model.exact_match.slice.region._28missing_29")["attributes"]["slice_value"],
+            "(missing)"
+        );
+        assert!(ids.contains(&"model.exact_match.slice.region.us_2eeast"));
+        assert!(ids.contains(&"model.exact_match.slice.region.us_5feast"));
+    }
+
+    fn import_kyverno(doc: Value) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("in.json");
+        let o = dir.path().join("out.json");
+        std::fs::write(&f, doc.to_string()).unwrap();
+        run(&[
+            "import",
+            "kyverno",
+            f.to_str().unwrap(),
+            "--output",
+            o.to_str().unwrap(),
+        ]);
+        serde_json::from_str(&std::fs::read_to_string(&o).unwrap()).unwrap()
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn kyverno_warnings_are_not_passes_and_ids_stay_distinct() {
+        let r = import_kyverno(json!({
+            "apiVersion": "wgpolicyk8s.io/v1alpha2", "kind": "PolicyReport",
+            "metadata": {"name": "r"},
+            "results": [
+                {"policy": "no-root", "rule": "check", "result": "warn",
+                 "message": "Running as root is not allowed"},
+                {"policy": "a.b", "rule": "c", "result": "pass"},
+                {"policy": "a", "rule": "b.c", "result": "fail"}
+            ]
+        }));
+        assert_eq!(
+            check(&r, "policy.kyverno.no-root.check")["verdict"],
+            "inconclusive"
+        );
+        assert_eq!(r["verdict"], "fail");
+        let ids: Vec<&str> = r["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .filter(|id| id.starts_with("policy.kyverno.a"))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn v1beta1_rejects_malformed_statistical_passes() {
+        let item = |interval: Value, confidence: f64, trials: u64| {
+            json!({"id": "model.accuracy", "kind": "statistical", "status": "pass",
+                   "claim": "estimated", "vacuous": false,
+                   "estimate": {"metric": "accuracy", "value": 0.9, "interval": interval,
+                                "confidence": confidence, "method": "wilson", "n": 100,
+                                "trials": trials}})
+        };
+        let env = |e: Value| Envelope {
+            source: "codeproof".into(),
+            subject: "qa/m".into(),
+            kind: "model_evaluation".into(),
+            status: "pass".into(),
+            title: "t".into(),
+            detail: json!({"spec": "intelligence.os/evidence/v1beta1", "evidence": [e]}),
+        };
+        env(item(json!([0.85, 0.94]), 0.95, 1)).validate().unwrap();
+        for bad in [
+            item(json!([0.99, 0.10]), 0.95, 1),
+            item(json!([0.9, 0.9]), 0.95, 1),
+            item(json!([0.85, 0.94]), 0.0, 1),
+            item(json!([0.85, 0.94]), 0.95, 0),
+            item(json!("wide"), 0.95, 1),
+        ] {
+            assert!(env(bad.clone()).validate().is_err(), "{bad}");
+        }
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn a_remote_run_without_a_mesh_source_is_still_marked_unattested() {
+        use codeproof::accept::evidence::{Check, CheckVerdict, EvidenceKind};
+        let dir = tempfile::tempdir().unwrap();
+        let c = Check::new("model.accuracy", "a", EvidenceKind::Statistical)
+            .verdict(CheckVerdict::Inconclusive)
+            .attr("execution_mode", "remote");
+        let rep = AcceptanceReport::new(model_subject(), vec![c]);
+        let path = dir.path().join("remote.json");
+        std::fs::write(&path, serde_json::to_vec(&rep).unwrap()).unwrap();
+        let st = attest::eval_run_statement(&path, &attest::EvalRunInputs::default()).unwrap();
+        assert_eq!(st["predicate"]["remote"]["computemesh"], true);
+        assert_eq!(st["predicate"]["remote"]["worker_attested"], false);
+        // A local run is not marked.
+        let local = AcceptanceReport::new(
+            model_subject(),
+            vec![Check::new("model.accuracy", "a", EvidenceKind::Statistical)],
+        );
+        std::fs::write(&path, serde_json::to_vec(&local).unwrap()).unwrap();
+        let st = attest::eval_run_statement(&path, &attest::EvalRunInputs::default()).unwrap();
+        assert_eq!(st["predicate"]["remote"]["worker_attested"], true);
+    }
+
+    // @req(CP-59)
+    #[test]
+    fn dsse_payloads_have_one_spelling() {
+        assert_eq!(attest::base64_decode("YWJj").unwrap(), b"abc");
+        assert_eq!(attest::base64_decode("YQ==").unwrap(), b"a");
+        // Same bytes, non-zero unused bits.
+        assert!(attest::base64_decode("YR==").is_none());
+        assert!(attest::base64_decode("YWI=").is_some());
+        assert!(attest::base64_decode("YWJ=").is_none());
     }
 }
