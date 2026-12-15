@@ -228,10 +228,9 @@ fn walk(
             if let Some((m, recv)) = call_parts(node, source) {
                 let on_rspec = recv.is_none_or(|r| node_text(r, source).trim() == "RSpec");
                 let (meta_focus, meta_skip) = metadata(node, source);
-                // `xdescribe`/`fcontext`: the prefix only counts when the
-                // name is not itself a container (`feature` is not `f`+`eature`).
-                let prefix = (!CONTAINERS.contains(&m)
-                    && (m.starts_with('x') || m.starts_with('f'))
+                // `xdescribe`/`fcontext`: the rest of the name must itself be
+                // a container (`feature` is not `f`+`eature`).
+                let prefix = ((m.starts_with('x') || m.starts_with('f'))
                     && CONTAINERS.contains(&&m[1..]))
                 .then(|| m.as_bytes()[0]);
                 let container = CONTAINERS.contains(&m) || prefix.is_some();

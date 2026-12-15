@@ -792,6 +792,14 @@ class TodosController
   def later
     raise "TODO: wire up the mailer"
   end
+
+  def soon
+    raise "todo"
+  end
+
+  def eventually
+    raise "Mailer TODO once the queue lands"
+  end
 end
 "##;
 
@@ -954,6 +962,9 @@ fn debug_pass_findings_stay_fixed() {
     assert!(clean(&f, rb, "complete"), "{f:?}");
     assert!(clean(&f, rb, "stubborn_retry"), "{f:?}");
     assert!(has(&f, "placeholder_impl", rb, "later"), "{f:?}");
+    // A bare `todo` literal, and a capitalised TODO anywhere in one.
+    assert!(has(&f, "placeholder_impl", rb, "soon"), "{f:?}");
+    assert!(has(&f, "placeholder_impl", rb, "eventually"), "{f:?}");
     let kt = "src/main/kotlin/Todos.kt";
     assert!(clean(&f, kt, "find"), "{f:?}");
     assert!(has(&f, "placeholder_impl", kt, "later"), "{f:?}");
