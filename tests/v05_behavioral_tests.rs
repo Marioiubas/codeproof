@@ -464,12 +464,13 @@ fn test_three_tier_benchmark_heldout_and_wilson_cis() {
 
     let reg = run_benchmark_suite(BenchSuite::Regression, None).unwrap();
     assert_eq!(reg.suite, "regression");
-    assert_eq!(reg.total_cases, 60);
-    assert_eq!(reg.tp, 30);
+    // 60 locked cases plus 48 test-declaration cases from 0.26.0.
+    assert_eq!(reg.total_cases, 108);
+    assert_eq!(reg.tp, 55);
     // Every false positive is a second rule firing on a defective case
     // (scored per (case, rule) since 0.24.0); no clean case is flagged.
     assert_eq!(reg.fp, reg.wrong_rule_detections);
-    assert_eq!(reg.tn, 30);
+    assert_eq!(reg.tn, 53);
     assert_eq!(reg.fn_count, 0);
 
     let dev = run_benchmark_suite(BenchSuite::Dev, None).unwrap();

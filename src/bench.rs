@@ -142,7 +142,7 @@ pub fn wilson_ci_95(successes: usize, total: usize) -> ConfidenceInterval {
     }
 }
 
-/// Runs the default 60-case regression benchmark corpus (30 defective + 30 clean controls).
+/// Runs the default 108-case regression benchmark corpus (55 defective + 53 clean controls).
 pub fn run_benchmark() -> BenchReport {
     evaluate_cases(BenchSuite::Regression.label(), &build_corpus())
 }
@@ -1094,6 +1094,495 @@ fn build_corpus() -> Vec<BenchCase> {
                 "-",
                 "commentonly0123456789\ndef ok():\n    return True\n"
             ),
+        ),
+        // === v0.26 TEST-DECLARATION CASES: 25 defective, 23 clean ===
+        case(
+            "T01",
+            Language::TypeScript,
+            "src/t01.test.ts",
+            Some(FindingKind::AssertionlessTest),
+            "test.each([[1, 2]])(\"adds %i\", (a, b) => { add(a, b); });",
+        ),
+        case(
+            "T02",
+            Language::JavaScript,
+            "src/t02.test.js",
+            Some(FindingKind::AssertionlessTest),
+            "it.each`\n  a | b\n  ${1} | ${2}\n`(\"adds\", ({ a, b }) => { add(a, b); });",
+        ),
+        case(
+            "T03",
+            Language::TypeScript,
+            "src/t03.test.ts",
+            Some(FindingKind::AssertionlessTest),
+            "test.concurrent(\"loads\", async () => { await load(\"a\"); });",
+        ),
+        case(
+            "T04",
+            Language::TypeScript,
+            "src/t04.test.ts",
+            Some(FindingKind::AssertionlessTest),
+            "test(\"with options\", { timeout: 500 }, () => { run(); });",
+        ),
+        case(
+            "T05",
+            Language::JavaScript,
+            "src/t05.test.js",
+            Some(FindingKind::AssertionlessTest),
+            "it.failing(\"known bug\", () => { doIt(); });",
+        ),
+        case(
+            "T06",
+            Language::TypeScript,
+            "src/t06.test.mts",
+            Some(FindingKind::AssertionlessTest),
+            "test(\"esm module\", () => { const out = parse(\"x\"); });",
+        ),
+        case(
+            "T07",
+            Language::JavaScript,
+            "src/t07.test.js",
+            Some(FindingKind::FocusedTest),
+            "fit(\"charges\", () => { expect(charge(1)).toBe(true); });
+it(\"refunds\", () => { expect(refund(1)).toBe(true); });",
+        ),
+        case(
+            "T08",
+            Language::TypeScript,
+            "src/t08.test.ts",
+            Some(FindingKind::FocusedTest),
+            "describe.only(\"billing\", () => {
+  it(\"charges\", () => { expect(charge(1)).toBe(true); });
+});
+it(\"refunds\", () => { expect(refund(1)).toBe(true); });",
+        ),
+        case(
+            "T09",
+            Language::TypeScript,
+            "src/t09.test.ts",
+            Some(FindingKind::FocusedTest),
+            "it.only.each([1, 2])(\"doubles %i\", (n) => { expect(double(n)).toBe(n * 2); });",
+        ),
+        case(
+            "T10",
+            Language::JavaScript,
+            "src/t10.test.js",
+            Some(FindingKind::FocusedTest),
+            "fdescribe(\"auth\", () => { it(\"logs in\", () => { expect(login(\"a\")).toBe(true); }); });",
+        ),
+        case(
+            "T11",
+            Language::TypeScript,
+            "src/t11.test.ts",
+            Some(FindingKind::SkippedTest),
+            "test.todo(\"refunds partially\");",
+        ),
+        case(
+            "T12",
+            Language::TypeScript,
+            "src/t12.test.ts",
+            Some(FindingKind::SkippedTest),
+            "test.skip.each([1])(\"doubles %i\", (n) => { expect(double(n)).toBe(2); });",
+        ),
+        case(
+            "T13",
+            Language::TypeScript,
+            "src/t13.test.ts",
+            Some(FindingKind::UnawaitedAssertion),
+            "test(\"loads\", () => {
+  expect(load(\"a\")).resolves.toEqual({ id: \"a\" });
+});",
+        ),
+        case(
+            "T14",
+            Language::JavaScript,
+            "src/t14.test.js",
+            Some(FindingKind::UnawaitedAssertion),
+            "it(\"rejects\", async () => {
+  expect(load(\"\")).rejects.toThrow(\"empty\");
+});",
+        ),
+        case(
+            "T15",
+            Language::Java,
+            "src/test/java/T15Test.java",
+            Some(FindingKind::AssertionlessTest),
+            "class T15Test {
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void parses(int n) { int out = parser.parse(n); }
+}
+",
+        ),
+        case(
+            "T16",
+            Language::Java,
+            "src/test/java/T16Test.java",
+            Some(FindingKind::AssertionlessTest),
+            "class T16Test {
+  @RepeatedTest(3)
+  void retries() { var out = client.call(); }
+}
+",
+        ),
+        case(
+            "T17",
+            Language::Java,
+            "src/test/java/T17Test.java",
+            Some(FindingKind::AssertionlessTest),
+            "class T17Test {
+  @org.junit.jupiter.api.Test
+  void runs() { var out = service.run(); }
+}
+",
+        ),
+        case(
+            "T18",
+            Language::Java,
+            "src/test/java/T18Test.java",
+            Some(FindingKind::SkippedTest),
+            "class T18Test {
+  @Test(enabled = false)
+  public void off() { assertEquals(1, f()); }
+}
+",
+        ),
+        case(
+            "T19",
+            Language::Rust,
+            "tests/t19.rs",
+            Some(FindingKind::AssertionlessTest),
+            "#[rstest]
+#[case(1)]
+fn doubles(#[case] n: u32) {
+    let _out = double(n);
+}
+",
+        ),
+        case(
+            "T20",
+            Language::Rust,
+            "tests/t20.rs",
+            Some(FindingKind::AssertionlessTest),
+            "#[test_case(1 ; \"one\")]
+fn halves(n: u32) {
+    let _out = half(n);
+}
+",
+        ),
+        case(
+            "T21",
+            Language::Rust,
+            "tests/t21.rs",
+            Some(FindingKind::AssertionlessTest),
+            "proptest! {
+    #[test]
+    fn roundtrip(x in 0..10u32) {
+        encode(x);
+    }
+}
+",
+        ),
+        case(
+            "T22",
+            Language::Rust,
+            "tests/t22.rs",
+            Some(FindingKind::SkippedTest),
+            "#[test]
+#[cfg_attr(miri, ignore)]
+fn slow() {
+    assert_eq!(f(), 1);
+}
+",
+        ),
+        case(
+            "T23",
+            Language::Rust,
+            "tests/t23.rs",
+            Some(FindingKind::AssertionlessTest),
+            "#[wasm_bindgen_test]
+fn renders() {
+    let _html = render();
+}
+",
+        ),
+        case(
+            "T24",
+            Language::Go,
+            "src/t24_test.go",
+            Some(FindingKind::AssertionlessTest),
+            "package p
+import (
+  \"testing\"
+  \"github.com/stretchr/testify/assert\"
+)
+func TestAdd(t *testing.T) {
+  a := assert.New(t)
+  _ = a
+  sum := 1 + 2
+  _ = sum
+}
+",
+        ),
+        case(
+            "T25",
+            Language::Go,
+            "src/t25_test.go",
+            Some(FindingKind::TautologicalAssertion),
+            "package p
+import (
+  \"testing\"
+  \"github.com/stretchr/testify/assert\"
+)
+func TestTrue(t *testing.T) {
+  a := assert.New(t)
+  a.True(true)
+  a.Equal(3, Add(1, 2))
+}
+",
+        ),
+        case(
+            "U01",
+            Language::JavaScript,
+            "src/u01.test.js",
+            None,
+            "const assert = require(\"assert\");
+it(\"valid\", () => { assert(true === isValid(\"x\")); });",
+        ),
+        case(
+            "U02",
+            Language::TypeScript,
+            "src/u02.test.ts",
+            None,
+            "test(\"with options\", { retry: 2 }, () => { expect(add(1, 2)).toBe(3); });",
+        ),
+        case(
+            "U03",
+            Language::TypeScript,
+            "src/u03.test.ts",
+            None,
+            "test.each([[1, 2, 3]])(\"adds %i\", (a, b, c) => { expect(add(a, b)).toBe(c); });",
+        ),
+        case(
+            "U04",
+            Language::TypeScript,
+            "src/u04.test.ts",
+            None,
+            "test.concurrent(\"loads\", async () => { expect(await load(\"a\")).toEqual(1); });",
+        ),
+        case(
+            "U05",
+            Language::TypeScript,
+            "src/u05.test.ts",
+            None,
+            "it(\"loads\", async () => {
+  await expect(load(\"a\")).resolves.toEqual({ id: \"a\" });
+});",
+        ),
+        case(
+            "U06",
+            Language::TypeScript,
+            "src/u06.test.ts",
+            None,
+            "it(\"loads\", () => expect(load(\"a\")).resolves.toEqual({ id: \"a\" }));",
+        ),
+        case(
+            "U07",
+            Language::JavaScript,
+            "src/u07.test.js",
+            None,
+            "it(\"rejects\", () => {
+  return expect(load(\"\")).rejects.toThrow(\"empty\");
+});",
+        ),
+        case(
+            "U08",
+            Language::JavaScript,
+            "src/u08.test.js",
+            None,
+            "test(\"with timeout\", () => { expect(f()).toBe(1); }, 5000);",
+        ),
+        case(
+            "U09",
+            Language::TypeScript,
+            "src/u09.test.mts",
+            None,
+            "test(\"esm module\", () => { expect(parse(\"x\")).toEqual({ v: \"x\" }); });",
+        ),
+        case(
+            "U10",
+            Language::Go,
+            "src/u10_test.go",
+            None,
+            "package p
+import \"testing\"
+func TestAdd(tt *testing.T) {
+  if Add(1, 2) != 3 {
+    tt.Errorf(\"bad sum\")
+  }
+}
+",
+        ),
+        case(
+            "U11",
+            Language::Go,
+            "src/u11_test.go",
+            None,
+            "package p
+import \"testing\"
+func TestSub(t *testing.T) {
+  t.Run(\"small\", func(st *testing.T) {
+    if Add(1, 2) != 3 {
+      st.Fatal(\"bad sum\")
+    }
+  })
+}
+",
+        ),
+        case(
+            "U12",
+            Language::Go,
+            "src/u12_test.go",
+            None,
+            "package p
+import (
+  \"testing\"
+  \"github.com/stretchr/testify/assert\"
+)
+func TestAdd(t *testing.T) {
+  a := assert.New(t)
+  a.Equal(3, Add(1, 2))
+}
+",
+        ),
+        case(
+            "U13",
+            Language::Go,
+            "src/u13_test.go",
+            None,
+            "package p
+import (
+  \"testing\"
+  \"github.com/stretchr/testify/require\"
+)
+func TestDo(t *testing.T) {
+  r := require.New(t)
+  r.Equal(4, Double(2))
+}
+",
+        ),
+        case(
+            "U14",
+            Language::Java,
+            "src/test/java/U14Test.java",
+            None,
+            "class U14Test {
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void parses(int n) { assertEquals(n, parser.parse(String.valueOf(n))); }
+}
+",
+        ),
+        case(
+            "U15",
+            Language::Java,
+            "src/test/java/U15Test.java",
+            None,
+            "class U15Test {
+  @RepeatedTest(2)
+  void stable() { assertTrue(service.healthy()); }
+}
+",
+        ),
+        case(
+            "U16",
+            Language::Java,
+            "src/test/java/U16Test.java",
+            None,
+            "class U16Test {
+  @org.junit.jupiter.api.Test
+  void runs() { assertEquals(2, service.run(1)); }
+}
+",
+        ),
+        case(
+            "U17",
+            Language::Rust,
+            "tests/u17.rs",
+            None,
+            "#[rstest]
+#[case(2, 4)]
+fn doubles(#[case] n: u32, #[case] want: u32) {
+    assert_eq!(double(n), want);
+}
+",
+        ),
+        case(
+            "U18",
+            Language::Rust,
+            "tests/u18.rs",
+            None,
+            "#[test_case(2 => 1 ; \"two\")]
+fn halves(n: u32) -> u32 {
+    half(n)
+}
+",
+        ),
+        case(
+            "U19",
+            Language::Rust,
+            "tests/u19.rs",
+            None,
+            "proptest! {
+    #[test]
+    fn roundtrip(x in 0..10u32) {
+        prop_assert_eq!(decode(encode(x)), x);
+    }
+}
+",
+        ),
+        case(
+            "U20",
+            Language::Rust,
+            "tests/u20.rs",
+            None,
+            "#[quickcheck]
+fn rev_rev(xs: Vec<u32>) -> bool {
+    rev(&rev(&xs)) == xs
+}
+",
+        ),
+        case(
+            "U21",
+            Language::Rust,
+            "tests/u21.rs",
+            None,
+            "quickcheck! {
+    fn rev_rev(xs: Vec<u32>) -> bool {
+        rev(&rev(&xs)) == xs
+    }
+}
+",
+        ),
+        case(
+            "U22",
+            Language::Rust,
+            "tests/u22.rs",
+            None,
+            "#[tokio::test]
+async fn fetches() {
+    assert_eq!(fetch().await, 1);
+}
+",
+        ),
+        case(
+            "U23",
+            Language::JavaScript,
+            "src/u23.test.js",
+            None,
+            "function it(name, fn) { return fn; }
+it(\"helper call\", () => {});
+",
         ),
     ]
 }

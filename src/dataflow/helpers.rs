@@ -369,7 +369,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             }
             let is_test = collect_java_method_annotations(n, source)
                 .iter()
-                .any(|a| a.starts_with("@Test"));
+                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
             if !is_test && let Some(body) = n.child_by_field_name("body") {
                 let mut asserts = false;
                 let mut callees = BTreeSet::new();

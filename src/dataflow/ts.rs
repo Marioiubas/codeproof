@@ -283,30 +283,26 @@ pub(super) fn extract_active_test_callback<'a>(
     node: Node<'a>,
     source: &str,
 ) -> Option<TestBlock<'a>> {
-    let callee = node.child_by_field_name("function")?;
-    let callee_text = node_text(callee, source).trim();
-    if !matches!(callee_text, "test" | "it" | "test.only" | "it.only") {
+    // The same declarations the analyzer reads: tables, `.concurrent`,
+    // `fit`, and a body after a Vitest options object all count; skipped
+    // and placeholder tests do not run, so there is nothing to follow.
+    use crate::analyzer::decl::{js_declaration, js_in_inactive_suite, js_shadowed_roots};
+    // Most calls declare nothing: find out before reading the file's own
+    // bindings.
+    js_declaration(node, source, &|_| false)?;
+    let mut root = node;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let shadowed = js_shadowed_roots(root, source);
+    let shadowed = |r: &str| shadowed.contains(r);
+    let decl = js_declaration(node, source, &shadowed)?;
+    if decl.suite || !decl.active() || js_in_inactive_suite(node, source, &shadowed) {
         return None;
     }
-    let args = node.child_by_field_name("arguments")?;
-    let mut named_args = Vec::new();
-    let mut cursor = args.walk();
-    for child in args.named_children(&mut cursor) {
-        named_args.push(child);
-    }
-    let test_name = named_args
-        .first()
-        .map(|n| {
-            node_text(*n, source)
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'' || c == '`')
-                .to_string()
-        })
-        .unwrap_or_else(|| "<unnamed test>".to_string());
-    let callback = *named_args.get(1)?;
-    let _ = extract_requirement_ids(&test_name);
+    let callback = decl.body?;
     Some(TestBlock {
-        name: test_name,
+        name: decl.name,
         callback,
     })
 }
@@ -1277,9 +1273,21 @@ pub(super) fn resolve_ts_specifier_candidates(from_file: &str, specifier: &str) 
         return Vec::new();
     };
     let mut out = vec![joined.clone()];
-    for ext in [".ts", ".tsx", ".js", ".mjs", ".cjs"] {
+    for ext in [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"] {
         out.push(format!("{joined}{ext}"));
         out.push(format!("{joined}/index{ext}"));
+    }
+    // TypeScript's ESM convention: `import "./a.js"` names `a.ts`, and
+    // `.mjs`/`.cjs` name `.mts`/`.cts`.
+    for (js, ts) in [
+        (".js", ".ts"),
+        (".js", ".tsx"),
+        (".mjs", ".mts"),
+        (".cjs", ".cts"),
+    ] {
+        if let Some(stem) = joined.strip_suffix(js) {
+            out.push(format!("{stem}{ts}"));
+        }
     }
     out
 }

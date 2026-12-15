@@ -131,10 +131,13 @@ fn match_tests_to_file(
             s.len() >= 4 && tc_name_lower.contains(&s)
         });
 
+        // `file::name`: the matcher reads it as an exact test, never as a
+        // path or glob, whatever the name contains.
+        let reference = crate::matcher::qualified_name(tc);
         if (same_file || matching_test_filename || name_mentions_stem || name_mentions_symbol)
-            && !matched.contains(&tc.name)
+            && !matched.contains(&reference)
         {
-            matched.push(tc.name.clone());
+            matched.push(reference);
         }
     }
     matched

@@ -66,7 +66,8 @@ fn walk(
                             source,
                         ));
                     }
-                    assertions = count_go_assertions(body, source, file, &fn_name, h, out);
+                    let names = super::decl::GoTestNames::of(node, source);
+                    assertions = count_go_assertions(body, source, file, &fn_name, h, &names, out);
                 }
 
                 if !skipped && assertions == 0 {
@@ -89,6 +90,7 @@ fn walk(
                     assertions,
                     skipped,
                     requirement_ids: req_ids,
+                    kind: crate::model::TestKind::Normal,
                 });
                 return;
             }
@@ -220,6 +222,7 @@ fn count_go_assertions(
     file: &str,
     fn_name: &str,
     h: &FileHelpers,
+    names: &super::decl::GoTestNames,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -228,17 +231,14 @@ fn count_go_assertions(
         && let Some(func) = node.child_by_field_name("function")
     {
         let fn_txt = node_text(func, source).trim();
-        let is_testing_failure = matches!(
-            fn_txt,
-            "t.Error" | "t.Errorf" | "t.Fatal" | "t.Fatalf" | "t.Fail" | "t.FailNow"
-        );
-        let is_assert_lib = fn_txt.starts_with("assert.") || fn_txt.starts_with("require.");
+        let is_testing_failure = names.is_failure_call(fn_txt);
+        let is_assert_lib = names.is_assert_call(fn_txt);
 
         if is_testing_failure || h.is_asserting_call(fn_txt) {
             count += 1;
         } else if is_assert_lib {
             let full = node_text(node, source);
-            if is_tautological_go_assert(fn_txt, full) {
+            if is_tautological_go_assert(&names.canonical_assert_text(full)) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -256,17 +256,18 @@ fn count_go_assertions(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        count += count_go_assertions(child, source, file, fn_name, h, out);
+        count += count_go_assertions(child, source, file, fn_name, h, names, out);
     }
     count
 }
 
-fn is_tautological_go_assert(fn_txt: &str, full_call: &str) -> bool {
-    let compact: String = full_call.chars().filter(|c| !c.is_whitespace()).collect();
-    if fn_txt.ends_with(".True") && compact.ends_with(",true)") {
+/// `compact` is the call in package form (`GoTestNames::canonical_assert_text`).
+fn is_tautological_go_assert(compact: &str) -> bool {
+    let callee = compact.split('(').next().unwrap_or("");
+    if callee.ends_with(".True") && compact.ends_with(",true)") {
         return true;
     }
-    if fn_txt.ends_with(".Equal")
+    if callee.ends_with(".Equal")
         && let Some(start) = compact.find('(')
         && let Some(end) = compact.rfind(')')
     {

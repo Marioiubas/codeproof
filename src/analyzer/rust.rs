@@ -41,6 +41,57 @@ fn walk(
             }
             return;
         }
+        "macro_invocation" => {
+            let tests = super::decl::rust_macro_tests(node, source);
+            if !tests.is_empty() {
+                for t in tests {
+                    let mut req_ids = extract_requirement_ids(&t.name);
+                    for id in extract_requirement_ids(node_text(t.body, source)) {
+                        if !req_ids.contains(&id) {
+                            req_ids.push(id);
+                        }
+                    }
+                    // A quickcheck property's `bool` result is its oracle.
+                    let assertions =
+                        super::decl::rust_token_assertions(t.body, source) + usize::from(t.returns);
+                    if t.ignored {
+                        out.findings.push(make_finding(
+                            FindingKind::SkippedTest,
+                            Severity::High,
+                            file,
+                            t.start,
+                            &t.name,
+                            format!("Property test `{}` is skipped via #[ignore]", t.name),
+                            source,
+                        ));
+                    } else if assertions == 0 {
+                        out.findings.push(make_finding(
+                            FindingKind::AssertionlessTest,
+                            Severity::High,
+                            file,
+                            t.start,
+                            &t.name,
+                            format!(
+                                "Property test `{}` executes without any non-tautological assertions",
+                                t.name
+                            ),
+                            source,
+                        ));
+                    }
+                    out.tests.push(TestCase {
+                        name: t.name,
+                        file: file.to_string(),
+                        line: t.start.start_position().row + 1,
+                        end_line: t.body.end_position().row + 1,
+                        assertions,
+                        skipped: t.ignored,
+                        requirement_ids: req_ids,
+                        kind: crate::model::TestKind::Parameterised,
+                    });
+                }
+                return;
+            }
+        }
         "function_item" => {
             let fn_name = node
                 .child_by_field_name("name")
@@ -48,8 +99,11 @@ fn walk(
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
             let attrs = collect_preceding_attributes(node, source);
-            let is_test_fn = attrs.iter().any(|a| is_test_attribute(a));
-            let is_ignored = attrs.iter().any(|a| is_ignore_attribute(a));
+            let test_kind = attrs
+                .iter()
+                .find_map(|a| super::decl::rust_test_attribute(a));
+            let is_test_fn = test_kind.is_some();
+            let is_ignored = attrs.iter().any(|a| super::decl::rust_ignore_attribute(a));
             let should_panic = attrs.iter().any(|a| a.contains("should_panic"));
 
             if is_test_fn {
@@ -83,7 +137,13 @@ fn walk(
                     ));
                 }
 
-                let mut assertions = if should_panic { 1 } else { 0 };
+                // A `#[quickcheck]` property returning `bool`/`TestResult`
+                // is checked through its result.
+                // So is a `#[test_case(input => expected)]` result.
+                let property_result = attrs.iter().any(|a| {
+                    a.contains("quickcheck") || (a.contains("test_case") && a.contains("=>"))
+                }) && node.child_by_field_name("return_type").is_some();
+                let mut assertions = usize::from(should_panic) + usize::from(property_result);
                 if let Some(body) = node.child_by_field_name("body") {
                     assertions +=
                         count_test_assertions_and_tautologies(body, source, file, &fn_name, h, out);
@@ -111,6 +171,7 @@ fn walk(
                     assertions,
                     skipped: is_ignored,
                     requirement_ids: req_ids,
+                    kind: test_kind.unwrap_or_default(),
                 });
                 return;
             }
@@ -429,19 +490,6 @@ fn has_cfg_test_attribute(node: Node<'_>, source: &str) -> bool {
     collect_preceding_attributes(node, source)
         .into_iter()
         .any(|attr| crate::language::rust_cfg_is_test(&attr))
-}
-
-fn is_test_attribute(attr: &str) -> bool {
-    let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "#[test]"
-        || compact.ends_with("::test]")
-        || compact.contains("::test(")
-        || compact.starts_with("#[test(")
-}
-
-fn is_ignore_attribute(attr: &str) -> bool {
-    let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
-    compact == "#[ignore]" || compact.starts_with("#[ignore=")
 }
 
 /// True for a function in an `impl Trait for Type` block. The trait fixes

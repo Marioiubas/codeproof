@@ -3,7 +3,7 @@
 //! Each language lives in its own module; this module holds the shared
 //! value-origin lattice and re-exports the per-language entry points.
 
-use crate::analyzer::{ScannedFile, extract_requirement_ids, make_finding, node_text};
+use crate::analyzer::{ScannedFile, make_finding, node_text};
 use crate::language::Language;
 use crate::model::{Confidence, FileAnalysis, FindingKind, Severity};
 use std::collections::{BTreeMap, BTreeSet};
