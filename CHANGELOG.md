@@ -28,6 +28,7 @@ Hostile inputs, hermetic execution, safe outputs. Repository content can no long
 - Control sequences reached the terminal through the top-level error message, `check-proof`'s project name, the `gate` decision and requirement titles (including SGR such as "conceal"). Newlines in requirement titles could forge GitHub workflow commands (`::error`).
 - A file name could forge headings or raw HTML in the scan Markdown that the action posts as the PR comment.
 - The action wrote a malformed `warnings` output on every clean scan (`grep -c` exits 1 on zero matches).
+- On macOS a background child (`cmd &`) outlived the run and held its output open: `kill(-pgid)` fails with EPERM there once the group leader has exited. The remaining group members are now listed and killed one by one (found by CI on macOS).
 
 ## [0.24.0] - 2026-12-14
 
