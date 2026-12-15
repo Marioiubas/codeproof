@@ -46,7 +46,9 @@ pub fn path_matches_any(file_path: &str, patterns: &[String]) -> bool {
 ///
 /// A test maps when it is tagged with the requirement id, or when one of the
 /// requirement's `tests` entries is: a tag the test carries, the test's exact
-/// name, a path covering the test file, or a glob over name or file.
+/// name or `file::name`, a path covering the test file, or a glob over name
+/// or file. Exact names are tried first, so a name containing `.`, `/` or
+/// `*` ("parses a.b tokens") is never read as a path or glob.
 pub fn test_matches(tc: &TestCase, spec: &RequirementSpec) -> bool {
     let tagged = |id: &str| {
         tc.requirement_ids
@@ -57,7 +59,7 @@ pub fn test_matches(tc: &TestCase, spec: &RequirementSpec) -> bool {
         return true;
     }
     spec.tests.iter().any(|pat| {
-        if tagged(pat) {
+        if tagged(pat) || tc.name == *pat || is_qualified_name(tc, pat) {
             true
         } else if pat.contains('*') || pat.contains('?') {
             Glob::new(pat).ok().is_some_and(|g| {
@@ -70,6 +72,18 @@ pub fn test_matches(tc: &TestCase, spec: &RequirementSpec) -> bool {
             tc.name == *pat
         }
     })
+}
+
+/// `pat` is `file::name` for this test (the form `discover` writes).
+fn is_qualified_name(tc: &TestCase, pat: &str) -> bool {
+    pat.split_once("::").is_some_and(|(file, name)| {
+        name == tc.name && file.trim_start_matches("./") == tc.file.trim_start_matches("./")
+    })
+}
+
+/// The exact `file::name` reference for a test.
+pub fn qualified_name(tc: &TestCase) -> String {
+    format!("{}::{}", tc.file, tc.name)
 }
 
 #[cfg(test)]
@@ -107,6 +121,7 @@ mod tests {
             assertions: 1,
             skipped: false,
             requirement_ids: ids.iter().map(|s| s.to_string()).collect(),
+            kind: Default::default(),
         }
     }
 

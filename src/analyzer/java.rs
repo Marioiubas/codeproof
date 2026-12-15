@@ -39,19 +39,23 @@ fn walk(
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
             let annotations = collect_java_annotations(node, source);
-            let is_test_method = annotations.iter().any(|a| a.starts_with("@Test"));
-            let is_skipped = annotations.iter().any(|a| {
-                // `@Disabled` and `@Ignore` always skip; `@DisabledOnOs`,
-                // `@DisabledIf...` and the like are conditions.
-                let name = a.split('(').next().unwrap_or(a).trim();
-                matches!(
-                    name.rsplit('.').next().unwrap_or(name),
-                    "Disabled" | "@Disabled" | "Ignore" | "@Ignore"
-                ) || matches!(
-                    name,
-                    "@org.junit.Ignore" | "@org.junit.jupiter.api.Disabled"
-                )
-            });
+            let test_kind = annotations
+                .iter()
+                .find_map(|a| super::decl::java_test_annotation(a));
+            let is_test_method = test_kind.is_some();
+            let is_skipped = test_kind == Some(crate::model::TestKind::Skipped)
+                || annotations.iter().any(|a| {
+                    // `@Disabled` and `@Ignore` always skip; `@DisabledOnOs`,
+                    // `@DisabledIf...` and the like are conditions.
+                    let name = a.split('(').next().unwrap_or(a).trim();
+                    matches!(
+                        name.rsplit('.').next().unwrap_or(name),
+                        "Disabled" | "@Disabled" | "Ignore" | "@Ignore"
+                    ) || matches!(
+                        name,
+                        "@org.junit.Ignore" | "@org.junit.jupiter.api.Disabled"
+                    )
+                });
 
             if is_test_method {
                 let mut req_ids = extract_requirement_ids(&method_name);
@@ -77,7 +81,9 @@ fn walk(
                         file,
                         node,
                         &method_name,
-                        format!("JUnit test `{method_name}` is skipped via @Disabled/@Ignore"),
+                        format!(
+                            "Test `{method_name}` is skipped via @Disabled/@Ignore or `enabled = false`"
+                        ),
                         source,
                     ));
                 }
@@ -108,6 +114,7 @@ fn walk(
                     assertions,
                     skipped: is_skipped,
                     requirement_ids: req_ids,
+                    kind: test_kind.unwrap_or_default(),
                 });
                 return;
             }

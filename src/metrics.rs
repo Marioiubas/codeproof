@@ -216,6 +216,7 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
                 assertions: 3,
                 skipped: false,
                 requirement_ids: vec![],
+                kind: Default::default(),
             },
             TestCase {
                 name: "t2".into(),
@@ -225,6 +226,7 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
                 assertions: 1,
                 skipped: false,
                 requirement_ids: vec![],
+                kind: Default::default(),
             },
         ];
 

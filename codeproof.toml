@@ -438,3 +438,11 @@ criticality = "critical"
 files = ["src/analyzer/mod.rs", "src/mutation/mod.rs", "src/runner.rs", "src/contracts/sqlite.rs", "src/api_http.rs", "src/term.rs", "src/sarif.rs", "src/exec.rs"]
 tests = ["CP-53"]
 min_assertions = 40
+
+[[requirements]]
+id = "CP-54"
+title = "Every mainstream test declaration is read as a test: JS/TS tables, modifiers and Vitest options, Java annotations by simple name, Rust runners and property macros, Go testing names and testify objects; focused tests are flagged (CP016) and their siblings treated as skipped; skipped suites, todos and cfg_attr ignores are skipped; unawaited .resolves/.rejects are flagged (CP017) and literal truth is judged on the syntax tree; exact test names and file::name references map before paths and globs, so discover --write round-trips through verify"
+criticality = "critical"
+files = ["src/analyzer/decl.rs", "src/analyzer/js_ts.rs", "src/analyzer/java.rs", "src/analyzer/rust.rs", "src/analyzer/go.rs", "src/matcher.rs", "src/discover.rs", "src/dataflow/ts.rs", "src/dataflow/go.rs", "src/dataflow/rust.rs", "src/dataflow/java.rs"]
+tests = ["CP-54"]
+min_assertions = 60

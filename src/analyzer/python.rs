@@ -108,6 +108,7 @@ fn walk(
                     assertions,
                     skipped: is_skipped,
                     requirement_ids: req_ids,
+                    kind: crate::model::TestKind::Normal,
                 });
                 return;
             }

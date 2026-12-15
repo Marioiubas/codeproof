@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![crates.io](https://img.shields.io/crates/v/codeproof.svg)](https://crates.io/crates/codeproof)
 ![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-orange.svg)
-![Rules CP001-CP015](https://img.shields.io/badge/rules-CP001--CP015-brightgreen.svg)
+![Rules CP001-CP017](https://img.shields.io/badge/rules-CP001--CP017-brightgreen.svg)
 
 **Evidence-based verification engine for software claims.**
 
@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.25.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.26.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.25.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.26.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.25.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.26.0
 ```
 
 or from a checkout:
@@ -93,9 +93,9 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.25.0`)
+## Core Capabilities (`v0.26.0`)
 
-- **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP015`)**:
+- **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, and Java (`codeproof:ignore` supported).
   - `CP009` **Disconnected Assertion** & `CP012` **Ignored Production Return** across **TypeScript/JS, Rust, Python, Go, and Java**, plus **cross-file TS/JS test-helper export summaries**.
   - `CP010` & `CP011`: Automated `--collect-coverage` (native per-test `NODE_V8_COVERAGE` or `[project].coverage_command`) and LCOV/Istanbul/V8 `--coverage` ingestion.
@@ -157,8 +157,8 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | Rule | Slug | Severity | Category | What It Detects |
 | --- | --- | --- | --- | --- |
 | `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies |
-| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `@Disabled` |
-| `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions |
+| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)` |
+| `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …) |
 | `CP004` | `tautological_assertion` | High | AST | Self-comparing or literal truth assertions (`assert!(true)`, `expect(1).toBe(1)`) |
 | `CP005` | `swallowed_error` | Medium | AST | Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}` |
 | `CP006` | `mocked_production` | High | AST | Production symbols prefixed with `mock`/`fake`/`stub` outside test paths |
@@ -171,6 +171,8 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | `CP013` | `critical_behavior_hidden_behind_mocks` | High | Data-Flow | Test mocks/patches the module under test and asserts only mocked results |
 | `CP014` | `stale_requirement_evidence` | High | Diff / Coverage | Mapped production file changed under `--diff` without passing tests or covered lines |
 | `CP015` | `weak_oracle` | Medium | AST | Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`) |
+| `CP016` | `focused_test` | High | AST | `.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped |
+| `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked |
 | `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
 
 Run `codeproof explain <RULE|all>` for remediation guidance and examples.
@@ -267,7 +269,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.25.0
+- uses: Marioiubas/codeproof@v0.26.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

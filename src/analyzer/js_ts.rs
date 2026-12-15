@@ -1,6 +1,7 @@
+use super::decl::{JsDeclaration, js_declaration};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
-use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use crate::model::{FileAnalysis, FindingKind, Severity, TestCase, TestKind};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
@@ -24,7 +25,41 @@ pub fn analyze(
     collect_local_functions(root, source, &mut shadowed);
     shadowed.retain(|n| matches!(n.as_str(), "test" | "it"));
     let ctx = Ctx { helpers, shadowed };
-    walk(root, source, file, is_test_file, &ctx, out);
+    let first = out.tests.len();
+    let mut state = Focus::default();
+    walk(
+        root,
+        source,
+        file,
+        is_test_file,
+        &ctx,
+        Scope::default(),
+        &mut state,
+        out,
+    );
+    // A focused test or suite stops every other test in the file from
+    // running: those are skipped for traceability, whatever they assert.
+    if state.any {
+        for (tc, focused) in out.tests[first..].iter_mut().zip(&state.per_test) {
+            if !focused {
+                tc.skipped = true;
+            }
+        }
+    }
+}
+
+/// The `describe` blocks a node sits in.
+#[derive(Clone, Copy, Default)]
+struct Scope {
+    focused: bool,
+    skipped: bool,
+}
+
+/// Focus seen so far in the file, and whether each extracted test is in it.
+#[derive(Default)]
+struct Focus {
+    any: bool,
+    per_test: Vec<bool>,
 }
 
 /// Names of functions declared in the file (declarations, and function or
@@ -53,18 +88,33 @@ fn collect_local_functions(node: Node<'_>, source: &str, out: &mut BTreeSet<Stri
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     node: Node<'_>,
     source: &str,
     file: &str,
     is_test_file: bool,
     ctx: &Ctx,
+    scope: Scope,
+    focus: &mut Focus,
     out: &mut FileAnalysis,
 ) {
     match node.kind() {
         "call_expression" => {
-            if let Some(test_case) = try_extract_js_test(node, source, file, ctx, out) {
-                out.tests.push(test_case);
+            if let Some(decl) = js_declaration(node, source, &|r| ctx.shadowed.contains(r)) {
+                if decl.suite {
+                    let inner = suite_scope(node, &decl, scope, focus, source, file, out);
+                    let mut cursor = node.walk();
+                    for child in node.children(&mut cursor) {
+                        walk(child, source, file, is_test_file, ctx, inner, focus, out);
+                    }
+                } else {
+                    let tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                    let focused = scope.focused || decl.kind == TestKind::Focused;
+                    focus.any |= focused;
+                    focus.per_test.push(focused);
+                    out.tests.push(tc);
+                }
                 return;
             }
         }
@@ -145,63 +195,67 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, ctx, out);
+        walk(child, source, file, is_test_file, ctx, scope, focus, out);
     }
 }
 
-fn try_extract_js_test(
+/// Reports a skipped or focused `describe` and returns the scope its body
+/// runs in.
+fn suite_scope(
     node: Node<'_>,
+    decl: &JsDeclaration<'_>,
+    scope: Scope,
+    focus: &mut Focus,
+    source: &str,
+    file: &str,
+    out: &mut FileAnalysis,
+) -> Scope {
+    let callee = &decl.callee;
+    match decl.kind {
+        TestKind::Skipped => out.findings.push(make_finding(
+            FindingKind::SkippedTest,
+            Severity::High,
+            file,
+            node,
+            callee,
+            format!("Test suite skipped via `{callee}`"),
+            source,
+        )),
+        TestKind::Focused => {
+            focus.any = true;
+            out.findings.push(make_finding(
+                FindingKind::FocusedTest,
+                Severity::High,
+                file,
+                node,
+                &decl.name,
+                format!(
+                    "Suite `{}` is focused via `{callee}`: tests outside it do not run",
+                    decl.name
+                ),
+                source,
+            ));
+        }
+        _ => {}
+    }
+    Scope {
+        focused: scope.focused || decl.kind == TestKind::Focused,
+        skipped: scope.skipped || !decl.active(),
+    }
+}
+
+fn extract_js_test(
+    node: Node<'_>,
+    decl: &JsDeclaration<'_>,
+    scope: Scope,
     source: &str,
     file: &str,
     ctx: &Ctx,
     out: &mut FileAnalysis,
-) -> Option<TestCase> {
-    let callee = node.child_by_field_name("function")?;
-    let callee_text = node_text(callee, source).trim();
-    let root_name = callee_text.split('.').next().unwrap_or(callee_text);
-    if ctx.shadowed.contains(root_name) {
-        return None;
-    }
-
-    let (is_test_call, skipped) = match callee_text {
-        "test" | "it" | "test.only" | "it.only" => (true, false),
-        "test.skip" | "it.skip" | "xit" | "xtest" => (true, true),
-        "describe.skip" | "xdescribe" => {
-            out.findings.push(make_finding(
-                FindingKind::SkippedTest,
-                Severity::High,
-                file,
-                node,
-                callee_text,
-                format!("Test suite skipped via `{callee_text}`"),
-                source,
-            ));
-            return None;
-        }
-        _ => (false, false),
-    };
-
-    if !is_test_call {
-        return None;
-    }
-
-    let args = node.child_by_field_name("arguments")?;
-    let mut named_args = Vec::new();
-    let mut cursor = args.walk();
-    for child in args.named_children(&mut cursor) {
-        named_args.push(child);
-    }
-
-    let test_name = named_args
-        .first()
-        .map(|n| {
-            node_text(*n, source)
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'' || c == '`')
-                .to_string()
-        })
-        .unwrap_or_else(|| "<unnamed test>".to_string());
-
+) -> TestCase {
+    let callee_text = decl.callee.as_str();
+    let test_name = decl.name.clone();
+    let skipped = scope.skipped || !decl.active();
     let mut req_ids = extract_requirement_ids(&test_name);
     let mut prev_anchor = node.prev_sibling();
     while let Some(prev) = prev_anchor {
@@ -234,8 +288,8 @@ fn try_extract_js_test(
         }
     }
 
-    if skipped {
-        out.findings.push(make_finding(
+    match decl.kind {
+        TestKind::Skipped => out.findings.push(make_finding(
             FindingKind::SkippedTest,
             Severity::High,
             file,
@@ -243,11 +297,33 @@ fn try_extract_js_test(
             &test_name,
             format!("Test `{test_name}` is skipped via `{callee_text}`"),
             source,
-        ));
+        )),
+        TestKind::Todo => out.findings.push(make_finding(
+            FindingKind::SkippedTest,
+            Severity::High,
+            file,
+            node,
+            &test_name,
+            format!("Test `{test_name}` is a placeholder (`{callee_text}`) and never runs"),
+            source,
+        )),
+        TestKind::Focused => out.findings.push(make_finding(
+            FindingKind::FocusedTest,
+            Severity::High,
+            file,
+            node,
+            &test_name,
+            format!(
+                "Test `{test_name}` is focused via `{callee_text}`: the other tests in this file do not run"
+            ),
+            source,
+        )),
+        TestKind::Normal | TestKind::Parameterised => {}
     }
 
     let mut assertions = 0;
-    if let Some(callback) = named_args.get(1) {
+    let unawaited_before = count_kind(out, FindingKind::UnawaitedAssertion);
+    if let Some(callback) = decl.body.as_ref() {
         for id in extract_requirement_ids(node_text(*callback, source)) {
             if !req_ids.contains(&id) {
                 req_ids.push(id);
@@ -256,7 +332,9 @@ fn try_extract_js_test(
         let mut builders = BTreeSet::new();
         collect_request_builders(*callback, source, &mut builders);
         assertions = count_js_assertions(*callback, source, file, &test_name, ctx, &builders, out);
-        assertions += count_completion_handoffs(*callback, source);
+        if !decl.table {
+            assertions += count_completion_handoffs(*callback, source);
+        }
         let mock_calls = count_js_mock_calls(*callback, source);
         if !skipped && mock_calls >= 2 && mock_calls >= assertions {
             out.findings.push(make_finding(
@@ -273,7 +351,10 @@ fn try_extract_js_test(
         }
     }
 
-    if !skipped && assertions == 0 {
+    // A test whose only checks are unawaited already has CP017, which
+    // names the fix; CP003 would report the same gap twice.
+    let only_unawaited = count_kind(out, FindingKind::UnawaitedAssertion) > unawaited_before;
+    if !skipped && assertions == 0 && !only_unawaited {
         out.findings.push(make_finding(
             FindingKind::AssertionlessTest,
             Severity::High,
@@ -285,7 +366,7 @@ fn try_extract_js_test(
         ));
     }
 
-    Some(TestCase {
+    TestCase {
         name: test_name,
         file: file.to_string(),
         line: node.start_position().row + 1,
@@ -293,7 +374,8 @@ fn try_extract_js_test(
         assertions,
         skipped,
         requirement_ids: req_ids,
-    })
+        kind: decl.kind,
+    }
 }
 
 /// Places where a test hands its completion callback (mocha's `done`) to
@@ -414,6 +496,23 @@ fn count_js_assertions(
 
         if is_expect_chain {
             let full = node_text(node, source);
+            if settles_later(fn_text) && !is_awaited_or_returned(node) {
+                // Jest/Vitest check `.resolves`/`.rejects` only when the
+                // test waits for them; otherwise the test ends first.
+                out.findings.push(make_finding(
+                    FindingKind::UnawaitedAssertion,
+                    Severity::Medium,
+                    file,
+                    node,
+                    test_name,
+                    format!(
+                        "Assertion `{}` in `{test_name}` is neither awaited nor returned, so the test ends before it is checked",
+                        super::clip_chars(full, 120)
+                    ),
+                    source,
+                ));
+                return count;
+            }
             if is_tautological_expect(full) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
@@ -430,7 +529,7 @@ fn count_js_assertions(
             return count;
         } else if is_assert_call {
             let full = node_text(node, source);
-            if full.replace(' ', "").contains("assert(true") {
+            if asserts_literal_true(node, fn_text) {
                 out.findings.push(make_finding(
                     FindingKind::TautologicalAssertion,
                     Severity::High,
@@ -452,6 +551,62 @@ fn count_js_assertions(
         count += count_js_assertions(child, source, file, test_name, ctx, builders, out);
     }
     count
+}
+
+fn count_kind(out: &FileAnalysis, kind: FindingKind) -> usize {
+    out.findings.iter().filter(|f| f.kind == kind).count()
+}
+
+/// `expect(p).resolves.…` and `.rejects.…`: assertions on a promise.
+fn settles_later(callee: &str) -> bool {
+    let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains(").resolves.") || compact.contains(").rejects.")
+}
+
+/// True when the test waits for `node`: it sits under an `await`, is
+/// returned, or is an arrow function's expression body, before the
+/// enclosing statement or function ends.
+fn is_awaited_or_returned(node: Node<'_>) -> bool {
+    let mut child = node;
+    let mut cur = node.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            "await_expression" | "return_statement" => return true,
+            "arrow_function" => {
+                return p
+                    .child_by_field_name("body")
+                    .is_some_and(|b| b.id() == child.id());
+            }
+            "expression_statement"
+            | "lexical_declaration"
+            | "variable_declaration"
+            | "statement_block"
+            | "function_expression"
+            | "function_declaration"
+            | "function"
+            | "method_definition" => return false,
+            _ => {}
+        }
+        child = p;
+        cur = p.parent();
+    }
+    false
+}
+
+/// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the
+/// literal `true` as the checked value, read on the syntax tree so
+/// `assert(true === isValid(x))` is a real check.
+fn asserts_literal_true(call: Node<'_>, callee: &str) -> bool {
+    let last = callee.rsplit('.').next().unwrap_or(callee).trim();
+    if !matches!(last, "assert" | "ok" | "isTrue") {
+        return false;
+    }
+    call.child_by_field_name("arguments")
+        .and_then(|a| {
+            let mut w = a.walk();
+            a.named_children(&mut w).next()
+        })
+        .is_some_and(|first| first.kind() == "true")
 }
 
 fn is_tautological_expect(expr: &str) -> bool {

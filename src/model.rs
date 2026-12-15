@@ -64,6 +64,8 @@ pub enum FindingKind {
     CriticalBehaviorHiddenBehindMocks,
     StaleRequirementEvidence,
     WeakOracle,
+    FocusedTest,
+    UnawaitedAssertion,
 }
 
 impl FindingKind {
@@ -84,6 +86,8 @@ impl FindingKind {
             Self::CriticalBehaviorHiddenBehindMocks => "Critical Behavior Hidden Behind Mocks",
             Self::StaleRequirementEvidence => "Stale Requirement Evidence",
             Self::WeakOracle => "Weak Oracle",
+            Self::FocusedTest => "Focused Test",
+            Self::UnawaitedAssertion => "Unawaited Assertion",
         }
     }
 
@@ -104,6 +108,8 @@ impl FindingKind {
             Self::CriticalBehaviorHiddenBehindMocks => "CP013",
             Self::StaleRequirementEvidence => "CP014",
             Self::WeakOracle => "CP015",
+            Self::FocusedTest => "CP016",
+            Self::UnawaitedAssertion => "CP017",
         }
     }
 
@@ -124,6 +130,8 @@ impl FindingKind {
             Self::CriticalBehaviorHiddenBehindMocks => "critical_behavior_hidden_behind_mocks",
             Self::StaleRequirementEvidence => "stale_requirement_evidence",
             Self::WeakOracle => "weak_oracle",
+            Self::FocusedTest => "focused_test",
+            Self::UnawaitedAssertion => "unawaited_assertion",
         }
     }
 
@@ -174,6 +182,12 @@ impl FindingKind {
             Self::WeakOracle => {
                 "Assert on the value itself (equality, error kind, state change), not only that it exists or succeeded."
             }
+            Self::FocusedTest => {
+                "Remove `.only`/`fit`/`fdescribe` so every test in the file runs again."
+            }
+            Self::UnawaitedAssertion => {
+                "`await` or `return` the `.resolves`/`.rejects` assertion so the test waits for it."
+            }
         }
     }
 
@@ -194,6 +208,8 @@ impl FindingKind {
             Self::CriticalBehaviorHiddenBehindMocks,
             Self::StaleRequirementEvidence,
             Self::WeakOracle,
+            Self::FocusedTest,
+            Self::UnawaitedAssertion,
         ]
     }
 
@@ -207,12 +223,14 @@ impl FindingKind {
             | Self::DisconnectedAssertion
             | Self::RequirementCodeNeverExecuted
             | Self::CriticalBehaviorHiddenBehindMocks
-            | Self::StaleRequirementEvidence => Severity::High,
+            | Self::StaleRequirementEvidence
+            | Self::FocusedTest => Severity::High,
             Self::SwallowedError
             | Self::ExcessiveMocking
             | Self::CriticalBranchNotExercised
             | Self::IgnoredProductionReturn
-            | Self::WeakOracle => Severity::Medium,
+            | Self::WeakOracle
+            | Self::UnawaitedAssertion => Severity::Medium,
         }
     }
 
@@ -250,6 +268,12 @@ impl FindingKind {
             }
             Self::WeakOracle => {
                 "#[test]\nfn parses_token() {\n    assert!(parse(\"a.b.c\").is_ok());\n}"
+            }
+            Self::FocusedTest => {
+                "it.only(\"charges the card\", () => {\n  expect(charge(100).ok).toBe(true);\n});\nit(\"refunds\", () => { /* never runs */ });"
+            }
+            Self::UnawaitedAssertion => {
+                "it(\"loads\", () => {\n  expect(load(\"a\")).resolves.toEqual({ id: \"a\" });\n});"
             }
         }
     }
@@ -297,6 +321,12 @@ impl FindingKind {
             Self::WeakOracle => {
                 "#[test]\nfn parses_token() {\n    assert_eq!(parse(\"a.b.c\").unwrap().subject, \"b\");\n}"
             }
+            Self::FocusedTest => {
+                "it(\"charges the card\", () => {\n  expect(charge(100).ok).toBe(true);\n});\nit(\"refunds\", () => { /* runs */ });"
+            }
+            Self::UnawaitedAssertion => {
+                "it(\"loads\", async () => {\n  await expect(load(\"a\")).resolves.toEqual({ id: \"a\" });\n});"
+            }
         }
     }
 }
@@ -327,6 +357,28 @@ pub struct TestCase {
     pub assertions: usize,
     pub skipped: bool,
     pub requirement_ids: Vec<String>,
+    /// How the test was declared. Only non-`normal` kinds are serialised.
+    #[serde(default, skip_serializing_if = "TestKind::is_normal")]
+    pub kind: TestKind,
+}
+
+/// How a test is declared: plainly, over a table of cases, focused so its
+/// siblings do not run, skipped, or as a placeholder still to be written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestKind {
+    #[default]
+    Normal,
+    Parameterised,
+    Focused,
+    Skipped,
+    Todo,
+}
+
+impl TestKind {
+    pub fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
 }
 
 /// Per-file AST analysis output.

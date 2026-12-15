@@ -40,7 +40,9 @@ pub(super) fn collect_java_assertion_helpers(
 ) {
     if node.kind() == "method_declaration" {
         let anns = collect_java_method_annotations(node, source);
-        if !anns.iter().any(|a| a.starts_with("@Test"))
+        if !anns
+            .iter()
+            .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
             && let (Some(name), Some(body)) = (
                 node.child_by_field_name("name"),
                 node.child_by_field_name("body"),
@@ -275,10 +277,15 @@ pub(super) fn visit_java_tests(
     }
     if !in_interface && node.kind() == "method_declaration" {
         let anns = collect_java_method_annotations(node, source);
-        let is_test = anns.iter().any(|a| a.starts_with("@Test"));
-        let is_skipped = anns
+        let is_test = anns
             .iter()
-            .any(|a| a.starts_with("@Disabled") || a.starts_with("@Ignore"));
+            .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
+        let is_skipped = anns.iter().any(|a| {
+            a.starts_with("@Disabled")
+                || a.starts_with("@Ignore")
+                || crate::analyzer::decl::java_test_annotation(a)
+                    == Some(crate::model::TestKind::Skipped)
+        });
         if is_test && !is_skipped {
             let method_name = node
                 .child_by_field_name("name")

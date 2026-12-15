@@ -1471,6 +1471,7 @@ fn compute_trust_score(
             FindingKind::CriticalBehaviorHiddenBehindMocks => 14.0,
             FindingKind::StaleRequirementEvidence => 14.0,
             FindingKind::SkippedTest => 12.0,
+            FindingKind::FocusedTest => 12.0,
             FindingKind::TautologicalAssertion => 12.0,
             FindingKind::DisconnectedAssertion => 12.0,
             FindingKind::AssertionlessTest => 10.0,
@@ -1479,6 +1480,7 @@ fn compute_trust_score(
             FindingKind::SwallowedError => 6.0,
             FindingKind::ExcessiveMocking => 6.0,
             FindingKind::WeakOracle => 6.0,
+            FindingKind::UnawaitedAssertion => 6.0,
         };
         score -= penalty;
     }

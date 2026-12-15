@@ -42,10 +42,9 @@ pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
                 continue;
             }
             "function_item" => {
-                let is_test = rust_preceding_attrs(node, source).iter().any(|a| {
-                    let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
-                    inner == "test" || inner.ends_with("::test")
-                });
+                let is_test = rust_preceding_attrs(node, source)
+                    .iter()
+                    .any(|a| crate::analyzer::decl::rust_test_attribute(a).is_some());
                 if !is_test {
                     return true;
                 }
@@ -84,12 +83,17 @@ pub(super) fn visit_rust_tests(
 ) {
     if node.kind() == "function_item" {
         let attrs = rust_preceding_attrs(node, source);
-        let is_test = attrs.iter().any(|a| {
-            let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
-            inner == "test" || inner.ends_with("::test")
-        });
-        let is_ignored = attrs.iter().any(|a| a.contains("ignore"));
-        let should_panic = attrs.iter().any(|a| a.contains("should_panic"));
+        let is_test = attrs
+            .iter()
+            .any(|a| crate::analyzer::decl::rust_test_attribute(a).is_some());
+        let is_ignored = attrs
+            .iter()
+            .any(|a| crate::analyzer::decl::rust_ignore_attribute(a));
+        // A property returning its verdict is checked through the result.
+        let should_panic = attrs.iter().any(|a| a.contains("should_panic"))
+            || (attrs.iter().any(|a| {
+                a.contains("quickcheck") || (a.contains("test_case") && a.contains("=>"))
+            }) && node.child_by_field_name("return_type").is_some());
         if is_test
             && !is_ignored
             && !should_panic

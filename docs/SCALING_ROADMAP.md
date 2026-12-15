@@ -271,6 +271,13 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Large test-count jumps change trust scores. CHANGELOG explains this.
 - CP016 may be noisy in repos that commit `.only` intentionally in examples. Mitigation: existing suppression comments.
 
+**Status: shipped.** Deviations:
+- The shared model is `analyzer::decl` with `model::TestKind` (`normal`, `parameterised`, `focused`, `skipped`, `todo`) on `TestCase`. Declarations are parsed per language into that kind rather than through one generic `TestDeclaration` struct, because the four grammars expose bodies differently (a JS argument, a Rust item, `proptest!` raw tokens).
+- `discover` writes `file::name` references. A separate `test_names` field was not added: the matcher tries exact names and `file::name` before paths and globs, so a single `tests` list stays enough.
+- Also done: Java jqwik `@Property` and TestNG `@Test(enabled = false)`; `#[test_case(... => expected)]` and `#[quickcheck]` results count as the oracle; tests inside `describe.skip`/`xdescribe` are skipped; a `.each` row value is not taken for mocha's `done`; a test whose only assertions are unawaited gets CP017 alone; TypeScript `.js` → `.ts` import resolution.
+- Bench: regression 108 cases (48 new: 25 defective, 23 clean), TP 55, FP 5 (unchanged), TN 53, FN 0. CP003 is at n=17. The previous release got 30 of the 48 wrong.
+- Corpus: unchanged. The expected test-count rises (express, gson, ripgrep) did not happen, because none of the pinned repositories uses the newly recognised forms.
+
 ---
 
 ## v0.27.0: One assertion model

@@ -38,7 +38,8 @@ pub(super) fn visit_go_tests(
                 .is_some_and(|p| node_text(p, source).contains("testing.T"));
 
         if is_go_test && let Some(body) = node.child_by_field_name("body") {
-            analyze_go_test_body(body, source, file, fn_name, helpers, out);
+            let names = crate::analyzer::decl::GoTestNames::of(node, source);
+            analyze_go_test_body(body, source, file, fn_name, helpers, names, out);
             return;
         }
     }
@@ -51,6 +52,8 @@ pub(super) fn visit_go_tests(
 
 pub(super) struct GoTestState<'a> {
     helpers: &'a helpers::FileHelpers,
+    /// Testing parameters and `assert.New(t)` objects.
+    names: crate::analyzer::decl::GoTestNames,
     /// Locals whose address is taken (`&v`, as `flags.IntVar(&v, ...)`
     /// does) or that a closure assigns: production code may set them, so
     /// a literal initialiser says nothing about their final value.
@@ -67,12 +70,14 @@ pub(super) fn analyze_go_test_body<'a>(
     file: &str,
     fn_name: &str,
     helpers: &'a helpers::FileHelpers,
+    names: crate::analyzer::decl::GoTestNames,
     out: &mut FileAnalysis,
 ) {
     let mut escaped = BTreeSet::new();
     collect_go_escaped(body, source, false, &mut escaped);
     let mut state = GoTestState {
         helpers,
+        names,
         escaped,
         env: BTreeMap::new(),
         asserted_identifiers: BTreeSet::new(),
@@ -86,7 +91,7 @@ pub(super) fn analyze_go_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if is_tautological_go_text(rec.text) {
+                if is_tautological_go_text(&state.names.canonical_assert_text(rec.text)) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -215,7 +220,7 @@ pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut G
             }
         }
         "call_expression" => {
-            if is_go_assert_call(stmt, source) {
+            if is_go_assert_call(stmt, source, &state.names) {
                 record_go_call_assertion(stmt, stmt, source, state);
             } else if record_go_helper_assertion(stmt, stmt, source, state) {
             } else if let Some(sym) = go_ignored_prod_symbol(stmt, source, state.helpers) {
@@ -229,7 +234,7 @@ pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut G
             if let Some(expr) = stmt.named_children(&mut w).next()
                 && expr.kind() == "call_expression"
             {
-                if is_go_assert_call(expr, source) {
+                if is_go_assert_call(expr, source, &state.names) {
                     record_go_call_assertion(expr, stmt, source, state);
                 } else if record_go_helper_assertion(expr, stmt, source, state) {
                 } else if let Some(sym) = go_ignored_prod_symbol(expr, source, state.helpers) {
@@ -247,7 +252,7 @@ pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut G
             if let Some(cond) = stmt.child_by_field_name("condition")
                 && let Some(conseq) = stmt.child_by_field_name("consequence")
             {
-                if block_contains_go_t_failure(conseq, source) {
+                if block_contains_go_t_failure(conseq, source, &state.names) {
                     let mut ids = Vec::new();
                     collect_go_identifiers(cond, source, &mut ids);
                     for id in ids {
@@ -281,27 +286,31 @@ pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut G
     }
 }
 
-pub(super) fn block_contains_go_t_failure(node: Node<'_>, source: &str) -> bool {
+pub(super) fn block_contains_go_t_failure(
+    node: Node<'_>,
+    source: &str,
+    names: &crate::analyzer::decl::GoTestNames,
+) -> bool {
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && matches!(
-            node_text(func, source).trim(),
-            "t.Error" | "t.Errorf" | "t.Fatal" | "t.Fatalf" | "t.Fail" | "t.FailNow"
-        )
+        && names.is_failure_call(node_text(func, source).trim())
     {
         return true;
     }
     let mut w = node.walk();
     node.children(&mut w)
-        .any(|c| block_contains_go_t_failure(c, source))
+        .any(|c| block_contains_go_t_failure(c, source, names))
 }
 
-pub(super) fn is_go_assert_call(call: Node<'_>, source: &str) -> bool {
+pub(super) fn is_go_assert_call(
+    call: Node<'_>,
+    source: &str,
+    names: &crate::analyzer::decl::GoTestNames,
+) -> bool {
     let Some(func) = call.child_by_field_name("function") else {
         return false;
     };
-    let fn_txt = node_text(func, source).trim();
-    fn_txt.starts_with("assert.") || fn_txt.starts_with("require.")
+    names.is_assert_call(node_text(func, source).trim())
 }
 
 /// Records a call to a same-file helper that asserts (`expectSuccess(out,
@@ -351,7 +360,7 @@ pub(super) fn record_go_call_assertion<'a>(
     // Skip leading `t` parameter in `assert.Equal(t, actual, expected)` / `require.True(t, cond)`.
     let value_args = if named
         .first()
-        .is_some_and(|n| node_text(*n, source).trim() == "t")
+        .is_some_and(|n| state.names.is_t(node_text(*n, source).trim()))
     {
         &named[1..]
     } else {
