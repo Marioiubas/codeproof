@@ -1,5 +1,7 @@
 # CodeProof Scaling Roadmap: v0.22.1 → v1.0.0
 
+Part I (v0.22.1–v0.32.0) is shipped; each version below records its deviations. [Part II](#part-ii-v033--v100) plans v0.33 to v1.0.0.
+
 **Starting point (0.22.0).** 7 tree-sitter languages across 5 families. Rules CP001–CP015. The acceptance layer covers gate, policy, approvals, evals, monitor, remediation, import, pack and IntelligenceOS export, plus the JSONL/HTTP API and an MCP server. Benches: regression 30/30, dev 41 TP / 0 FP. The corpus has 6 pinned repos (`corpus/baseline.json`). `tests/` holds 25 suites and about 180 integration `#[test]`s.
 
 **Performance baseline I measured.** `scan .` on this repo (97 files, about 45k LOC) takes 0.70 s wall time on 4 cores. Static analysis is single-threaded; only mutation uses `std::thread::scope`, at mutation/mod.rs:359. There is no per-file analysis cache, and walkers recurse once per AST node.
@@ -546,6 +548,293 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
   - The GitLab template and Buildkite plugin are exercised in this repository's CI through the same commands (GitLab report, annotations, pre-commit entry), not in GitLab or Buildkite runners.
   - The LSP scans on open and save through the analysis cache. The 10k-file warm latency target was not measured.
   - The Backstage plugin and OpenTelemetry spans slip to 0.33.
+
+---
+
+## Part II: v0.33 → v1.0.0
+
+**Starting point (0.32.0).**
+- 10 languages (Kotlin, C# and Ruby since 0.30), rules CP001–CP017, and 60 requirements with about 430 tests.
+- The acceptance layer runs as a multi-tenant service with signed policy layers, a transparency log and key revocation.
+- The regression bench has 192 cases (TP 105, FP 11, FN 0). Every language has at least 16 cases, but only 4 of the 17 rules have 15 or more (CP001–CP004). CP009–CP015 have none: they need runtime, coverage or diff evidence, which the bench harness cannot express yet.
+- CI runs on Linux and macOS only. There is no fuzzing.
+- `verify`'s own test run reached about 165 s on macOS in 0.32, against a 180 s default budget (see the 0.32 changelog).
+
+**What is left before 1.0.**
+- Items earlier versions deferred: see the carry-over table below.
+- The eight readiness criteria in the milestone section, of which five are open: frozen contracts, measured accuracy, continuous fuzzing, the security review and a single rule registry.
+
+**How each version ships (unchanged from 0.22.1–0.32):**
+1. Implement with tests and positive controls.
+2. Mutation-check every new check.
+3. Run an adversarial debug pass, and fix what it confirms, with regression tests, before merging.
+4. Docs, changelog, and this file's "Status" entry list the deviations.
+
+### Carry-over: deferred item → version
+
+| Deferred item | From | Ships in |
+|---|---|---|
+| KMS/HSM signer backends | 0.32 | 0.33 |
+| Key rotation; revocation that keeps earlier signatures valid | 0.32 | 0.33 |
+| Witnesses for transparency-log checkpoints | 0.32 | 0.33 |
+| Rollback protection for signed policy layers; separate org and team layer keys | 0.32 debug pass (unconfirmed) | 0.33 |
+| Stale-lock race on the audit log | 0.32 debug pass (unconfirmed) | 0.33 |
+| Per-tenant queues (fair scheduling) | 0.32 | 0.34 |
+| Analysis deadlines (today only reading the request is bounded) | 0.32 | 0.34 |
+| OpenTelemetry spans for CodeProof's own runs | 0.32 | 0.34 |
+| Backstage plugin | 0.32 | 0.34 |
+| Load test to the 0.32 spec (10k mixed requests, p99 < 50 ms) | 0.32 | 0.34 |
+| LSP warm latency on 10k files; a malformed frame ends the server | 0.32 / 0.32 debug pass | 0.34 |
+| Fleet view orders reports by self-reported `generated_at` | 0.32 debug pass (unconfirmed) | 0.34 |
+| Envelope v1beta1 becomes the default; v1alpha1 is retired | 0.31 | 0.35 |
+| Bench cases for CP009–CP015 (runtime, coverage and diff rules) | 0.24 / 0.30 | 0.36 |
+| CP009, CP012 and CP013 for Kotlin, C# and Ruby; those languages in the symbol index | 0.30 | 0.37 |
+| Held-out corpus for the new languages | 0.30 | 0.37 |
+| Go suite `s.Equal`, `x.should.equal(x)`, `assertTrue(Boolean.TRUE)`, destructured `require` | 0.27 | 0.37 |
+| Rust `mod`/`use` indexing, tsconfig `paths`, richer helper summaries, warm index reuse | 0.29 | 0.37 |
+| `verify --diff` mutation scoped by `impact` | 0.29 | 0.37 |
+| Iterative walkers (drop the 256 MB analysis stack) | 0.28 | 0.38 |
+| Isolated mode copies the tree instead of a read-write bind mount | 0.25 | 0.38 |
+| 1,000-request soak, SIGKILL-during-mutate test, SARIF schema validation in CI | 0.25 | 0.38 |
+| Framework packs for skip and focus vocabularies | 0.30 | 0.37 |
+| PHP | 0.30 | not before 1.0 (see "Not planned before 1.0") |
+
+---
+
+### v0.33.0: Keys and trust anchors
+
+**Theme.** Every signature CodeProof checks has a key with a role, a lifetime and a revocation point, and keys can live outside the filesystem.
+
+**Why now.** 0.32 made decisions auditable. A revocation list that is all-or-nothing, layer keys that can sign any layer, and a log that one writer can rewrite after its last checkpoint are the weakest links left in that chain.
+
+**Deliverables**
+- Signer backends behind one `Signer` trait:
+  - `file` (today's Ed25519 PEM);
+  - `command`: an external program receives the digest on stdin and returns the signature, which covers cloud KMS CLIs without linking their SDKs;
+  - `pkcs11` (feature-gated) for HSMs.
+- A keyring (`keys.toml`) with key id, public key, role (`evidence`, `approval`, `layer:org`, `layer:team`, `decision`, `log`), `not_before` and `not_after`. A key is accepted only for its role and within its window.
+- Revocation anchored to the transparency log. A revocation entry is appended to the log, and signatures on entries logged before it stay valid. This replaces all-or-nothing revocation without needing trusted time.
+- Policy-layer rollback protection. Each layer carries a monotonically increasing `version`. The repository pins the minimum version it accepts, and the log records the highest version seen, so an older, validly signed layer is refused.
+- Checkpoint witnesses. `audit checkpoint --cosign` adds signatures from further keys, and `verify-log --witnesses k` requires k of them. A consistency check proves that a later checkpoint extends an earlier one.
+- The audit lock records pid, host and start time. A stale lock is taken over only when its process is gone, and the takeover is logged.
+
+**Acceptance criteria**
+- A SoftHSM job in CI signs and verifies a decision through `pkcs11`, and a `command` signer test runs on every platform.
+- Rotation: entries signed by the old key before rotation verify, and entries signed by it after its `not_after` are refused.
+- Revocation: a signature logged before the revocation entry is accepted; one logged after it is refused.
+- A team key cannot sign an org layer. An older layer version is refused after a newer one was seen.
+- Rewriting the log after a checkpoint is detected when a witness's checkpoint is supplied.
+- Every new check is mutation-checked, and the debug pass's findings are fixed.
+
+**Risks**
+- PKCS#11 bindings are unsafe FFI. Mitigation: they are feature-gated and off in the default build, and the `command` signer covers cloud KMS.
+- Keyring migration. Mitigation: a single-key configuration keeps working as a keyring with one key of every role. It warns once.
+
+---
+
+### v0.34.0: Service hardening and observability
+
+**Theme.** The shared server is fair under load, bounded end to end, and observable from outside.
+
+**Why now.** 0.32 shipped the server with one shared queue and no analysis deadline. Organisations that run it for many teams need one tenant not to be able to starve another, and need to see where time goes.
+
+**Deliverables**
+- Fair scheduling: a queue per tenant, drained round-robin with a weight from `tenants.toml`, within the global queue bound.
+- Analysis deadlines: `--analysis-timeout`. Analysis checks the deadline between files and stops. The answer is 504 with an INCONCLUSIVE body, never a partial PASS, and the worker is reclaimed.
+- Optional built-in OIDC bearer validation (feature-gated): JWKS from a pinned file, or from a URL with key pinning; audience, issuer, expiry and a claim mapped to a tenant. mTLS stays at the proxy.
+- OpenTelemetry spans for `verify` phases, `gate` and each API request, exported as OTLP/JSON to a file or as OTLP/HTTP (feature-gated). The trace id is recorded in the decision.
+- `integrations/backstage`: a plugin reading `fleet report --format json`, with the report's JSON schema tested in CI.
+- Fleet ordering by transparency-log sequence when a log is given, else by a sealed report's signed time. Self-reported `generated_at` is shown but never decides "latest".
+- LSP: a malformed frame is answered with a JSON-RPC parse error and the session continues; `didChange` is debounced.
+
+**Acceptance criteria**
+- A nightly load job sends 10,000 mixed requests from 200 clients. It records p50/p99 per route, starves no request for more than 30 s, and reports p99 for `/v1/version` against the 50 ms target on a dedicated runner. A miss is reported, not hidden.
+- One tenant sending 10× its share does not raise another tenant's p99 queue wait above 2× its unloaded value.
+- An analysis past its deadline answers 504 INCONCLUSIVE, and the worker serves the next request.
+- LSP warm diagnostics on the 10,000-file synthetic repository are measured and published (target < 300 ms).
+- A fleet test in which a stale report claims a newer `generated_at` does not change "latest".
+
+**Risks**
+- The scheduler's complexity. Mitigation: deficit round-robin with a property test that no tenant waits behind more than its weight's share.
+- OTel dependencies are heavy. Mitigation: behind a feature; the default build writes OTLP/JSON with serde only.
+
+---
+
+### v0.35.0: One rule registry, frozen contracts
+
+**Theme.** Everything CodeProof promises to other programs is written down once, versioned and tested for compatibility (1.0 criteria 2 and 8).
+
+**Why now.** Freezing needs a release of notice before 1.0. Rule metadata today is repeated across README, `--help`, `explain` and SARIF, and has already drifted once (the O10 class).
+
+**Deliverables**
+- A rule registry: one table of id, name, languages, evidence kind, severity, rationale, examples and false-positive notes. It generates the README rule table, `explain`, SARIF rule metadata and `docs/RULES.md`, and CI fails on drift.
+- JSON Schemas for the verification report, acceptance report, decision, policy, approval v2, pack manifest, transparency-log entry and checkpoint, fleet report and IntelligenceOS envelope. Each artifact carries `schema_version`.
+- Compatibility tests:
+  - every artifact the test suite writes validates against its schema;
+  - an artifact of every kind from 0.23 onward still loads, or is refused with a message naming its version.
+- IntelligenceOS envelope v1 becomes the default (from v1beta1). v1alpha1 is removed after a deprecation release.
+- `DEPRECATION.md`: anything deprecated keeps working with a warning for at least two minor releases, and is removed only at a minor bump that the changelog names.
+- An audit of the `codeproof::api` surface: internals become `pub(crate)` or `#[doc(hidden)]`, and `cargo-semver-checks` compares against the latest tag.
+- The exit-code table is documented and tested for every command.
+
+**Acceptance criteria**
+- Changing one rule's description in the registry changes README, `explain` and SARIF together. An edit to the README table alone fails CI.
+- Every schema validates every fixture artifact, and the 0.23-era artifact set loads or is refused by name.
+- Every command's exit codes match the documented table.
+
+**Risks**
+- Schemas freeze mistakes. Mitigation: this release is the last chance to change them. The adversarial pass reviews the schemas themselves, not only the code.
+
+---
+
+### v0.36.0: Accuracy I — every rule measured
+
+**Theme.** No rule ships without a measured precision and recall with confidence intervals (1.0 criterion 3, first half).
+
+**Why now.** The 1.0 claim "accuracy, honestly reported" is false for 13 of 17 rules: CP009–CP015 have no cases, and CP005–CP008, CP016 and CP017 have between 1 and 7.
+
+**Deliverables**
+- Bench harness support for runtime, coverage and diff evidence:
+  - a case can carry a test command, a coverage file and a base/head pair;
+  - CP009–CP015 can then be scored like the static rules.
+- At least 15 positive and 15 negative cases for every rule, and at least 15 cases for every (rule, language) pair the registry says the rule applies to.
+- Per-rule and per-language precision and recall with Wilson 95% intervals, case-level and rule-level. These are generated into `docs/ACCURACY.md` by `bench --format markdown`, and CI diff-checks the file.
+- Fixes for the false-positive sources the larger suite exposes. The 11 known false positives (C# 2, Kotlin 2, Ruby 2, Rust 2, Java 1, Python 1, TypeScript 1) are triaged first.
+
+**Acceptance criteria**
+- No rule or applicable (rule, language) pair has fewer than 15 cases. `bench` fails if one does.
+- `docs/ACCURACY.md` is regenerated in CI and matches the committed file.
+- Intervals are reported as estimates, never as pass bars; a drop in precision from adding honest cases is not a regression.
+
+**Risks**
+- Writing fixtures to fit the rules. Mitigation: half of the new cases are taken from real repositories (the corpus and public issue trackers), with their source recorded.
+
+---
+
+### v0.37.0: Accuracy II — language parity and an external held-out corpus
+
+**Theme.** Every language gets the same depth of analysis, and accuracy is measured on code the authors did not choose (1.0 criterion 3, second half).
+
+**Why now.** It is the second half of the accuracy work. Kotlin, C# and Ruby still lack the data-flow rules, and every held-out measurement so far is on author-picked cases.
+
+**Deliverables**
+- CP009, CP012 and CP013 for Kotlin, C# and Ruby, and those languages in the symbol index.
+- 0.27's known gaps: Go suite-style `s.Equal`, chai `x.should.equal(x)`, `assertTrue(Boolean.TRUE)`, and destructured `require`.
+- Framework packs gain skip and focus vocabularies, so new frameworks need no code.
+- 0.29's leftovers:
+  - Rust `mod`/`use` indexing;
+  - tsconfig `paths`;
+  - helper summaries for returns-receiver, void and throws;
+  - warm index reuse (a re-scan without index changes costs about 0 s);
+  - `verify --diff` mutation scoped by `impact`.
+- An external held-out corpus:
+  - a labelling guide, and a contribution process in CONTRIBUTING.md;
+  - two independent labels per case, with Cohen's kappa reported;
+  - a pinned set contributed by non-authors, run by `bench --suite heldout` in CI.
+
+**Acceptance criteria**
+- The 0.30 per-language fixtures for CP009/CP012/CP013 pass for Kotlin, C# and Ruby, with their bench cells at 15 or more.
+- Held-out results are published with n, the interval and kappa. If kappa is undefined or below 0.6, the held-out result is INCONCLUSIVE.
+- On the 20,000-file synthetic repository, a warm re-scan without index changes adds under 0.05 s for the index.
+- A diff touching one function mutates only the code that the impact analysis says a test reaches.
+
+**Risks**
+- External contributions may be slow to arrive. Mitigation: the process opens now. 1.0 waits for the corpus; it is not replaced with an author-built set.
+
+---
+
+### v0.38.0: Robustness — fuzzing and every platform
+
+**Theme.** Hostile input cannot crash or hang CodeProof on Linux, macOS or Windows, and continuous fuzzing keeps it that way (1.0 criterion 5).
+
+**Why now.** The 30-day fuzzing clock in the 1.0 criteria must start well before 1.0. Windows users can install the release but are untested.
+
+**Deliverables**
+- `fuzz/` with cargo-fuzz targets for:
+  - every language front end;
+  - the config, policy, approval, decision, report and pack loaders;
+  - transparency-log lines and checkpoints;
+  - the HTTP request parser, LSP framing and MCP JSON-RPC.
+- PR CI runs each target for 60 s, and a nightly job runs them for hours. Each crash becomes a regression test before it is fixed.
+- `windows-latest` in the CI matrix. Path handling is fixed for drive letters, UNC paths, reserved names and case-insensitive collisions. The hostile-fixture suite runs on all three platforms.
+- Iterative walkers replace the recursive ones (A1 final), so analysis no longer needs the 256 MB stack. Deeply nested fixtures prove it.
+- Isolated mode copies the tree into the container rather than bind-mounting it read-write, closing the 0.25 residual.
+- 0.25 leftovers: a 1,000-request soak test, a SIGKILL-during-`mutate` test proving the original tree is untouched, and SARIF schema validation in CI.
+- CI time stays bounded:
+  - test binaries are sharded;
+  - self-verify reports its duration;
+  - a job fails when the suite grows more than 20% in one release without a note in the changelog. This is the lesson of 0.32's budget overrun.
+
+**Acceptance criteria**
+- Every fuzz target is green for 60 s per PR and in nightly runs. The 30-day clock starts at this release.
+- The full suite is green on Windows, macOS and Linux.
+- An analysis of a 50,000-level nested file completes on an 8 MB stack.
+- After `kill -9` during `mutate`, the original tree's hash is unchanged.
+
+**Risks**
+- Windows path bugs can be deep. Mitigation: they are found by the fuzzers and the hostile suite, and a known limitation is documented rather than the platform being skipped.
+
+---
+
+### v0.39.0: Security readiness
+
+**Theme.** Every security claim is linked to a test, the release is verifiable end to end, and the system is ready for external review (1.0 criteria 6 and 7).
+
+**Why now.** An external review is useful only once the code is close to frozen. The audit swarm in 1.0.0-rc needs this release's evidence.
+
+**Deliverables**
+- THREAT_MODEL.md claim → test links. Each claim cites test ids, and a checker fails CI when a cited test is missing or renamed.
+- An evidence-kind check across every output format: a property test generates reports with every evidence kind and asserts that "proven" (and its translations in renderers) appears only on `formal` checks. Every statistical check carries n, interval, method and dataset digest, or is INCONCLUSIVE.
+- Release supply chain:
+  - checksums signed keylessly (cosign), next to the existing build-provenance attestation;
+  - a CycloneDX SBOM;
+  - a reproducible-build check comparing two independent builds;
+  - documented commands to verify a downloaded release.
+- A review package: scope (gate, approvals, sandboxing, server mode, keys, log), build and test instructions, the threat model, and known limitations. External reviewers are engaged on it.
+- Secure defaults are re-audited: the bind address, the tenant requirement, file permissions on keys and logs, and the content of error messages.
+
+**Acceptance criteria**
+- Removing a test that THREAT_MODEL.md cites fails CI.
+- The evidence-kind property test covers text, JSON, SARIF, HTML, Markdown, the API and every IntelligenceOS envelope version.
+- A downloaded release verifies against the published signature, provenance and SBOM by following the documented commands.
+- The external review has started; its findings are tracked as issues with a severity.
+
+**Risks**
+- The review's timing is outside our control. Mitigation: 1.0 waits for its high-severity findings to be fixed, and the rest of the work does not.
+
+---
+
+### v1.0.0-rc.1: Audit closure and freeze
+
+**Theme.** Prove the readiness criteria hold, then stop changing contracts.
+
+**Deliverables**
+- A full adversarial audit swarm over the same four areas as the 0.22 audit (`docs/AUDIT_0.22.md`), followed by a second, independent verification of each finding.
+- Every high-severity finding fixed with a regression test. Each medium finding fixed, or listed as a documented limitation.
+- Deprecated items scheduled for removal are removed, and schemas, CLI, exit codes and `codeproof::api` are frozen.
+- A soak of at least two weeks: the corpus nightly, this repository's own CI, and the nightly load and fuzz jobs. Any schema or contract change restarts the soak.
+
+**Acceptance criteria.** Every item in the 1.0 readiness milestone below is checked off with a link to its evidence. 1.0.0 is the rc with no code changes beyond fixes found during the soak.
+
+### 1.0 criterion → version
+
+| 1.0 criterion | Work in |
+|---|---|
+| 1. Audit closure | every version's debug pass; final swarm in 1.0.0-rc.1 |
+| 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
+| 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
+| 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |
+| 5. Robustness | 0.38 (fuzzing starts the 30-day clock; Windows) |
+| 6. Evidence-kind integrity | 0.39 (property test over every output) |
+| 7. Security | 0.33 (keys), 0.34 (service), 0.39 (claims linked to tests, signed releases, external review) |
+| 8. Documentation | 0.35 (one rule registry); OPERATIONS.md updated in 0.33/0.34 |
+
+### Not planned before 1.0
+
+- **PHP and further languages.** They come after the rule registry and accuracy bar exist, so that each new language arrives measured.
+- **A built-in mTLS terminator.** It stays at the fronting proxy; OIDC bearer validation is built in from 0.34.
+- **A public transparency log** (Rekor or similar witnesses run by third parties). The 0.33 witness format is designed so a public log can be added in 1.x without breaking it.
+- **Hosted service.** CodeProof stays a binary that an organisation runs; nothing in this plan depends on a service run by the authors.
 
 ---
 

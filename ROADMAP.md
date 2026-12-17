@@ -4,7 +4,7 @@
 
 **Governing rule.** CodeProof expands beyond software testing without confusing statistical AI evaluation with mathematical proof of correctness. Every piece of evidence states what kind it is, and each kind has its own verdict rules.
 
-See [docs/SCALING_ROADMAP.md](docs/SCALING_ROADMAP.md) for the versioned plan from 0.22.1 to 1.0.0, and [docs/AUDIT_0.22.md](docs/AUDIT_0.22.md) for the audit findings it schedules.
+See [docs/SCALING_ROADMAP.md](docs/SCALING_ROADMAP.md) for the versioned plan from 0.22.1 to 1.0.0 (Part II plans 0.33 to 1.0.0), and [docs/AUDIT_0.22.md](docs/AUDIT_0.22.md) for the audit findings it schedules.
 
 ## 1. Evidence kinds
 
