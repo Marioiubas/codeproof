@@ -221,11 +221,21 @@ fn a_pkcs11_key_in_softhsm_signs_a_checkpoint() {
     )
     .unwrap();
     let env = [("SOFTHSM2_CONF", s(&conf)), ("OPENSSL_CONF", s(&ossl))];
-    let ok = |c: &mut Command| {
-        let o = c.envs(env.iter().copied()).output().unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // The SoftHSM tools link OpenSSL themselves: they get only the SoftHSM
+    // config, so the pkcs11 provider is never loaded inside the token.
+    let run_ok = |c: &mut Command, with_ossl: bool| {
+        let n = if with_ossl { 2 } else { 1 };
+        let o = c.envs(env[..n].iter().copied()).output().unwrap();
+        assert!(
+            o.status.success(),
+            "{c:?} failed ({:?})\nstdout: {}\nstderr: {}",
+            o.status,
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
         o.stdout
     };
+    let ok = |c: &mut Command| run_ok(c, false);
     ok(Command::new("softhsm2-util").args([
         "--init-token",
         "--free",
@@ -257,7 +267,10 @@ fn a_pkcs11_key_in_softhsm_signs_a_checkpoint() {
     let pubkey = dir.path().join("hsm.pub.pem");
     std::fs::write(
         &pubkey,
-        ok(Command::new("openssl").args(["pkey", "-in", uri, "-pubout"])),
+        run_ok(
+            Command::new("openssl").args(["pkey", "-in", uri, "-pubout"]),
+            true,
+        ),
     )
     .unwrap();
     let log = dir.path().join("log.jsonl");
