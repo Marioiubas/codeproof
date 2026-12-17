@@ -214,7 +214,7 @@ fn a_pkcs11_key_in_softhsm_signs_a_checkpoint() {
     std::fs::write(
         &ossl,
         format!(
-            "openssl_conf = openssl_init\n[openssl_init]\nproviders = provider_sect\n[provider_sect]\ndefault = default_sect\npkcs11 = pkcs11_sect\n[default_sect]\nactivate = 1\n[pkcs11_sect]\nmodule = {}\npkcs11-module-path = {}\npkcs11-module-token-pin = 1234\nactivate = 1\n",
+            "openssl_conf = openssl_init\n[openssl_init]\nproviders = provider_sect\n[provider_sect]\ndefault = default_sect\npkcs11 = pkcs11_sect\n[default_sect]\nactivate = 1\n[pkcs11_sect]\nmodule = {}\npkcs11-module-path = {}\npkcs11-module-token-pin = 1234\npkcs11-module-quirks = no-deinit\nactivate = 1\n",
             provider.display(),
             module.display()
         ),

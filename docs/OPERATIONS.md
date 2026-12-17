@@ -190,7 +190,7 @@ Every option that takes a private key accepts three forms:
 | `command:/path/to/program` | anywhere the program reaches (a cloud KMS, a vault) | runs `program public-key` (PEM public key on stdout) and `program sign` (message on stdin, hex signature on stdout) in its own process group, each within `CODEPROOF_SIGNER_TIMEOUT_SECS` (60 s); the path must be absolute |
 | `pkcs11:token=…;object=…;type=private` | an HSM | `openssl` with the `pkcs11` provider, configured in `OPENSSL_CONF` (module path and PIN source are the operator's) |
 
-A signature from a `command:` or `pkcs11:` signer is verified against the public key the same signer reports before it is used, so a misconfigured signer fails instead of producing records nobody can verify. Signer references are read from the command line only, never from a repository or a request.
+A signature from a `command:` or `pkcs11:` signer is verified against the public key the same signer reports before it is used, so a misconfigured signer fails instead of producing records nobody can verify. With SoftHSM, add `pkcs11-module-quirks = no-deinit` to the provider section: without it `openssl` can crash at exit after writing its output, and CodeProof treats that as a failed signature. Signer references are read from the command line only, never from a repository or a request.
 
 ### Keyring
 
