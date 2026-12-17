@@ -37,6 +37,7 @@ pub mod mcp;
 pub mod model;
 pub mod report;
 pub mod sarif;
+pub mod signer;
 pub mod verifier;
 pub mod workspace;
 

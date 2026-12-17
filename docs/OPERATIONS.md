@@ -174,9 +174,82 @@ Rotation is manual:
 2. Distribute the new public key.
 3. Add the old key's id to the list.
 
-Signatures do not carry a time the verifier can trust, so revocation is all-or-nothing. A revoked key's past signatures stop counting too. Re-sign anything that must outlive the key.
+Signatures do not carry a time the verifier can trust, so a revocation *list* is all-or-nothing: a revoked key's past signatures stop counting too. Revocation in the transparency log (below) keeps earlier signatures valid.
 
-KMS and HSM signing backends are planned for 0.33. Until then, signing keys are PEM files.
+## Keys and trust anchors
+
+Since 0.33.
+
+### Signers
+
+Every option that takes a private key accepts three forms:
+
+| Form | Where the key is | How CodeProof signs |
+|---|---|---|
+| `path/to/key.pem` | an Ed25519 PEM file | `openssl pkeyutl` |
+| `command:/path/to/program` | anywhere the program reaches (a cloud KMS, a vault) | runs `program public-key` (PEM public key on stdout) and `program sign` (message on stdin, hex signature on stdout) in its own process group, each within `CODEPROOF_SIGNER_TIMEOUT_SECS` (60 s); the path must be absolute |
+| `pkcs11:token=…;object=…;type=private` | an HSM | `openssl` with the `pkcs11` provider, configured in `OPENSSL_CONF` (module path and PIN source are the operator's) |
+
+A signature from a `command:` or `pkcs11:` signer is verified against the public key the same signer reports before it is used, so a misconfigured signer fails instead of producing records nobody can verify. With SoftHSM, add `pkcs11-module-quirks = no-deinit` to the provider section: without it `openssl` can crash at exit after writing its output, and CodeProof treats that as a failed signature. Signer references are read from the command line only, never from a repository or a request.
+
+### Keyring
+
+```toml
+# keys.toml: paths are relative to this file
+[[key]]
+public_key = "org-2026.pub.pem"
+roles = ["layer:org"]
+not_before = "2026-01-01T00:00:00Z"
+not_after = "2027-01-01T00:00:00Z"
+
+[[key]]
+public_key = "ci.pub.pem"
+roles = ["decision", "evidence"]
+id = "3095abbcefcde69c"   # optional; refused if it does not match the key
+```
+
+Roles: `evidence`, `approval`, `decision`, `log`, `witness`, `layer:<name>` and `layer:*`. `gate --keyring` refuses a configured key that lacks the role for its use or is outside its window now. `check-decision --keyring` requires the decision to be signed, verifies the signature against the keyring's copy of the key, and checks each key the decision relies on at the decision's `decided_at`. `audit verify-log --keyring` requires the checkpoint key to hold `log` and counts only witnesses that hold `witness`. That time is stated by the signer, so the window limits honest use of a key; revocation in the log is what stops a compromised one.
+
+### Revocation in the log
+
+```sh
+echo '{"revoked_key_ids": ["3095abbcefcde69c"], "reason": "laptop lost"}' > rev.json
+codeproof audit append audit.jsonl --kind revocation rev.json
+```
+
+Ids are the 16 hex characters CodeProof prints; any other length is refused. From that entry on:
+
+- `audit append` refuses a record that relies on the key (its decision signature, approver, a policy layer, a piece of evidence, or the signer of an approval or attestation);
+- `audit checkpoint` and `audit cosign` refuse to sign with it, and `verify-log` does not accept it as the key of a checkpoint that covers the revocation, nor count it as a witness;
+- `audit verify-log` reports any later entry that relies on it;
+- `gate --log audit.jsonl` refuses to use it;
+- `check-decision --log audit.jsonl` requires the decision to be in the log, and fails it only if the key was revoked *before* the decision's entry.
+
+### Policy-layer rollback
+
+A layer states its release number as `serial = N` under `[policy]`. The decision records it with the layer. `gate --log` refuses a layer whose serial is lower than the highest the log has recorded for that layer name and layer key, and refuses a layer with no serial once a floor exists. When the gate signs its decisions (`--sign-key`), only logged decisions signed by that key set floors; without a signing key every logged decision counts. `--min-layer-version org=7` sets a floor without a log. A new layer key starts without a logged floor, so pin one when you rotate.
+
+`--layer-key-for org=org.pub.pem --layer-key-for team=team.pub.pem` binds a key to each layer by the name in its `[policy]`. A file that claims the org's name must then carry the org key's attestation; `--layer-key` remains the key for layers without their own. Every name given to `--layer-key-for` or `--min-layer-version` must match a layer, and two layers may not share a name, so a named layer cannot be dropped or replaced by a copy of another.
+
+### Anchoring the log
+
+The log is what revocation and rollback are checked against, so a deleted or truncated log would forget both. `gate --log audit.jsonl --log-checkpoint cp.json --log-key log.pub.pem` refuses a log that no longer holds the signed checkpoint. Keep the latest checkpoint where the gate's runner can read it but not change it.
+
+### Witnesses
+
+A witness keeps its own copy of the log and countersigns checkpoints:
+
+```sh
+codeproof audit checkpoint audit.jsonl --sign-key log.pem -o cp.json
+codeproof audit cosign witness-copy.jsonl --checkpoint cp.json --sign-key witness.pem --previous last-cp.json -o cp.json
+codeproof audit verify-log audit.jsonl --checkpoint cp.json --key log.pub.pem --witness-key witness.pub.pem --witnesses 1
+```
+
+`cosign` refuses unless the witness's copy verifies and holds the checkpoint's head at its size, and, with `--previous`, still holds the earlier checkpoint (so the log only grew). The log's own key never counts as a witness, and one key counts once. A writer that rewrites history after a witnessed checkpoint now needs every witness's cooperation.
+
+### Lock takeover
+
+The lock file holds the writer's pid, host, start time and PID namespace. Another writer takes it over only when the holder ran on the same host, in the same PID namespace, and its process has exited, and says so on stderr. A writer removes the lock on exit only if it still holds it. A lock from a live process, from another host, or that cannot be read is never broken: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops and names the holder.
 
 ## Fleet view
 

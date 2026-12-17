@@ -84,11 +84,34 @@ pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
         bail!("log kind must be one of {KINDS:?}, not {kind:?}");
     }
     let record = std::str::from_utf8(bytes).context("the record is not UTF-8")?;
-    serde_json::from_str::<Value>(record).context("the record is not JSON")?;
+    let parsed = serde_json::from_str::<Value>(record).context("the record is not JSON")?;
+    if kind == "revocation" {
+        let ids = revoked_ids(&parsed);
+        if ids.is_empty() {
+            bail!(
+                "a revocation record needs \"revoked_key_ids\": [\"<key id>\", ...] (hex key ids)"
+            );
+        }
+        for id in &ids {
+            if !super::keys::is_key_id(id) {
+                bail!("{id:?} is not a key id (16 hex characters, as `codeproof` prints them)");
+            }
+        }
+    }
     let _lock = Lock::acquire(path)?;
     let entries = read(path)?;
     if let Err(why) = verify_entries(&entries) {
         bail!("refusing to append to {}: {why}", path.display());
+    }
+    if kind != "revocation" {
+        let revoked = revocations(&entries);
+        for (what, id) in signing_keys(&parsed) {
+            if let Some(at) = revoked.get(&id) {
+                bail!(
+                    "refusing to log a record that relies on key {id} ({what}), revoked at entry {at}"
+                );
+            }
+        }
     }
     let (seq, prev) = match entries.last() {
         Some(e) => (e.seq + 1, e.hash.clone()),
@@ -118,15 +141,73 @@ pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
 }
 
 /// An exclusive lock on `<log>.lock`, so two writers cannot both link
-/// to the same head and fork the chain. Created with `create_new`; a lock
-/// older than a minute is taken to be left by a crashed writer.
-struct Lock(std::path::PathBuf);
+/// to the same head and fork the chain. Created with `create_new`, holding
+/// the writer's pid, host and start time (v0.33). A lock is taken over only
+/// when it names this host and its process is gone; a lock from another
+/// host, or from a live process however slow, is never broken, so a slow
+/// writer cannot lose its lock to a second one.
+struct Lock(std::path::PathBuf, String);
+
+fn host_name() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|h| h.trim().to_string())
+        })
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "unknown-host".into())
+}
+
+/// This process's PID namespace (Linux), so a pid is compared only with
+/// pids from the same namespace: containers can share a host name.
+fn pid_namespace() -> String {
+    std::fs::read_link("/proc/self/ns/pid")
+        .map(|p| p.to_string_lossy().replace(char::is_whitespace, ""))
+        .unwrap_or_else(|_| "-".into())
+}
+
+/// Whether process `pid` on this host is gone. Unknown counts as alive.
+fn process_gone(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // Signal 0 checks existence without sending anything.
+        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// How long a writer waits for a held lock: 30 s, or
+/// `CODEPROOF_LOG_LOCK_WAIT_SECS` (0 to 3600).
+fn lock_wait() -> std::time::Duration {
+    let secs = std::env::var("CODEPROOF_LOG_LOCK_WAIT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(30, |v| v.min(3600));
+    std::time::Duration::from_secs(secs)
+}
 
 impl Lock {
     fn acquire(log: &Path) -> Result<Self> {
         let mut name = log.as_os_str().to_owned();
         name.push(".lock");
         let path = std::path::PathBuf::from(name);
+        let host = host_name();
+        let ns = pid_namespace();
+        let me = format!(
+            "{} {} {} {}\n",
+            std::process::id(),
+            host,
+            Timestamp::now(),
+            ns
+        );
         let start = std::time::Instant::now();
         loop {
             match std::fs::OpenOptions::new()
@@ -134,19 +215,43 @@ impl Lock {
                 .create_new(true)
                 .open(&path)
             {
-                Ok(_) => return Ok(Self(path)),
+                Ok(mut f) => {
+                    let _ = f.write_all(me.as_bytes());
+                    let _ = f.sync_all();
+                    return Ok(Self(path, me));
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > std::time::Duration::from_secs(60));
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
+                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
+                    let mut parts = holder.split_whitespace();
+                    let pid = parts.next().and_then(|p| p.parse::<u32>().ok());
+                    let their_host = parts.next().unwrap_or_default();
+                    let _their_time = parts.next();
+                    let their_ns = parts.next().unwrap_or_default();
+                    if let Some(pid) = pid
+                        && their_host == host
+                        && (ns != "-" || !cfg!(target_os = "linux"))
+                        && their_ns == ns
+                        && pid != std::process::id()
+                        && process_gone(pid)
+                    {
+                        // Remove only the lock we read: if another writer
+                        // replaced it meanwhile, leave theirs alone.
+                        if std::fs::read_to_string(&path).unwrap_or_default() == holder {
+                            eprintln!(
+                                "taking over {}: its writer (pid {pid} on {host}) is gone",
+                                path.display()
+                            );
+                            let _ = std::fs::remove_file(&path);
+                        }
                         continue;
                     }
-                    if start.elapsed() > std::time::Duration::from_secs(30) {
-                        bail!("{} is locked by another writer", log.display());
+                    if start.elapsed() > lock_wait() {
+                        bail!(
+                            "{} is locked by another writer ({}); if that writer is gone and was on another host, remove {} by hand",
+                            log.display(),
+                            crate::term::sanitize(holder.trim()),
+                            path.display()
+                        );
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
@@ -160,7 +265,10 @@ impl Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Remove only our own lock: never one another writer holds now.
+        if std::fs::read_to_string(&self.0).is_ok_and(|t| t == self.1) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -211,6 +319,24 @@ pub struct Checkpoint {
     pub signed_at: Timestamp,
     pub key_id: String,
     pub signature_hex: String,
+    /// Countersignatures by witnesses (v0.33): each witness checked that
+    /// the log it holds has this head at this size before signing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub witnesses: Vec<WitnessSignature>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WitnessSignature {
+    pub key_id: String,
+    pub signed_at: Timestamp,
+    pub signature_hex: String,
+}
+
+pub const WITNESS_SCHEMA: &str = "codeproof-log-witness/1";
+
+fn witness_message(size: u64, head: &str, at: &Timestamp) -> String {
+    format!("{WITNESS_SCHEMA}\nsize:{size}\nhead:{head}\nsigned_at:{at}\n")
 }
 
 fn checkpoint_message(size: u64, head: &str, at: &Timestamp) -> String {
@@ -226,6 +352,10 @@ pub fn checkpoint(path: &Path, key: &Path) -> Result<Checkpoint> {
     let Some(last) = entries.last() else {
         bail!("{} is empty: nothing to checkpoint", path.display());
     };
+    let kid = super::keys::key_id(key)?;
+    if let Some(at) = revocations(&entries).get(&kid) {
+        bail!("refusing to checkpoint with key {kid}: it was revoked at entry {at}");
+    }
     let signed_at = Timestamp::now();
     let size = entries.len() as u64;
     let (key_id, signature_hex) = crate::artifact::sign_message_ed25519(
@@ -239,7 +369,194 @@ pub fn checkpoint(path: &Path, key: &Path) -> Result<Checkpoint> {
         signed_at,
         key_id,
         signature_hex,
+        witnesses: Vec::new(),
     })
+}
+
+/// Whether `entries` hold `cp`'s head at its size.
+fn holds(entries: &[Entry], size: u64, head: &str) -> bool {
+    size > 0 && (entries.len() as u64) >= size && entries[(size - 1) as usize].hash == head
+}
+
+/// Countersigns `cp` as a witness: the log at `path` (the witness's own
+/// copy) must verify and hold the checkpointed head; with `previous` (a
+/// checkpoint this witness signed earlier), it must also still hold that
+/// one, so the log only grew between the two.
+pub fn cosign(
+    path: &Path,
+    cp: &Checkpoint,
+    key: &Path,
+    previous: Option<&Checkpoint>,
+) -> Result<Checkpoint> {
+    let entries = read(path)?;
+    if let Err(why) = verify_entries(&entries) {
+        bail!("refusing to witness {}: {why}", path.display());
+    }
+    if cp.schema != CHECKPOINT_SCHEMA {
+        bail!("unsupported checkpoint schema {:?}", cp.schema);
+    }
+    if !holds(&entries, cp.size, &cp.head) {
+        bail!(
+            "refusing to witness: {} does not hold the checkpointed head at entry {}",
+            path.display(),
+            cp.size
+        );
+    }
+    if let Some(p) = previous {
+        if p.size > cp.size {
+            bail!(
+                "refusing to witness: the checkpoint ({} entries) is shorter than the previous one ({}): the log was truncated",
+                cp.size,
+                p.size
+            );
+        }
+        if !holds(&entries, p.size, &p.head) {
+            bail!(
+                "refusing to witness: {} no longer holds the previous checkpoint's head: history was rewritten",
+                path.display()
+            );
+        }
+    }
+    let revoked = revocations(&entries);
+    if let Some(at) = revoked.get(&cp.key_id.to_ascii_lowercase()) {
+        bail!(
+            "refusing to witness: the checkpoint key {} was revoked at entry {at}",
+            cp.key_id
+        );
+    }
+    let mine = super::keys::key_id(key)?;
+    if let Some(at) = revoked.get(&mine) {
+        bail!("refusing to witness with key {mine}: it was revoked at entry {at}");
+    }
+    let signed_at = Timestamp::now();
+    let (key_id, signature_hex) = crate::artifact::sign_message_ed25519(
+        witness_message(cp.size, &cp.head, &signed_at).as_bytes(),
+        key,
+    )?;
+    if key_id == cp.key_id {
+        bail!("a witness must not use the checkpoint's own signing key");
+    }
+    let mut out = cp.clone();
+    out.witnesses.retain(|w| w.key_id != key_id);
+    out.witnesses.push(WitnessSignature {
+        key_id,
+        signed_at,
+        signature_hex,
+    });
+    Ok(out)
+}
+
+/// Key ids a revocation record revokes: `revoked_key_ids`, or a single
+/// `key_id` in records written before 0.33.
+pub fn revoked_ids(record: &Value) -> Vec<String> {
+    if let Some(a) = record.get("revoked_key_ids").and_then(Value::as_array) {
+        return a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .collect();
+    }
+    record
+        .get("key_id")
+        .and_then(Value::as_str)
+        .map(|s| vec![s.trim().to_ascii_lowercase()])
+        .unwrap_or_default()
+}
+
+/// Keys whose signatures a record relies on, with what each signed.
+pub fn signing_keys(record: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut push = |what: String, v: Option<&Value>| {
+        if let Some(id) = v.and_then(Value::as_str) {
+            out.push((what, id.to_ascii_lowercase()));
+        }
+    };
+    push("signature".into(), record.pointer("/signature/key_id"));
+    push(
+        "approval".into(),
+        record.pointer("/protection/approver_key_id"),
+    );
+    push("approval".into(), record.get("approver_key_id"));
+    // Approvals and attestations name their signer at the top level.
+    push("signer".into(), record.get("key_id"));
+    if let Some(ls) = record.pointer("/policy/layers").and_then(Value::as_array) {
+        for l in ls {
+            let name = l.get("name").and_then(Value::as_str).unwrap_or("?");
+            push(format!("policy layer {name}"), l.get("key_id"));
+        }
+    }
+    if let Some(es) = record.get("evidence").and_then(Value::as_array) {
+        for e in es {
+            let p = e.get("path").and_then(Value::as_str).unwrap_or("?");
+            push(format!("evidence {p}"), e.get("key_id"));
+        }
+    }
+    out
+}
+
+/// Where each key was first revoked in the log: key id → entry seq.
+pub fn revocations(entries: &[Entry]) -> std::collections::BTreeMap<String, u64> {
+    let mut first = std::collections::BTreeMap::new();
+    for e in entries.iter().filter(|e| e.kind == "revocation") {
+        let r: Value = serde_json::from_str(&e.record).unwrap_or(Value::Null);
+        for id in revoked_ids(&r) {
+            first.entry(id).or_insert(e.seq);
+        }
+    }
+    first
+}
+
+/// The highest `serial` each policy layer has in the decisions logged so
+/// far, by (layer name, layer key id): the gate refuses an older layer
+/// signed by the same key (rollback protection). Only decisions `trusted`
+/// accepts count, so a floor cannot be raised by an unsigned record.
+pub fn layer_serials(
+    entries: &[Entry],
+    trusted: impl Fn(&str) -> bool,
+) -> std::collections::BTreeMap<(String, String), u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in entries.iter().filter(|e| e.kind == "decision") {
+        if !trusted(&e.record) {
+            continue;
+        }
+        let r: Value = serde_json::from_str(&e.record).unwrap_or(Value::Null);
+        let Some(ls) = r.pointer("/policy/layers").and_then(Value::as_array) else {
+            continue;
+        };
+        for l in ls {
+            if let (Some(n), Some(k), Some(s)) = (
+                l.get("name").and_then(Value::as_str),
+                l.get("key_id").and_then(Value::as_str),
+                l.get("serial").and_then(Value::as_u64),
+            ) {
+                let m = out
+                    .entry((n.to_string(), k.to_ascii_lowercase()))
+                    .or_insert(s);
+                *m = (*m).max(s);
+            }
+        }
+    }
+    out
+}
+
+/// The first entry that relies on a key revoked earlier in the log.
+/// Entries logged before a revocation keep their standing.
+pub fn revoked_signature(entries: &[Entry]) -> Option<String> {
+    let first = revocations(entries);
+    for e in entries.iter().filter(|e| e.kind != "revocation") {
+        let r: Value = serde_json::from_str(&e.record).unwrap_or(Value::Null);
+        for (what, id) in signing_keys(&r) {
+            if let Some(&at) = first.get(&id)
+                && at < e.seq
+            {
+                return Some(format!(
+                    "entry {} relies on key {id} ({what}), revoked at entry {at}",
+                    e.seq
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// What `verify-log` found.
@@ -251,9 +568,35 @@ pub struct LogVerdict {
     pub checkpoint: Option<String>,
 }
 
+/// What `verify-log` checks beyond the chain.
+#[derive(Debug, Default)]
+pub struct VerifyOptions<'a> {
+    /// A checkpoint and the public key it must be signed with.
+    pub checkpoint: Option<(&'a Checkpoint, &'a Path)>,
+    /// Public keys of trusted witnesses.
+    pub witness_keys: &'a [std::path::PathBuf],
+    /// How many distinct trusted witnesses must have countersigned.
+    pub witnesses: usize,
+}
+
 /// Verifies the chain and, when given, a checkpoint and its key: the log
 /// must still hold the checkpointed head at the checkpointed position.
 pub fn verify(path: &Path, cp: Option<(&Checkpoint, &Path)>) -> Result<LogVerdict> {
+    verify_with(
+        path,
+        &VerifyOptions {
+            checkpoint: cp,
+            ..VerifyOptions::default()
+        },
+    )
+}
+
+/// [`verify`] with witnesses (v0.33). Also refuses an entry that relies on
+/// a key revoked earlier in the log.
+pub fn verify_with(path: &Path, opts: &VerifyOptions) -> Result<LogVerdict> {
+    if !path.exists() {
+        bail!("{} does not exist", path.display());
+    }
     let entries = read(path)?;
     let n = match verify_entries(&entries) {
         Ok(n) => n,
@@ -266,13 +609,24 @@ pub fn verify(path: &Path, cp: Option<(&Checkpoint, &Path)>) -> Result<LogVerdic
             });
         }
     };
+    if let Some(why) = revoked_signature(&entries) {
+        return Ok(LogVerdict {
+            valid: false,
+            entries: n,
+            reason: Some(why),
+            checkpoint: None,
+        });
+    }
     let mut verdict = LogVerdict {
         valid: true,
         entries: n,
         reason: None,
         checkpoint: None,
     };
-    if let Some((c, key)) = cp {
+    if opts.witnesses > 0 && opts.checkpoint.is_none() {
+        bail!("witnesses are counted on a checkpoint: give --checkpoint");
+    }
+    if let Some((c, key)) = opts.checkpoint {
         let fail = |why: String| LogVerdict {
             valid: false,
             entries: n,
@@ -302,6 +656,56 @@ pub fn verify(path: &Path, cp: Option<(&Checkpoint, &Path)>) -> Result<LogVerdic
         }
         if entries[(c.size - 1) as usize].hash != c.head {
             return Ok(fail("the log no longer holds the checkpointed head".into()));
+        }
+        // Revocations logged inside the checkpointed range bind it: a key
+        // revoked there may not vouch for the log.
+        let revoked: std::collections::BTreeMap<String, u64> = revocations(&entries)
+            .into_iter()
+            .filter(|(_, at)| *at < c.size)
+            .collect();
+        if let Some(at) = revoked.get(&c.key_id.to_ascii_lowercase()) {
+            return Ok(fail(format!(
+                "the checkpoint key {} was revoked at entry {at}",
+                c.key_id
+            )));
+        }
+        if opts.witnesses > 0 {
+            let material = |p: &Path| -> Result<String> {
+                Ok(super::keys::pem_material(&std::fs::read(p).with_context(
+                    || format!("Failed to read {}", p.display()),
+                )?))
+            };
+            let log_key = material(key)?;
+            // Distinct witnesses by key material, not by the id they claim:
+            // two encodings of one key have different ids.
+            let mut seen = std::collections::BTreeSet::new();
+            for w in &c.witnesses {
+                if revoked.contains_key(&w.key_id.to_ascii_lowercase()) {
+                    continue;
+                }
+                for k in opts.witness_keys {
+                    let m = material(k)?;
+                    if m == log_key || seen.contains(&m) {
+                        continue;
+                    }
+                    if crate::artifact::verify_message_ed25519(
+                        witness_message(c.size, &c.head, &w.signed_at).as_bytes(),
+                        &w.key_id,
+                        &w.signature_hex,
+                        k,
+                    )? {
+                        seen.insert(m);
+                        break;
+                    }
+                }
+            }
+            if seen.len() < opts.witnesses {
+                return Ok(fail(format!(
+                    "{} of the {} required witnesses countersigned the checkpoint",
+                    seen.len(),
+                    opts.witnesses
+                )));
+            }
         }
         verdict.checkpoint = Some(format!("{}@{}", c.size, c.head));
     }

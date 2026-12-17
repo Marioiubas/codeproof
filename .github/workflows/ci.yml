@@ -106,6 +106,26 @@ jobs:
       - name: Hostile probe suite, injection refusal, fail-closed, cleanup
         run: scripts/isolation-smoke.sh target/debug/codeproof mirror.gcr.io/library/alpine:3.20
 
+  hsm:
+    name: HSM signing (SoftHSM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install SoftHSM, OpenSC and the OpenSSL pkcs11 provider
+        run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc pkcs11-provider
+
+      - name: Sign a checkpoint and a decision with a key in SoftHSM
+        env:
+          CODEPROOF_REQUIRE_PKCS11: "1"
+        run: cargo test --locked --test v330_keys_tests pkcs11
+
   action:
     name: first-party GitHub Action
     runs-on: ubuntu-latest

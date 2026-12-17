@@ -24,9 +24,19 @@ fn write_minimal_rust_repo(dir: &Path, src_lib: &str, codeproof_toml: &str) {
     fs::write(dir.join("codeproof.toml"), codeproof_toml).unwrap();
 }
 
+/// These tests compile and run cargo projects (mutation runs have a
+/// timeout of 4x the baseline); run side by side they can starve each
+/// other into timeouts and an INCONCLUSIVE verdict, so they run one at a
+/// time.
+fn heavy() -> std::sync::MutexGuard<'static, ()> {
+    static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    HEAVY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 // @req(CP-12)
 #[test]
 fn test_absent_or_zero_tests_and_missing_mutation_are_never_verified_or_pass() {
+    let _serial = heavy();
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("sample");
     write_minimal_rust_repo(
@@ -121,6 +131,7 @@ min_assertions = 1
 // @req(CP-13)
 #[test]
 fn test_mutation_scoring_never_fakes_100_and_timeouts_never_count_as_killed() {
+    let _serial = heavy();
     // Zero mutants -> None (never 100.0)
     let empty_summary = summarize_results(0, 0, 0, vec![]);
     assert_eq!(empty_summary.conclusive_score_pct, None);
@@ -254,6 +265,7 @@ min_assertions = 2
 // @req(CP-14)
 #[test]
 fn test_execution_security_policies_process_group_kill_env_and_mcp_containment() {
+    let _serial = heavy();
     // 1. StaticOnly and Isolated refuse command execution
     assert!(ExecutionPolicy::static_only().ensure_can_execute().is_err());
     assert!(ExecutionPolicy::isolated().ensure_can_execute().is_err());
@@ -339,6 +351,7 @@ fn test_execution_security_policies_process_group_kill_env_and_mcp_containment()
 // @req(CP-15)
 #[test]
 fn test_manifest_freshness_checks_and_60_case_benchmark() {
+    let _serial = heavy();
     // 1. Manifest captures config_digest & dependency_digest and detects changes
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("manifest-demo");

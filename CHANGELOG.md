@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.33.0] - 2026-12-17
+
+Keys and trust anchors. Every key CodeProof checks can now have a role, a validity window and a revocation point in the transparency log, and signing keys can live in an HSM or behind a KMS command. See [docs/OPERATIONS.md](docs/OPERATIONS.md#keys-and-trust-anchors).
+
+### Added
+- **Signer backends.** Wherever a command takes a private key (`--sign-key`, `--key`), it also takes:
+  - `command:<program>` (absolute path): CodeProof runs `<program> public-key` for the PEM public key and `<program> sign` with the message on stdin, and reads a hex signature from stdout. This covers cloud KMS CLIs without linking their SDKs.
+  - `pkcs11:<uri>`: signs through the OpenSSL `pkcs11` provider configured in `OPENSSL_CONF`, so the key never leaves the HSM.
+  - A signature from either is checked against the signer's own public key before it is used.
+- **Keyrings.** `--keyring keys.toml` lists public keys with roles (`evidence`, `approval`, `decision`, `log`, `witness`, `layer:<name>`, `layer:*`), `not_before` and `not_after`.
+  - `gate` refuses a key used outside its role or window.
+  - `check-decision --keyring` requires a signature, verifies it against the keyring's copy of the key, and checks every key the decision relies on at the time the decision was made.
+  - `audit verify-log --keyring` requires the `log` role of the checkpoint key and counts only witnesses holding `witness`.
+- **Revocation anchored in the log.** `audit append --kind revocation` with `{"revoked_key_ids": [...]}` revokes keys from that entry on.
+  - Entries logged before the revocation keep their standing; later entries that rely on the key are refused when appended, and flagged by `verify-log`.
+  - `gate --log` refuses a revoked key, and `check-decision --log` requires the decision to be in the log and checks revocations before its entry.
+- **Policy-layer rollback protection.** A layer may state `serial = N` in `[policy]`.
+  - `gate --log` refuses a layer older than the highest serial the log has recorded for that layer and key. When the gate signs, only decisions signed by its own key count, so an appended record cannot raise a floor.
+  - `--min-layer-version NAME=N` pins a floor without a log.
+  - `--layer-key-for NAME=PATH` binds a key to one layer, so a team key cannot sign the org layer. A name given to either option must match a layer, and two layers may not share a name, so a layer cannot be dropped or swapped for another.
+  - `gate --log-checkpoint cp.json --log-key log.pub.pem` refuses a log that no longer holds a signed checkpoint, so a truncated or replaced log is not taken as the anchor.
+- **Checkpoint witnesses.** `audit cosign` countersigns a checkpoint after checking the witness's own copy of the log holds its head, and, with `--previous`, still holds the checkpoint it witnessed before. `verify-log --witness-key K --witnesses N` requires N distinct trusted witnesses.
+- **Stale-lock takeover.** The log's lock file records pid, host, time and PID namespace. A lock is taken over only when its writer was on this host, in this PID namespace, and has exited; the takeover is reported. `CODEPROOF_LOG_LOCK_WAIT_SECS` sets how long a writer waits.
+- CI job "HSM signing (SoftHSM)" signs a checkpoint and a decision with an Ed25519 key in SoftHSM.
+- 16 tests (CP-61). Of 47 mutants of the new checks, 46 are caught; the other is equivalent (it drops a redundant skip before inserting into a set).
+
+### Fixed (debug pass, before release)
+- `check-decision --keyring` checked the claimed key id but not the signature, so a forged or unsigned decision passed.
+- A base layer could be replaced by a copy of another layer, dropping it although a key or floor was named for it.
+- Approvals and attestations (top-level `key_id`) were not covered by log revocation.
+- Checkpoint and witness keys revoked in the log were still accepted; `checkpoint` and `cosign` now refuse them too.
+- A revocation id shorter or longer than 16 hex characters was accepted but never matched. Such ids are now refused, in the log and in `--revoked` lists.
+- A lock held from another PID namespace on the same host name could be taken over while its writer was alive. A lock is also no longer removed by a writer that does not hold it.
+- A `command:` signer that left a process holding its output open could stall the CLI; the signer now runs in its own process group, everything waits at most `CODEPROOF_SIGNER_TIMEOUT_SECS` (60 s), and the program must be named by absolute path.
+- Any appender could raise a layer's serial floor to the maximum with an unsigned decision.
+- One witness key in two PEM encodings counted twice; witnesses are now distinct by key material, which also keeps the log key from witnessing itself under another encoding.
+- `audit verify-log` on a missing file said `VALID: 0 entries`; it is now an error.
+- `check-decision --log` accepted any entry naming the digest; the entry must be an intact decision.
+- A flaky integrity test (`test_mutation_scoring_never_fakes_100…`, failing about half the time on `main`, likely the macOS failure seen on the 0.32 roadmap PR) ran beside the file's other CPU-heavy tests; they now run one at a time.
+
+### Changed
+- `gate --base-policy` no longer requires `--layer-key` at parse time: `--layer-key-for` alone is enough.
+- `LayerRef` and `PolicyMeta` gain an optional `serial`; records without one serialise as before.
+
 ## [0.32.0] - 2026-12-15
 
 Enterprise deployment and ecosystem. CodeProof can run as a shared service for many teams, and its decisions leave an auditable trail. Organisation policy can set a floor that teams cannot lower, and findings reach developers in pull requests and editors. See [docs/OPERATIONS.md](docs/OPERATIONS.md).

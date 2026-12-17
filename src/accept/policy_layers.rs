@@ -218,6 +218,25 @@ pub struct LayerRef {
     pub path: String,
     pub digest: String,
     pub key_id: String,
+    /// The layer's `serial`, when it states one (v0.33).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u64>,
+}
+
+/// Which key signs which layer, and the oldest serial accepted (v0.33).
+#[derive(Debug, Default)]
+pub struct LayerTrust<'a> {
+    /// Key for a layer with no key of its own.
+    pub default_key: Option<&'a std::path::Path>,
+    /// Key per layer name (`--layer-key-for NAME=PATH`).
+    pub named: &'a [(String, std::path::PathBuf)],
+    /// When given, each layer's key must hold the role `layer:<name>`.
+    pub keyring: Option<&'a super::keys::Keyring>,
+    /// Lowest serial accepted per layer name (`--min-layer-version`). Each
+    /// name must match a layer. A layer with a floor must state a serial.
+    pub min_serial: std::collections::BTreeMap<String, u64>,
+    /// Highest serial seen per (layer name, layer key id), from the log.
+    pub logged_serial: std::collections::BTreeMap<(String, String), u64>,
 }
 
 /// Loads base layers (outermost first), each with its attestation
@@ -228,9 +247,27 @@ pub fn resolve(
     key: &std::path::Path,
     repo: &Policy,
 ) -> Result<(Policy, Vec<LayerRef>)> {
+    resolve_with(
+        bases,
+        &LayerTrust {
+            default_key: Some(key),
+            ..LayerTrust::default()
+        },
+        repo,
+    )
+}
+
+/// [`resolve`] with a key per layer, keyring roles and rollback floors.
+/// The layer's stated name only selects which key must have signed it, so
+/// a file that claims another layer's name needs that layer's key.
+pub fn resolve_with(
+    bases: &[std::path::PathBuf],
+    trust: &LayerTrust,
+    repo: &Policy,
+) -> Result<(Policy, Vec<LayerRef>)> {
     use anyhow::Context;
     let mut layers = Vec::new();
-    let mut refs = Vec::new();
+    let mut refs: Vec<LayerRef> = Vec::new();
     for b in bases {
         let mut att_path = b.as_os_str().to_owned();
         att_path.push(".att.json");
@@ -242,15 +279,70 @@ pub fn resolve(
                 att_path.display()
             )
         })?;
-        super::attest::require(&att, b, PURPOSE, key)?;
         let lp = Policy::load(b)?;
+        let name = lp.policy.policy.name.clone();
+        if refs.iter().any(|r| r.name == name) {
+            bail!(
+                "two base policies are named `{name}` ({}): each layer needs its own name",
+                b.display()
+            );
+        }
+        let key = trust
+            .named
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, k)| k.as_path())
+            .or(trust.default_key)
+            .with_context(|| {
+                format!(
+                    "no key for policy layer `{name}` ({}): give --layer-key-for {name}=<public key>",
+                    b.display()
+                )
+            })?;
+        if let Some(ring) = trust.keyring {
+            ring.check_file(key, &format!("layer:{name}"))?;
+        }
+        super::attest::require(&att, b, PURPOSE, key)?;
+        let serial = lp.policy.policy.serial;
+        let logged = trust
+            .logged_serial
+            .get(&(name.clone(), att.key_id.to_ascii_lowercase()))
+            .copied();
+        let floor = match (trust.min_serial.get(&name).copied(), logged) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(floor) = floor {
+            match serial {
+                None => bail!(
+                    "policy layer `{name}` states no serial, but serial {floor} or later is required"
+                ),
+                Some(s) if s < floor => bail!(
+                    "policy layer `{name}` is serial {s}, older than {floor}: refusing a rolled-back layer"
+                ),
+                _ => {}
+            }
+        }
         refs.push(LayerRef {
-            name: lp.policy.policy.name.clone(),
+            name,
             path: lp.path.clone(),
             digest: lp.digest.clone(),
             key_id: att.key_id.clone(),
+            serial,
         });
         layers.push(lp.policy);
+    }
+    // A key or floor named for a layer that is not there means the layer
+    // was dropped or replaced: refuse rather than ignore it.
+    for (n, _) in trust.named {
+        if !refs.iter().any(|r| &r.name == n) {
+            bail!("--layer-key-for names layer `{n}`, but no base policy is named `{n}`");
+        }
+    }
+    for n in trust.min_serial.keys() {
+        if !refs.iter().any(|r| &r.name == n) {
+            bail!("--min-layer-version names layer `{n}`, but no base policy is named `{n}`");
+        }
     }
     layers.push(repo.clone());
     Ok((merge_all(&layers)?, refs))
