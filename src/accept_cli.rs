@@ -118,18 +118,60 @@ pub struct GateArgs {
     pub format: GateFormat,
     /// Organisation or team base policy, outermost first; repeatable. The
     /// --policy layer may only tighten them (a loosening is an error)
-    #[arg(long = "base-policy", requires = "layer_key")]
+    #[arg(long = "base-policy")]
     pub base_policies: Vec<PathBuf>,
     /// Public key every base policy must be signed with (`attest sign
-    /// --purpose policy-layer`, in `<file>.att.json`)
+    /// --purpose policy-layer`, in `<file>.att.json`), unless
+    /// --layer-key-for names one for that layer
     #[arg(long)]
     pub layer_key: Option<PathBuf>,
+    /// Key for one policy layer, by the name in its [policy]: NAME=PATH;
+    /// repeatable. A team key then cannot sign the org layer
+    #[arg(long = "layer-key-for", value_parser = parse_named_path)]
+    pub layer_keys: Vec<(String, PathBuf)>,
+    /// Lowest serial accepted for a policy layer: NAME=N; repeatable
+    #[arg(long = "min-layer-version", value_parser = parse_named_serial)]
+    pub min_layer_versions: Vec<(String, u64)>,
+    /// Keyring (TOML): every key the gate uses must hold the role for its
+    /// use (evidence, approval, decision, layer:<name>) and be inside its
+    /// validity window
+    #[arg(long)]
+    pub keyring: Option<PathBuf>,
     /// Key revocation list: the gate refuses to use a revoked key
     #[arg(long)]
     pub revoked: Option<PathBuf>,
-    /// Append the decision record to this transparency log
+    /// Append the decision record to this transparency log. Keys revoked in
+    /// the log are refused, and a policy layer older than the newest serial
+    /// the log has recorded for it is refused (rollback protection)
     #[arg(long)]
     pub log: Option<PathBuf>,
+    /// A signed checkpoint the log must still hold, so a truncated or
+    /// replaced log is not taken as the anchor for revocation and rollback
+    #[arg(long, requires_all = ["log", "log_key"])]
+    pub log_checkpoint: Option<PathBuf>,
+    /// Public key the --log-checkpoint must be signed with
+    #[arg(long, requires = "log_checkpoint")]
+    pub log_key: Option<PathBuf>,
+}
+
+fn parse_named_path(s: &str) -> std::result::Result<(String, PathBuf), String> {
+    match s.split_once('=') {
+        Some((n, p)) if !n.trim().is_empty() && !p.is_empty() => {
+            Ok((n.trim().to_string(), PathBuf::from(p)))
+        }
+        _ => Err(format!("expected NAME=PATH, not {s:?}")),
+    }
+}
+
+fn parse_named_serial(s: &str) -> std::result::Result<(String, u64), String> {
+    match s.split_once('=') {
+        Some((n, v)) if !n.trim().is_empty() => v
+            .trim()
+            .parse::<u64>()
+            .map(|v| (n.trim().to_string(), v))
+            .map_err(|_| format!("expected NAME=N with N a whole number, not {s:?}")),
+        _ => Err(format!("expected NAME=N, not {s:?}")),
+    }
 }
 
 #[derive(Debug, Args)]
@@ -178,6 +220,15 @@ pub struct CheckDecisionArgs {
     /// Key revocation list: a decision signed by a revoked key does not verify
     #[arg(long)]
     pub revoked: Option<PathBuf>,
+    /// Keyring: each key the decision relies on must hold the role for its
+    /// use and have been inside its validity window when the decision was
+    /// made
+    #[arg(long)]
+    pub keyring: Option<PathBuf>,
+    /// Transparency log the decision must be recorded in; keys revoked in
+    /// the log before the decision was logged make it fail
+    #[arg(long)]
+    pub log: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -263,22 +314,114 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         Some(p) => keys::RevocationList::load(p)?,
         None => keys::RevocationList::default(),
     };
-    for (what, k) in [
+    let mut configured: Vec<(String, &Path)> = [
         ("--evidence-key", a.evidence_key.as_deref()),
         ("--approver-key", a.approver_key.as_deref()),
         ("--layer-key", a.layer_key.as_deref()),
         ("--sign-key", a.sign_key.as_deref()),
-    ] {
-        refuse_revoked(&revoked, what, k)?;
+    ]
+    .into_iter()
+    .filter_map(|(w, k)| k.map(|k| (w.to_string(), k)))
+    .collect();
+    for (n, k) in &a.layer_keys {
+        configured.push((format!("--layer-key-for {n}"), k.as_path()));
+    }
+    for (what, k) in &configured {
+        refuse_revoked(&revoked, what, Some(k))?;
+    }
+    // The log is the trust anchor for revocation and rollback: read it
+    // before anything is decided, and refuse a log that does not verify.
+    let mut logged_serial = Default::default();
+    if let (Some(log), Some(cp), Some(key)) = (&a.log, &a.log_checkpoint, &a.log_key) {
+        let v = translog::verify(log, Some((&load_checkpoint(cp)?, key.as_path())))?;
+        if !v.valid {
+            anyhow::bail!(
+                "{} does not hold checkpoint {}: {}",
+                log.display(),
+                cp.display(),
+                v.reason.unwrap_or_default()
+            );
+        }
+    }
+    if let Some(log) = &a.log
+        && log.exists()
+    {
+        let entries = translog::read(log)?;
+        if let Err(why) = translog::verify_entries(&entries) {
+            anyhow::bail!("{} does not verify: {why}", log.display());
+        }
+        let in_log = translog::revocations(&entries);
+        for (what, k) in &configured {
+            let id = keys::key_id(k)?;
+            if let Some(at) = in_log.get(&id) {
+                anyhow::bail!(
+                    "{what} {} (key id {id}) was revoked at entry {at} of {}",
+                    k.display(),
+                    log.display()
+                );
+            }
+        }
+        // Floors come only from decisions this gate's own key signed, so
+        // a record anyone could append cannot raise them. Without a
+        // signing key, every logged decision counts.
+        let own_key = match &a.sign_key {
+            Some(k) => {
+                let pem = codeproof::signer::SignerRef::parse(k)?.public_key_pem()?;
+                let mut f = tempfile::NamedTempFile::new()?;
+                std::io::Write::write_all(&mut f, &pem)?;
+                Some(f)
+            }
+            None => None,
+        };
+        logged_serial = translog::layer_serials(&entries, |record| match &own_key {
+            None => true,
+            Some(f) => serde_json::from_str::<Decision>(record)
+                .ok()
+                .and_then(|d| d.verify(Some(f.path())).ok())
+                .unwrap_or(false),
+        });
+    }
+    let mut min_serial: std::collections::BTreeMap<String, u64> = Default::default();
+    for (n, v) in &a.min_layer_versions {
+        let m = min_serial.entry(n.clone()).or_insert(*v);
+        *m = (*m).max(*v);
+    }
+    let keyring = match &a.keyring {
+        Some(p) => Some(keys::Keyring::load(p)?),
+        None => None,
+    };
+    if let Some(ring) = &keyring {
+        for (role, k) in [
+            ("evidence", a.evidence_key.as_deref()),
+            ("approval", a.approver_key.as_deref()),
+            ("decision", a.sign_key.as_deref()),
+        ] {
+            if let Some(k) = k {
+                ring.check_file(k, role)?;
+            }
+        }
     }
     let mut policy = Policy::load(&a.policy)?;
     let mut layer_refs = Vec::new();
-    if let Some(key) = &a.layer_key
-        && !a.base_policies.is_empty()
-    {
-        let (merged, refs) = policy_layers::resolve(&a.base_policies, key, &policy.policy)?;
+    if !a.base_policies.is_empty() {
+        if a.layer_key.is_none() && a.layer_keys.is_empty() {
+            anyhow::bail!("--base-policy needs --layer-key or --layer-key-for NAME=PATH");
+        }
+        let (merged, refs) = policy_layers::resolve_with(
+            &a.base_policies,
+            &policy_layers::LayerTrust {
+                default_key: a.layer_key.as_deref(),
+                named: &a.layer_keys,
+                keyring: keyring.as_ref(),
+                min_serial,
+                logged_serial,
+            },
+            &policy.policy,
+        )?;
         policy.policy = merged;
         layer_refs = refs;
+    } else if !a.layer_keys.is_empty() || !a.min_layer_versions.is_empty() {
+        anyhow::bail!("--layer-key-for and --min-layer-version apply to --base-policy layers");
     }
     let mut reports = Vec::with_capacity(a.reports.len());
     let mut evidence = Vec::with_capacity(a.reports.len());
@@ -428,6 +571,100 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
     let d: Decision = serde_json::from_str(&raw)
         .with_context(|| format!("{} is not a decision record", a.decision.display()))?;
     let mut ok = d.verify(a.verify_key.as_deref())?;
+    // Every key the record relies on, with the role it acted in.
+    let mut used: Vec<(String, String, String)> = Vec::new();
+    if let Some(sig) = &d.signature {
+        used.push((
+            "decision signature".into(),
+            "decision".into(),
+            sig.key_id.clone(),
+        ));
+    }
+    for l in &d.policy.layers {
+        used.push((
+            format!("policy layer {}", l.name),
+            format!("layer:{}", l.name),
+            l.key_id.clone(),
+        ));
+    }
+    if let Some(k) = &d.protection.approver_key_id {
+        used.push(("approval".into(), "approval".into(), k.clone()));
+    }
+    for e in &d.evidence {
+        if let Some(k) = &e.key_id {
+            used.push((format!("evidence {}", e.path), "evidence".into(), k.clone()));
+        }
+    }
+    if let Some(p) = &a.keyring {
+        let ring = keys::Keyring::load(p)?;
+        // The keyring vouches for keys, so the signature must verify
+        // against the keyring's copy of the key it claims.
+        match &d.signature {
+            None => {
+                println!("Decision record is not signed, and --keyring requires a signature");
+                ok = false;
+            }
+            Some(sig) => {
+                // A key outside the keyring is reported with the others below.
+                if let Ok(entry) = ring.check(&sig.key_id, "decision", d.decided_at)
+                    && !d.verify(Some(entry.public_key.as_path()))?
+                {
+                    println!(
+                        "Decision record's signature does not verify against keyring key {}",
+                        sig.key_id
+                    );
+                    ok = false;
+                }
+            }
+        }
+        for (what, role, id) in &used {
+            if let Err(why) = ring.check(id, role, d.decided_at) {
+                println!("Decision record's {what}: {why:#}");
+                ok = false;
+            }
+        }
+    }
+    if let Some(log) = &a.log {
+        let entries = translog::read(log)?;
+        match translog::verify_entries(&entries) {
+            Err(why) => {
+                println!("{} does not verify: {why}", log.display());
+                ok = false;
+            }
+            Ok(_) => {
+                // The logged record must itself be an intact decision with
+                // this digest, not a stub that only names it.
+                let logged = entries.iter().find(|e| {
+                    e.kind == "decision"
+                        && serde_json::from_str::<Decision>(&e.record)
+                            .ok()
+                            .filter(|l| l.decision_digest == d.decision_digest)
+                            .and_then(|l| l.verify(None).ok())
+                            .unwrap_or(false)
+                });
+                match logged {
+                    None => {
+                        println!("Decision record is not in {}", log.display());
+                        ok = false;
+                    }
+                    Some(e) => {
+                        let revoked = translog::revocations(&entries);
+                        for (what, _, id) in &used {
+                            if let Some(&at) = revoked.get(&id.to_ascii_lowercase())
+                                && at < e.seq
+                            {
+                                println!(
+                                    "Decision record relies on key {id} ({what}), revoked at entry {at}, before it was logged at entry {}",
+                                    e.seq
+                                );
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Some(p) = &a.revoked {
         let revoked = keys::RevocationList::load(p)?;
         let mut named: Vec<(String, &str)> = Vec::new();
@@ -2098,12 +2335,42 @@ pub enum AuditCommand {
         /// Key revocation list: a checkpoint signed by a revoked key fails
         #[arg(long)]
         revoked: Option<PathBuf>,
+        /// Public key of a trusted witness; repeatable
+        #[arg(long = "witness-key", requires = "checkpoint")]
+        witness_keys: Vec<PathBuf>,
+        /// How many distinct trusted witnesses must have countersigned the
+        /// checkpoint
+        #[arg(long, default_value_t = 0, requires = "checkpoint")]
+        witnesses: usize,
+        /// Keyring: the checkpoint key must hold the role `log`, and only
+        /// witness keys holding `witness` count, each at its signing time
+        #[arg(long, requires = "checkpoint")]
+        keyring: Option<PathBuf>,
     },
     /// Sign the log's current head and size
     Checkpoint {
         log: PathBuf,
         #[arg(long)]
         sign_key: PathBuf,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Countersign a checkpoint as a witness, after checking that your own
+    /// copy of the log holds its head (and still holds the checkpoint you
+    /// witnessed before, if given)
+    Cosign {
+        /// The witness's copy of the log
+        log: PathBuf,
+        /// The checkpoint to countersign
+        #[arg(long)]
+        checkpoint: PathBuf,
+        /// The witness's private key
+        #[arg(long)]
+        sign_key: PathBuf,
+        /// A checkpoint this witness signed earlier: the new one must extend it
+        #[arg(long)]
+        previous: Option<PathBuf>,
+        /// Write the countersigned checkpoint here (default: stdout)
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
@@ -2115,6 +2382,13 @@ pub enum AuditCommand {
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
+}
+
+fn load_checkpoint(p: &Path) -> Result<translog::Checkpoint> {
+    serde_json::from_str::<translog::Checkpoint>(
+        &fs::read_to_string(p).with_context(|| format!("Failed to read {}", p.display()))?,
+    )
+    .with_context(|| format!("{} is not a log checkpoint", p.display()))
 }
 
 pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
@@ -2141,15 +2415,15 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             checkpoint,
             key,
             revoked,
+            witness_keys,
+            witnesses,
+            keyring,
         } => {
+            if witnesses > witness_keys.len() {
+                anyhow::bail!("--witnesses {witnesses} needs at least that many --witness-key");
+            }
             let cp = match &checkpoint {
-                Some(p) => Some(
-                    serde_json::from_str::<translog::Checkpoint>(
-                        &fs::read_to_string(p)
-                            .with_context(|| format!("Failed to read {}", p.display()))?,
-                    )
-                    .with_context(|| format!("{} is not a log checkpoint", p.display()))?,
-                ),
+                Some(p) => Some(load_checkpoint(p)?),
                 None => None,
             };
             if let (Some(c), Some(p)) = (&cp, &revoked)
@@ -2161,7 +2435,43 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 );
                 return Ok(ExitCode::from(1));
             }
-            let v = translog::verify(&log, cp.as_ref().zip(key.as_deref()))?;
+            let mut witness_keys = witness_keys;
+            if let (Some(c), Some(p)) = (&cp, &keyring) {
+                let ring = keys::Keyring::load(p)?;
+                if let Err(why) = ring.check(&c.key_id, "log", c.signed_at) {
+                    println!("INVALID: checkpoint key: {why:#}");
+                    return Ok(ExitCode::from(1));
+                }
+                let mut kept = Vec::new();
+                for k in witness_keys {
+                    let id = keys::key_id(&k)?;
+                    let at = c
+                        .witnesses
+                        .iter()
+                        .find(|w| w.key_id.eq_ignore_ascii_case(&id))
+                        .map_or(c.signed_at, |w| w.signed_at);
+                    match ring.check(&id, "witness", at) {
+                        Ok(_) => kept.push(k),
+                        Err(why) => eprintln!("not counting witness {}: {why:#}", k.display()),
+                    }
+                }
+                witness_keys = kept;
+            }
+            if let (Some(c), Some(p)) = (&cp, &revoked) {
+                let list = keys::RevocationList::load(p)?;
+                if let Some(w) = c.witnesses.iter().find(|w| list.is_revoked(&w.key_id)) {
+                    println!("INVALID: witness key {} is revoked", w.key_id);
+                    return Ok(ExitCode::from(1));
+                }
+            }
+            let v = translog::verify_with(
+                &log,
+                &translog::VerifyOptions {
+                    checkpoint: cp.as_ref().zip(key.as_deref()),
+                    witness_keys: &witness_keys,
+                    witnesses,
+                },
+            )?;
             if v.valid {
                 println!(
                     "VALID: {} entries{}",
@@ -2186,6 +2496,31 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 &format!("{}\n", serde_json::to_string_pretty(&c)?),
                 output.as_deref(),
             )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        AuditCommand::Cosign {
+            log,
+            checkpoint,
+            sign_key,
+            previous,
+            output,
+        } => {
+            let cp = load_checkpoint(&checkpoint)?;
+            let prev = match &previous {
+                Some(p) => Some(load_checkpoint(p)?),
+                None => None,
+            };
+            let c = translog::cosign(&log, &cp, &sign_key, prev.as_ref())?;
+            write_or_print(
+                &format!("{}\n", serde_json::to_string_pretty(&c)?),
+                output.as_deref(),
+            )?;
+            eprintln!(
+                "witnessed {} entries at {} ({} witness signature(s))",
+                c.size,
+                c.head,
+                c.witnesses.len()
+            );
             Ok(ExitCode::SUCCESS)
         }
         AuditCommand::Export {

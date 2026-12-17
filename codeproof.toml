@@ -497,3 +497,11 @@ criticality = "critical"
 files = ["src/accept/translog.rs", "src/accept/policy_layers.rs", "src/accept/keys.rs", "src/accept/fleet.rs", "src/annotations.rs", "src/lsp.rs", "src/api_http.rs"]
 tests = ["CP-60"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-61"
+title = "Keys and trust anchors: file, command and PKCS#11 signers whose signatures are checked before use; keyrings with roles and validity windows; revocation anchored in the transparency log so earlier entries keep their standing; policy-layer serials with rollback refused against the log and pinned floors; a key bound to each layer; checkpoint witnesses that refuse a rewritten log; a log lock taken over only from a gone writer on the same host"
+criticality = "critical"
+files = ["src/signer.rs", "src/accept/keys.rs", "src/accept/translog.rs", "src/accept/policy_layers.rs"]
+tests = ["CP-61"]
+min_assertions = 10

@@ -375,53 +375,13 @@ pub fn generate_ed25519_keypair(out_dir: &Path) -> Result<(PathBuf, PathBuf)> {
 
 /// Seals `report.proof_hash` and signs it with an Ed25519 private key PEM via OpenSSL.
 pub fn sign_report_ed25519(report: &mut VerificationReport, private_key_path: &Path) -> Result<()> {
-    if !private_key_path.exists() {
-        anyhow::bail!(
-            "Signing private key not found: {}",
-            private_key_path.display()
-        );
-    }
-    let pub_out = Command::new("openssl")
-        .args(["pkey", "-in"])
-        .arg(private_key_path)
-        .arg("-pubout")
-        .output()
-        .context("Failed to derive Ed25519 public key via `openssl pkey`")?;
-    if !pub_out.status.success() {
-        anyhow::bail!(
-            "Failed to read Ed25519 private key {}: {}",
-            private_key_path.display(),
-            String::from_utf8_lossy(&pub_out.stderr).trim()
-        );
-    }
-    let key_id = compute_public_key_id(&pub_out.stdout);
-
+    let signer = crate::signer::SignerRef::parse(private_key_path)?;
+    // Fail on an unusable key before changing the report.
+    signer.public_key_pem()?;
     report.manifest.authenticity = AUTHENTICITY_ED25519_SIGNED.to_string();
     report.signature = None;
     seal_report(report)?;
-
-    let mut msg_file = NamedTempFile::new()?;
-    msg_file.write_all(report.proof_hash.as_bytes())?;
-    msg_file.flush()?;
-    let sig_file = NamedTempFile::new()?;
-
-    let sign_out = Command::new("openssl")
-        .args(["pkeyutl", "-sign", "-inkey"])
-        .arg(private_key_path)
-        .args(["-rawin", "-in"])
-        .arg(msg_file.path())
-        .arg("-out")
-        .arg(sig_file.path())
-        .output()
-        .context("Failed to sign proof artifact with `openssl pkeyutl`")?;
-    if !sign_out.status.success() {
-        anyhow::bail!(
-            "Ed25519 signing failed: {}",
-            String::from_utf8_lossy(&sign_out.stderr).trim()
-        );
-    }
-
-    let sig_bytes = fs::read(sig_file.path())?;
+    let (key_id, sig_bytes) = signer.sign(report.proof_hash.as_bytes())?;
     report.signature = Some(ArtifactSignature {
         algorithm: "ed25519".to_string(),
         key_id,
@@ -588,49 +548,12 @@ fn verify_ed25519_signature(
     Ok(verify_out.status.success())
 }
 
-/// Signs arbitrary bytes with an Ed25519 private key PEM via OpenSSL.
+/// Signs arbitrary bytes with an Ed25519 key: a private key PEM, or a
+/// `pkcs11:` or `command:` reference (see [`crate::signer`]).
 /// Returns `(key_id, signature_hex)`.
 pub fn sign_message_ed25519(message: &[u8], private_key_path: &Path) -> Result<(String, String)> {
-    if !private_key_path.exists() {
-        anyhow::bail!(
-            "Signing private key not found: {}",
-            private_key_path.display()
-        );
-    }
-    let pub_out = Command::new("openssl")
-        .args(["pkey", "-in"])
-        .arg(private_key_path)
-        .arg("-pubout")
-        .output()
-        .context("Failed to derive Ed25519 public key via `openssl pkey`")?;
-    if !pub_out.status.success() {
-        anyhow::bail!(
-            "Failed to read Ed25519 private key {}: {}",
-            private_key_path.display(),
-            String::from_utf8_lossy(&pub_out.stderr).trim()
-        );
-    }
-    let key_id = compute_public_key_id(&pub_out.stdout);
-    let mut msg_file = NamedTempFile::new()?;
-    msg_file.write_all(message)?;
-    msg_file.flush()?;
-    let sig_file = NamedTempFile::new()?;
-    let out = Command::new("openssl")
-        .args(["pkeyutl", "-sign", "-inkey"])
-        .arg(private_key_path)
-        .args(["-rawin", "-in"])
-        .arg(msg_file.path())
-        .arg("-out")
-        .arg(sig_file.path())
-        .output()
-        .context("Failed to run `openssl pkeyutl -sign`")?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "Ed25519 signing failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok((key_id, hex::encode(fs::read(sig_file.path())?)))
+    let (key_id, sig) = crate::signer::SignerRef::parse(private_key_path)?.sign(message)?;
+    Ok((key_id, hex::encode(sig)))
 }
 
 /// Verifies an Ed25519 signature over `message` against a public key PEM.

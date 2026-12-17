@@ -27,8 +27,11 @@ impl RevocationList {
             if id.is_empty() {
                 continue;
             }
-            if !(id.len() >= 8 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
-                bail!("line {}: {id:?} is not a key id (hex)", i + 1);
+            if !is_key_id(id) {
+                bail!(
+                    "line {}: {id:?} is not a key id (16 hex characters, as `codeproof` prints them)",
+                    i + 1
+                );
             }
             ids.insert(id.to_ascii_lowercase());
         }
@@ -54,8 +57,31 @@ impl RevocationList {
     }
 }
 
+/// Whether `s` has the form of a key id: 16 hex characters. Shorter or
+/// longer ids would never match a signature's id, so they are refused
+/// rather than silently ignored.
+pub fn is_key_id(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The key material of a PEM (its base64 body, whitespace removed), so
+/// two encodings of one key compare equal although their ids differ.
+pub fn pem_material(pem: &[u8]) -> String {
+    String::from_utf8_lossy(pem)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("-----"))
+        .flat_map(|l| l.chars().filter(|c| !c.is_whitespace()))
+        .collect()
+}
+
 /// The key id of a public or private key PEM, as signatures record it.
 pub fn key_id(path: &Path) -> Result<String> {
+    let signer = crate::signer::SignerRef::parse(path)?;
+    if signer.is_external() {
+        return Ok(crate::artifact::compute_public_key_id(
+            &signer.public_key_pem()?,
+        ));
+    }
     let pem =
         std::fs::read(path).with_context(|| format!("Failed to read key {}", path.display()))?;
     let text = String::from_utf8_lossy(&pem);
@@ -65,4 +91,167 @@ pub fn key_id(path: &Path) -> Result<String> {
         return Ok(id);
     }
     Ok(crate::artifact::compute_public_key_id(&pem))
+}
+
+/// A keyring (v0.33): which keys may sign what, and when.
+///
+/// ```toml
+/// [[key]]
+/// public_key = "org-2026.pub.pem"   # relative to the keyring file
+/// roles = ["layer:org", "log"]
+/// not_before = "2026-01-01T00:00:00Z"   # optional
+/// not_after = "2027-01-01T00:00:00Z"    # optional
+/// ```
+///
+/// Roles: `evidence`, `approval`, `decision`, `log`, `witness`, and
+/// `layer:<name>` for the policy layer named `<name>` (`layer:*` for any
+/// layer). A key is accepted only for a role it is given and inside its
+/// window. For a key being used now (signing, or a key the gate is about
+/// to trust), the window is checked against the clock. For an existing
+/// record it is checked against the time the record states it was made,
+/// which its signer chose: the window limits honest use of a key, while
+/// revocation in the transparency log is what stops a compromised one.
+#[derive(Debug, Clone, Default)]
+pub struct Keyring {
+    keys: Vec<KeyEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct KeyEntry {
+    pub id: String,
+    pub public_key: std::path::PathBuf,
+    pub roles: Vec<String>,
+    pub not_before: Option<jiff::Timestamp>,
+    pub not_after: Option<jiff::Timestamp>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyringFile {
+    #[serde(default)]
+    key: Vec<KeyFileEntry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyFileEntry {
+    public_key: std::path::PathBuf,
+    roles: Vec<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    not_before: Option<jiff::Timestamp>,
+    #[serde(default)]
+    not_after: Option<jiff::Timestamp>,
+}
+
+/// Roles a keyring may grant.
+pub const ROLES: &[&str] = &["evidence", "approval", "decision", "log", "witness"];
+
+fn valid_role(r: &str) -> bool {
+    ROLES.contains(&r)
+        || r.strip_prefix("layer:").is_some_and(|n| {
+            n == "*"
+                || (!n.is_empty()
+                    && n.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)))
+        })
+}
+
+impl Keyring {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read keyring {}", path.display()))?;
+        let file: KeyringFile = toml::from_str(&text)
+            .with_context(|| format!("{} is not a keyring", path.display()))?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let mut keys: Vec<KeyEntry> = Vec::new();
+        for (i, k) in file.key.into_iter().enumerate() {
+            let at = format!("{} key {}", path.display(), i + 1);
+            if k.roles.is_empty() {
+                bail!("{at}: no roles");
+            }
+            for r in &k.roles {
+                if !valid_role(r) {
+                    bail!("{at}: unknown role {r:?} (expected one of {ROLES:?} or layer:<name>)");
+                }
+            }
+            if let (Some(a), Some(b)) = (k.not_before, k.not_after)
+                && b <= a
+            {
+                bail!("{at}: not_after is not after not_before");
+            }
+            let public_key = dir.join(&k.public_key);
+            let pem = std::fs::read(&public_key)
+                .with_context(|| format!("{at}: Failed to read {}", public_key.display()))?;
+            if String::from_utf8_lossy(&pem).contains("PRIVATE KEY") {
+                bail!(
+                    "{at}: {} is a private key; a keyring holds public keys",
+                    public_key.display()
+                );
+            }
+            let id = crate::artifact::compute_public_key_id(&pem);
+            if let Some(stated) = &k.id
+                && !stated.eq_ignore_ascii_case(&id)
+            {
+                bail!(
+                    "{at}: states id {stated} but {} has id {id}",
+                    public_key.display()
+                );
+            }
+            if keys.iter().any(|e| e.id == id) {
+                bail!("{at}: key {id} is listed twice; give it every role in one entry");
+            }
+            keys.push(KeyEntry {
+                id,
+                public_key,
+                roles: k.roles,
+                not_before: k.not_before,
+                not_after: k.not_after,
+            });
+        }
+        if keys.is_empty() {
+            bail!("{} lists no keys", path.display());
+        }
+        Ok(Self { keys })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&KeyEntry> {
+        self.keys.iter().find(|k| k.id.eq_ignore_ascii_case(id))
+    }
+
+    /// The key `id` if it may act as `role` at `at`; otherwise why not.
+    pub fn check(&self, id: &str, role: &str, at: jiff::Timestamp) -> Result<&KeyEntry> {
+        let Some(k) = self.get(id) else {
+            bail!("key {id} is not in the keyring");
+        };
+        let granted = k
+            .roles
+            .iter()
+            .any(|r| r == role || (r == "layer:*" && role.starts_with("layer:")));
+        if !granted {
+            bail!(
+                "key {id} may not sign as {role} (its roles: {})",
+                k.roles.join(", ")
+            );
+        }
+        if let Some(nb) = k.not_before
+            && at < nb
+        {
+            bail!("key {id} is not valid until {nb} (used at {at})");
+        }
+        if let Some(na) = k.not_after
+            && at > na
+        {
+            bail!("key {id} expired at {na} (used at {at})");
+        }
+        Ok(k)
+    }
+
+    /// Checks a key file the operator configured, for use now.
+    pub fn check_file(&self, key: &Path, role: &str) -> Result<&KeyEntry> {
+        let id = key_id(key)?;
+        self.check(&id, role, jiff::Timestamp::now())
+            .with_context(|| format!("{} ({role})", key.display()))
+    }
 }

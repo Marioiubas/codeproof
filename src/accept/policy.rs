@@ -59,6 +59,12 @@ pub struct PolicyMeta {
     pub name: String,
     #[serde(default = "default_version")]
     pub version: String,
+    /// Monotonic release number of a policy layer (v0.33). The gate refuses
+    /// a layer older than `--min-layer-version` or than the highest serial
+    /// its transparency log has recorded for that layer, so an old signed
+    /// layer cannot be replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u64>,
     /// Subject kinds this policy accepts; empty accepts any.
     #[serde(default)]
     pub subjects: Vec<SubjectKind>,

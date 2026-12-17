@@ -84,12 +84,20 @@ The HTTP server can run as an organisation-wide service. See [OPERATIONS.md](OPE
   - Every entry hashes the previous one, so edits, deletions, insertions and reordering are detected.
   - Truncation of the tail, and wholesale replacement, are detected only against a signed checkpoint kept outside the writer's reach.
   - Appends verify the chain first and are serialised with a lock file on one host.
-  - *Residual:* the log is not a public transparency log (no witnesses or gossip). A writer that also controls every stored checkpoint can rewrite history.
+  - *Residual:* the log is not a public transparency log (no gossip). Since 0.33, witnesses countersign checkpoints after checking their own copies; a writer that controls every stored checkpoint and every witness can still rewrite history.
   - *Residual:* integrity holds only up to the last checkpoint stored out of the writer's reach. Entries after it can be rewritten, with the chain recomputed, without detection.
 - **Revocation.**
   - The gate refuses a run in which any configured key (evidence, approver, layer, signing) is revoked.
   - `check-decision` and `audit verify-log` reject signatures by revoked keys.
-  - *Residual:* signatures carry no trusted time, so revocation is all-or-nothing, and keys are PEM files until KMS and HSM backends land (0.33).
+  - *Residual:* a revocation *list* (`--revoked`) is all-or-nothing, because signatures carry no trusted time. Revocation entries in the log (0.33) are anchored by position instead: entries before them keep their standing.
+
+## 8. Keys and Trust Anchors (since v0.33.0)
+
+- **Signers.** `command:` and `pkcs11:` references come only from the command line. Their output is bounded (60 s, 64 KiB) and each signature is verified against the signer's reported public key before use. *Residual:* the operator trusts the program or HSM it names; a `command:` program runs with CodeProof's privileges.
+- **Roles and windows.** A keyring limits each key to its roles (a team key cannot act as `layer:org`) and to a validity window. *Residual:* the window is checked against the time a record states, which its signer chose; it bounds honest use, not a compromised key.
+- **Rollback.** A layer's serial must not fall below the highest the log has recorded for that layer name and key (from decisions the gate's own key signed), or a pinned floor. Named keys and floors must match a layer, and layer names are unique. *Residual:* without `--log` or `--min-layer-version`, an older validly signed layer is accepted; the first layer the log sees sets the floor; a gate that does not sign trusts every logged decision for floors; without `--log-checkpoint`, a deleted or truncated log forgets revocations and floors.
+- **Witnesses.** A witness signs only a checkpoint its own copy of the log holds, extending the one it signed before. Witnesses are counted by distinct key material, never including the log key. *Residual:* witnesses that share one copy of the log add no independence; `cosign` does not check the log key's signature on the checkpoint (`verify-log` does).
+- **Lock takeover.** Only a lock from this host and PID namespace whose process has exited is removed. *Residual:* a pid reused by an unrelated process keeps the lock until removed by hand (fails closed); two writers taking over the same stale lock at the same instant can both proceed (not reproduced in 300 trials); hosts must not share the log over a network filesystem.
 - **Annotations and the language server.**
   - GitHub workflow commands are escaped (`%`, CR, LF; `:` and `,` in properties), so repository text cannot inject `::add-mask::` or other commands.
   - The language server caps a message at 16 MiB and answers unknown requests with an error.

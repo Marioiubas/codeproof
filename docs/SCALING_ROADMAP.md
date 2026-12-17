@@ -630,6 +630,17 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - PKCS#11 bindings are unsafe FFI. Mitigation: they are feature-gated and off in the default build, and the `command` signer covers cloud KMS.
 - Keyring migration. Mitigation: a single-key configuration keeps working as a keyring with one key of every role. It warns once.
 
+**Status: shipped.** Deviations:
+- There is no `Signer` trait or `pkcs11` crate. A signer reference is a `file`, `command:` or `pkcs11:` value of the existing key options. PKCS#11 goes through the OpenSSL `pkcs11` provider via the `openssl` CLI, so there is no FFI and no feature gate. The SoftHSM CI job signs a checkpoint and a decision.
+- The layer version is `serial` (a whole number), because `[policy] version` was already free-form text.
+- The keyring is opt-in (`--keyring`); without one, the single-key options work as before, with no warning.
+- Witnesses use a new `audit cosign` command rather than `checkpoint --cosign`. The consistency check is done by the witness on its own copy of the log (`--previous` must be a prefix), not by a Merkle consistency proof.
+- The lock takeover is reported on stderr, not written into the log.
+- Rotation is covered by `not_before`/`not_after`, checked against the record's own time; revocation is anchored by log position.
+- The debug pass confirmed 11 findings, all fixed with regression tests before release (see the 0.33.0 changelog). The two high ones were `check-decision --keyring` not verifying the signature, and a named layer that could be swapped for a copy of another. Added in response: `gate --log-checkpoint/--log-key`, `verify-log --keyring`, serial floors keyed by layer key and counted only from decisions the gate's own key signed, PID-namespace-aware lock takeover, and process-group signer timeouts (`CODEPROOF_SIGNER_TIMEOUT_SECS`).
+- Mutation testing: 47 mutants, 46 caught; the survivor is equivalent.
+- Residuals: a gate that does not sign trusts every logged decision for serial floors; two writers taking over one stale lock at the same instant can both proceed (not reproduced in 300 trials).
+
 ---
 
 ### v0.34.0: Service hardening and observability
