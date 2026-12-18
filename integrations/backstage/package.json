@@ -1,0 +1,22 @@
+{
+  "name": "@codeproof/backstage-plugin-fleet",
+  "version": "0.34.0",
+  "description": "Backstage plugin showing CodeProof fleet reports (codeproof fleet report --format json)",
+  "license": "MIT",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "backstage": {
+    "role": "frontend-plugin",
+    "pluginId": "codeproof-fleet"
+  },
+  "files": [
+    "src",
+    "fleet-report.schema.json"
+  ],
+  "peerDependencies": {
+    "@backstage/core-components": "^0.17.0",
+    "@backstage/core-plugin-api": "^1.10.0",
+    "react": "^18.0.0",
+    "react-use": "^17.0.0"
+  }
+}

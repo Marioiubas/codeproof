@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://codeproof.dev/schemas/fleet-report/1",
+  "title": "CodeProof fleet report (codeproof-fleet/1)",
+  "description": "Output of `codeproof fleet report --format json`. Fields may be added within schema codeproof-fleet/1; none are removed or renamed.",
+  "type": "object",
+  "required": ["schema", "generated_at", "repositories", "summary"],
+  "properties": {
+    "schema": {"type": "string", "enum": ["codeproof-fleet/1"]},
+    "generated_at": {"type": "string"},
+    "repositories": {"type": "array", "items": {"$ref": "#/$defs/repository"}},
+    "summary": {
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    }
+  },
+  "$defs": {
+    "verdict": {"type": "string", "enum": ["pass", "fail", "inconclusive", "info"]},
+    "point": {
+      "type": "object",
+      "required": ["generated_at", "file", "verdict", "checks", "passed", "pass_rate", "integrity", "digest", "anchor"],
+      "properties": {
+        "generated_at": {"type": "string"},
+        "file": {"type": "string"},
+        "verdict": {"$ref": "#/$defs/verdict"},
+        "checks": {"type": "integer", "minimum": 0},
+        "passed": {"type": "integer", "minimum": 0},
+        "pass_rate": {"type": ["number", "null"]},
+        "integrity": {"type": "string", "enum": ["signed", "sealed", "unverified", "broken"]},
+        "digest": {"type": "string"},
+        "anchor": {"type": "string", "enum": ["log", "signed", "self-reported"]},
+        "log_seq": {"type": "integer", "minimum": 0}
+      }
+    },
+    "repository": {
+      "type": "object",
+      "required": ["name", "directory", "latest", "trend", "pass_rate_change", "history", "skipped", "latest_basis", "unanchored"],
+      "properties": {
+        "name": {"type": "string"},
+        "directory": {"type": "string"},
+        "latest": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/point"}]},
+        "trend": {"type": "array", "items": {"$ref": "#/$defs/verdict"}},
+        "pass_rate_change": {"type": ["number", "null"]},
+        "history": {"type": "array", "items": {"$ref": "#/$defs/point"}},
+        "skipped": {"type": "array", "items": {"type": "string"}},
+        "latest_basis": {"type": "string", "enum": ["log", "signed", "self-reported"]},
+        "unanchored": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

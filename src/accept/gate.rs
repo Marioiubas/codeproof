@@ -309,6 +309,10 @@ pub struct Decision {
     pub reasons: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// OpenTelemetry trace id of the run that made the decision, when
+    /// tracing was on (v0.34; covered by the digest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
     pub decision_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<DecisionSignature>,
@@ -492,6 +496,20 @@ pub fn decide(
     reports: &[AcceptanceReport],
     opts: &GateOptions,
 ) -> Result<Decision> {
+    let mut span = crate::telemetry::span("gate.decide");
+    let d = decide_inner(policy, reports, opts);
+    match &d {
+        Ok(d) => span.attr("codeproof.outcome", d.outcome.label()),
+        Err(e) => span.error(&format!("{e:#}")),
+    }
+    d
+}
+
+fn decide_inner(
+    policy: &LoadedPolicy,
+    reports: &[AcceptanceReport],
+    opts: &GateOptions,
+) -> Result<Decision> {
     let protection = check_protection(policy, opts)?;
     let rules = evaluate(&policy.policy, reports);
 
@@ -602,6 +620,7 @@ pub fn decide(
         rules,
         reasons,
         warnings,
+        trace_id: crate::telemetry::trace_id(),
         decision_digest: String::new(),
         signature: None,
     };

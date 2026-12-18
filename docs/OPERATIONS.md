@@ -1,8 +1,9 @@
 # Running CodeProof for an organisation
 
-This guide covers what 0.32 added for running CodeProof as a shared service:
-the HTTP server, layered policies, the transparency log, key revocation,
-the fleet view and the CI and editor integrations. Each section states what
+This guide covers running CodeProof as a shared service: the HTTP server
+(with fair scheduling, deadlines, OIDC and tracing from 0.34), layered
+policies, the transparency log, keys, the fleet view and the CI and editor
+integrations. Each section states what
 the feature guarantees and what it does not.
 
 ## The HTTP server
@@ -48,14 +49,15 @@ name = "payments"
 token_env = "CP_TOKEN_PAYMENTS"   # the token stays in the environment
 rate_per_minute = 120             # token bucket; bursts up to this size
 max_in_flight = 4                 # analysis requests queued or running
+weight = 2                        # share of the workers (1 to 100; default 1)
 ```
 
-Each tenant authenticates with its own bearer token. Tokens must be at least 16 characters, and no two tenants may share one.
+Each tenant authenticates with its own bearer token, or, with OIDC (below), with a JWT naming it. A tenant without `token_env` can sign in only through OIDC. Tokens must be at least 16 characters, and no two tenants may share one.
 
 - **Comparison.** A presented token is compared in constant time against every tenant's token, so response timing does not reveal which tenant's token came close.
 - **Rate limit.** A tenant over its request rate gets 429 with `Retry-After`.
 - **In-flight cap.** A tenant at its in-flight cap gets 429. One tenant can fill the shared queue only up to its own cap.
-- **The queue.** The queue is shared and first come, first served. It is not split per tenant.
+- **Fair scheduling (0.34).** Each tenant has its own queue, within the shared `--queue` bound. Workers take requests by deficit round-robin: in each round a tenant with waiting requests is served up to `weight` requests before the next tenant's turn. Callers without a tenant (no tenants file) share one queue. A tenant flooding the server therefore delays another by at most the other tenants' weights' worth of requests, however many it sends. The `--queue` bound is shared, so keep each tenant's `max_in_flight` well below it: a tenant allowed to fill the whole queue can still make others wait for a slot (503).
 
 ### Metrics
 
@@ -71,13 +73,53 @@ Each tenant authenticates with its own bearer token. Tokens must be at least 16 
 | `codeproof_api_workers` | gauge | workers running |
 | `codeproof_api_workers_busy` | gauge | workers analysing now |
 | `codeproof_api_tenant_in_flight{tenant}` | gauge | requests per tenant, queued or running |
+| `codeproof_api_tenant_queued{tenant}` | gauge | requests per tenant waiting for a worker (0.34) |
+| `codeproof_api_queue_wait_seconds_sum`, `_count` | summary | time waited for a worker, by tenant (0.34) |
+
+Each analysis reply carries `Server-Timing: queue;dur=<ms>, total;dur=<ms>`, so a client can tell queueing from analysis.
 
 The `tenant` label is set only after the tenant's token has been checked.
 
+### Deadlines
+
+```bash
+codeproof api --listen … --analysis-timeout 120
+```
+
+- An analysis request that has not finished `--analysis-timeout` seconds after it was accepted (queue time included) is answered `504 Gateway Timeout` with `"verdict": "INCONCLUSIVE"` and error code `deadline_exceeded`. A partial analysis is never returned, and never as a pass.
+- Analysis checks the deadline between files and between phases (analysis, tests, mutation, contracts), so a worker stops within one file's work and takes the next request. A request whose deadline passes while it is queued is not started.
+- The caller waits at most two seconds past the deadline for the worker; a test command already running is bounded by `test_timeout_secs`, not by the deadline.
+
+### OIDC bearer tokens
+
+```bash
+codeproof api --listen … --tenants tenants.toml \
+  --oidc-issuer https://token.actions.githubusercontent.com \
+  --oidc-audience codeproof --oidc-jwks /etc/codeproof/jwks.json \
+  --oidc-tenant-claim codeproof_tenant
+```
+
+A bearer token with three dot-separated parts is validated as a JWT:
+
+- The algorithm must be `RS256` (RSA ≥ 2048 bits), `ES256` (P-256) or `EdDSA` (Ed25519). `none`, HMAC algorithms and headers with `crit` are refused.
+- The key is chosen by `kid` from the pinned JWKS file, or is the only key of the right type. Keys whose `use` is not `sig` are ignored. The signature is checked with the `openssl` command.
+- `iss` must equal `--oidc-issuer`; `aud` must equal or contain `--oidc-audience`; `exp` is required; `exp`, `nbf` and `iat` are checked with 60 s leeway.
+- The tenant claim must name a tenant in the tenants file (403 otherwise), whose rate, in-flight cap and weight then apply.
+- The JWKS file is re-read when it changes, so keys rotate without a restart. CodeProof does not fetch it: pin it from your issuer (for example with a scheduled job) so that which keys are trusted stays your decision.
+- A verified token is cached until it expires, so a client reusing a token pays for one signature check.
+
+### Tracing
+
+`--otel-file spans.jsonl` (or `CODEPROOF_OTEL_FILE`) on any command appends OpenTelemetry spans as OTLP/JSON, one `ExportTraceServiceRequest` per line, which an OpenTelemetry Collector's `otlpjsonfile` receiver can ship.
+
+- Every command has a root span (`codeproof verify`, `codeproof gate`, …) with phases beneath it (`verify.analyze`, `verify.tests`, `verify.mutation`, `verify.contracts`, `scan.analyze`, `gate.decide`).
+- The server writes an `api.request` span per request (method, route, status, tenant) and an `api.analyse` span on the worker. A W3C `traceparent` header continues the caller's trace; a malformed one starts a new trace.
+- With tracing on, `gate` records the trace id in the decision (`trace_id`, covered by the decision digest), so a decision can be found in the traces and the reverse.
+
 ### Not built in
 
-- **TLS, mTLS and OIDC.** Terminate them at a reverse proxy, and have the proxy forward the bearer token.
-- **Mapping identities to tokens.** With OIDC, the proxy is where an identity becomes a tenant token.
+- **TLS and mTLS.** Terminate them at a reverse proxy, and have the proxy forward the bearer token.
+- **Fetching the JWKS** and **OTLP/HTTP export**: see above; both are left to the operator's tooling.
 
 ## Policy layers
 
@@ -263,7 +305,13 @@ search     reports/search
 codeproof fleet report --repos repos.txt --format markdown
 ```
 
-- Each repository is summarised by its latest report, by `generated_at`.
+- Each repository is summarised by its latest report.
+- Which report is latest (0.34):
+  - with `--log audit.jsonl`, the report cited by the latest decision in the transparency log (the log must verify). A report no logged decision cites is listed but can never be latest;
+  - with `--evidence-key KEY`, the report with the latest signed time among reports whose seal verifies against `KEY`. Unsigned reports are listed but can never be latest;
+  - otherwise, by the report's own `generated_at` (as before 0.34), and the output says so (`latest_basis: self-reported`).
+- A repository whose reports are all unanchored shows `NO ANCHORED REPORT` and counts as inconclusive.
+- `fleet report --format json` matches `integrations/backstage/fleet-report.schema.json`; the Backstage plugin in `integrations/backstage` renders it.
 - The summary also shows the pass rate and its change since the previous report.
 - A repository with no readable report counts as inconclusive, not as passing.
 - Unreadable files are listed per repository, not silently dropped.
@@ -277,7 +325,7 @@ codeproof fleet report --repos repos.txt --format markdown
 | GitLab CI | `include` `integrations/gitlab/codeproof.gitlab-ci.yml`. It writes a Code Quality report (`--format gitlab`). |
 | Buildkite | the plugin in `integrations/buildkite` |
 | pre-commit | `.pre-commit-hooks.yaml`, hook `codeproof-scan` |
-| Editors | `codeproof lsp`: a language server over stdio that publishes scan findings as diagnostics on open and save |
+| Editors | `codeproof lsp`: a language server over stdio that publishes scan findings as diagnostics on open, save and change. Edits in a burst are scanned once the editor is quiet for 200 ms (`CODEPROOF_LSP_DEBOUNCE_MS`, at most 5000); a malformed frame is answered with a JSON-RPC parse error (-32700) and the session continues |
 
 ### Escaping in annotations
 

@@ -92,11 +92,15 @@ pub const ANALYSIS_STACK: usize = 256 * 1024 * 1024;
 /// admissible syntax trees cannot overflow the caller's (often 8 MB) stack.
 pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     const STACK: usize = ANALYSIS_STACK;
+    // The analysis thread inherits the caller's deadline and trace.
+    let deadline = crate::deadline::current();
+    let span = crate::telemetry::current_context();
     std::thread::scope(|s| {
         match std::thread::Builder::new()
             .stack_size(STACK)
-            .spawn_scoped(s, f)
-        {
+            .spawn_scoped(s, move || {
+                crate::telemetry::with_context(span, || crate::deadline::scope(deadline, f))
+            }) {
             Ok(h) => match h.join() {
                 Ok(v) => v,
                 Err(p) => std::panic::resume_unwind(p),
@@ -134,6 +138,7 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
         .build();
 
     for entry in walker {
+        crate::deadline::check()?;
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,
@@ -263,14 +268,20 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R +
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut slots: Vec<Option<R>> = Vec::with_capacity(items.len());
     slots.resize_with(items.len(), || None);
+    let deadline = crate::deadline::current();
+    let span = crate::telemetry::current_context();
     let work = || {
-        let mut out = Vec::new();
-        loop {
-            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let Some(item) = items.get(i) else { break };
-            out.push((i, f(item)));
-        }
-        out
+        crate::telemetry::with_context(span.clone(), || {
+            crate::deadline::scope(deadline, || {
+                let mut out = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    out.push((i, f(item)));
+                }
+                out
+            })
+        })
     };
     let done = std::thread::scope(|s| {
         // Workers share one work index, so however many start, every item
@@ -339,6 +350,10 @@ pub fn analyze_repo_with(
         );
         let ts_digest = crate::analysis_cache::digest_debug(&ts_helpers);
         let outcomes = par_map(&files, jobs, |file| {
+            // Between files: past the deadline, stop instead of starting another.
+            if let Err(e) = crate::deadline::check() {
+                return (Err(e), false);
+            }
             let package = packages.for_file(file);
             let package = package.as_ref();
             let key = cache.as_ref().map(|_| {

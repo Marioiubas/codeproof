@@ -43,9 +43,23 @@
 //!   tenant, so the time taken does not say which tenant was close.
 //! - `/healthz` and `/readyz` need no token (they carry no data); `/metrics`
 //!   (Prometheus text) needs one when tokens are configured.
-//! - mTLS and OIDC are not built in: terminate them at a proxy in front.
+//! - mTLS is not built in: terminate it at a proxy in front. OIDC bearer
+//!   tokens can be validated by the server itself (`--oidc-*`, 0.34; see
+//!   [`crate::oidc`]).
+//!
+//! Fairness and deadlines (0.34):
+//!
+//! - Each tenant has its own queue (callers without a tenant share one),
+//!   drained by weighted round-robin ([`crate::sched`]) within the global
+//!   `queue` bound: a tenant flooding its queue delays another by at most
+//!   one turn of each tenant.
+//! - With `--analysis-timeout`, a request has that long from acceptance,
+//!   queue wait included. Analysis stops between files once it is past;
+//!   the answer is 504 with `"verdict": "INCONCLUSIVE"`, never a partial
+//!   PASS, and the worker takes the next request.
 
 use crate::api::{self, API_VERSION, ApiConfig, ApiError, ApiRequest, ApiResponse};
+use crate::sched::{PushError, Scheduler};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -55,7 +69,6 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 1 << 20;
@@ -111,6 +124,9 @@ pub struct Tenant {
     pub rate_per_minute: u32,
     /// Requests of this tenant being analysed or queued at once.
     pub max_in_flight: usize,
+    /// Share of the analysis workers while tenants compete (v0.34): a
+    /// tenant's turn starts up to `weight` queued requests.
+    pub weight: u32,
 }
 
 /// Capacity of the server.
@@ -152,6 +168,11 @@ pub struct HttpConfig {
     /// every request outside the probes must carry one of their tokens.
     pub tenants: Vec<Tenant>,
     pub limits: Limits,
+    /// Time allowed for one analysis request, from when it is accepted
+    /// (queue wait included). Past it the answer is 504 INCONCLUSIVE.
+    pub analysis_timeout: Option<Duration>,
+    /// OIDC bearer validation (v0.34): a JWT's tenant claim names a tenant.
+    pub oidc: Option<std::sync::Arc<crate::oidc::Validator>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -165,12 +186,24 @@ struct TenantsFile {
 #[serde(deny_unknown_fields)]
 struct TenantEntry {
     name: String,
-    token_env: String,
+    /// Absent for a tenant that only signs in with OIDC.
+    #[serde(default)]
+    token_env: Option<String>,
     #[serde(default = "default_rate")]
     rate_per_minute: u32,
     #[serde(default = "default_in_flight")]
     max_in_flight: usize,
+    #[serde(default = "default_weight")]
+    weight: u32,
 }
+
+fn default_weight() -> u32 {
+    1
+}
+
+/// Largest tenant weight: a turn longer than this would let one tenant
+/// hold every worker for long stretches.
+pub const MAX_WEIGHT: u32 = 100;
 
 fn default_rate() -> u32 {
     120
@@ -188,6 +221,7 @@ fn default_in_flight() -> usize {
 /// token_env = "CP_TOKEN_PAYMENTS"   # the token itself stays in the environment
 /// rate_per_minute = 120
 /// max_in_flight = 4
+/// weight = 1                        # share of workers while tenants compete
 /// ```
 pub fn load_tenants(path: &Path) -> Result<Vec<Tenant>> {
     let raw = std::fs::read_to_string(path)
@@ -226,20 +260,25 @@ fn tenants_from(
                 e.name
             );
         }
-        let token = env(&e.token_env).with_context(|| {
-            format!(
-                "tenant {}: environment variable {} is not set",
-                e.name, e.token_env
-            )
-        })?;
-        if token.len() < 16 {
-            bail!(
-                "tenant {}: the token in {} is shorter than 16 characters",
-                e.name,
-                e.token_env
-            );
+        if e.weight == 0 || e.weight > MAX_WEIGHT {
+            bail!("tenant {}: weight must be 1 to {MAX_WEIGHT}", e.name);
         }
-        if out.iter().any(|t| t.token == token) {
+        let token = match &e.token_env {
+            None => String::new(),
+            Some(var) => {
+                let token = env(var).with_context(|| {
+                    format!("tenant {}: environment variable {var} is not set", e.name)
+                })?;
+                if token.len() < 16 {
+                    bail!(
+                        "tenant {}: the token in {var} is shorter than 16 characters",
+                        e.name
+                    );
+                }
+                token
+            }
+        };
+        if !token.is_empty() && out.iter().any(|t| t.token == token) {
             bail!("tenant {} shares a token with another tenant", e.name);
         }
         out.push(Tenant {
@@ -247,6 +286,7 @@ fn tenants_from(
             token,
             rate_per_minute: e.rate_per_minute,
             max_in_flight: e.max_in_flight,
+            weight: e.weight,
         });
     }
     Ok(out)
@@ -444,7 +484,33 @@ struct Bucket {
 /// One analysis request handed to a worker.
 struct Job {
     request: ApiRequest,
-    reply: std::sync::mpsc::Sender<ApiResponse>,
+    /// The response and how long the job waited for a worker.
+    reply: std::sync::mpsc::Sender<(ApiResponse, Duration)>,
+    enqueued: Instant,
+    deadline: Option<Instant>,
+    trace: Option<crate::telemetry::SpanContext>,
+    /// The tenant whose in-flight slot this job holds. The worker frees it
+    /// when the job really ends, not when the caller stops waiting, so a
+    /// tenant cannot hold more workers than its cap by timing out.
+    slot: Option<usize>,
+}
+
+/// The scheduler class of a caller: its tenant, or the shared class for
+/// callers without one.
+fn class_of(caller: Caller, cfg: &HttpConfig) -> usize {
+    match caller {
+        Caller::Tenant(i) => i,
+        _ => cfg.tenants.len(),
+    }
+}
+
+/// Scheduler weights: one per tenant, then the shared class.
+fn weights(cfg: &HttpConfig) -> Vec<u32> {
+    cfg.tenants
+        .iter()
+        .map(|t| t.weight)
+        .chain(std::iter::once(1))
+        .collect()
 }
 
 /// State shared by every connection.
@@ -453,13 +519,15 @@ struct Shared {
     in_flight: Vec<AtomicUsize>,
     per_ip: Mutex<HashMap<IpAddr, usize>>,
     connections: AtomicUsize,
-    queued: AtomicUsize,
+    jobs: Scheduler<Job>,
     busy_workers: AtomicUsize,
     live_workers: AtomicUsize,
     /// Threads answering rejected connections.
     rejecting: AtomicUsize,
     counters: Mutex<BTreeMap<String, u64>>,
     seconds: Mutex<BTreeMap<String, (f64, u64)>>,
+    /// Time requests waited for a worker, by tenant.
+    waits: Mutex<BTreeMap<String, (f64, u64)>>,
 }
 
 impl Shared {
@@ -478,12 +546,13 @@ impl Shared {
             in_flight: cfg.tenants.iter().map(|_| AtomicUsize::new(0)).collect(),
             per_ip: Mutex::new(HashMap::new()),
             connections: AtomicUsize::new(0),
-            queued: AtomicUsize::new(0),
+            jobs: Scheduler::new(weights(cfg), cfg.limits.queue),
             busy_workers: AtomicUsize::new(0),
             live_workers: AtomicUsize::new(0),
             rejecting: AtomicUsize::new(0),
             counters: Mutex::new(BTreeMap::new()),
             seconds: Mutex::new(BTreeMap::new()),
+            waits: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -536,6 +605,12 @@ impl Shared {
                 "codeproof_api_request_seconds_sum{{{k}}} {sum:.6}\ncodeproof_api_request_seconds_count{{{k}}} {n}\n"
             ));
         }
+        out.push_str("# HELP codeproof_api_queue_wait_seconds Time analysis requests waited for a worker, by tenant.\n# TYPE codeproof_api_queue_wait_seconds summary\n");
+        for (k, (sum, n)) in self.waits.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            out.push_str(&format!(
+                "codeproof_api_queue_wait_seconds_sum{{{k}}} {sum:.6}\ncodeproof_api_queue_wait_seconds_count{{{k}}} {n}\n"
+            ));
+        }
         let gauge = |out: &mut String, name: &str, help: &str, v: usize| {
             out.push_str(&format!(
                 "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {v}\n"
@@ -551,7 +626,7 @@ impl Shared {
             &mut out,
             "codeproof_api_queue_depth",
             "Analysis requests waiting for a worker.",
-            self.queued.load(Ordering::SeqCst),
+            self.jobs.len(),
         );
         gauge(
             &mut out,
@@ -578,6 +653,13 @@ impl Shared {
                     "codeproof_api_tenant_in_flight{{tenant=\"{}\"}} {}\n",
                     t.name,
                     n.load(Ordering::SeqCst)
+                ));
+            }
+            out.push_str("# HELP codeproof_api_tenant_queued Requests of a tenant waiting for a worker.\n# TYPE codeproof_api_tenant_queued gauge\n");
+            for (t, n) in cfg.tenants.iter().zip(self.jobs.depths()) {
+                out.push_str(&format!(
+                    "codeproof_api_tenant_queued{{tenant=\"{}\"}} {n}\n",
+                    t.name
                 ));
             }
         }
@@ -618,17 +700,47 @@ fn authenticate(req: &Request, cfg: &HttpConfig) -> std::result::Result<Caller, 
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or_default();
     if !cfg.tenants.is_empty() {
-        // Compare against every tenant, so the time taken does not depend
-        // on which (if any) matched.
+        // Static tokens first, compared against every tenant so the time
+        // taken does not depend on which (if any) matched. A tenant without
+        // a static token (OIDC only) never matches one.
         let mut found = None;
         for (i, t) in cfg.tenants.iter().enumerate() {
-            if constant_time_eq(given.as_bytes(), t.token.as_bytes()) {
+            if !t.token.is_empty() && constant_time_eq(given.as_bytes(), t.token.as_bytes()) {
                 found = Some(i);
             }
         }
-        return found
-            .map(Caller::Tenant)
-            .ok_or_else(|| Reply::error(401, "unauthorized", "missing or wrong bearer token"));
+        if let Some(i) = found {
+            return Ok(Caller::Tenant(i));
+        }
+        if let Some(v) = &cfg.oidc
+            && crate::oidc::Validator::is_jwt(given)
+        {
+            return match v.tenant(given) {
+                Ok(name) => cfg
+                    .tenants
+                    .iter()
+                    .position(|t| t.name == name)
+                    .map(Caller::Tenant)
+                    .ok_or_else(|| {
+                        Reply::error(403, "forbidden", &format!("no tenant named {name:?}"))
+                    }),
+                // The reason without its context chain: file paths and key
+                // details stay in the server's log.
+                Err(e) => {
+                    eprintln!("codeproof api: token refused: {e:#}");
+                    Err(Reply::error(
+                        401,
+                        "unauthorized",
+                        &format!("invalid token: {e}"),
+                    ))
+                }
+            };
+        }
+        return Err(Reply::error(
+            401,
+            "unauthorized",
+            "missing or wrong bearer token",
+        ));
     }
     match &cfg.token {
         Some(token) if constant_time_eq(given.as_bytes(), token.as_bytes()) => Ok(Caller::Token),
@@ -647,7 +759,7 @@ fn authenticate(req: &Request, cfg: &HttpConfig) -> std::result::Result<Caller, 
 }
 
 /// Answers one request. Analysis requests go to `jobs`.
-fn respond(req: &Request, cfg: &HttpConfig, shared: &Shared, jobs: &SyncSender<Job>) -> Reply {
+fn respond(req: &Request, cfg: &HttpConfig, shared: &Shared) -> Reply {
     if req.header("origin").is_some() {
         return Reply::error(
             403,
@@ -661,7 +773,7 @@ fn respond(req: &Request, cfg: &HttpConfig, shared: &Shared, jobs: &SyncSender<J
         ("GET", "/healthz") => return Reply::json(200, &serde_json::json!({"status": "ok"})),
         ("GET", "/readyz") => {
             let live = shared.live_workers.load(Ordering::SeqCst);
-            let queued = shared.queued.load(Ordering::SeqCst);
+            let queued = shared.jobs.len();
             let ready = live > 0 && queued < cfg.limits.queue;
             return Reply::json(
                 if ready { 200 } else { 503 },
@@ -708,7 +820,7 @@ fn respond(req: &Request, cfg: &HttpConfig, shared: &Shared, jobs: &SyncSender<J
             );
             Reply::json(200, &serde_json::to_value(r).unwrap_or(Value::Null))
         }
-        ("POST", "/v1") => analyse(req, cfg, shared, jobs, caller),
+        ("POST", "/v1") => analyse(req, cfg, shared, caller),
         (_, "/v1" | "/v1/version" | "/metrics" | "/healthz" | "/readyz") => {
             Reply::error(405, "invalid_request", "method not allowed")
         }
@@ -729,13 +841,7 @@ impl Drop for Release<'_> {
     }
 }
 
-fn analyse(
-    req: &Request,
-    cfg: &HttpConfig,
-    shared: &Shared,
-    jobs: &SyncSender<Job>,
-    caller: Caller,
-) -> Reply {
+fn analyse(req: &Request, cfg: &HttpConfig, shared: &Shared, caller: Caller) -> Reply {
     let json_type = req
         .header("content-type")
         .and_then(|v| v.split(';').next())
@@ -770,7 +876,7 @@ fn analyse(
             .unwrap_or(Value::Null),
         );
     }
-    let _tenant_slot = match caller {
+    let slot = match caller {
         Caller::Tenant(i) => {
             let n = &shared.in_flight[i];
             if n.fetch_add(1, Ordering::SeqCst) >= cfg.tenants[i].max_in_flight {
@@ -786,32 +892,61 @@ fn analyse(
                 r.headers.push(("Retry-After", "1".into()));
                 return r;
             }
-            Some(Release(n))
+            Some(i)
         }
         _ => None,
     };
     let started = Instant::now();
+    let deadline = cfg.analysis_timeout.map(|d| started + d);
+    let id = parsed.id.clone();
     let (tx, rx) = std::sync::mpsc::channel();
-    shared.queued.fetch_add(1, Ordering::SeqCst);
-    match jobs.try_send(Job {
-        request: parsed,
-        reply: tx,
-    }) {
-        Ok(()) => {}
-        Err(e) => {
-            shared.queued.fetch_sub(1, Ordering::SeqCst);
-            let msg = match e {
-                TrySendError::Full(_) => "the analysis queue is full",
-                TrySendError::Disconnected(_) => "the server is shutting down",
-            };
-            let mut r = Reply::error(503, "busy", msg);
-            r.headers.push(("Retry-After", "1".into()));
-            return r;
+    if let Err(e) = shared.jobs.push(
+        class_of(caller, cfg),
+        Job {
+            request: parsed,
+            reply: tx,
+            enqueued: started,
+            deadline,
+            trace: crate::telemetry::current_context(),
+            slot,
+        },
+    ) {
+        if let Some(i) = slot {
+            shared.in_flight[i].fetch_sub(1, Ordering::SeqCst);
         }
+        let msg = match e {
+            PushError::Full => "the analysis queue is full",
+            PushError::Closed => "the server is shutting down",
+        };
+        let mut r = Reply::error(503, "busy", msg);
+        r.headers.push(("Retry-After", "1".into()));
+        return r;
     }
-    let Ok(resp) = rx.recv() else {
-        return Reply::error(500, "internal", "the analysis worker stopped");
+    // Past the deadline (and a grace period for the worker to notice it
+    // between files) the caller is answered without waiting: a worker stuck
+    // in one file finishes it, sees the deadline, and takes the next job.
+    let received = match deadline {
+        Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now()) + DEADLINE_GRACE),
+        None => rx
+            .recv()
+            .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
     };
+    let (resp, waited) = match received {
+        Ok(r) => r,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            return deadline_reply(id, cfg.analysis_timeout);
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Reply::error(500, "internal", "the analysis worker stopped");
+        }
+    };
+    if resp
+        .error
+        .as_ref()
+        .is_some_and(|e| e.code == api::DEADLINE_EXCEEDED)
+    {
+        return deadline_reply(resp.id, cfg.analysis_timeout);
+    }
     let tenant = match caller {
         Caller::Tenant(i) => cfg.tenants[i].name.as_str(),
         _ => "-",
@@ -825,7 +960,32 @@ fn analyse(
         e.1 += 1;
     }
     // API-level failures are still a well-formed exchange.
-    Reply::json(200, &serde_json::to_value(resp).unwrap_or(Value::Null))
+    let mut r = Reply::json(200, &serde_json::to_value(resp).unwrap_or(Value::Null));
+    r.headers.push((
+        "Server-Timing",
+        format!(
+            "queue;dur={:.1}, total;dur={:.1}",
+            waited.as_secs_f64() * 1e3,
+            started.elapsed().as_secs_f64() * 1e3
+        ),
+    ));
+    r
+}
+
+/// How long a caller waits past its deadline for the worker to stop.
+const DEADLINE_GRACE: Duration = Duration::from_secs(2);
+
+/// 504 with an INCONCLUSIVE body: an analysis that ran out of time has no
+/// verdict, and never a partial PASS.
+fn deadline_reply(id: Value, allowed: Option<Duration>) -> Reply {
+    let mut v = serde_json::to_value(error_response(
+        id,
+        api::DEADLINE_EXCEEDED,
+        crate::deadline::Exceeded { allowed }.to_string(),
+    ))
+    .unwrap_or(Value::Null);
+    v["verdict"] = Value::String("INCONCLUSIVE".into());
+    Reply::json(504, &v)
 }
 
 fn reason(status: u16) -> &'static str {
@@ -844,6 +1004,7 @@ fn reason(status: u16) -> &'static str {
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         505 => "HTTP Version Not Supported",
         _ => "Error",
     }
@@ -861,18 +1022,23 @@ fn route_label(req: Option<&Request>) -> &'static str {
     }
 }
 
-fn handle_connection(
-    mut stream: TcpStream,
-    cfg: &HttpConfig,
-    shared: &Shared,
-    jobs: &SyncSender<Job>,
-) -> Result<()> {
+fn handle_connection(mut stream: TcpStream, cfg: &HttpConfig, shared: &Shared) -> Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let deadline = Instant::now() + IO_TIMEOUT;
-    let (reply, route, tenant) = match read_request(&stream, deadline) {
+    let read = read_request(&stream, deadline);
+    // One trace per request; a `traceparent` header continues the caller's.
+    let mut span = crate::telemetry::request_span(
+        "api.request",
+        read.as_ref()
+            .ok()
+            .and_then(|r| r.header("traceparent"))
+            .and_then(crate::telemetry::parse_traceparent),
+    );
+    let (reply, route, tenant) = match read {
         Ok(req) => {
-            let reply = respond(&req, cfg, shared, jobs);
+            span.attr("http.request.method", req.method.clone());
+            let reply = respond(&req, cfg, shared);
             let tenant = if cfg.tenants.is_empty() {
                 "-".to_string()
             } else {
@@ -897,6 +1063,16 @@ fn handle_connection(
         "route=\"{route}\",status=\"{}\",tenant=\"{tenant}\"",
         reply.status
     ));
+    span.attr("http.route", route);
+    span.attr("http.response.status_code", u64::from(reply.status));
+    span.attr("codeproof.tenant", tenant.clone());
+    if reply.status >= 500 {
+        span.error(reason(reply.status));
+    }
+    drop(span);
+    if let Err(e) = crate::telemetry::flush() {
+        eprintln!("api: spans not written: {e:#}");
+    }
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
         reply.status,
@@ -952,22 +1128,56 @@ fn busy(mut stream: TcpStream, why: &str, drain: bool) {
     }
 }
 
-/// Runs analysis jobs until every sender is gone. `serve` counts the worker
-/// in `live_workers` when it spawns it, so readiness does not depend on when
-/// the thread is first scheduled; the worker uncounts itself on exit.
-fn worker(cfg: &HttpConfig, shared: &Shared, jobs: &Mutex<Receiver<Job>>) {
+/// Runs analysis jobs, taken fairly across tenants, until the scheduler is
+/// closed and empty. `serve` counts the worker in `live_workers` when it
+/// spawns it, so readiness does not depend on when the thread is first
+/// scheduled; the worker uncounts itself on exit.
+fn worker(cfg: &HttpConfig, shared: &Shared) {
     let _live = Release(&shared.live_workers);
-    loop {
-        let job = {
-            let rx = jobs.lock().unwrap_or_else(|e| e.into_inner());
-            rx.recv()
-        };
-        let Ok(job) = job else { break };
-        shared.queued.fetch_sub(1, Ordering::SeqCst);
+    while let Some((class, job)) = shared.jobs.pop() {
+        let tenant = cfg.tenants.get(class).map_or("-", |t| t.name.as_str());
+        let waited = job.enqueued.elapsed();
+        // Freed before the reply is sent, so a caller that has its answer
+        // sees the slot free.
+        let slot = job.slot.map(|i| Release(&shared.in_flight[i]));
+        {
+            let mut waits = shared.waits.lock().unwrap_or_else(|e| e.into_inner());
+            let e = waits
+                .entry(format!("tenant=\"{tenant}\""))
+                .or_insert((0.0, 0));
+            e.0 += waited.as_secs_f64();
+            e.1 += 1;
+        }
+        // A request whose time ran out in the queue is not started.
+        if job.deadline.is_some_and(|d| Instant::now() >= d) {
+            drop(slot);
+            let _ = job.reply.send((
+                error_response(
+                    job.request.id.clone(),
+                    api::DEADLINE_EXCEEDED,
+                    crate::deadline::Exceeded {
+                        allowed: cfg.analysis_timeout,
+                    }
+                    .to_string(),
+                ),
+                waited,
+            ));
+            continue;
+        }
         shared.busy_workers.fetch_add(1, Ordering::SeqCst);
         let _busy = Release(&shared.busy_workers);
         let resp = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            api::handle(&job.request, &cfg.api)
+            crate::telemetry::with_context(job.trace.clone(), || {
+                let mut span = crate::telemetry::span("api.analyse");
+                span.attr("codeproof.method", job.request.method.clone());
+                span.attr("codeproof.tenant", tenant);
+                let r =
+                    crate::deadline::scope(job.deadline, || api::handle(&job.request, &cfg.api));
+                if let Some(e) = &r.error {
+                    span.error(e.code);
+                }
+                r
+            })
         }))
         .unwrap_or_else(|_| {
             error_response(
@@ -976,7 +1186,24 @@ fn worker(cfg: &HttpConfig, shared: &Shared, jobs: &Mutex<Receiver<Job>>) {
                 "the request handler panicked".into(),
             )
         });
-        let _ = job.reply.send(resp);
+        // An answer that finished after its deadline is not an answer: the
+        // contract is a result within the deadline or 504, whatever the
+        // last check between files saw.
+        let resp = if resp.ok && job.deadline.is_some_and(|d| Instant::now() >= d) {
+            error_response(
+                job.request.id.clone(),
+                api::DEADLINE_EXCEEDED,
+                crate::deadline::Exceeded {
+                    allowed: cfg.analysis_timeout,
+                }
+                .to_string(),
+            )
+        } else {
+            resp
+        };
+        drop(_busy);
+        drop(slot);
+        let _ = job.reply.send((resp, waited));
     }
 }
 
@@ -997,18 +1224,16 @@ pub fn serve(listener: TcpListener, cfg: &HttpConfig, max_requests: Option<usize
         bail!("workers, queue, max_connections and per_ip must be at least 1");
     }
     let shared = Shared::new(cfg);
-    let (tx, rx) = sync_channel::<Job>(cfg.limits.queue);
-    let rx = Mutex::new(rx);
     std::thread::scope(|scope| -> Result<()> {
         for _ in 0..cfg.limits.workers {
             // Requests run the analyzers: give workers the analysis stack.
             shared.live_workers.fetch_add(1, Ordering::SeqCst);
             if let Err(e) = std::thread::Builder::new()
                 .stack_size(crate::analyzer::ANALYSIS_STACK)
-                .spawn_scoped(scope, || worker(cfg, &shared, &rx))
+                .spawn_scoped(scope, || worker(cfg, &shared))
             {
                 shared.live_workers.fetch_sub(1, Ordering::SeqCst);
-                drop(tx);
+                shared.jobs.close();
                 return Err(e).context("cannot start an analysis worker");
             }
         }
@@ -1059,13 +1284,12 @@ pub fn serve(listener: TcpListener, cfg: &HttpConfig, max_requests: Option<usize
                         }
                     } else {
                         let shared = &shared;
-                        let jobs = tx.clone();
                         let spawned = std::thread::Builder::new()
                             .stack_size(READER_STACK)
                             .spawn_scoped(scope, move || {
                                 let outcome =
                                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        handle_connection(stream, cfg, shared, &jobs)
+                                        handle_connection(stream, cfg, shared)
                                     }));
                                 match outcome {
                                     Ok(Err(e)) => eprintln!("api: {e:#}"),
@@ -1088,8 +1312,12 @@ pub fn serve(listener: TcpListener, cfg: &HttpConfig, max_requests: Option<usize
                 break;
             }
         }
-        // Workers stop once every connection thread has dropped its sender.
-        drop(tx);
+        // Workers stop once the connections being answered are done and the
+        // queue is drained.
+        while shared.connections.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        shared.jobs.close();
         Ok(())
     })
 }

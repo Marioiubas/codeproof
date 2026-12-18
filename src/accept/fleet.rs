@@ -13,11 +13,22 @@
 //! since the previous report, and the latest report's integrity. The fleet
 //! summary counts repositories by latest verdict; a repository with no
 //! report is `inconclusive`, not missing.
+//!
+//! Which report is "latest" (0.34). A report's own `generated_at` is
+//! whatever its writer put there, so a stale report can claim to be new.
+//! With `--log`, only reports whose digest a logged decision cites are
+//! anchored, and they are ordered by the log sequence of the first decision
+//! that cites them. Without a log but with `--evidence-key`, reports whose
+//! seal is signed by that key are anchored and ordered by their (signed)
+//! `generated_at`. Unanchored reports stay in the history, before the
+//! anchored ones, but never become latest; a repository with no anchored
+//! report has no latest. With neither option the order is the self-reported
+//! `generated_at`, as before, and `latest_basis` says so.
 
 use crate::accept::evidence::{AcceptanceReport, CheckVerdict, Integrity, load_report_checked};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "codeproof-fleet/1";
@@ -32,6 +43,42 @@ pub struct Point {
     /// Passed checks over all checks, or none when there are no checks.
     pub pass_rate: Option<f64>,
     pub integrity: String,
+    /// Canonical digest of the report (as decisions cite it).
+    #[serde(default)]
+    pub digest: String,
+    /// What places this report in time (0.34): `log`, `signed` or
+    /// `self-reported`.
+    #[serde(default = "self_reported")]
+    pub anchor: String,
+    /// Sequence of the first logged decision citing this report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_seq: Option<u64>,
+}
+
+fn self_reported() -> String {
+    "self-reported".into()
+}
+
+/// How reports are placed in time.
+#[derive(Debug, Clone, Default)]
+pub struct FleetOptions {
+    /// A transparency log: reports are ordered by the decisions citing them.
+    pub log: Option<PathBuf>,
+    /// Public key evidence seals are signed with: signed reports are ordered
+    /// by their signed time.
+    pub evidence_key: Option<PathBuf>,
+}
+
+impl FleetOptions {
+    fn basis(&self) -> &'static str {
+        if self.log.is_some() {
+            "log"
+        } else if self.evidence_key.is_some() {
+            "signed"
+        } else {
+            "self-reported"
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +93,12 @@ pub struct RepoSummary {
     pub history: Vec<Point>,
     /// Files that are not reports, with why.
     pub skipped: Vec<String>,
+    /// What decided `latest` (0.34): `log`, `signed` or `self-reported`.
+    #[serde(default = "self_reported")]
+    pub latest_basis: String,
+    /// Reports that could not be placed in time and so cannot be latest.
+    #[serde(default)]
+    pub unanchored: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,7 +119,7 @@ fn verdict_label(v: CheckVerdict) -> &'static str {
     }
 }
 
-fn point(file: &Path, r: &AcceptanceReport, integrity: Integrity) -> Point {
+fn point(file: &Path, r: &AcceptanceReport, integrity: Integrity, digest: String) -> Point {
     let checks = r.checks.len();
     let passed = r
         .checks
@@ -81,7 +134,36 @@ fn point(file: &Path, r: &AcceptanceReport, integrity: Integrity) -> Point {
         passed,
         pass_rate: (checks > 0).then(|| passed as f64 / checks as f64),
         integrity: integrity.label().into(),
+        digest,
+        anchor: self_reported(),
+        log_seq: None,
     }
+}
+
+/// Report digest → sequence of the first logged decision citing it. The
+/// log's chain must verify: an anchor from a rewritten log is no anchor.
+pub fn log_anchors(log: &Path) -> Result<HashMap<String, u64>> {
+    let v = crate::accept::translog::verify(log, None)?;
+    if !v.valid {
+        bail!(
+            "the log {} does not verify ({}): it cannot order reports",
+            log.display(),
+            v.reason.unwrap_or_default()
+        );
+    }
+    let mut out: HashMap<String, u64> = HashMap::new();
+    for e in crate::accept::translog::read(log)? {
+        if e.kind != "decision" {
+            continue;
+        }
+        let Ok(d) = serde_json::from_str::<crate::accept::gate::Decision>(&e.record) else {
+            continue;
+        };
+        for ev in &d.evidence {
+            out.entry(ev.digest.clone()).or_insert(e.seq);
+        }
+    }
+    Ok(out)
 }
 
 /// Parses `repos.txt`.
@@ -127,6 +209,17 @@ pub fn read_repo_list(path: &Path) -> Result<Vec<(String, PathBuf)>> {
 }
 
 pub fn summarize_repo(name: &str, dir: &Path) -> Result<RepoSummary> {
+    summarize_repo_with(name, dir, &FleetOptions::default(), None)
+}
+
+/// Like [`summarize_repo`], placing reports in time as `opts` says;
+/// `anchors` is [`log_anchors`] of `opts.log`.
+pub fn summarize_repo_with(
+    name: &str,
+    dir: &Path,
+    opts: &FleetOptions,
+    anchors: Option<&HashMap<String, u64>>,
+) -> Result<RepoSummary> {
     let mut history = Vec::new();
     let mut skipped = Vec::new();
     let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
@@ -140,15 +233,54 @@ pub fn summarize_repo(name: &str, dir: &Path) -> Result<RepoSummary> {
         }
     };
     files.sort();
+    let basis = opts.basis();
     for f in files {
-        match load_report_checked(&f, None) {
-            Ok((r, i)) => history.push((r.generated_at, point(&f, &r, i.integrity))),
+        match load_report_checked(&f, opts.evidence_key.as_deref()) {
+            Ok((r, i)) => {
+                let mut p = point(&f, &r, i.integrity, i.digest.clone());
+                match basis {
+                    "log" => {
+                        if let Some(seq) = anchors.and_then(|a| a.get(&i.digest)) {
+                            p.anchor = "log".into();
+                            p.log_seq = Some(*seq);
+                        }
+                    }
+                    "signed" if i.integrity == Integrity::Signed => p.anchor = "signed".into(),
+                    _ => {}
+                }
+                history.push((r.generated_at, p));
+            }
             Err(e) => skipped.push(format!("{}: {e:#}", f.display())),
         }
     }
-    history.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.file.cmp(&b.1.file)));
+    // Unanchored reports first (by their own claim), then anchored ones in
+    // anchor order; ties by file name, so the order is total.
+    let anchored = |p: &Point| basis == "self-reported" || p.anchor != "self-reported";
+    // Reports cited by one logged decision share its sequence: they are
+    // concurrent, and their own claimed times must not order them. The
+    // worst verdict goes last, so a stale pass beside a failure cited by
+    // the same decision is never the latest.
+    let severity = |v: CheckVerdict| match v {
+        CheckVerdict::Pass => 0,
+        CheckVerdict::Info => 1,
+        CheckVerdict::Inconclusive => 2,
+        CheckVerdict::Fail => 3,
+    };
+    history.sort_by(|a, b| {
+        let by_claim = if basis == "log" && anchored(&a.1) && anchored(&b.1) {
+            severity(a.1.verdict).cmp(&severity(b.1.verdict))
+        } else {
+            a.0.cmp(&b.0)
+        };
+        anchored(&a.1)
+            .cmp(&anchored(&b.1))
+            .then_with(|| a.1.log_seq.cmp(&b.1.log_seq))
+            .then(by_claim)
+            .then_with(|| a.1.file.cmp(&b.1.file))
+    });
     let history: Vec<Point> = history.into_iter().map(|(_, p)| p).collect();
-    let latest = history.last().cloned();
+    let unanchored = history.iter().filter(|p| !anchored(p)).count();
+    let latest = history.last().filter(|p| anchored(p)).cloned();
     let pass_rate_change = match history.len() {
         n if n >= 2 => match (history[n - 1].pass_rate, history[n - 2].pass_rate) {
             (Some(a), Some(b)) => Some(a - b),
@@ -164,14 +296,24 @@ pub fn summarize_repo(name: &str, dir: &Path) -> Result<RepoSummary> {
         pass_rate_change,
         history,
         skipped,
+        latest_basis: basis.into(),
+        unanchored,
     })
 }
 
 pub fn fleet_report(list: &Path) -> Result<FleetReport> {
+    fleet_report_with(list, &FleetOptions::default())
+}
+
+pub fn fleet_report_with(list: &Path, opts: &FleetOptions) -> Result<FleetReport> {
+    let anchors = match &opts.log {
+        Some(log) => Some(log_anchors(log)?),
+        None => None,
+    };
     let mut repositories = Vec::new();
     let mut summary: BTreeMap<String, usize> = BTreeMap::new();
     for (name, dir) in read_repo_list(list)? {
-        let s = summarize_repo(&name, &dir)?;
+        let s = summarize_repo_with(&name, &dir, opts, anchors.as_ref())?;
         let v = s
             .latest
             .as_ref()
@@ -206,6 +348,7 @@ pub fn render_markdown(f: &FleetReport) -> String {
                     .map_or("-".into(), |x| format!("{:.1}%", x * 100.0)),
                 p.integrity.clone(),
             ),
+            None if !r.history.is_empty() => ("NO ANCHORED REPORT".into(), "-".into(), "-".into()),
             None => ("NO REPORT".into(), "-".into(), "-".into()),
         };
         let change = r
@@ -215,6 +358,16 @@ pub fn render_markdown(f: &FleetReport) -> String {
         s.push_str(&format!(
             "| {} | {latest} | {rate} | {change} | {integrity} | `{trend}` |\n",
             r.name.replace('|', "\\|")
+        ));
+    }
+    if let Some(b) = f.repositories.first().map(|r| r.latest_basis.as_str()) {
+        s.push_str(&format!(
+            "\nLatest is decided by: {}.\n",
+            match b {
+                "log" => "transparency-log order",
+                "signed" => "signed report time",
+                _ => "each report's self-reported time (pass --log or --evidence-key to anchor it)",
+            }
         ));
     }
     s.push_str(&format!(

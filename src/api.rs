@@ -49,7 +49,8 @@ pub struct ApiResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
-    /// `invalid_request`, `unknown_method`, `forbidden` or `failed`.
+    /// `invalid_request`, `unknown_method`, `forbidden`, `failed` or
+    /// `deadline_exceeded`.
     pub code: &'static str,
     pub message: String,
 }
@@ -113,9 +114,16 @@ fn params<T: for<'de> Deserialize<'de>>(v: &Value) -> std::result::Result<T, Api
     })
 }
 
+/// Error code of a request that ran past its analysis deadline (v0.34).
+pub const DEADLINE_EXCEEDED: &str = "deadline_exceeded";
+
 fn failed(e: anyhow::Error) -> ApiError {
     ApiError {
-        code: "failed",
+        code: if crate::deadline::is_exceeded(&e) {
+            DEADLINE_EXCEEDED
+        } else {
+            "failed"
+        },
         message: format!("{e:#}"),
     }
 }
