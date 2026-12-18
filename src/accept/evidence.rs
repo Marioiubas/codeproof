@@ -508,6 +508,9 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
     // The overall verdict of a converted report is the verification verdict;
     // informational checks do not change it.
     acc.limitations = report.limitations.clone();
+    // The verification's own time (covered by its proof hash), not the time
+    // it was loaded: fleet ordering by signed time relies on it.
+    acc.generated_at = report.generated_at;
     acc.refresh_verdict();
     acc
 }

@@ -505,3 +505,11 @@ criticality = "critical"
 files = ["src/signer.rs", "src/accept/keys.rs", "src/accept/translog.rs", "src/accept/policy_layers.rs"]
 tests = ["CP-61"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-62"
+title = "Service hardening and observability: per-tenant weighted fair scheduling within the shared queue bound; an analysis deadline answered 504 INCONCLUSIVE, never a partial pass, with the worker reclaimed; OIDC bearer JWTs (RS256, ES256, EdDSA) checked against a pinned, rotatable JWKS for issuer, audience, expiry and a tenant claim; OTLP/JSON spans for commands, verify phases, the gate and API requests with the trace id in the decision; fleet ordering by transparency-log sequence or signed time so a self-reported time never decides latest; a Backstage plugin whose schema is tested; a language server that survives malformed frames and debounces edits"
+criticality = "critical"
+files = ["src/sched.rs", "src/deadline.rs", "src/oidc.rs", "src/telemetry.rs", "src/api_http.rs", "src/accept/fleet.rs", "src/lsp.rs"]
+tests = ["CP-62"]
+min_assertions = 10

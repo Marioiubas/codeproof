@@ -117,6 +117,7 @@ fn walk(
                     && !node_text(body, source)
                         .to_ascii_lowercase()
                         .contains("intentionally empty")
+                    && !declares_parameter_properties(node)
                 {
                     out.findings.push(make_finding(
                         FindingKind::PlaceholderImpl,
@@ -707,4 +708,19 @@ fn count_js_mock_calls(node: Node<'_>, source: &str) -> usize {
         count += count_js_mock_calls(child, source);
     }
     count
+}
+
+/// A TypeScript constructor whose parameters carry `private`, `public`,
+/// `protected` or `readonly` assigns them to fields: an empty body there is
+/// not a placeholder.
+fn declares_parameter_properties(func: tree_sitter::Node) -> bool {
+    let Some(params) = func.child_by_field_name("parameters") else {
+        return false;
+    };
+    let mut cursor = params.walk();
+    params.named_children(&mut cursor).any(|p| {
+        let mut c = p.walk();
+        p.children(&mut c)
+            .any(|m| matches!(m.kind(), "accessibility_modifier" | "readonly"))
+    })
 }

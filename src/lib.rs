@@ -58,6 +58,8 @@ pub mod contracts;
 #[doc(hidden)]
 pub mod dataflow;
 #[doc(hidden)]
+pub mod deadline;
+#[doc(hidden)]
 pub mod discover;
 #[doc(hidden)]
 pub mod doctor;
@@ -78,6 +80,8 @@ pub mod mutation;
 #[doc(hidden)]
 pub mod observed;
 #[doc(hidden)]
+pub mod oidc;
+#[doc(hidden)]
 pub mod packs;
 #[doc(hidden)]
 pub mod perf;
@@ -87,5 +91,9 @@ pub mod results_import;
 pub mod runner;
 #[doc(hidden)]
 pub mod runtime;
+#[doc(hidden)]
+pub mod sched;
+#[doc(hidden)]
+pub mod telemetry;
 #[doc(hidden)]
 pub mod term;

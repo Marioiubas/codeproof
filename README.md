@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.33.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.34.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.33.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.34.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.33.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.34.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.33.0`)
+## Core Capabilities (`v0.34.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, Java, Kotlin (JUnit 5, Kotest, MockK), C# (xUnit, NUnit, MSTest, FluentAssertions, Shouldly, Moq, NSubstitute) and Ruby (RSpec, Minitest) (`codeproof:ignore` supported). Kotlin, C# and Ruby are cargo features (`lang-kotlin`, `lang-csharp`, `lang-ruby`), on by default; `--no-default-features` builds a binary about 44% smaller without them.
@@ -132,6 +132,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - Acceptance at scale (0.31): `multiplicity = "holm"` or `"by"` (with an optional `family_alpha`) in a policy's `[policy]` table corrects every statistical bound in a decision together, and records the adjusted level per check; a correction can turn a pass into unresolved, never the reverse. `eval model --slice-by lang --min-slice-n 30` adds per-slice Wilson intervals and a worst-slice gate. Agent contracts add `path_scope`, `url_scope`, `argument_schema` and `tool_sequence` kinds, and `agent.canary_coverage` flags canaries no run was exposed to. `infra manifests --live live.json` reports drift from deployed state; `import opa|kyverno` reads conftest, `opa eval` and PolicyReport output. `attest eval-run report.json --key runner.pem` writes a DSSE in-toto statement, checked with `attest verify-eval-run`. `export intelos --detail v1beta1` adds each check's claim (`proven` only for formal evidence), estimate, vacuity, multiplicity adjustment and evidence integrity.
   - Organisation-wide service (0.32): `codeproof api --listen … --tenants tenants.toml` serves many teams from a fixed worker pool behind a bounded queue, with per-tenant tokens, request rates and in-flight caps, per-address connection caps, `/healthz`, `/readyz` and Prometheus `/metrics`. `gate --base-policy org.toml --layer-key org.pub.pem` applies signed org and team policy layers that may only tighten, and records them in the decision. `gate --log audit.jsonl` appends each decision to a hash-chained transparency log (`audit verify-log`, signed `audit checkpoint`, `audit export --format siem`). `--revoked` refuses revoked keys. `fleet report --repos repos.txt` summarises many repositories. `scan --format github|gitlab` writes PR annotations or a GitLab Code Quality report; `codeproof lsp` serves diagnostics to editors; there are GitLab, Buildkite and pre-commit integrations. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
   - Keys and trust anchors (0.33): `--sign-key` also takes `command:<program>` (cloud KMS CLIs) and `pkcs11:<uri>` (HSMs). `--keyring keys.toml` gives each key roles and a validity window. Revocations are log entries, so earlier signatures keep their standing. Policy layers carry a `serial` and an older one is refused once a newer one is logged; `--layer-key-for NAME=PATH` binds a key to each layer. `audit cosign` and `verify-log --witnesses N` add checkpoint witnesses.
+  - Service hardening (0.34): the HTTP server schedules tenants fairly by weight, answers an analysis past `--analysis-timeout` with 504 INCONCLUSIVE, accepts OIDC JWTs checked against a pinned JWKS (`--oidc-issuer/--oidc-audience/--oidc-jwks`), and writes OpenTelemetry spans (`--otel-file`; the gate records the trace id in its decision). `fleet report --log|--evidence-key` orders reports by log position or signed time, never by a self-reported time. A Backstage plugin reads the fleet report. The language server survives malformed frames and debounces edits.
   - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
   - `eval judge --judge judge.jsonl --human human.jsonl --min-agreement 0.6 --queue review.jsonl` calibrates an LLM judge against human labels (Cohen's κ, rubric and prompt digests recorded). A judge also needs 30 calibration items (`--min-calibration-n`) in which the reviewers used both labels. Repeated labels from one reviewer count once, and the pass rate is reported with a Wilson interval. A judge below the threshold is inconclusive and its items go to the review queue, together with every item where the judge and the reviewers, or the reviewers themselves, disagree.
 
@@ -294,7 +295,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.33.0
+- uses: Marioiubas/codeproof@v0.34.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

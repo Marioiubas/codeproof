@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.34.0] - 2026-12-18
+
+Service hardening and observability. The shared server is fair under load, bounded end to end, and observable from outside; the fleet view no longer trusts a report's own clock. See [docs/OPERATIONS.md](docs/OPERATIONS.md#the-http-server).
+
+### Added
+- **Fair scheduling.** Each tenant has its own queue inside the shared `--queue` bound, drained by weighted deficit round-robin. `weight = 1..100` in `tenants.toml` (default 1) sets a tenant's share. New metrics: `codeproof_api_tenant_queued{tenant}` and `codeproof_api_queue_wait_seconds` by tenant. Analysis replies carry `Server-Timing: queue;dur=…, total;dur=…`.
+- **Analysis deadlines.** `codeproof api --analysis-timeout SECONDS` (1 to 86400). Analysis checks the deadline between files and phases; a request past it is answered `504 Gateway Timeout` with `"verdict": "INCONCLUSIVE"` and code `deadline_exceeded`, never a partial result. A request whose deadline passes in the queue is not started.
+- **OIDC bearer tokens.** `--oidc-issuer`, `--oidc-audience`, `--oidc-jwks` and `--oidc-tenant-claim` (default `codeproof_tenant`) accept JWTs signed with RS256 (≥ 2048 bits), ES256 (P-256) or EdDSA (Ed25519), checked with the `openssl` command against a pinned JWKS file that is re-read when it changes. `iss`, `aud`, `exp` (required), `nbf` and `iat` are checked with 60 s leeway; `none`, HMAC and `crit` headers are refused. The tenant claim selects a tenant from the tenants file; a tenant without `token_env` signs in only through OIDC.
+- **OpenTelemetry.** `--otel-file FILE` (or `CODEPROOF_OTEL_FILE`) on any command appends OTLP/JSON spans: a root span per command, `verify.analyze`, `verify.tests`, `verify.mutation`, `verify.contracts`, `scan.analyze`, `gate.decide`, and per request `api.request` (continuing a W3C `traceparent`) and `api.analyse`. With tracing on, the gate's decision records `trace_id`, covered by its digest.
+- **Fleet ordering.** `fleet report --log audit.jsonl` orders reports by the sequence of the first logged decision citing them; `--evidence-key KEY` by the signed time of reports sealed with `KEY`. A report without such an anchor is listed but never latest; a repository with none shows `NO ANCHORED REPORT` and counts as inconclusive. Each point records `digest`, `anchor` and `log_seq`; each repository `latest_basis` and `unanchored`. Without either option the old behaviour stays and is labelled `self-reported`.
+- **Backstage plugin.** `integrations/backstage` renders `fleet report --format json`; `fleet-report.schema.json` describes it and a test validates real fleet output against the schema and checks the plugin's TypeScript types name every property.
+- **Language server.** A malformed frame (bad or missing length, oversize body, overlong header, non-JSON or non-object body) is answered with a JSON-RPC parse error (-32700) and the session continues. Open, save and change are debounced (200 ms, `CODEPROOF_LSP_DEBOUNCE_MS`, at most 5000), so a burst of edits is scanned once.
+- **Nightly load job** (`.github/workflows/nightly-load.yml`, examples `loadgen` and `lsp_bench`): 10,000 mixed requests from 200 clients with p50/p99 per route and a 30 s starvation limit; a 10× flood from one tenant against another's queue wait; LSP warm diagnostics on 10,000 files. Latency targets are reported, not failed.
+- 24 tests (CP-62), plus scheduler, deadline, telemetry and OIDC unit tests.
+- Of 43 mutants of the new checks and fixes, 41 are caught; one survivor is equivalent and the other is a release-ordering race no test can observe deterministically.
+
+### Fixed (debug pass, before release)
+- A request answered 504 released its tenant's in-flight slot while the worker was still running it, so a tenant could hold every worker by timing out. The slot is now freed by the worker when the job really ends.
+- With `--log`, reports cited by the same decision were ordered by their own `generated_at`, so a stale pass beside a failure could be latest. They are now ordered worst verdict last.
+- Verification reports converted for the gate or fleet took the time they were loaded as `generated_at`, not their own (signed) time.
+- An analysis that finished just after its deadline (one slow file, checked only between files) was returned as a result; it is now answered 504 like any other late analysis.
+- `codeproof lsp` did not exit on `exit` while its input stayed open (the reader thread was joined).
+- An overlong header line after a valid `Content-Length` left the body to be read as the next frame's headers; the overlong line is now skipped without being buffered.
+- OIDC: a token cached before a key was rotated out stayed accepted; the cache is now emptied when the JWKS changes. One unsupported key no longer disables the whole JWKS. Signatures are checked without holding the key lock. A static tenant token containing two dots is matched as a static token before any JWT check. A refused token's reply no longer carries file paths (they go to the server's log).
+
+- The TypeScript analyzer reported a constructor whose parameters are parameter properties (`constructor(private readonly url: string) {}`) as an empty placeholder; such a constructor assigns fields and is no longer flagged (found by CodeProof's own scan of the Backstage plugin).
+
+### Changed
+- `codeproof::lsp::serve` takes `'static` input; `serve_sequential` serves without a reader thread or debouncing.
+- `fleet::Point` and `fleet::RepoSummary` gain fields (above); `Decision` gains an optional `trace_id`.
+
 ## [0.33.0] - 2026-12-17
 
 Keys and trust anchors. Every key CodeProof checks can now have a role, a validity window and a revocation point in the transparency log, and signing keys can live in an HSM or behind a KMS command. See [docs/OPERATIONS.md](docs/OPERATIONS.md#keys-and-trust-anchors).

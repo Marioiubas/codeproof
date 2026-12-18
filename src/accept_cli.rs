@@ -265,6 +265,23 @@ pub struct ApiArgs {
     /// Connections open at once from one client address; beyond that, 503
     #[arg(long, requires = "listen", default_value_t = 64)]
     pub per_ip: usize,
+    /// Seconds one analysis request may take, queue wait included; past it
+    /// the answer is 504 with an INCONCLUSIVE body (`--listen` only)
+    #[arg(long, value_name = "SECONDS", requires = "listen", value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    pub analysis_timeout: Option<u64>,
+    /// Accept OIDC bearer tokens from this issuer (`iss`); needs --tenants,
+    /// --oidc-audience and --oidc-jwks
+    #[arg(long, requires_all = ["tenants", "oidc_audience", "oidc_jwks"])]
+    pub oidc_issuer: Option<String>,
+    /// Audience (`aud`) OIDC tokens must be for
+    #[arg(long, requires = "oidc_issuer")]
+    pub oidc_audience: Option<String>,
+    /// Pinned JWKS file holding the issuer's signing keys (re-read when it changes)
+    #[arg(long, requires = "oidc_issuer")]
+    pub oidc_jwks: Option<PathBuf>,
+    /// Token claim naming the tenant
+    #[arg(long, requires = "oidc_issuer", default_value = "codeproof_tenant")]
+    pub oidc_tenant_claim: String,
 }
 
 fn write_or_print(content: &str, output: Option<&Path>) -> Result<()> {
@@ -773,7 +790,27 @@ pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
                 max_connections: a.max_connections,
                 per_ip: a.per_ip,
             },
+            analysis_timeout: a.analysis_timeout.map(std::time::Duration::from_secs),
+            oidc: match (&a.oidc_issuer, &a.oidc_audience, &a.oidc_jwks) {
+                (Some(issuer), Some(audience), Some(jwks)) => Some(std::sync::Arc::new(
+                    codeproof::oidc::Validator::new(codeproof::oidc::OidcConfig {
+                        issuer: issuer.clone(),
+                        audience: audience.clone(),
+                        jwks: jwks.clone(),
+                        tenant_claim: a.oidc_tenant_claim.clone(),
+                    })?,
+                )),
+                _ => None,
+            },
         };
+        if cfg.oidc.is_none()
+            && let Some(t) = cfg.tenants.iter().find(|t| t.token.is_empty())
+        {
+            anyhow::bail!(
+                "tenant {} has no token_env; tenants without a static token need --oidc-issuer",
+                t.name
+            );
+        }
         let listener = codeproof::api_http::bind(addr, &cfg)?;
         eprintln!(
             "codeproof api listening on http://{}{}",
@@ -2613,6 +2650,13 @@ pub enum FleetCommand {
         format: TextOrJson,
         #[arg(long, short)]
         output: Option<PathBuf>,
+        /// Transparency log: order reports by the logged decisions citing them
+        #[arg(long)]
+        log: Option<PathBuf>,
+        /// Public key report seals are signed with: order signed reports by
+        /// their signed time (ignored for ordering when --log is given)
+        #[arg(long)]
+        evidence_key: Option<PathBuf>,
     },
 }
 
@@ -2627,8 +2671,10 @@ pub fn run_fleet(cmd: FleetCommand) -> Result<ExitCode> {
         repos,
         format,
         output,
+        log,
+        evidence_key,
     } = cmd;
-    let f = fleet::fleet_report(&repos)?;
+    let f = fleet::fleet_report_with(&repos, &fleet::FleetOptions { log, evidence_key })?;
     let text = match format {
         TextOrJson::Markdown => fleet::render_markdown(&f),
         TextOrJson::Json => format!("{}\n", serde_json::to_string_pretty(&f)?),

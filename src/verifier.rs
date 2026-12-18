@@ -124,7 +124,13 @@ pub fn resolve_project_root(path: &Path) -> Result<PathBuf> {
 pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let root = resolve_project_root(&opts.root)?;
     let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
-    let (scanned_files, analyses) = analyze_repo(&root, &config)?;
+    let (scanned_files, analyses) = {
+        let mut span = crate::telemetry::span("verify.analyze");
+        let r = analyze_repo(&root, &config)?;
+        span.attr("codeproof.files", r.0.len() as u64);
+        r
+    };
+    crate::deadline::check()?;
     let unanalyzed = unanalyzed_files(&analyses);
 
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
@@ -175,10 +181,12 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     // was produced from.
     let input_tree_digest = crate::artifact::input_tree_digest(&root).ok();
     let test_run = if opts.run_tests {
+        let _span = crate::telemetry::span("verify.tests");
         run_baseline_tests(&root, &config, &policy)?
     } else {
         None
     };
+    crate::deadline::check()?;
 
     let runtime_status = classify_runtime_status(test_run.as_ref());
     let source_tree_hash = compute_source_tree_hash(&scanned_files);
@@ -283,6 +291,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             execution_graph: execution_graph.as_ref(),
             full_suite: opts.full_suite_mutation,
         };
+        let _span = crate::telemetry::span("verify.mutation");
         Some(run_mutation_testing(
             &root,
             &config,
@@ -292,6 +301,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     } else {
         None
     };
+    crate::deadline::check()?;
 
     let quality_metrics = Some(compute_quality_metrics(&scanned_files, &tests, 10));
 
@@ -308,7 +318,11 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         allow_remote: opts.allow_remote_contracts && config.contract_config.allow_remote,
         default_timeout_ms: config.contract_config.default_timeout_ms,
     };
-    let contract_results = run_requirement_contracts(&config.contracts, &policy, &contract_cfg);
+    let contract_results = {
+        let _span = crate::telemetry::span("verify.contracts");
+        run_requirement_contracts(&config.contracts, &policy, &contract_cfg)
+    };
+    crate::deadline::check()?;
 
     let requirements = evaluate_requirements(
         &config.requirements,
@@ -458,7 +472,13 @@ pub fn unanalyzed_files(analyses: &[crate::model::FileAnalysis]) -> Vec<(String,
 pub fn scan_only(root: &Path, config_path: Option<&Path>) -> Result<ScanResult> {
     let root = resolve_project_root(root)?;
     let (config, _) = CodeProofConfig::load(&root, config_path)?;
-    let (files, analyses) = analyze_repo(&root, &config)?;
+    let (files, analyses) = {
+        let mut span = crate::telemetry::span("scan.analyze");
+        let r = analyze_repo(&root, &config)?;
+        span.attr("codeproof.files", r.0.len() as u64);
+        r
+    };
+    crate::deadline::check()?;
     let unanalyzed = unanalyzed_files(&analyses);
     let suppressed_findings: usize = analyses.iter().map(|a| a.suppressed_findings).sum();
     let mut findings: Vec<Finding> = analyses

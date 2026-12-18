@@ -669,6 +669,18 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - The scheduler's complexity. Mitigation: deficit round-robin with a property test that no tenant waits behind more than its weight's share.
 - OTel dependencies are heavy. Mitigation: behind a feature; the default build writes OTLP/JSON with serde only.
 
+**Status: shipped.** Deviations:
+- OIDC is built in with no feature gate and no new crate: signatures are checked with the `openssl` command, like every other signature in CodeProof (`jsonwebtoken` was rejected: its RustCrypto backend pulls an `rsa` crate with an open advisory and licences cargo-deny refuses). The JWKS comes from a pinned file only, re-read when it changes; fetching it from a URL is left to the operator.
+- OpenTelemetry is written as OTLP/JSON lines to a file only; there is no OTLP/HTTP exporter (a Collector's `otlpjsonfile` receiver ships the file).
+- The fairness criterion is measured against service time: with one worker, an unloaded tenant's queue wait is about zero, so "2× its unloaded value" cannot be measured. The test is instead that tenant B's p99 queue wait (from `Server-Timing`) under a 10-client flood from A stays within 2× one scan's p99 service time. Locally: service p99 6.8 ms, B's queue p99 9.0 ms, A's 26.0 ms. An integration test checks that most of a 12-request backlog finishes after a request from another tenant.
+- Fleet ordering is strict only with `--log` or `--evidence-key`; without them the old `generated_at` order stays, labelled `latest_basis: self-reported`, so existing callers are unchanged. Reports cited by one logged decision are concurrent and ordered worst verdict last.
+- The LSP keeps full-document sync (`change: 0`); open, save and change are all debounced.
+- The scheduler is deficit round-robin with unit cost; callers without a tenant share one class. The `--queue` bound stays shared, so `max_in_flight` must stay below it for the guarantee to hold (documented).
+- The nightly job runs on GitHub-hosted runners, not a dedicated one, so latency targets are reported but do not fail the job. Local measurements: 2,000 mixed requests from 100 clients all answered, `/v1/version` p99 17.4 ms (target 50 ms); LSP warm diagnostics on 10,000 files p50 232 ms, p99 244 ms (target 300 ms), cold 5.5 s.
+- A deadline stops analysis between files and phases; a test command already running is bounded by `test_timeout_secs`, not killed at the deadline. Its worker and tenant slot stay busy until it ends.
+- The debug pass confirmed 5 findings, all fixed with regression tests before release (see the 0.34.0 changelog); four lower-risk OIDC hardening items it raised were fixed too. Most serious: a tenant could hold every worker by letting its requests time out.
+- Mutation testing: 43 mutants of the new checks and fixes, 41 caught (some by the OIDC and scheduler unit tests). Survivors: the deadline check after `scan`'s analysis phase (equivalent: a per-file deadline error already ends the analysis) and freeing a tenant slot just after rather than just before the reply is sent (a race no test can observe deterministically).
+
 ---
 
 ### v0.35.0: One rule registry, frozen contracts

@@ -632,7 +632,7 @@ fn lsp_session(chunks: Vec<(Hook, Value)>) -> (i32, Vec<Value>) {
         cur: std::io::Cursor::new(vec![]),
     };
     let mut out = Vec::new();
-    let code = codeproof::lsp::serve(input, &mut out).unwrap();
+    let code = codeproof::lsp::serve_sequential(input, &mut out).unwrap();
     let mut r = std::io::BufReader::new(&out[..]);
     let mut msgs = Vec::new();
     while let Some(m) = codeproof::lsp::read_message(&mut r).unwrap() {
@@ -1045,6 +1045,7 @@ fn tenant(name: &str, token: &str, rate: u32, in_flight: usize) -> Tenant {
         token: token.into(),
         rate_per_minute: rate,
         max_in_flight: in_flight,
+        weight: 1,
     }
 }
 

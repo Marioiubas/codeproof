@@ -42,6 +42,10 @@ struct Cli {
     /// When to use colour: auto (only on an interactive terminal; honours NO_COLOR), always, or never
     #[arg(long, value_enum, global = true, default_value_t = ColorArg::Auto)]
     color: ColorArg,
+    /// Write OpenTelemetry spans of this run to FILE (OTLP/JSON, one export
+    /// request per line, appended). Also `CODEPROOF_OTEL_FILE`.
+    #[arg(long, global = true, value_name = "FILE")]
+    otel_file: Option<PathBuf>,
     #[command(subcommand)]
     command: Commands,
 }
@@ -658,14 +662,40 @@ fn set_analysis_options(jobs: usize, no_cache: bool) {
 }
 
 fn run() -> Result<ExitCode> {
-    let cli = Cli::parse();
+    use clap::{CommandFactory, FromArgMatches};
+    let matches = Cli::command().get_matches();
+    let name = format!(
+        "codeproof {}",
+        matches.subcommand_name().unwrap_or_default()
+    );
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     term::init(match cli.color {
         ColorArg::Auto => term::ColorChoice::Auto,
         ColorArg::Always => term::ColorChoice::Always,
         ColorArg::Never => term::ColorChoice::Never,
     });
+    match &cli.otel_file {
+        Some(p) => codeproof::telemetry::configure_file(p),
+        None => codeproof::telemetry::configure_from_env(),
+    }
+    let outcome = {
+        let mut span = codeproof::telemetry::span(&name);
+        let outcome = run_command(cli.command);
+        match &outcome {
+            Ok(code) => span.attr("codeproof.exit_code", format!("{code:?}")),
+            Err(e) => span.error(&format!("{e:#}")),
+        }
+        outcome
+    };
+    if let Err(e) = codeproof::telemetry::flush() {
+        eprintln!("codeproof: warning: spans not written: {e:#}");
+    }
+    outcome
+}
+
+fn run_command(command: Commands) -> Result<ExitCode> {
     set_analysis_options(0, false);
-    match cli.command {
+    match command {
         Commands::Verify {
             path,
             config,
@@ -1345,7 +1375,7 @@ fn run() -> Result<ExitCode> {
         Commands::Policy { command } => accept_cli::run_policy(command),
         Commands::Fleet { command } => accept_cli::run_fleet(command),
         Commands::Lsp => {
-            let code = codeproof::lsp::serve(std::io::stdin().lock(), std::io::stdout().lock())?;
+            let code = codeproof::lsp::serve(std::io::stdin(), std::io::stdout().lock())?;
             Ok(ExitCode::from(code as u8))
         }
         Commands::Remote(a) => accept_cli::run_remote(a),
