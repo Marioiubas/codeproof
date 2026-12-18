@@ -343,8 +343,10 @@ pub fn analyze_repo_with(
         .as_deref()
         .and_then(crate::analysis_cache::AnalysisCache::new);
     let (analyses, stats) = with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
+        crate::deadline::check()?;
         let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
         let mut packages = PackageIndex::build_cached(&files, jobs, cache.as_ref());
+        crate::deadline::check()?;
         packages.set_packs(
             crate::packs::vocabulary(&config.framework_packs).map_err(|e| anyhow::anyhow!(e))?,
         );
@@ -497,6 +499,10 @@ impl PackageIndex {
         // Parsing and extraction run on the workers; the merge below runs in
         // file order, so the result does not depend on the worker count.
         let extracted = par_map(files, jobs, |f| {
+            // Past the deadline the index is thrown away: stop parsing.
+            if crate::deadline::expired() {
+                return None;
+            }
             let typed = typed_key(f.language);
             let indexed = f.language != Language::Rust;
             let (scope, share) = match package_scope(f.language, &f.rel_path) {

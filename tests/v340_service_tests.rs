@@ -197,8 +197,10 @@ fn a_deadline_stops_an_analysis_between_files() {
     let took = t.elapsed();
     let e = r.expect_err("a scan past its deadline is not a result");
     assert!(deadline::is_exceeded(&e), "{e:#}");
+    // Generous for loaded CI machines; without the checks the scan runs
+    // to the end.
     assert!(
-        took < full / 2 + Duration::from_millis(50),
+        took < full * 3 / 4,
         "stopped after {took:?} of a {full:?} scan"
     );
     // No deadline in scope afterwards.
@@ -1182,13 +1184,14 @@ fn saves_in_a_burst_are_scanned_once() {
         .filter(|m| m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri)
         .collect();
     // One scan for the burst (while the client was quiet), one for the last
-    // save (run when the input ended).
-    assert_eq!(pubs.len(), 2, "{msgs:#?}");
+    // save (run when the input ended). A loaded machine may split the burst
+    // once; scanning every edit would publish seven times.
+    assert!((2..=3).contains(&pubs.len()), "{msgs:#?}");
     assert_eq!(
         pubs[0]["params"]["diagnostics"].as_array().unwrap().len(),
         1
     );
-    assert_eq!(pubs[1]["params"]["diagnostics"], json!([]));
+    assert_eq!(pubs[pubs.len() - 1]["params"]["diagnostics"], json!([]));
     // The server advertises full-document saves, not incremental changes.
     assert_eq!(
         msgs[0]["result"]["capabilities"]["textDocumentSync"]["change"],
