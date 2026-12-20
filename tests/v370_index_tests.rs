@@ -1,0 +1,677 @@
+//! v0.37.0: the 0.29 symbol-index leftovers (CP-65).
+//!
+//! - Rust `mod` / `use` resolution: a helper imported by path is credited;
+//!   ambiguous module files and shared crate names are abstained on.
+//! - tsconfig `paths` and `baseUrl`: an aliased import resolves; an
+//!   ambiguous alias or a package `extends` is abstained on.
+//! - Warm index reuse: a re-scan whose index contributions are unchanged
+//!   replays the index; a contribution or an outside file that resolution
+//!   read invalidates it.
+//! - `--diff` mutation scoped by `impact`: only mutants in changed
+//!   functions that a selected test reaches are tested; the rest are
+//!   reported as out of scope.
+
+use codeproof::analyzer::{AnalysisOptions, analyze_repo_with};
+use codeproof::config::CodeProofConfig;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn write(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let p = root.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+}
+
+fn bin() -> String {
+    std::env::var("CODEPROOF_FIXTURE_BIN")
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_codeproof").to_string())
+}
+
+fn scan(root: &Path) -> serde_json::Value {
+    let out = Command::new(bin())
+        .args(["--color", "never", "scan"])
+        .arg(root)
+        .args(["--format", "json", "--no-cache"])
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+}
+
+/// The names of the tests in `file` reported as assertionless.
+fn assertionless(report: &serde_json::Value, file: &str) -> BTreeSet<String> {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["file"] == file && f["kind"] == "assertionless_test")
+        .map(|f| {
+            let m = f["message"].as_str().unwrap();
+            m.split('`').nth(1).unwrap_or("").to_string()
+        })
+        .collect()
+}
+
+fn index_json(root: &Path) -> serde_json::Value {
+    let out = Command::new(bin())
+        .args(["index"])
+        .arg(root)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn reasons(index: &serde_json::Value) -> Vec<String> {
+    index["abstentions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["reason"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+// ---------------------------------------------------------------------
+// Rust `mod` / `use`
+
+const RUST_CALC: &str = "pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::checks::check_sum;
+    use crate::testing::{checks, check_sum as again};
+
+    #[test]
+    fn direct() {
+        check_sum(add(1, 2), 3);
+    }
+
+    #[test]
+    fn through_module() {
+        checks::check_sum(add(1, 2), 3);
+    }
+
+    #[test]
+    fn reexported() {
+        again(add(1, 2), 3);
+    }
+
+    #[test]
+    fn nothing() {
+        add(1, 2);
+    }
+}
+";
+
+const RUST_CHECKS: &str = "pub fn check_sum(a: i32, b: i32) {\n    assert_eq!(a, b);\n}\n";
+
+fn rust_crate(root: &Path) {
+    write(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo-crate\"\nversion = \"0.1.0\"\n",
+            ),
+            ("src/lib.rs", "pub mod calc;\n#[cfg(test)]\nmod testing;\n"),
+            ("src/calc.rs", RUST_CALC),
+            (
+                "src/testing/mod.rs",
+                "pub mod checks;\npub use checks::check_sum;\n",
+            ),
+            ("src/testing/checks.rs", RUST_CHECKS),
+        ],
+    );
+}
+
+// @req(CP-65)
+#[test]
+fn rust_use_paths_credit_a_test_support_helper_through_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    rust_crate(dir.path());
+    // `use` of the function, of its module (`checks::check_sum`), and of a
+    // `pub use` re-export under an alias: all three are credited. The test
+    // that asserts nothing is still reported.
+    let r = scan(dir.path());
+    assert_eq!(
+        assertionless(&r, "src/calc.rs"),
+        BTreeSet::from(["nothing".to_string()]),
+        "{r}"
+    );
+    let ix = index_json(dir.path());
+    let rust = &ix["languages"]["rust"];
+    assert_eq!(rust["files"], 4);
+    assert_eq!(rust["modules"], 4);
+    assert_eq!(rust["abstained"], 0, "{ix}");
+    // `mod calc;`, `mod testing;`, `mod checks;`, `pub use`, and the four
+    // `use` paths of the test module (one is the glob of its own module).
+    assert_eq!(rust["imports"], 8);
+    assert_eq!(rust["resolved"], 8);
+}
+
+// @req(CP-65)
+#[test]
+fn rust_ambiguous_module_files_are_abstained_on_and_credit_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    rust_crate(dir.path());
+    // `checks.rs` and `checks/mod.rs` both exist: which one `mod checks;`
+    // names is not known, so nothing through it is credited.
+    write(dir.path(), &[("src/testing/checks/mod.rs", RUST_CHECKS)]);
+    let r = scan(dir.path());
+    assert_eq!(
+        assertionless(&r, "src/calc.rs"),
+        ["direct", "nothing", "reexported", "through_module"]
+            .into_iter()
+            .map(String::from)
+            .collect::<BTreeSet<_>>(),
+        "{r}"
+    );
+    let ix = index_json(dir.path());
+    assert!(
+        reasons(&ix).iter().all(|r| r == "two files for one module"),
+        "{ix}"
+    );
+    assert_eq!(reasons(&ix).len(), 4, "{ix}");
+}
+
+// @req(CP-65)
+#[test]
+fn rust_glob_imports_credit_a_helper_unless_two_globs_bring_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    rust_crate(root);
+    let calc = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::testing::checks::*;\n\n    #[test]\n    fn globbed() {\n        check_sum(add(1, 2), 3);\n    }\n}\n";
+    write(root, &[("src/calc.rs", calc)]);
+    let r = scan(root);
+    assert!(assertionless(&r, "src/calc.rs").is_empty(), "{r}");
+
+    // Control: a second glob brings a non-asserting `check_sum`; which one
+    // the call names is ambiguous, so it is not credited.
+    write(
+        root,
+        &[
+            (
+                "src/testing/loose.rs",
+                "pub fn check_sum(_a: i32, _b: i32) {}\n",
+            ),
+            (
+                "src/testing/mod.rs",
+                "pub mod checks;\npub mod loose;\npub use checks::check_sum;\n",
+            ),
+            (
+                "src/calc.rs",
+                &calc.replace(
+                    "use crate::testing::checks::*;",
+                    "use crate::testing::checks::*;\n    use crate::testing::loose::*;",
+                ),
+            ),
+        ],
+    );
+    let r = scan(root);
+    assert_eq!(
+        assertionless(&r, "src/calc.rs"),
+        BTreeSet::from(["globbed".to_string()]),
+        "{r}"
+    );
+}
+
+// @req(CP-65)
+#[test]
+fn rust_workspace_crates_resolve_by_unambiguous_name_and_missing_modules_abstain() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"app\", \"testing\"]\n",
+            ),
+            (
+                "app/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "app/src/lib.rs",
+                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(windows)]\nmod win;\n",
+            ),
+            (
+                "app/tests/it.rs",
+                "use app::add;\nuse test_support::check_sum;\n\n#[test]\nfn adds() {\n    check_sum(add(1, 2), 3);\n}\n",
+            ),
+            (
+                "testing/Cargo.toml",
+                "[package]\nname = \"test-support\"\nversion = \"0.1.0\"\n",
+            ),
+            ("testing/src/lib.rs", RUST_CHECKS),
+        ],
+    );
+    // `test_support` names exactly one package: its helper is credited,
+    // and `app::add` resolves to the production function.
+    let r = scan(root);
+    assert!(assertionless(&r, "app/tests/it.rs").is_empty(), "{r}");
+    let ix = index_json(root);
+    assert_eq!(ix["languages"]["rust"]["resolved"], 2, "{ix}");
+    // `#[cfg(windows)] mod win;` has no file here: abstained, not guessed.
+    assert_eq!(
+        reasons(&ix),
+        ["module file missing (cfg-gated or generated)"],
+        "{ix}"
+    );
+
+    // Control: a second package with the same library name makes the
+    // name ambiguous, so nothing is credited through it.
+    write(
+        root,
+        &[
+            (
+                "other/Cargo.toml",
+                "[package]\nname = \"test_support\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "other/src/lib.rs",
+                "pub fn check_sum(_a: i32, _b: i32) {}\n",
+            ),
+        ],
+    );
+    let r = scan(root);
+    assert_eq!(
+        assertionless(&r, "app/tests/it.rs"),
+        BTreeSet::from(["adds".to_string()]),
+        "{r}"
+    );
+    assert!(reasons(&index_json(root)).contains(&"ambiguous workspace crate".to_string()));
+}
+
+// ---------------------------------------------------------------------
+// tsconfig `paths`
+
+const TS_EXPECT: &str = "import { expect } from 'vitest';\nexport function expectPositive(v: number) {\n  expect(v).toBeGreaterThan(0);\n}\n";
+const TS_TEST: &str = "import { test } from 'vitest';\nimport { expectPositive } from '@support/expectations';\nimport { add } from '@/math';\n\ntest('adds', () => {\n  expectPositive(add(1, 2));\n});\n";
+
+fn ts_repo(root: &Path, tsconfig: &str) {
+    write(
+        root,
+        &[
+            (
+                "tsconfig.base.json",
+                "{\n  // shared settings\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": {\n      \"@/*\": [\"src/*\"],\n      \"@support/*\": [\"helpers/*\",],\n    },\n  },\n}\n",
+            ),
+            ("tsconfig.json", tsconfig),
+            ("helpers/expectations.ts", TS_EXPECT),
+            (
+                "src/math.ts",
+                "export function add(a: number, b: number) {\n  return a + b;\n}\n",
+            ),
+            ("test/math.test.ts", TS_TEST),
+        ],
+    );
+}
+
+// @req(CP-65)
+#[test]
+fn tsconfig_paths_resolve_aliased_imports_through_extends_and_jsonc() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ts_repo(
+        root,
+        "{ \"extends\": \"./tsconfig.base\", /* paths come from the base */ \"include\": [\"src\", \"test\"], }\n",
+    );
+    let ix = index_json(root);
+    let js = &ix["languages"]["javascript"];
+    // Both aliases resolve (the two `vitest` imports are packages).
+    assert_eq!(js["resolved"], 2, "{ix}");
+    assert_eq!(js["abstained"], 0, "{ix}");
+    // The helper is test support (it imports vitest) reached only through
+    // the alias, and is credited.
+    let r = scan(root);
+    assert!(assertionless(&r, "test/math.test.ts").is_empty(), "{r}");
+
+    // `impact` now follows the alias: a change to `src/math.ts` selects the
+    // test because it imports it, not because an import was abstained on.
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "init"]);
+    fs::write(
+        root.join("src/math.ts"),
+        "export function add(a: number, b: number) {\n  return b + a;\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["impact"])
+        .arg(root)
+        .args(["--base", "HEAD", "--format", "json"])
+        .output()
+        .unwrap();
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["selected"][0]["file"], "test/math.test.ts", "{r}");
+    assert_eq!(r["selected"][0]["reason"], "imports src/math.ts", "{r}");
+}
+
+// @req(CP-65)
+#[test]
+fn ambiguous_aliases_and_package_extends_are_abstained_on() {
+    // Two substitutions that both exist.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ts_repo(
+        root,
+        "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"src/*\", \"lib/*\"], \"@support/*\": [\"helpers/*\"] } } }\n",
+    );
+    write(
+        root,
+        &[(
+            "lib/math.ts",
+            "export function add(a: number, b: number) {\n  return a - b;\n}\n",
+        )],
+    );
+    let ix = index_json(root);
+    assert_eq!(reasons(&ix), ["ambiguous path alias"], "{ix}");
+
+    // An alias whose target does not exist.
+    let dir = tempfile::tempdir().unwrap();
+    ts_repo(
+        dir.path(),
+        "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"generated/*\"], \"@support/*\": [\"helpers/*\"] } } }\n",
+    );
+    assert_eq!(reasons(&index_json(dir.path())), ["unresolved path alias"]);
+
+    // A configuration extending a package: its `paths` cannot be seen, so
+    // no alias resolves. `@/math` is abstained on; `@support/expectations`
+    // could as well be a scoped package, and stays external, as before
+    // 0.37: either way nothing is credited through it.
+    let dir = tempfile::tempdir().unwrap();
+    ts_repo(
+        dir.path(),
+        "{ \"extends\": \"@acme/tsconfig/base.json\" }\n",
+    );
+    let ix = index_json(dir.path());
+    assert_eq!(reasons(&ix), ["tsconfig extends a package"], "{ix}");
+    assert_eq!(ix["languages"]["javascript"]["resolved"], 0, "{ix}");
+    let r = scan(dir.path());
+    assert_eq!(
+        assertionless(&r, "test/math.test.ts"),
+        BTreeSet::from(["adds".to_string()]),
+        "{r}"
+    );
+}
+
+// @req(CP-65)
+#[test]
+fn jsonc_comments_and_trailing_commas_are_stripped_outside_strings() {
+    let text = "{\n  // a comment\n  \"a\": \"// not a comment\", /* block, */\n  \"b\": [1, 2,],\n  \"c\": \"x,]\",\n}\n";
+    let v: serde_json::Value = serde_json::from_str(&codeproof::index::strip_jsonc(text)).unwrap();
+    assert_eq!(v["a"], "// not a comment");
+    assert_eq!(v["b"], serde_json::json!([1, 2]));
+    assert_eq!(v["c"], "x,]");
+}
+
+// ---------------------------------------------------------------------
+// Warm index reuse
+
+// @req(CP-65)
+#[test]
+fn a_warm_rescan_reuses_the_index_and_a_changed_contribution_invalidates_it() {
+    let repo = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    codeproof::perf::generate_repo(root, 60).unwrap();
+    let config = CodeProofConfig::default();
+    let run = || {
+        let opts = AnalysisOptions::new(2, Some(cache.path().to_path_buf()));
+        let (_, analyses, stats) = analyze_repo_with(root, &config, &opts).unwrap();
+        (serde_json::to_vec(&analyses).unwrap(), stats)
+    };
+    let fresh = || {
+        let (_, analyses, stats) =
+            analyze_repo_with(root, &config, &AnalysisOptions::new(1, None)).unwrap();
+        assert!(!stats.index_reused);
+        serde_json::to_vec(&analyses).unwrap()
+    };
+
+    let (first, s) = run();
+    assert!(!s.index_reused, "a cold cache has no index");
+    let (second, s) = run();
+    assert!(s.index_reused, "nothing changed: the index is replayed");
+    assert_eq!(first, second);
+
+    // A comment changes the file but not what it contributes.
+    let py = root.join("pkg000/mod0.py");
+    let mut body = fs::read_to_string(&py).unwrap();
+    body.push_str("\n# a comment\n");
+    fs::write(&py, &body).unwrap();
+    let (warm, s) = run();
+    assert!(s.index_reused, "a comment does not change the index");
+    assert_eq!(warm, fresh());
+
+    // A new definition does: the index is rebuilt, then replayed again.
+    body.push_str("\n\ndef extra0():\n    return 0\n");
+    fs::write(&py, &body).unwrap();
+    let (warm, s) = run();
+    assert!(!s.index_reused, "a changed contribution rebuilds the index");
+    assert_eq!(warm, fresh());
+    assert!(run().1.index_reused);
+
+    // So does an outside file that resolution read: a `go.mod` appearing
+    // above the Go packages changes how their imports resolve.
+    fs::write(root.join("go.mod"), "module example.com/gen\n\ngo 1.22\n").unwrap();
+    let (warm, s) = run();
+    assert!(!s.index_reused, "a new go.mod invalidates the stored index");
+    assert_eq!(warm, fresh());
+    assert!(run().1.index_reused);
+}
+
+// @req(CP-65)
+#[test]
+fn the_perf_harness_reports_index_time_and_reuse() {
+    let report = codeproof::perf::run_perf(40, 2).unwrap();
+    let by_name = |n: &str| report.runs.iter().find(|r| r.name == n).unwrap();
+    assert!(!by_name("cache fill").index_reused);
+    assert!(by_name("warm, no change").index_reused);
+    assert!(by_name("warm, comment changed").index_reused);
+    assert!(!by_name("warm, one file changed").index_reused);
+    assert!(report.identical);
+    let text = codeproof::perf::render_perf(&report);
+    assert!(text.contains("Index reused"), "{text}");
+}
+
+// ---------------------------------------------------------------------
+// `--diff` mutation scoped by `impact`
+
+const CALC: &str = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n\n\ndef unused(a, b):\n    return a * b\n";
+
+fn mutation_repo(root: &Path, test: &str) {
+    write(
+        root,
+        &[
+            ("app/calc.py", CALC),
+            ("app/other.py", "def mul(a, b):\n    return a * b\n"),
+            ("tests/test_calc.py", test),
+            (
+                "codeproof.toml",
+                "[project]\nname = \"m\"\ntest_command = \"true\"\n",
+            ),
+        ],
+    );
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "init"]);
+}
+
+fn mutate_diff(root: &Path) -> serde_json::Value {
+    let out = Command::new(bin())
+        .args(["--color", "never", "mutate"])
+        .arg(root)
+        .args(["--diff", "HEAD", "--no-cache", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// `(file, line)` of each tested mutant.
+fn mutated(summary: &serde_json::Value) -> BTreeSet<(String, u64)> {
+    summary["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["mutant"]["file"].as_str().unwrap().to_string(),
+                r["mutant"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+const TEST_ADD_SUB: &str = "from app.calc import add, sub\n\n\ndef test_add():\n    assert add(1, 2) == 3\n\n\ndef test_sub():\n    assert sub(3, 2) == 1\n";
+
+// @req(CP-65)
+#[test]
+fn diff_mutation_tests_only_changed_functions_that_impact_reaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    mutation_repo(root, TEST_ADD_SUB);
+    // Change every function: `add` and `sub` are reached by the selected
+    // test, `unused` is in the same file but no test names it, and
+    // `app/other.py` is imported by no test at all.
+    fs::write(
+        root.join("app/calc.py"),
+        CALC.replace("a + b", "b + a")
+            .replace("a - b", "(a - b)")
+            .replace("a * b", "b * a"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/other.py"),
+        "def mul(a, b):\n    return b * a\n",
+    )
+    .unwrap();
+    let s = mutate_diff(root);
+    assert_eq!(s["impact_scoped"], true);
+    assert_eq!(
+        mutated(&s),
+        BTreeSet::from([
+            ("app/calc.py".to_string(), 2),
+            ("app/calc.py".to_string(), 6)
+        ]),
+        "{s}"
+    );
+    let skipped: Vec<(String, u64, String)> = s["out_of_scope"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["file"].as_str().unwrap().to_string(),
+                m["line"].as_u64().unwrap(),
+                m["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (
+                "app/calc.py".to_string(),
+                10,
+                "no test selected by impact reaches `unused`".to_string()
+            ),
+            (
+                "app/other.py".to_string(),
+                2,
+                "impact selects no test for this file".to_string()
+            ),
+        ],
+        "{s}"
+    );
+    assert_eq!(s["out_of_scope"][0]["function"], "unused");
+}
+
+// @req(CP-65)
+#[test]
+fn diff_mutation_follows_a_test_that_reaches_a_function_through_a_helper() {
+    // Control: the test reaches `unused` through a helper of its own, so
+    // a diff touching only `unused` mutates it; and a run without
+    // `--diff` is not scoped at all.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    mutation_repo(
+        root,
+        "from app import calc\n\n\ndef product(x):\n    return calc.unused(x, 2)\n\n\ndef test_product():\n    assert product(3) == 6\n",
+    );
+    fs::write(root.join("app/calc.py"), CALC.replace("a * b", "b * a")).unwrap();
+    let s = mutate_diff(root);
+    assert_eq!(
+        mutated(&s),
+        BTreeSet::from([("app/calc.py".to_string(), 10)]),
+        "{s}"
+    );
+    assert!(s.get("out_of_scope").is_none(), "{s}");
+
+    let out = Command::new(bin())
+        .args(["--color", "never", "mutate"])
+        .arg(root)
+        .args(["--no-cache", "--format", "json"])
+        .output()
+        .unwrap();
+    let full: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(full.get("impact_scoped").is_none(), "{full}");
+    assert_eq!(mutated(&full).len(), 4, "{full}");
+}
+
+// @req(CP-65)
+#[test]
+fn verify_diff_reports_mutants_outside_the_impact_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    mutation_repo(root, TEST_ADD_SUB);
+    fs::write(root.join("app/calc.py"), CALC.replace("a * b", "b * a")).unwrap();
+    let out = Command::new(bin())
+        .args(["--color", "never", "verify"])
+        .arg(root)
+        .args([
+            "--diff",
+            "HEAD",
+            "--mutate",
+            "--no-cache",
+            "--no-artifact",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let m = &r["mutation"];
+    assert_eq!(m["tested"], 0, "{m}");
+    assert_eq!(m["out_of_scope"][0]["function"], "unused", "{m}");
+}

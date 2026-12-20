@@ -622,9 +622,8 @@ impl RustTree {
             Some(me) => {
                 if first == "crate" {
                     (me.split("::").next().unwrap_or(me).to_string(), &segs[1..])
-                } else if local_root {
-                    (me.to_string(), &segs[..])
-                } else if declares(first) || self.child(me, first).is_some() {
+                } else if local_root || declares(first) || self.child(me, first).is_some() {
+                    // `self::`, `super::`, or a child module of this one.
                     (me.to_string(), &segs[..])
                 } else if STD_CRATES.contains(&first) {
                     return Use::External;

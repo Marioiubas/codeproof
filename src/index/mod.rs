@@ -1288,6 +1288,20 @@ impl SymbolIndex {
             let mut b = FileBindings::default();
             let mut deps = BTreeSet::new();
             let rebound = &input.symbols.rebound;
+            // Rust: how many glob-imported modules define each name (a name
+            // two globs bring in is ambiguous, and never credited).
+            let mut globbed: BTreeMap<&str, usize> = BTreeMap::new();
+            if fam == "rust" {
+                for (_, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
+                    if *kind == ImportKind::Star {
+                        for id in ids {
+                            for d in ms.get(id).into_iter().flat_map(|m| m.defs.keys()) {
+                                *globbed.entry(d.as_str()).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+            }
             for (local, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
                 // A name bound twice in the file (two imports, an import and
                 // a definition, a parameter or a local) is credited to
@@ -1388,11 +1402,11 @@ impl SymbolIndex {
                                 // A name the file defines or binds itself is
                                 // not the star import's.
                                 // Rust: an explicit `use` of the name shadows
-                                // a glob.
+                                // a glob, and two globs make it ambiguous.
                                 let explicit = fam == "rust"
-                                    && input.symbols.imports.iter().any(|i| {
+                                    && (input.symbols.imports.iter().any(|i| {
                                         i.local == *d && !matches!(i.kind, ImportKind::Star)
-                                    });
+                                    }) || globbed.get(*d).is_some_and(|n| *n > 1));
                                 if !rebound.contains(*d)
                                     && !input.symbols.defined.contains(*d)
                                     && !explicit
