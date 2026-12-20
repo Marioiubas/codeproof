@@ -346,7 +346,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-          shared-key: fuzz
+          shared-key: fuzz-${{ matrix.target == 'frontend' && 'none' || 'address' }}
 
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked --version 0.13.2
@@ -354,10 +354,13 @@ jobs:
       - name: Fuzz ${{ matrix.target }} for 60 s
         env:
           TARGET: ${{ matrix.target }}
+          # The analysis threads' 256 MB stacks make AddressSanitizer ten
+          # times slower on the front ends, where it only checks unsafe Rust.
+          SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
         run: |
           # New inputs go to a scratch directory; the committed seeds stay as they are.
           mkdir -p "$RUNNER_TEMP/corpus"
-          cargo +nightly-2026-12-01 fuzz run "$TARGET" "$RUNNER_TEMP/corpus" "fuzz/corpus/$TARGET" -- \
+          cargo +nightly-2026-12-01 fuzz run --sanitizer "$SANITIZER" "$TARGET" "$RUNNER_TEMP/corpus" "fuzz/corpus/$TARGET" -- \
             -max_total_time=60 -timeout=10 -rss_limit_mb=4096 -print_final_stats=1
 
       - name: Upload the crashing input

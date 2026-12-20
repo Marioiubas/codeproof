@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-          shared-key: fuzz
+          shared-key: fuzz-${{ matrix.target == 'frontend' && 'none' || 'address' }}
 
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked --version 0.13.2
@@ -59,18 +59,20 @@ jobs:
       - name: Fuzz ${{ matrix.target }} for ${{ matrix.seconds }} s
         env:
           TARGET: ${{ matrix.target }}
+          SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
           SECONDS_BUDGET: ${{ matrix.seconds }}
         run: |
           mkdir -p "fuzz/corpus-nightly/$TARGET"
-          cargo "+$NIGHTLY" fuzz run "$TARGET" "fuzz/corpus-nightly/$TARGET" "fuzz/corpus/$TARGET" -- \
+          cargo "+$NIGHTLY" fuzz run --sanitizer "$SANITIZER" "$TARGET" "fuzz/corpus-nightly/$TARGET" "fuzz/corpus/$TARGET" -- \
             -max_total_time="$SECONDS_BUDGET" -timeout=10 -rss_limit_mb=4096 -print_final_stats=1
 
       - name: Minimise the corpus
         if: always()
         env:
           TARGET: ${{ matrix.target }}
+          SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
         run: |
-          cargo "+$NIGHTLY" fuzz cmin "$TARGET" "fuzz/corpus-nightly/$TARGET" -- -timeout=10 || true
+          cargo "+$NIGHTLY" fuzz cmin --sanitizer "$SANITIZER" "$TARGET" "fuzz/corpus-nightly/$TARGET" -- -timeout=10 || true
           echo "### $TARGET: $(find "fuzz/corpus-nightly/$TARGET" -type f | wc -l) corpus inputs" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save the grown corpus
