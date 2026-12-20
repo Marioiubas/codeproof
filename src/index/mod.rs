@@ -79,6 +79,13 @@ pub struct FileSymbols {
     /// Rust: each free function's callees as written, for summaries.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub call_sites: BTreeMap<String, BTreeSet<String>>,
+    /// Function names the file defines more than once: in Rust, at any
+    /// nesting (an inline module's helper and a top-level function, or two
+    /// inline modules); in Python and JavaScript, as a free function and a
+    /// method. Which definition a bare call names depends on scope, so no
+    /// definition's assertions are credited to it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub redefined: BTreeSet<String>,
 }
 
 /// One import binding.
@@ -150,7 +157,74 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
         .collect();
     s.imports
         .sort_by(|a, b| (a.line, &a.local).cmp(&(b.line, &b.local)));
+    s.redefined = redefined_functions(language, root, source);
     s
+}
+
+/// See [`FileSymbols::redefined`].
+fn redefined_functions(language: Language, root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let js = matches!(
+        language,
+        Language::JavaScript | Language::TypeScript | Language::Tsx
+    );
+    if !(js || matches!(language, Language::Rust | Language::Python)) {
+        return BTreeSet::new();
+    }
+    // name → (free functions, methods)
+    let mut count: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let parent_kind = |up: usize| {
+            let mut p = Some(n);
+            for _ in 0..up {
+                p = p.and_then(|x| x.parent());
+            }
+            p.map(|x| x.kind())
+        };
+        let found = match (language, n.kind()) {
+            (Language::Rust, "function_item") => Some(false),
+            (Language::Python, "function_definition") => {
+                let p = if parent_kind(1) == Some("decorated_definition") {
+                    2
+                } else {
+                    1
+                };
+                Some(parent_kind(p + 1) == Some("class_definition"))
+            }
+            (_, "function_declaration" | "generator_function_declaration") if js => Some(false),
+            (_, "method_definition") if js => Some(true),
+            (_, "variable_declarator") if js => n
+                .child_by_field_name("value")
+                .filter(|v| js_is_function(*v))
+                .map(|_| false),
+            _ => None,
+        };
+        if let Some(method) = found
+            && let Some(name) = n.child_by_field_name("name")
+        {
+            let e = count
+                .entry(node_text(name, source).trim().to_string())
+                .or_default();
+            if method {
+                e.1 += 1;
+            } else {
+                e.0 += 1;
+            }
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    count
+        .into_iter()
+        .filter(|(_, (free, method))| {
+            if language == Language::Rust {
+                free + method > 1
+            } else {
+                *free > 0 && *method > 0
+            }
+        })
+        .map(|(k, _)| k)
+        .collect()
 }
 
 fn bind(binds: &mut BTreeMap<String, usize>, name: &str) {
@@ -1241,7 +1315,9 @@ impl SymbolIndex {
             st.definitions = ms.values().map(|m| m.defs.len()).sum();
         }
         let go_mods = GoModules::default();
+        go_mods.index_all(inputs, probes);
         let ts_configs = tsconfig::TsConfigs::default();
+        let js_packages = JsPackages::build(inputs, probes);
         let tables = Tables::new(&modules);
         // Each file's import bindings, resolved to module ids.
         // file → [(local, kind, module ids)]
@@ -1314,17 +1390,28 @@ impl SymbolIndex {
                 st.imports += 1;
                 let r = if imp.kind == ImportKind::Dynamic {
                     Resolved::Abstain("dynamic import")
+                } else if fam == "javascript" {
+                    match resolve_js(input.rel_path, &imp.spec, ms) {
+                        // A bare specifier: a path alias or `baseUrl`
+                        // module of the nearest tsconfig, if any, else a
+                        // package of this repository (an npm, yarn or pnpm
+                        // workspace), if any.
+                        Resolved::External | Resolved::Abstain("path alias") => {
+                            match ts_configs
+                                .resolve(input.abs_path, input.rel_path, &imp.spec, ms, probes)
+                                .unwrap_or_else(|| resolve_js(input.rel_path, &imp.spec, ms))
+                            {
+                                Resolved::External => js_packages
+                                    .resolve(&imp.spec, ms)
+                                    .unwrap_or(Resolved::External),
+                                r => r,
+                            }
+                        }
+                        r => r,
+                    }
                 } else {
                     match fam {
                         "python" => resolve_python(input.rel_path, imp, ms, &tables),
-                        "javascript" => match resolve_js(input.rel_path, &imp.spec, ms) {
-                            // A bare specifier: a path alias or `baseUrl`
-                            // module of the nearest tsconfig, if any.
-                            Resolved::External | Resolved::Abstain("path alias") => ts_configs
-                                .resolve(input.abs_path, input.rel_path, &imp.spec, ms, probes)
-                                .unwrap_or_else(|| resolve_js(input.rel_path, &imp.spec, ms)),
-                            r => r,
-                        },
                         "java" => resolve_java(imp, ms, &tables),
                         "go" => go_mods.resolve(input, &imp.spec, ms, probes),
                         "kotlin" => resolve_kotlin(imp, ms, &tables),
@@ -1750,6 +1837,9 @@ impl SymbolIndex {
                     }
                 }
             }
+            // A function the file defines twice: a bare call to it is
+            // credited to neither definition.
+            b.shadowed.extend(input.symbols.redefined.iter().cloned());
             if let Some((prod, prod_deps)) = production.get(input.rel_path) {
                 b.production.extend(prod.iter().cloned());
                 deps.extend(prod_deps.iter().cloned());
@@ -2336,13 +2426,152 @@ fn production_names(
     (names, deps)
 }
 
+/// How a workspace package's entry point is declared.
+enum JsEntry {
+    /// `exports` (a string, or `"."` mapped to a string) or `main`.
+    Path(String),
+    /// Neither: `index`.
+    Index,
+    /// Conditional or pattern `exports`: not followed.
+    Complex,
+}
+
+/// The JavaScript packages of this repository (npm, yarn and pnpm
+/// workspaces, or any `package.json` above an indexed file), by name, so
+/// `import { add } from '@acme/calc'` resolves to the package's entry
+/// instead of being taken for an outside dependency.
+#[derive(Default)]
+struct JsPackages {
+    /// name → (directory, entry); `None` when two packages share it.
+    by_name: BTreeMap<String, Option<(String, JsEntry)>>,
+}
+
+fn js_bare(spec: &str) -> bool {
+    !(spec.starts_with('.') || spec.starts_with('/') || spec.contains(':'))
+}
+
+impl JsPackages {
+    /// Reads the `package.json` of every directory above an indexed
+    /// JavaScript file (through `probes`), when some file imports a bare
+    /// specifier.
+    fn build(inputs: &[IndexInput<'_>], probes: &cache::Probes) -> Self {
+        let mut out = JsPackages::default();
+        let js: Vec<&IndexInput<'_>> = inputs
+            .iter()
+            .filter(|i| family(i.language) == Some("javascript"))
+            .collect();
+        if !js
+            .iter()
+            .any(|i| i.symbols.imports.iter().any(|imp| js_bare(&imp.spec)))
+        {
+            return out;
+        }
+        let mut dirs: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
+        for input in js {
+            let parts: Vec<&str> = input.rel_path.split('/').collect();
+            let Some(root) = input.abs_path.ancestors().nth(parts.len()) else {
+                continue;
+            };
+            for k in 0..parts.len() {
+                let rel = parts[..k].join("/");
+                if parts[..k].contains(&"node_modules") {
+                    break;
+                }
+                dirs.entry(rel.clone()).or_insert_with(|| root.join(&rel));
+            }
+        }
+        for (rel, abs) in dirs {
+            let Some(text) = probes.read(&abs.join("package.json")) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(name) = v.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            let entry = match v.get("exports") {
+                Some(serde_json::Value::String(p)) => JsEntry::Path(p.clone()),
+                Some(serde_json::Value::Object(o)) => match o.get(".") {
+                    Some(serde_json::Value::String(p)) if o.len() == 1 => JsEntry::Path(p.clone()),
+                    _ => JsEntry::Complex,
+                },
+                Some(_) => JsEntry::Complex,
+                None => match v.get("main").and_then(|m| m.as_str()) {
+                    Some(p) => JsEntry::Path(p.to_string()),
+                    None => JsEntry::Index,
+                },
+            };
+            match out.by_name.entry(name.to_string()) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(Some((rel, entry)));
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    e.insert(None);
+                }
+            }
+        }
+        out
+    }
+
+    /// A bare specifier naming a package of this repository: its module,
+    /// or an abstention when that cannot be told. `None`: not ours.
+    fn resolve(&self, spec: &str, ms: &BTreeMap<String, Module>) -> Option<Resolved> {
+        let (name, pkg) = self
+            .by_name
+            .iter()
+            .filter(|(n, _)| {
+                spec == n.as_str()
+                    || spec
+                        .strip_prefix(n.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+            .max_by_key(|(n, _)| n.len())?;
+        let Some((dir, entry)) = pkg else {
+            return Some(Resolved::Abstain(
+                "two packages of this repository share the name",
+            ));
+        };
+        let target = match (&spec[name.len()..], entry) {
+            ("", JsEntry::Path(p)) => normalize(&format!("{dir}/{p}")),
+            ("", JsEntry::Index) => normalize(&format!("{dir}/index")),
+            ("", JsEntry::Complex) => None,
+            // A subpath: the file under the package, unless `exports`
+            // remaps it.
+            (sub, JsEntry::Path(_) | JsEntry::Index) => normalize(&format!("{dir}{sub}")),
+            (_, JsEntry::Complex) => None,
+        };
+        Some(target.and_then(|t| tsconfig::module_at(&t, ms)).map_or(
+            Resolved::Abstain("unresolved package of this repository"),
+            Resolved::Module,
+        ))
+    }
+}
+
 /// Go module paths, read from the `go.mod` files above each Go file.
 #[derive(Default)]
 struct GoModules {
     cache: std::sync::Mutex<BTreeMap<std::path::PathBuf, Option<(String, String)>>>,
+    /// Every module path of the repository's `go.mod` files governing a
+    /// Go file → the directories that declare it.
+    all: std::sync::Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl GoModules {
+    /// Reads the `go.mod` governing every Go file of `inputs`, so an
+    /// import of another module of the repository is known as ours.
+    fn index_all(&self, inputs: &[IndexInput<'_>], probes: &cache::Probes) {
+        let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for input in inputs.iter().filter(|i| family(i.language) == Some("go")) {
+            if let Some((m, base)) = self.module_of(input, probes) {
+                all.entry(m).or_default().insert(base);
+            }
+        }
+        if let Ok(mut a) = self.all.lock() {
+            *a = all;
+        }
+    }
+
     /// The `(module path, repository-relative directory)` of the `go.mod`
     /// governing `input`.
     fn module_of(
@@ -2389,16 +2618,38 @@ impl GoModules {
         ms: &BTreeMap<String, Module>,
         probes: &cache::Probes,
     ) -> Resolved {
-        let Some((module, base)) = self.module_of(input, probes) else {
-            return Resolved::External;
-        };
-        let rest = if spec == module {
-            Some("")
-        } else {
-            spec.strip_prefix(&format!("{module}/"))
-        };
-        let Some(rest) = rest else {
-            return Resolved::External;
+        let own = self.module_of(input, probes);
+        fn under_module<'a>(spec: &'a str, module: &str) -> Option<&'a str> {
+            if spec == module {
+                Some("")
+            } else {
+                spec.strip_prefix(module)?.strip_prefix('/')
+            }
+        }
+        let under = |module: &str| under_module(spec, module);
+        // The file's own module, else the longest other module of this
+        // repository the path is under (a `go.work` workspace, a
+        // `replace` directive): a package of it is resolved, never taken
+        // for an outside dependency.
+        let found = own
+            .as_ref()
+            .and_then(|(m, b)| Some((under(m)?, b.clone())))
+            .map(Ok)
+            .or_else(|| {
+                let all = self.all.lock().ok()?;
+                let (m, bases) = all
+                    .iter()
+                    .filter(|(m, _)| under(m).is_some())
+                    .max_by_key(|(m, _)| m.len())?;
+                Some(match bases.len() {
+                    1 => Ok((under(m)?, bases.iter().next()?.clone())),
+                    _ => Err(()),
+                })
+            });
+        let (rest, base) = match found {
+            None => return Resolved::External,
+            Some(Err(())) => return Resolved::Abstain("module path of two go.mod files"),
+            Some(Ok(x)) => x,
         };
         let dir = [base.as_str(), rest]
             .iter()

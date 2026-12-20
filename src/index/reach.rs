@@ -18,12 +18,22 @@
 //!
 //! Names stand for any function so named, in any file, and identifiers are
 //! read from the raw text (strings and comments included), so the closure
-//! over-approximates what a test can call. A function that is invoked
-//! without its name being written, such as an operator or formatting trait
-//! method, a dunder, a constructor, or a decorated, annotated or attributed
-//! function (a route handler, a framework callback), is always in scope, and so is code
-//! outside any named function. Only a mutant that provably sits in a
-//! function no test names is skipped, and every skip is reported.
+//! over-approximates what a test can call. A function that may be invoked
+//! without its name being written is always in scope: an operator or
+//! formatting trait method, a dunder or protocol method, a constructor, a
+//! decorated, annotated or attributed function (a route handler, a
+//! framework callback), a method a trait, interface or superclass
+//! dispatches to (every method of a Rust `impl Trait for T`, every Go
+//! method, every method of a class or object with a supertype, Kotlin
+//! `operator` and `override` and C# `override` functions, methods of a
+//! JavaScript object literal), a Ruby operator, setter or bang method, a
+//! JavaScript default export, and every function of a Python, Ruby or
+//! JavaScript file that calls by a computed name (`getattr(obj, name)`,
+//! `send(name)`, `obj[name]()`). So is code outside any named function,
+//! and so is a whole changed file that `impact` selects no test for while
+//! some import of the repository could not be resolved (a test may reach
+//! it through that import). Only a mutant that sits in a function no test
+//! names is skipped, and every skip is reported.
 
 use crate::analyzer::ScannedFile;
 use crate::git_diff::DiffScope;
@@ -160,13 +170,295 @@ const IMPLICIT: &[&str] = &[
     "==",
 ];
 
-fn implicit_name(name: &str) -> bool {
+/// Python protocol methods a library calls by convention (file-like
+/// objects, mappings unpacked with `**`, `unittest` fixtures).
+const PY_IMPLICIT: &[&str] = &[
+    "keys",
+    "read",
+    "readline",
+    "readlines",
+    "write",
+    "writelines",
+    "flush",
+    "fileno",
+    "close",
+    "seek",
+    "tell",
+    "setUp",
+    "tearDown",
+    "setUpClass",
+    "tearDownClass",
+    "asyncSetUp",
+    "asyncTearDown",
+    "setUpModule",
+    "tearDownModule",
+];
+
+/// Ruby protocol methods the runtime or the core library calls: implicit
+/// conversions, comparison, iteration, `case`, marshalling.
+const RB_IMPLICIT: &[&str] = &[
+    "to_a",
+    "to_ary",
+    "to_h",
+    "to_hash",
+    "to_i",
+    "to_int",
+    "to_f",
+    "to_r",
+    "to_c",
+    "to_sym",
+    "to_proc",
+    "to_io",
+    "to_path",
+    "to_json",
+    "as_json",
+    "to_param",
+    "coerce",
+    "hash",
+    "eql?",
+    "equal?",
+    "succ",
+    "call",
+    "size",
+    "length",
+    "respond_to?",
+    "initialize_copy",
+    "initialize_dup",
+    "initialize_clone",
+    "marshal_dump",
+    "marshal_load",
+    "_dump",
+    "_load",
+    "included",
+    "extended",
+    "inherited",
+    "prepended",
+    "method_added",
+];
+
+fn implicit_name(name: &str, language: Language) -> bool {
     (name.starts_with("__") && name.ends_with("__"))
         || name.starts_with('[')
         || name
             .strip_prefix("component")
             .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
         || IMPLICIT.contains(&name)
+        || (language == Language::Python && PY_IMPLICIT.contains(&name))
+        || (language == Language::Ruby && (RB_IMPLICIT.contains(&name) || !plain_ruby_name(name)))
+}
+
+/// A Ruby method name a call writes as itself (`total`, `empty?`). An
+/// operator (`+`, `<<`, `===`), a setter (`total=`, called as
+/// `x.total = v`) or a bang method (`save!`, which the identifier split
+/// cuts at the `!`) is not.
+fn plain_ruby_name(name: &str) -> bool {
+    let body = name.strip_suffix('?').unwrap_or(name);
+    !body.is_empty()
+        && !body.starts_with(|c: char| c.is_ascii_digit())
+        && body.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Type declarations whose methods [`dispatched`] looks at.
+const TYPE_KINDS: &[&str] = &[
+    "class_declaration",
+    "abstract_class_declaration",
+    "class_definition",
+    "class",
+    "interface_declaration",
+    "enum_declaration",
+    "record_declaration",
+    "record_struct_declaration",
+    "struct_declaration",
+    "object_declaration",
+    "companion_object",
+];
+
+/// A method that code other than the caller's own dispatches to without
+/// writing its name: an implementation of a trait, an interface or a
+/// superclass method (a Rust `impl Trait for T`, any Go method, which an
+/// interface value may call, a method of a class with a supertype or of an
+/// anonymous class), an operator or override (Kotlin `operator` and
+/// `override`, C# `override`), a method of a JavaScript object literal
+/// (handed to a framework), or a JavaScript default export, which an
+/// importer calls under a name of its own.
+fn dispatched(n: Node<'_>, language: Language, source: &str) -> bool {
+    match language {
+        Language::Go => return n.kind() == "method_declaration",
+        Language::Rust => {
+            let mut p = n.parent();
+            while let Some(x) = p {
+                match x.kind() {
+                    "impl_item" => return x.child_by_field_name("trait").is_some(),
+                    "function_item" | "closure_expression" | "source_file" => return false,
+                    _ => {}
+                }
+                p = x.parent();
+            }
+            return false;
+        }
+        Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            let parent = n.parent();
+            if n.kind() == "method_definition" && parent.is_some_and(|p| p.kind() == "object") {
+                return true;
+            }
+            // `export default function compute`, imported as `calc`.
+            let mut up = parent;
+            while let Some(x) = up.filter(|x| {
+                matches!(
+                    x.kind(),
+                    "export_statement" | "lexical_declaration" | "variable_declaration"
+                )
+            }) {
+                if x.kind() == "export_statement" {
+                    let mut w = x.walk();
+                    if x.children(&mut w).any(|c| c.kind() == "default") {
+                        return true;
+                    }
+                }
+                up = x.parent();
+            }
+        }
+        Language::Kotlin | Language::CSharp => {
+            let mut w = n.walk();
+            let modified = n.children(&mut w).any(|c| {
+                matches!(c.kind(), "modifiers" | "modifier") && {
+                    let t = crate::analyzer::node_text(c, source);
+                    tokens(t).any(|t| matches!(t, "override" | "operator"))
+                }
+            });
+            if modified {
+                return true;
+            }
+        }
+        _ => {}
+    }
+    let mut p = n.parent();
+    while let Some(x) = p {
+        if function_name(x, language, source).is_some() {
+            return false;
+        }
+        match x.kind() {
+            // Anonymous classes (Java `new T() { .. }`, Kotlin `object : T`).
+            "object_creation_expression" | "object_literal" => return true,
+            k if TYPE_KINDS.contains(&k) => {
+                if language == Language::Python {
+                    return x.child_by_field_name("superclasses").is_some_and(|s| {
+                        let mut w = s.walk();
+                        s.named_children(&mut w)
+                            .any(|c| crate::analyzer::node_text(c, source).trim() != "object")
+                    });
+                }
+                if x.child_by_field_name("superclass").is_some() {
+                    return true;
+                }
+                let mut w = x.walk();
+                return x.children(&mut w).any(|c| {
+                    matches!(
+                        c.kind(),
+                        "superclass"
+                            | "super_interfaces"
+                            | "extends_interfaces"
+                            | "base_list"
+                            | "delegation_specifiers"
+                            | "delegation_specifier"
+                            | "class_heritage"
+                    )
+                });
+            }
+            _ => {}
+        }
+        p = x.parent();
+    }
+    false
+}
+
+/// True when the file calls a method or function by a name computed at
+/// run time (Python `getattr(obj, "do_" + cmd)`, `globals()[name]`; Ruby
+/// `send(name)`; JavaScript `obj[name]()`): any of its functions may be
+/// the one called, so all of them are in scope.
+fn dynamic_dispatch(root: Node<'_>, language: Language, source: &str) -> bool {
+    let literal = |n: Node<'_>| -> bool {
+        match n.kind() {
+            "string" => {
+                let mut w = n.walk();
+                !n.named_children(&mut w)
+                    .any(|c| c.kind() == "interpolation" || c.kind() == "template_substitution")
+            }
+            "simple_symbol" | "number" | "integer" | "string_fragment" => true,
+            "template_string" => {
+                let mut w = n.walk();
+                !n.named_children(&mut w)
+                    .any(|c| c.kind() == "template_substitution")
+            }
+            _ => false,
+        }
+    };
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let hit = match (language, n.kind()) {
+            (Language::Python, "call") => {
+                let f = n
+                    .child_by_field_name("function")
+                    .map(|f| crate::analyzer::node_text(f, source).trim());
+                let args = n.child_by_field_name("arguments");
+                match f {
+                    Some("getattr" | "operator.methodcaller" | "methodcaller") => {
+                        let skip = usize::from(f == Some("getattr"));
+                        args.and_then(|a| a.named_child(skip))
+                            .is_some_and(|a| !literal(a))
+                    }
+                    _ => false,
+                }
+            }
+            (Language::Python, "subscript") => n.child_by_field_name("value").is_some_and(|v| {
+                let t = crate::analyzer::node_text(v, source).trim();
+                matches!(t, "globals()" | "locals()" | "vars()") || t.ends_with("__dict__")
+            }),
+            (Language::Ruby, "call") => {
+                let m = n
+                    .child_by_field_name("method")
+                    .map(|m| crate::analyzer::node_text(m, source).trim());
+                matches!(
+                    m,
+                    Some(
+                        "send"
+                            | "public_send"
+                            | "__send__"
+                            | "method"
+                            | "public_method"
+                            | "instance_method"
+                            | "try"
+                    )
+                ) && n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0))
+                    .is_some_and(|a| !literal(a))
+            }
+            (
+                Language::JavaScript | Language::TypeScript | Language::Tsx,
+                "subscript_expression",
+            ) => {
+                let called = n.parent().is_some_and(|p| match p.kind() {
+                    "call_expression" => p.child_by_field_name("function") == Some(n),
+                    "member_expression" => p.child_by_field_name("property").is_some_and(|q| {
+                        matches!(
+                            crate::analyzer::node_text(q, source).trim(),
+                            "call" | "apply" | "bind"
+                        )
+                    }),
+                    _ => false,
+                });
+                called && n.child_by_field_name("index").is_some_and(|i| !literal(i))
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    false
 }
 
 /// Attributes that change nothing about who calls a function.
@@ -296,6 +588,14 @@ fn spans_of(file: &ScannedFile) -> Vec<FnSpan> {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let dynamic = matches!(
+        file.language,
+        Language::Python
+            | Language::Ruby
+            | Language::JavaScript
+            | Language::TypeScript
+            | Language::Tsx
+    ) && dynamic_dispatch(tree.root_node(), file.language, &file.source);
     // (node, inside a named function)
     let mut stack = vec![(tree.root_node(), false)];
     while let Some((n, inside)) = stack.pop() {
@@ -308,9 +608,11 @@ fn spans_of(file: &ScannedFile) -> Vec<FnSpan> {
                 end_line: n.end_position().row + 1,
                 start_byte: n.start_byte(),
                 end_byte: n.end_byte(),
-                implicit: constructor
-                    || implicit_name(name)
-                    || decorated(n, file.language, &file.source),
+                implicit: dynamic
+                    || constructor
+                    || implicit_name(name, file.language)
+                    || decorated(n, file.language, &file.source)
+                    || dispatched(n, file.language, &file.source),
                 top: !inside,
             });
         }
@@ -437,7 +739,12 @@ impl DiffReach {
             };
             let has_inline = everything.is_some() && inline.iter().any(|v| !v.is_empty());
             if selected.is_empty() && !has_inline {
-                out.reached.insert((*c).to_string(), None);
+                // An import the index could not resolve may be how a test
+                // reaches this file: without a test to reach it through,
+                // its mutants stay in scope rather than being skipped.
+                if ix.abstentions.is_empty() {
+                    out.reached.insert((*c).to_string(), None);
+                }
                 continue;
             }
             let reached = memo.entry(selected.clone()).or_insert_with(|| {
