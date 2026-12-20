@@ -691,7 +691,6 @@ fn verify_and_scan_sarif_validate_against_the_sarif_2_1_0_schema() {
         });
         docs.push(("scan", doc));
     }
-    let mut results = 0;
     for (what, doc) in &docs {
         let errors = schema_errors(&v, doc);
         assert!(
@@ -699,8 +698,11 @@ fn verify_and_scan_sarif_validate_against_the_sarif_2_1_0_schema() {
             "{what} SARIF breaks the 2.1.0 schema: {errors:#?}"
         );
         assert_eq!(doc["version"], "2.1.0");
-        results += doc["runs"][0]["results"].as_array().map_or(0, |r| r.len());
     }
+    let results: usize = docs
+        .iter()
+        .map(|(_, doc)| doc["runs"][0]["results"].as_array().map_or(0, Vec::len))
+        .sum();
     assert!(
         docs[0].1["runs"][0]["results"]
             .as_array()
