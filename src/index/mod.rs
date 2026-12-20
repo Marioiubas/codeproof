@@ -236,39 +236,37 @@ fn bind(binds: &mut BTreeMap<String, usize>, name: &str) {
 
 /// Every identifier a binding target names (`a`, `a, b`, `[a, *b]`,
 /// `{a, b: c}`), skipping attributes, subscripts and object keys.
-fn bind_targets(n: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
-    match n.kind() {
-        "identifier" | "shorthand_property_identifier_pattern" => bind(binds, node_text(n, source)),
-        "attribute" | "subscript" | "member_expression" | "subscript_expression" => {}
-        "pair_pattern" => {
-            if let Some(v) = n.child_by_field_name("value") {
-                bind_targets(v, source, binds);
+fn bind_targets(target: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
+    // A heap stack, children pushed last-first: the targets are visited in
+    // document order however deep the pattern nests.
+    let mut stack = vec![target];
+    let mut kids = Vec::new();
+    while let Some(n) = stack.pop() {
+        kids.clear();
+        match n.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                bind(binds, node_text(n, source))
             }
-        }
-        "assignment_pattern" | "default_parameter" | "typed_default_parameter" => {
-            if let Some(l) = n
-                .child_by_field_name("left")
-                .or_else(|| n.child_by_field_name("name"))
-            {
-                bind_targets(l, source, binds);
+            "attribute" | "subscript" | "member_expression" | "subscript_expression" => {}
+            "pair_pattern" => kids.extend(n.child_by_field_name("value")),
+            "assignment_pattern" | "default_parameter" | "typed_default_parameter" => kids.extend(
+                n.child_by_field_name("left")
+                    .or_else(|| n.child_by_field_name("name")),
+            ),
+            "typed_parameter" => {
+                let mut w = n.walk();
+                kids.extend(n.named_children(&mut w).next());
             }
-        }
-        "typed_parameter" => {
-            let mut w = n.walk();
-            if let Some(c) = n.named_children(&mut w).next() {
-                bind_targets(c, source, binds);
-            }
-        }
-        _ => {
-            let mut w = n.walk();
-            for c in n.named_children(&mut w) {
+            _ => {
+                let mut w = n.walk();
                 // Type annotations and default values bind nothing.
-                if matches!(c.kind(), "type" | "type_annotation") {
-                    continue;
-                }
-                bind_targets(c, source, binds);
+                kids.extend(
+                    n.named_children(&mut w)
+                        .filter(|c| !matches!(c.kind(), "type" | "type_annotation")),
+                );
             }
         }
+        stack.extend(kids.iter().rev());
     }
 }
 

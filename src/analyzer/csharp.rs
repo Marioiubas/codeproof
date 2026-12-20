@@ -17,6 +17,20 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &file_helpers(root, source).with_package(package);
+    let tests = analyze_with(root, source, file, is_test_file, h, out);
+    crate::dataflow::analyze_csharp_tests(root, source, file, h, &tests, out);
+}
+
+/// The syntax rules over `root` with the file's helpers already built;
+/// returns the tests for the data-flow pass, in source order.
+pub(crate) fn analyze_with<'t>(
+    root: Node<'t>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> Vec<crate::dataflow::DfTest<'t>> {
     let mut tests = Vec::new();
     for n in common::descendants(root) {
         if n.kind() != "method_declaration" {
@@ -70,7 +84,7 @@ pub fn analyze(
     }
     // `descendants` lists nodes last-first; analyse in source order.
     tests.sort_by_key(|t| t.node.start_byte());
-    crate::dataflow::analyze_csharp_tests(root, source, file, h, &tests, out);
+    tests
 }
 
 fn in_interface(n: Node<'_>) -> bool {

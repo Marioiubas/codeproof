@@ -2,6 +2,7 @@ use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, 
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -17,10 +18,24 @@ pub fn analyze(
     // Overrides within this file (the package index has the rest).
     h.overridden
         .extend(hp::python_overridden(&hp::python_classes(root, source)));
-    let h = &h;
-    walk(root, source, file, is_test_file, h, out);
+    analyze_with(root, source, file, is_test_file, &h, out);
 }
 
+/// The syntax rules over `root` with the file's helpers already built.
+pub(crate) fn analyze_with(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) {
+    preorder(root, |node, _| {
+        walk(node, source, file, is_test_file, h, out)
+    });
+}
+
+/// Reads one node; says whether to read its children.
 fn walk(
     node: Node<'_>,
     source: &str,
@@ -28,7 +43,7 @@ fn walk(
     is_test_file: bool,
     h: &FileHelpers,
     out: &mut FileAnalysis,
-) {
+) -> Visit {
     match node.kind() {
         "function_definition" => {
             let fn_name = node
@@ -111,7 +126,7 @@ fn walk(
                     requirement_ids: req_ids,
                     kind: crate::model::TestKind::Normal,
                 });
-                return;
+                return Visit::Skip;
             }
 
             if !is_test_file {
@@ -175,21 +190,36 @@ fn walk(
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, h, out);
-    }
+    Visit::Descend
 }
 
 fn count_python_assertions(
-    node: Node<'_>,
+    body: Node<'_>,
     source: &str,
     file: &str,
     fn_name: &str,
     h: &FileHelpers,
     out: &mut FileAnalysis,
 ) -> usize {
+    let mut count = 0;
+    preorder(body, |node, _| {
+        let (here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
+        count += here;
+        if inside { Visit::Descend } else { Visit::Skip }
+    });
+    count
+}
+
+/// The assertions `node` itself makes, reporting a tautological one, and
+/// whether its children may hold more.
+fn python_assertions_at(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    fn_name: &str,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> (usize, bool) {
     let mut count = 0;
 
     match node.kind() {
@@ -226,19 +256,14 @@ fn count_python_assertions(
                         source,
                     ));
                     // Its arguments hold nothing further to count.
-                    return count;
+                    return (count, false);
                 }
                 count += 1;
             }
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_python_assertions(child, source, file, fn_name, h, out);
-    }
-    count
+    (count, true)
 }
 
 /// Comment lines directly above a test function (above its decorators, if
@@ -452,25 +477,24 @@ fn is_placeholder_python_block(block: Node<'_>, source: &str) -> bool {
     }
 }
 
-fn count_python_mocks(node: Node<'_>, source: &str) -> usize {
+fn count_python_mocks(root: Node<'_>, source: &str) -> usize {
     let mut count = 0;
-    if node.kind() == "call"
-        && let Some(func) = node.child_by_field_name("function")
-    {
-        let txt = node_text(func, source);
-        if txt.ends_with("MagicMock")
-            || txt == "Mock"
-            || txt.ends_with(".Mock")
-            || txt.contains("monkeypatch.setattr")
-            || txt == "patch"
-            || txt.ends_with(".patch")
+    preorder(root, |node, _| {
+        if node.kind() == "call"
+            && let Some(func) = node.child_by_field_name("function")
         {
-            count += 1;
+            let txt = node_text(func, source);
+            if txt.ends_with("MagicMock")
+                || txt == "Mock"
+                || txt.ends_with(".Mock")
+                || txt.contains("monkeypatch.setattr")
+                || txt == "patch"
+                || txt.ends_with(".patch")
+            {
+                count += 1;
+            }
         }
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_python_mocks(child, source);
-    }
+        Visit::Descend
+    });
     count
 }

@@ -38,16 +38,25 @@ impl JsDeclaration<'_> {
 /// The dotted parts of `a.b.c`, or `None` for anything but identifiers and
 /// plain property accesses.
 fn member_parts(node: Node<'_>, source: &str) -> Option<Vec<String>> {
-    match node.kind() {
-        "identifier" => Some(vec![node_text(node, source).trim().to_string()]),
-        "member_expression" => {
-            let obj = node.child_by_field_name("object")?;
-            let prop = node.child_by_field_name("property")?;
-            let mut parts = member_parts(obj, source)?;
-            parts.push(node_text(prop, source).trim().to_string());
-            Some(parts)
+    // Down the chain of objects to its root, collecting the properties
+    // last-first; no recursion, however long the chain.
+    let mut props = Vec::new();
+    let mut cur = node;
+    loop {
+        match cur.kind() {
+            "identifier" => {
+                props.push(node_text(cur, source).trim().to_string());
+                props.reverse();
+                return Some(props);
+            }
+            "member_expression" => {
+                let obj = cur.child_by_field_name("object")?;
+                let prop = cur.child_by_field_name("property")?;
+                props.push(node_text(prop, source).trim().to_string());
+                cur = obj;
+            }
+            _ => return None,
         }
-        _ => None,
     }
 }
 

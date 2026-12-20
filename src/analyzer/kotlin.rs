@@ -17,18 +17,25 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &file_helpers(root, source).with_package(package);
-    let mut tests = Vec::new();
-    walk(
-        root,
-        source,
-        file,
-        is_test_file,
-        Ctx::default(),
-        h,
-        out,
-        &mut tests,
-    );
+    let tests = analyze_with(root, source, file, is_test_file, h, out);
     crate::dataflow::analyze_kotlin_tests(root, source, file, h, &tests, out);
+}
+
+/// The syntax rules over `root` with the file's helpers already built;
+/// returns the tests for the data-flow pass.
+pub(crate) fn analyze_with<'t>(
+    root: Node<'t>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> Vec<crate::dataflow::DfTest<'t>> {
+    let mut tests = Vec::new();
+    crate::walk::preorder_with(root, Ctx::default(), |node, ctx| {
+        walk(node, source, file, is_test_file, *ctx, h, out, &mut tests)
+    });
+    tests
 }
 
 #[derive(Clone, Copy, Default)]
@@ -310,6 +317,8 @@ fn kotest_container(call: Node<'_>, source: &str) -> Option<&'static str> {
     }
 }
 
+/// Reads one node; returns the context of its children, or `None` to skip
+/// them.
 #[allow(clippy::too_many_arguments)]
 fn walk<'t>(
     node: Node<'t>,
@@ -320,7 +329,7 @@ fn walk<'t>(
     h: &FileHelpers,
     out: &mut FileAnalysis,
     tests: &mut Vec<crate::dataflow::DfTest<'t>>,
-) {
+) -> Option<Ctx> {
     let mut ctx = ctx;
     match node.kind() {
         "class_declaration" | "object_declaration" => {
@@ -360,7 +369,7 @@ fn walk<'t>(
                     hook_asserts: false,
                 };
                 record(t, source, file, h, out, tests);
-                return;
+                return None;
             }
             if let Some(c) = kotest_container(node, source) {
                 match c {
@@ -405,7 +414,7 @@ fn walk<'t>(
                     hook_asserts: expects_throw,
                 };
                 record(t, source, file, h, out, tests);
-                return;
+                return None;
             }
             if !is_test_file && !ctx.in_interface {
                 production_fun(node, &name, source, file, out);
@@ -413,10 +422,7 @@ fn walk<'t>(
         }
         _ => {}
     }
-    let mut w = node.walk();
-    for c in node.children(&mut w) {
-        walk(c, source, file, is_test_file, ctx, h, out, tests);
-    }
+    Some(ctx)
 }
 
 fn record<'t>(

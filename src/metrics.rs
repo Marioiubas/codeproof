@@ -1,6 +1,7 @@
 use crate::analyzer::ScannedFile;
 use crate::language::Language;
 use crate::model::{FunctionComplexity, QualityMetrics, TestCase};
+use crate::walk::{Visit, preorder};
 use std::path::Path;
 use tree_sitter::Node;
 
@@ -78,12 +79,26 @@ fn compute_quality_metrics_inner(
 }
 
 fn collect_function_complexities(
-    node: Node<'_>,
+    root: Node<'_>,
     lang: Language,
     file: &str,
     source: &str,
     out: &mut Vec<FunctionComplexity>,
 ) {
+    preorder(root, |node, _| {
+        function_complexity_at(node, lang, file, source, out)
+    });
+}
+
+/// Records the complexity of a function at `node`; says whether to look
+/// inside it (functions are not searched for nested ones).
+fn function_complexity_at(
+    node: Node<'_>,
+    lang: Language,
+    file: &str,
+    source: &str,
+    out: &mut Vec<FunctionComplexity>,
+) -> Visit {
     // Skip #[cfg(test)] modules and #[test] functions in Rust
     if lang == Language::Rust && (node.kind() == "mod_item" || node.kind() == "function_item") {
         let mut prev = node.prev_sibling();
@@ -91,7 +106,7 @@ fn collect_function_complexities(
             if p.kind() == "attribute_item" {
                 let txt = p.utf8_text(source.as_bytes()).unwrap_or("");
                 if crate::language::rust_cfg_is_test(txt) || txt.contains("test]") {
-                    return;
+                    return Visit::Skip;
                 }
             } else if p.kind() != "line_comment" && p.kind() != "block_comment" {
                 break;
@@ -130,17 +145,23 @@ fn collect_function_complexities(
                 complexity,
             });
         }
-        return;
+        return Visit::Skip;
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_function_complexities(child, lang, file, source, out);
-    }
+    Visit::Descend
 }
 
-fn count_decision_points(node: Node<'_>, source: &str) -> usize {
-    let mut count = match node.kind() {
+fn count_decision_points(body: Node<'_>, source: &str) -> usize {
+    let mut count = 0;
+    preorder(body, |node, _| {
+        count += decision_points_at(node, source);
+        Visit::Descend
+    });
+    count
+}
+
+/// The decision points `node` itself adds.
+fn decision_points_at(node: Node<'_>, source: &str) -> usize {
+    match node.kind() {
         "if_expression"
         | "if_statement"
         | "elif_clause"
@@ -166,13 +187,7 @@ fn count_decision_points(node: Node<'_>, source: &str) -> usize {
             .map(|txt| usize::from(matches!(txt, "&&" | "||" | "and" | "or")))
             .unwrap_or(0),
         _ => 0,
-    };
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_decision_points(child, source);
     }
-    count
 }
 
 #[cfg(test)]
@@ -236,5 +251,41 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
         assert_eq!(metrics.max_function_complexity, 5);
         assert_eq!(metrics.high_complexity_functions.len(), 2);
         assert_eq!(metrics.high_complexity_functions[0].name, "classify");
+    }
+
+    fn deep_files(n: usize) -> Vec<ScannedFile> {
+        let (o, c) = ("(".repeat(n), ")".repeat(n));
+        vec![
+            ScannedFile {
+                abs_path: "src/deep.rs".into(),
+                rel_path: "src/deep.rs".to_string(),
+                language: Language::Rust,
+                source: format!(
+                    "fn deep(a: bool, b: bool) -> bool {{\n    let x = {o}a{c};\n    if x && b {{ true }} else {{ false }}\n}}\n"
+                ),
+            },
+            ScannedFile {
+                abs_path: "src/deep.py".into(),
+                rel_path: "src/deep.py".to_string(),
+                language: Language::Python,
+                source: format!(
+                    "x = {o}1{c}\ndef deep(a, b):\n    y = {o}a{c}\n    if y or b:\n        return 1\n    return 0\n"
+                ),
+            },
+        ]
+    }
+
+    // @req CP-66
+    #[test]
+    fn complexity_of_a_50k_deep_file_is_counted_on_an_8mb_stack() {
+        let shallow = compute_quality_metrics_inner(&deep_files(1), &[], 1);
+        let deep = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| compute_quality_metrics_inner(&deep_files(60_000), &[], 1))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(shallow.max_function_complexity, 3);
+        assert_eq!(deep, shallow);
     }
 }

@@ -1,6 +1,7 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -12,9 +13,24 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &crate::dataflow::helpers::go_file_helpers(root, source).with_package(package);
-    walk(root, source, file, is_test_file, h, out);
+    analyze_with(root, source, file, is_test_file, h, out);
 }
 
+/// The syntax rules over `root` with the file's helpers already built.
+pub(crate) fn analyze_with(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) {
+    preorder(root, |node, _| {
+        walk(node, source, file, is_test_file, h, out)
+    });
+}
+
+/// Reads one node; says whether to read its children.
 fn walk(
     node: Node<'_>,
     source: &str,
@@ -22,7 +38,7 @@ fn walk(
     is_test_file: bool,
     h: &FileHelpers,
     out: &mut FileAnalysis,
-) {
+) -> Visit {
     match node.kind() {
         "function_declaration" | "method_declaration" => {
             let fn_name = node
@@ -112,7 +128,7 @@ fn walk(
                     requirement_ids: req_ids,
                     kind: crate::model::TestKind::Normal,
                 });
-                return;
+                return Visit::Skip;
             }
 
             if !is_test_file {
@@ -144,22 +160,23 @@ fn walk(
                             source,
                         ));
                     } else {
-                        walk_prod_body(body, source, file, &fn_name, out);
+                        preorder(body, |n, _| {
+                            prod_issues_at(n, source, file, &fn_name, out);
+                            Visit::Descend
+                        });
                     }
                 }
-                return;
+                return Visit::Skip;
             }
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, h, out);
-    }
+    Visit::Descend
 }
 
-fn walk_prod_body(node: Node<'_>, source: &str, file: &str, fn_name: &str, out: &mut FileAnalysis) {
+/// Reports a placeholder panic or a swallowed error at one node of a
+/// production function body.
+fn prod_issues_at(node: Node<'_>, source: &str, file: &str, fn_name: &str, out: &mut FileAnalysis) {
     match node.kind() {
         "call_expression" => {
             if let Some(func) = node.child_by_field_name("function")
@@ -199,11 +216,6 @@ fn walk_prod_body(node: Node<'_>, source: &str, file: &str, fn_name: &str, out: 
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk_prod_body(child, source, file, fn_name, out);
-    }
 }
 
 /// The names of a function's parameters (`t` in `func TestX(t *testing.T)`).
@@ -233,7 +245,18 @@ fn go_test_handles(func: Node<'_>, source: &str) -> Vec<String> {
     names
 }
 
-fn collect_go_handles(node: Node<'_>, source: &str, names: &mut Vec<String>) {
+fn collect_go_handles(body: Node<'_>, source: &str, names: &mut Vec<String>) {
+    // Named nodes only, as `named_children` would descend.
+    preorder(body, |node, depth| {
+        if depth > 0 && !node.is_named() {
+            return Visit::Skip;
+        }
+        go_handles_at(node, source, names);
+        Visit::Descend
+    });
+}
+
+fn go_handles_at(node: Node<'_>, source: &str, names: &mut Vec<String>) {
     match node.kind() {
         "func_literal" => {
             if let Some(params) = node.child_by_field_name("parameters") {
@@ -275,10 +298,6 @@ fn collect_go_handles(node: Node<'_>, source: &str, names: &mut Vec<String>) {
         }
         _ => {}
     }
-    let mut c = node.walk();
-    for child in node.named_children(&mut c) {
-        collect_go_handles(child, source, names);
-    }
 }
 
 /// Whether `receiver` is the test's own handle: one of its parameters, or a
@@ -290,33 +309,54 @@ fn is_go_test_handle(receiver: &str, params: &[String]) -> bool {
 /// True if the test body always skips. A skip inside an `if`, `switch` or
 /// `select` (`if runtime.GOOS == "windows" { t.Skip(...) }`) guards an
 /// environment; the test runs everywhere else.
-fn has_go_skip_call(node: Node<'_>, source: &str, receivers: &[String]) -> bool {
-    if matches!(
-        node.kind(),
-        "if_statement"
-            | "expression_switch_statement"
-            | "type_switch_statement"
-            | "select_statement"
-    ) {
-        return false;
-    }
-    if node.kind() == "call_expression"
-        && let Some(func) = node.child_by_field_name("function")
-    {
-        let fn_txt = node_text(func, source).trim();
-        if let Some((receiver, method)) = fn_txt.rsplit_once('.')
-            && crate::packs::is_skip("go", method)
-            && is_go_test_handle(receiver.trim(), receivers)
-        {
-            return true;
+fn has_go_skip_call(body: Node<'_>, source: &str, receivers: &[String]) -> bool {
+    let mut found = false;
+    preorder(body, |node, _| {
+        if matches!(
+            node.kind(),
+            "if_statement"
+                | "expression_switch_statement"
+                | "type_switch_statement"
+                | "select_statement"
+        ) {
+            return Visit::Skip;
         }
-    }
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .any(|child| has_go_skip_call(child, source, receivers))
+        if node.kind() == "call_expression"
+            && let Some(func) = node.child_by_field_name("function")
+        {
+            let fn_txt = node_text(func, source).trim();
+            if let Some((receiver, method)) = fn_txt.rsplit_once('.')
+                && crate::packs::is_skip("go", method)
+                && is_go_test_handle(receiver.trim(), receivers)
+            {
+                found = true;
+                return Visit::Stop;
+            }
+        }
+        Visit::Descend
+    });
+    found
 }
 
 fn count_go_assertions(
+    body: Node<'_>,
+    source: &str,
+    file: &str,
+    fn_name: &str,
+    h: &FileHelpers,
+    names: &super::decl::GoTestNames,
+    out: &mut FileAnalysis,
+) -> usize {
+    let mut count = 0;
+    preorder(body, |node, _| {
+        count += go_assertions_at(node, source, file, fn_name, h, names, out);
+        Visit::Descend
+    });
+    count
+}
+
+/// The assertions `node` itself makes, reporting a tautological one.
+fn go_assertions_at(
     node: Node<'_>,
     source: &str,
     file: &str,
@@ -364,10 +404,6 @@ fn count_go_assertions(
         }
     }
 
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_go_assertions(child, source, file, fn_name, h, names, out);
-    }
     count
 }
 
