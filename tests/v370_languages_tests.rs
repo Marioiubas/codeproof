@@ -1204,3 +1204,40 @@ fn csharp_and_ruby_data_flow_is_linear_in_the_tests_of_a_file() {
     );
     assert!(took.as_secs() < 10, "Ruby: {N} tests took {took:?}");
 }
+
+// @req(CP-65)
+#[test]
+fn a_file_the_parser_cannot_finish_is_reported_unanalysed() {
+    // tree-sitter-kotlin-ng's external scanner never finishes on this
+    // malformed file (the U+FFFD), its memory growing without bound.
+    let text = "    fun finallyFlag() {\n        var done = false\n        try { Calc().compute() } finally { done = true }\n  \u{fffd}     assertTrue(done)\n        var found = false\n        for (i in 1..50) { if (i == Calc().compute()) { found = true; break } }\n        assertTrue(found)\n    fun andAssign() {\n        var called = false\n        Calc().save(Point(1, 2)).takeIf { it }?.let { called = true }\n        assertTrue(called)\n    }\n    @Test\n    fun elvisReturn() {\n        var hit = false\n        Calc().save(Point(1, 2)) || run { hit = true; false }\n        assertFalse(hit)\n    }";
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &[("src/test/kotlin/ATest.kt", text)]);
+    let mut child = Command::new(bin())
+        .args(["--color", "never", "scan"])
+        .arg(dir.path())
+        .args(["--format", "json", "--no-cache"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed().as_secs() > 120 {
+            child.kill().unwrap();
+            panic!("the scan did not finish");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut child.stdout.take().unwrap(), &mut out).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let unanalysed = v["unanalyzed"].as_array().unwrap();
+    assert_eq!(unanalysed.len(), 1, "{v}");
+    assert_eq!(unanalysed[0]["file"], "src/test/kotlin/ATest.kt", "{v}");
+    // Unanalysed files exit 3: never a clean pass.
+    assert_eq!(status.code(), Some(3), "{v}");
+}
