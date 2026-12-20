@@ -275,7 +275,7 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
         ]
     }
 
-    // @req CP-66
+    // @req(CP-66)
     #[test]
     fn complexity_of_a_50k_deep_file_is_counted_on_an_8mb_stack() {
         let shallow = compute_quality_metrics_inner(&deep_files(1), &[], 1);

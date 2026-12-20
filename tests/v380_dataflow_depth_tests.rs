@@ -153,7 +153,7 @@ fn deep(lang: Language, path: &'static str, src: String, want: &[FindingKind]) {
 // A local constant asserted through 50,000 brackets is still a constant:
 // CP009 is found at any depth, because brackets are folded, not recursed.
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn rust_deep_bracketed_constant_is_still_disconnected() {
     let src = format!(
@@ -163,7 +163,7 @@ fn rust_deep_bracketed_constant_is_still_disconnected() {
     deep(Language::Rust, "tests/deep_test.rs", src, &[CP009]);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn python_deep_bracketed_constant_is_still_disconnected() {
     let src = format!(
@@ -173,7 +173,7 @@ fn python_deep_bracketed_constant_is_still_disconnected() {
     deep(Language::Python, "tests/test_deep.py", src, &[CP009]);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn typescript_deep_array_constant_is_still_disconnected() {
     // `[[[…x…]]]`: brackets `await`/parentheses unwrapping would not fold.
@@ -185,7 +185,7 @@ fn typescript_deep_array_constant_is_still_disconnected() {
     deep(Language::TypeScript, "tests/deep.test.ts", src, &[CP009]);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn go_deep_bracketed_constant_is_still_disconnected() {
     let src = format!(
@@ -195,7 +195,7 @@ fn go_deep_bracketed_constant_is_still_disconnected() {
     deep(Language::Go, "shop/deep_test.go", src, &[CP009]);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn java_deep_bracketed_constant_is_still_disconnected() {
     let src = format!(
@@ -205,7 +205,7 @@ fn java_deep_bracketed_constant_is_still_disconnected() {
     deep(Language::Java, "src/test/java/DeepTest.java", src, &[CP009]);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[cfg(feature = "lang-kotlin")]
 #[test]
 fn kotlin_deep_bracketed_constant_is_still_disconnected() {
@@ -221,7 +221,7 @@ fn kotlin_deep_bracketed_constant_is_still_disconnected() {
     );
 }
 
-// @req CP-66
+// @req(CP-66)
 #[cfg(feature = "lang-csharp")]
 #[test]
 fn csharp_deep_bracketed_constant_is_still_disconnected() {
@@ -232,7 +232,7 @@ fn csharp_deep_bracketed_constant_is_still_disconnected() {
     deep(Language::CSharp, "tests/DeepTests.cs", src, &[CP009]);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[cfg(feature = "lang-ruby")]
 #[test]
 fn ruby_deep_bracketed_constant_is_still_disconnected() {
@@ -330,7 +330,7 @@ fn written_deep_cases() -> Vec<(Language, &'static str, String)> {
     cases
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn a_local_written_deep_in_closures_is_seen_as_written_in_every_language() {
     for (lang, path, src) in written_deep_cases() {
@@ -364,7 +364,7 @@ fn rust_chain(n: usize) -> String {
     )
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn a_realistic_receiver_chain_is_judged_as_without_a_bound() {
     // 150 links, under the bound: the constant is reported, and so is the
@@ -373,7 +373,7 @@ fn a_realistic_receiver_chain_is_judged_as_without_a_bound() {
     assert_eq!(got, vec![CP009, CP012]);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn a_receiver_chain_past_the_bound_abstains_without_a_finding() {
     let (depth, got) = flow(Language::Rust, "tests/chain_test.rs", rust_chain(DEEP / 2));
@@ -398,7 +398,7 @@ fn python_nested(levels: usize, assertion: &str) -> String {
     src
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn statements_past_the_bound_never_hide_an_assertion_into_a_finding() {
     // The assertion checks production code: the discarded call is fine.
@@ -427,7 +427,7 @@ fn statements_past_the_bound_never_hide_an_assertion_into_a_finding() {
     assert!(got.is_empty(), "250 blocks deep abstains: {got:?}");
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn deep_blocks_complete_on_a_small_stack_in_every_statement_walk() {
     // Blocks nested 50,000 deep go through each language's statement walk

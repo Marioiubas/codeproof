@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(reparsed.requirements.len(), 5);
     }
 
-    // @req CP-66
+    // @req(CP-66)
     #[test]
     fn public_symbols_after_a_50k_deep_item_are_found_on_an_8mb_stack() {
         let src = |n: usize| {

@@ -241,7 +241,7 @@ fn assert_front_end_is_iterative(f: Fixture) {
     assert_eq!(summary(&deep), want, "{path}");
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn every_front_end_walks_a_50k_deep_file_on_an_8mb_stack() {
     for f in fixtures() {
@@ -249,7 +249,7 @@ fn every_front_end_walks_a_50k_deep_file_on_an_8mb_stack() {
     }
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn the_fixtures_cover_every_language() {
     let langs: std::collections::BTreeSet<String> = fixtures()
@@ -259,7 +259,7 @@ fn the_fixtures_cover_every_language() {
     assert_eq!(langs.len(), 10, "{langs:?}");
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn the_analysis_stack_is_an_ordinary_8mb_and_the_cap_admits_100k_levels() {
     assert_eq!(ANALYSIS_STACK, 8 << 20);
@@ -270,7 +270,7 @@ fn the_analysis_stack_is_an_ordinary_8mb_and_the_cap_admits_100k_levels() {
     assert!(why.contains("too deeply nested"), "{why}");
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn a_full_analysis_of_a_50k_deep_file_completes_on_an_8mb_stack() {
     for f in fixtures() {
@@ -303,7 +303,7 @@ fn deep_rust_function(n: usize) -> String {
     )
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn metrics_and_mutants_walk_a_50k_deep_function_on_an_8mb_stack() {
     let shallow = vec![scanned("src/deep.rs", deep_rust_function(1))];
@@ -328,7 +328,7 @@ fn metrics_and_mutants_walk_a_50k_deep_function_on_an_8mb_stack() {
     assert_eq!(run(deep), want);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn the_symbol_index_reads_50k_deep_patterns_and_use_trees_on_an_8mb_stack() {
     let n = TARGET;
@@ -386,7 +386,7 @@ fn the_symbol_index_reads_50k_deep_patterns_and_use_trees_on_an_8mb_stack() {
     assert_eq!(imports[0].spec.matches("::b").count(), k);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn scan_analyses_a_50k_deep_file_in_every_family() {
     for f in fixtures() {
@@ -416,7 +416,7 @@ fn scan_analyses_a_50k_deep_file_in_every_family() {
     }
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn a_hostile_cfg_attribute_nesting_is_bounded_not_recursed() {
     use codeproof::language::rust_cfg_is_test;
