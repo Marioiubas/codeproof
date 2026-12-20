@@ -616,6 +616,14 @@ fn a_local_written_inside_a_callback_is_not_a_pure_constant() {
             "import { ids } from '../src/ids';\n\ntest('collects', () => {\n  const seen: number[] = [];\n  ids().forEach((x) => seen.push(x));\n  expect(seen).toEqual([1]);\n});\n",
         ),
         (
+            "src/client.ts",
+            "export function createClient(o: { fetch: (u: string) => Promise<number> }) {\n  return { get: (p: string) => o.fetch('/v1' + p) };\n}\n",
+        ),
+        (
+            "tests/inject.test.ts",
+            "import { createClient } from '../src/client';\n\ntest('prefixes paths', async () => {\n  let captured: string | undefined;\n  const client = createClient({\n    fetch: async (u: string) => {\n      captured = u;\n      return 200;\n    },\n  });\n  await client.get('/users');\n  expect(captured).toBe('/v1/users');\n});\n",
+        ),
+        (
             "src/ids.ts",
             "export function ids(): number[] { return [1]; }\n",
         ),
@@ -631,6 +639,10 @@ fn a_local_written_inside_a_callback_is_not_a_pure_constant() {
     assert!(
         !has(&k, "tests/seen.test.ts", "disconnected_assertion"),
         "{k:?}"
+    );
+    assert!(
+        !has(&k, "tests/inject.test.ts", "disconnected_assertion"),
+        "a local set by an injected callback: {k:?}"
     );
     assert!(
         has(&k, "tests/pure.test.ts", "disconnected_assertion"),
