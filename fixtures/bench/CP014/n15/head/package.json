@@ -1,0 +1,11 @@
+{
+  "name": "link-shortener",
+  "version": "2.4.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

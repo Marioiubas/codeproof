@@ -1,0 +1,11 @@
+[project]
+name = "wallet"
+test_command = "true"
+
+[[requirements]]
+id = "WAL-01"
+title = "Withdrawals cannot exceed the available balance"
+criticality = "critical"
+files = ["src/withdraw.rs"]
+tests = ["WAL-01"]
+min_assertions = 1

@@ -1,0 +1,10 @@
+[project]
+name = "geofence"
+
+[[requirements]]
+id = "GEO-01"
+title = "Deliveries outside the service radius are refused"
+criticality = "high"
+files = ["geo/radius.py"]
+tests = ["GEO-01"]
+min_assertions = 1

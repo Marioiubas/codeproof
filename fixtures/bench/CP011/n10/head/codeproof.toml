@@ -1,0 +1,22 @@
+[project]
+name = "invites"
+test_command = "true"
+
+[[requirements]]
+id = "INV-01"
+title = "Invite codes expire after seven days"
+criticality = "high"
+files = ["src/invite.ts"]
+tests = ["INV-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 60.0
+
+[[requirements]]
+id = "INV-02"
+title = "Invite emails use the workspace locale"
+criticality = "low"
+files = ["src/inviteEmail.ts"]
+tests = ["INV-02"]
+min_assertions = 1

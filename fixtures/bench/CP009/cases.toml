@@ -1,0 +1,887 @@
+rule = "CP009"
+
+# ---------------------------------------------------------------- go
+
+[[case]]
+id = "cp009-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_fixture_helper_twice.go"
+path = "internal/accounts/accounts_test.go"
+origin = "authored"
+note = "Both want and got come from the local fixture helper sampleUser(); the function under test is never called, so the DeepEqual compares fixture with fixture."
+
+[[case]]
+id = "cp009-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_table_never_calls_function.go"
+path = "pricing/round_test.go"
+origin = "authored"
+note = "Table-driven test that forgot to call RoundToCents: got is copied from tc.want, a literal from the case table."
+
+[[case]]
+id = "cp009-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_stdlib_stands_in_for_subject.go"
+path = "internal/naming/normalize_test.go"
+origin = "authored"
+note = "Asserted value is computed with strings.Fields/Join on a local literal; no production symbol contributes, so the test passes whatever NormalizeDisplayName does."
+
+[[case]]
+id = "cp009-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_fixture_sanity_len.go"
+path = "internal/inventory/restock_test.go"
+origin = "authored"
+note = "Only checks the shape of the package-level seed fixture (a copy of a literal slice); no production call. Item is a production type but only used as a literal."
+
+[[case]]
+id = "cp009-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_suite_field_from_setup.go"
+path = "internal/tokens/claims_test.go"
+origin = "authored"
+note = "testify suite: the asserted map is built from suite fields that SetupTest fills with literals. The value never passes through production code (the data flow crosses methods, but it is still fixture-only)."
+
+[[case]]
+id = "cp009-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_recorder_written_directly.go"
+path = "internal/api/health_test.go"
+origin = "authored"
+note = "The handler exercised is an inline stub defined in the test, not the production health handler; status and body asserted come from the stub's literals."
+
+[[case]]
+id = "cp009-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_sprintf_instead_of_key.go"
+path = "internal/orders/cache_test.go"
+origin = "authored"
+note = "Test re-implements the key format with fmt.Sprintf over local literals instead of calling the production key builder."
+
+[[case]]
+id = "cp009-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_json_of_local_map.go"
+path = "internal/events/encode_test.go"
+origin = "authored"
+note = "Marshals a local map with encoding/json and asserts the JSON; the production event encoder is never invoked."
+
+[[case]]
+id = "cp009-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_callback_captured_params.go"
+path = "routes_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/routes_test.go#L408-L437"
+license = "MIT"
+note = "name/lastName/wild start as \"\" locals but are assigned inside the handler from c.Params by the router, so the final assertions check production output. Also includes the file's header/imports (L5-L18) and the PerformRequest helper (L20-L38) from the same file."
+
+[[case]]
+id = "cp009-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_package_flag_toggled.go"
+path = "mode_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/mode_test.go#L52-L56"
+license = "MIT"
+note = "Asserts a package variable of the binding package, toggled by the production call EnableJsonDecoderUseNumber(); the value is production state, not a local constant. Import block reduced to what the excerpt uses."
+
+[[case]]
+id = "cp009-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_flag_bound_by_pointer.go"
+path = "command_test.go"
+origin = "real"
+source = "https://github.com/spf13/cobra/blob/7e347144575b042e329f09a3d14110197f6d293a/command_test.go#L770-L787"
+license = "Apache-2.0"
+note = "flagValue is a local int, but it is bound by pointer to the production flag set and written by Execute; checking it against 7 checks production parsing. Helpers emptyRun/executeCommand/executeCommandC (L30-L57 of the same file) included; imports reduced."
+
+[[case]]
+id = "cp009-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_local_constants_as_inputs.go"
+path = "utils_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/utils_test.go#L74-L80"
+license = "MIT"
+note = "Local constants A and B appear on both sides, but the actual side is chooseData(...), a production function. Imports reduced."
+
+[[case]]
+id = "cp009-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_buffer_written_by_subject.go"
+path = "internal/report/csv_test.go"
+origin = "authored"
+note = "buf is a local, but its contents are written by the production WriteCSV through the io.Writer parameter; want is a literal only on the expected side."
+
+[[case]]
+id = "cp009-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_value_from_worker_channel.go"
+path = "internal/worker/pool_test.go"
+origin = "authored"
+note = "Values are received from the channel returned by the production Pool.Map; the mapping function is test-supplied but delivery, fan-out and completeness are production behaviour."
+
+[[case]]
+id = "cp009-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_decode_into_out_param.go"
+path = "internal/config/decode_test.go"
+origin = "authored"
+note = "cfg is filled by the production Decode through a pointer; wantPort is a local const used only as the expected value."
+
+[[case]]
+id = "cp009-go-n08"
+label = "negative"
+language = "go"
+file = "go/n08_lookup_against_local_usage.go"
+path = "command_test.go"
+origin = "real"
+source = "https://github.com/spf13/cobra/blob/7e347144575b042e329f09a3d14110197f6d293a/command_test.go#L927-L939"
+license = "Apache-2.0"
+note = "usage is a local string literal but is compared with childCmd.Flags().Lookup(\"help\").Usage, read back from production state after InitDefaultHelpFlag()."
+
+# ---------------------------------------------------------------- rust
+
+[[case]]
+id = "cp009-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_forgot_to_tokenize.rs"
+path = "tests/lexer.rs"
+origin = "authored"
+note = "tokenize is imported but never called; the asserted vector is a literal written in the test."
+
+[[case]]
+id = "cp009-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_std_parse_instead_of_subject.rs"
+path = "tests/hex_color.rs"
+origin = "authored"
+note = "Channels are parsed with u8::from_str_radix from the standard library; the production Rgb parser is imported but unused, so the assertion depends only on the literal and std."
+
+[[case]]
+id = "cp009-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_rstest_fixture_only.rs"
+path = "tests/renewal.rs"
+origin = "authored"
+note = "rstest fixture builds a Member struct literal; the test asserts the fixture's own fields back. Production type, but no production behaviour runs."
+
+[[case]]
+id = "cp009-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_json_macro_value.rs"
+path = "tests/webhook_payload.rs"
+origin = "authored"
+note = "build_payload is imported but the payload under assertion comes from a json! literal."
+
+[[case]]
+id = "cp009-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_fake_clock_closure.rs"
+path = "tests/token_expiry.rs"
+origin = "authored"
+note = "Expiry is computed in the test from local integers and a closure fake clock; Token's own expiry logic is never consulted."
+
+[[case]]
+id = "cp009-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_dependency_channel_roundtrip.rs"
+path = "tests/worker.rs"
+origin = "authored"
+note = "In a crate that depends on tokio: the values asserted are literals sent through a tokio mpsc channel directly; the project's Worker is never constructed. tokio is a dependency, not production code of this crate."
+
+[[case]]
+id = "cp009-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_mod_tests_local_helper.rs"
+path = "src/http/response_test.rs"
+origin = "authored"
+note = "Header list comes from the test-local helper expected_headers(); the lookup is done in the test with iterator adapters. No production response is built."
+
+[[case]]
+id = "cp009-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_const_arithmetic.rs"
+path = "tests/bucket.rs"
+origin = "authored"
+note = "Refill amount is computed from test-local consts; Bucket is imported but never used."
+
+[[case]]
+id = "cp009-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_read_into_buffer.rs"
+path = "tokio/tests/io_chain.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/io_chain.rs#L1-L24"
+license = "MIT"
+note = "buf starts as an empty local and the inputs are byte literals, but buf is filled by tokio's own Chain::read_to_end (production in this repo) through &mut."
+
+[[case]]
+id = "cp009-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_assert_tokens_literal_args.rs"
+path = "test_suite/tests/regression/issue2565.rs"
+origin = "real"
+source = "https://github.com/serde-rs/serde/blob/0233d417233589e5429d6235cacdb93d738d543a/test_suite/tests/regression/issue2565.rs#L1-L31"
+license = "MIT"
+note = "Both arguments to assert_tokens are literals, but assert_tokens serializes/deserializes through the serde_derive-generated impls, which are the production code under test. Second test of the file dropped."
+
+[[case]]
+id = "cp009-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_expected_side_production.rs"
+path = "crates/globset/tests/serde_impl.rs"
+origin = "real"
+source = "https://github.com/BurntSushi/ripgrep/blob/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f/crates/globset/src/serde_impl.rs#L77-L90"
+license = "MIT"
+note = "Inline #[cfg(test)] module from src/serde_impl.rs; path changed to a tests/ path so it is analysed as a test, closing brace added. The input is a literal, but the map is deserialized through globset's Deserialize impl and the expected side is Glob::new."
+
+[[case]]
+id = "cp009-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_value_through_spawn_helper.rs"
+path = "tokio/tests/macros_rename_test.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/macros_rename_test.rs#L1-L26"
+license = "MIT"
+note = "assert_eq!(1, compute_main()) looks like a literal check, but compute_main is a #[tokio::main] function whose value is produced by tokio's spawn and JoinHandle (production in this repo) via the local helper compute()."
+
+[[case]]
+id = "cp009-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_render_into_string.rs"
+path = "tests/render.rs"
+origin = "authored"
+note = "out is an empty local String filled by the production render through a &mut out-parameter."
+
+[[case]]
+id = "cp009-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_closure_collects_visits.rs"
+path = "tests/walk.rs"
+origin = "authored"
+note = "seen is pushed to only by the visitor closure that the production walk_preorder invokes, so its order reflects production traversal."
+
+[[case]]
+id = "cp009-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_fixture_on_expected_side.rs"
+path = "tests/encode.rs"
+origin = "authored"
+note = "Fixture helper golden_frame() supplies only the expected value; the actual side is the production encode()."
+
+[[case]]
+id = "cp009-rust-n08"
+label = "negative"
+language = "rust"
+file = "rust/n08_counter_driven_by_retry.rs"
+path = "tests/retry.rs"
+origin = "authored"
+note = "The attempt counter is incremented by a test closure, but how many times it runs is decided by the production retry policy; result also comes from retry()."
+
+# ---------------------------------------------------------------- python
+
+[[case]]
+id = "cp009-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_testserver_echo.py"
+path = "tests/test_testserver.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_testserver.py#L1-L28"
+license = "Apache-2.0"
+note = "Tests the test-only Server fixture with a raw socket: question/answer are local literals and the asserted bytes come back from the fixture handler. No requests (production) code is involved in the asserted values, which is the 'pure fixture helper' case of the definition. Rest of the class dropped."
+
+[[case]]
+id = "cp009-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_reimplements_slugify.py"
+path = "tests/test_text.py"
+origin = "authored"
+note = "unittest: slugify is imported but the slug is computed inline with str methods; assertEqual depends only on the local title."
+
+[[case]]
+id = "cp009-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_fixture_dict_only.py"
+path = "tests/test_checkout.py"
+origin = "authored"
+note = "Asserts the fixture's own literal total; compute_total is imported but never called."
+
+[[case]]
+id = "cp009-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_factory_helper_fields.py"
+path = "tests/test_permissions.py"
+origin = "authored"
+note = "make_user is a pure test factory; the assertions read back the overrides passed to it. can_publish (the subject) is never called."
+
+[[case]]
+id = "cp009-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_stdlib_json_roundtrip.py"
+path = "tests/test_serializer.py"
+origin = "authored"
+note = "Round-trips a local dict through the stdlib json module; EventSerializer is imported and unused."
+
+[[case]]
+id = "cp009-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_asserts_configured_mock.py"
+path = "tests/test_loans.py"
+origin = "authored"
+note = "The asserted value is the return value the test configured on a local Mock; LoanService is never instantiated, so the value never passes through production code."
+
+[[case]]
+id = "cp009-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_param_logic_in_test.py"
+path = "tests/test_amounts.py"
+origin = "authored"
+note = "Parametrized test re-implements the parsing with str.replace/int instead of calling parse_amount; both sides come from the parameter literals."
+
+[[case]]
+id = "cp009-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_async_sleep_result.py"
+path = "tests/test_client.py"
+origin = "authored"
+note = "Awaits asyncio.sleep(0, result=\"pong\") (a stand-in left in place of ping()); the reply is a literal routed through asyncio only."
+
+[[case]]
+id = "cp009-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_signal_call_order.py"
+path = "tests/test_signals.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_signals.py#L50-L92"
+license = "BSD-3-Clause"
+note = "calls is a local list of literals, but the order of appends is determined by Flask's request dispatch and signals; rv.data also comes from production. Import line (L1) kept."
+
+[[case]]
+id = "cp009-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_parametrized_expected_values.py"
+path = "tests/test_structures.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_structures.py#L53-L91"
+license = "Apache-2.0"
+note = "Expected values are parametrize literals and the object is built in an autouse fixture, but every actual value is read through LookupDict (production __getitem__/get/repr). Imports (L1-L3) kept; the CaseInsensitiveDict class dropped."
+
+[[case]]
+id = "cp009-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_echo_transport_body.py"
+path = "tests/test_multipart.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/test_multipart.py#L1-L42"
+license = "BSD-3-Clause"
+note = "The transport is a test echo function, but the body it echoes is the multipart encoding produced by httpx (production); the boundary is read from the production request."
+
+[[case]]
+id = "cp009-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_capsys_from_cli.py"
+path = "tests/test_cli.py"
+origin = "authored"
+note = "out comes from capsys, but what was captured was printed by the production main()."
+
+[[case]]
+id = "cp009-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_caplog_records.py"
+path = "tests/test_loader.py"
+origin = "authored"
+note = "Assertion is on caplog records emitted by the production load_rows; rows is a literal input."
+
+[[case]]
+id = "cp009-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_file_written_by_subject.py"
+path = "tests/test_export.py"
+origin = "authored"
+note = "The file is read with pathlib, but its content was written by the production export_csv."
+
+[[case]]
+id = "cp009-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_mutated_argument.py"
+path = "tests/test_discounts.py"
+origin = "authored"
+note = "lines is a local literal list, but apply_coupon mutates it in place; the asserted prices are production output."
+
+# ---------------------------------------------------------------- java
+
+[[case]]
+id = "cp009-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_null_local_after_void_call.java"
+path = "src/test/java/org/apache/commons/lang3/ArrayUtilsTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/ArrayUtilsTest.java#L2465-L2476"
+license = "Apache-2.0"
+note = "The first three assertions read an array reversed in place by production code, but the final assertNull(array) checks a local that the test itself set to null: a void call cannot rebind the caller's variable, so that assertion passes whatever reverse(null) does. Package, imports and class wrapper added; the rest of the class dropped."
+
+[[case]]
+id = "cp009-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_builder_helper_both_sides.java"
+path = "src/test/java/com/acme/billing/InvoiceCalculatorTest.java"
+origin = "authored"
+note = "Gross total is computed by test-local helpers over a test-local record; the production calculator is never invoked."
+
+[[case]]
+id = "cp009-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_assertj_on_list_literal.java"
+path = "src/test/java/com/acme/catalog/CategoryServiceTest.java"
+origin = "authored"
+note = "The service is constructed as a field but never called; AssertJ checks a List.of literal."
+
+[[case]]
+id = "cp009-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_mockito_stub_read_back.java"
+path = "src/test/java/com/acme/users/UserServiceTest.java"
+origin = "authored"
+note = "Reads back the value the test stubbed on a Mockito mock of the repository; no production code sits between the stub and the assertion."
+
+[[case]]
+id = "cp009-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_csv_source_math_in_test.java"
+path = "src/test/java/com/acme/pricing/RoundingTest.java"
+origin = "authored"
+note = "Rounding is re-implemented in the test with java.lang.Math; both sides come from @CsvSource literals."
+
+[[case]]
+id = "cp009-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_beforeeach_field_compared.java"
+path = "src/test/java/com/acme/cart/CartTotalTest.java"
+origin = "authored"
+note = "Fields set to literals in @BeforeEach are added with BigDecimal.add and compared with another literal field; the Cart is never involved. The flow crosses methods but is fixture-only."
+
+[[case]]
+id = "cp009-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_string_format_key.java"
+path = "src/test/java/com/acme/cache/CacheKeysTest.java"
+origin = "authored"
+note = "Key is built with String.format from a test constant and a local; the production key builder is not called."
+
+[[case]]
+id = "cp009-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_response_entity_constructed.java"
+path = "src/test/java/com/acme/web/PingControllerTest.java"
+origin = "authored"
+note = "The controller field is never called; the asserted ResponseEntity is built directly in the test with the Spring factory method."
+
+[[case]]
+id = "cp009-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_array_swapped_in_place.java"
+path = "src/test/java/org/apache/commons/lang3/ArrayUtilsTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/ArrayUtilsTest.java#L6376-L6383"
+license = "Apache-2.0"
+note = "array is a local literal, but ArrayUtils.swap mutates it in place, so the element assertions check production behaviour. Package, import and class wrapper added."
+
+[[case]]
+id = "cp009-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_string_writer_out_param.java"
+path = "gson/src/test/java/com/google/gson/stream/JsonWriterTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/stream/JsonWriterTest.java#L242-L251"
+license = "Apache-2.0"
+note = "stringWriter is a local, but its content is written by the production JsonWriter. Package, used imports and class declaration from the same file kept; other tests dropped."
+
+[[case]]
+id = "cp009-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_same_local_both_sides.java"
+path = "src/test/java/org/apache/commons/lang3/ValidateTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/ValidateTest.java#L964-L968"
+license = "Apache-2.0"
+note = "The same local appears as expected and as argument, but the actual side is the return value of Validate.noNullElements (production). Method taken out of its nested classes and re-indented; package, imports and outer class added."
+
+[[case]]
+id = "cp009-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_argument_captor.java"
+path = "src/test/java/com/acme/signup/SignupServiceTest.java"
+origin = "authored"
+note = "Asserted values come from an ArgumentCaptor on a mock, but what was captured is the Mail object built by the production SignupService."
+
+[[case]]
+id = "cp009-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_listener_counter.java"
+path = "src/test/java/com/acme/events/EventBusTest.java"
+origin = "authored"
+note = "The counter is local and incremented by a test lambda, but how often it runs is decided by the production EventBus topic routing."
+
+[[case]]
+id = "cp009-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_local_const_vs_production_default.java"
+path = "src/test/java/com/acme/http/RetryPolicyTest.java"
+origin = "authored"
+note = "Test-local constants are only the expected side; actual values come from RetryPolicy.defaults()."
+
+[[case]]
+id = "cp009-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_exception_from_assert_throws.java"
+path = "src/test/java/com/acme/money/MoneyTest.java"
+origin = "authored"
+note = "ex is the exception thrown by the production Money constructor and returned by assertThrows; its message is production output."
+
+# ---------------------------------------------------------------- typescript
+
+[[case]]
+id = "cp009-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_factory_both_sides.ts"
+path = "test/users/userService.test.ts"
+origin = "authored"
+note = "Expected and actual both come from the test factory buildUser(); UserService is imported but deactivate is never called."
+
+[[case]]
+id = "cp009-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_result_literal_placeholder.ts"
+path = "test/config/parse.test.ts"
+origin = "authored"
+note = "result is a hard-coded object standing in for parseConfig(raw); the assertions check that literal and the raw input."
+
+[[case]]
+id = "cp009-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_node_test_reduce.ts"
+path = "test/cart/total.test.ts"
+origin = "authored"
+note = "node:test: the total is computed with Array.reduce in the test; cartTotal is imported and unused."
+
+[[case]]
+id = "cp009-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_jest_fn_resolved_value.ts"
+path = "src/profile/__tests__/loadProfile.test.ts"
+origin = "authored"
+note = "Awaits a local jest.fn() configured with mockResolvedValue and asserts that same value (and the call the test itself made). loadProfile is never called."
+
+[[case]]
+id = "cp009-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_chai_json_roundtrip.ts"
+path = "test/events/serialize.spec.ts"
+origin = "authored"
+note = "mocha/chai: round-trips a local object through JSON.stringify/parse; serializeEvent is never called."
+
+[[case]]
+id = "cp009-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_snapshot_of_local_object.ts"
+path = "test/build/webpack.test.ts"
+origin = "authored"
+note = "Snapshot and property assertions are taken of a config literal written in the test, not of buildWebpackConfig()."
+
+[[case]]
+id = "cp009-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_before_each_state.ts"
+path = "test/pricing/coupons.test.ts"
+origin = "authored"
+note = "beforeEach assigns literals; the test computes the discount itself. The flow goes through closure variables, but only literals reach the assertion."
+
+[[case]]
+id = "cp009-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_date_builtin_only.ts"
+path = "test/dates/format.test.ts"
+origin = "authored"
+note = "Formats with Date.prototype.toISOString on a local Date; the production formatIsoDay is never called."
+
+[[case]]
+id = "cp009-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_local_hooks_expected.ts"
+path = "test/merge.test.ts"
+origin = "real"
+source = "https://github.com/sindresorhus/ky/blob/1feef4d0774c3704a5bf1e36f3c9f4e10367b72a/test/merge.ts#L135-L146"
+license = "MIT"
+note = "childHook is a local function on the expected side, but the actual array comes from the production validateAndMerge. Imports (L1-L3) kept; original path test/merge.ts renamed to *.test.ts so it is analysed as a test file."
+
+[[case]]
+id = "cp009-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_table_expected_production_actual.ts"
+path = "test/normalize.test.ts"
+origin = "real"
+source = "https://github.com/sindresorhus/ky/blob/1feef4d0774c3704a5bf1e36f3c9f4e10367b72a/test/normalize.ts#L35-L46"
+license = "MIT"
+note = "Expected values come from an inline table, but the actual side is normalizeRetryMethod/normalizeRetryOptions. Imports kept; path renamed from test/normalize.ts to *.test.ts."
+
+[[case]]
+id = "cp009-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_spy_called_by_emitter.ts"
+path = "test/events/typedEmitter.test.ts"
+origin = "authored"
+note = "listener is a local vi.fn(), but the calls asserted on it are made by the production emitter."
+
+[[case]]
+id = "cp009-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_async_iterator_collected.ts"
+path = "test/api/paginate.test.ts"
+origin = "authored"
+note = "ids is a local array filled from pages yielded by the production async generator paginate()."
+
+[[case]]
+id = "cp009-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_captured_by_injected_fetch.ts"
+path = "test/http/client.test.ts"
+origin = "authored"
+note = "captured is assigned by a test fake fetch, but the Request it captures was built by the production client (URL joining and auth header)."
+
+[[case]]
+id = "cp009-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_golden_helper_expected.ts"
+path = "test/invoices/format.test.ts"
+origin = "authored"
+note = "Fixture helper only on the expected side; actual is formatInvoice(...)."
+
+[[case]]
+id = "cp009-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_object_mutated_by_subject.ts"
+path = "test/http/auth.test.ts"
+origin = "authored"
+note = "req is a local literal that addAuthHeader mutates; the asserted header is written by production code."
+
+# ---------------------------------------------------------------- javascript
+
+[[case]]
+id = "cp009-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_mocha_literal_object.js"
+path = "test/user-service.test.js"
+origin = "authored"
+note = "Assigns a property on a local object and asserts it back; UserService is required but unused."
+
+[[case]]
+id = "cp009-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_test_each_logic_in_test.js"
+path = "src/__tests__/strings.test.js"
+origin = "authored"
+note = "test.each table where the conversion is re-implemented inline with a regex instead of calling toKebabCase."
+
+[[case]]
+id = "cp009-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_node_test_builtin_sort.js"
+path = "test/queue.test.js"
+origin = "authored"
+note = "node:test: Array.prototype.sort on a local array stands in for sortByPriority."
+
+[[case]]
+id = "cp009-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_jest_fixture_function.js"
+path = "test/shipping.test.js"
+origin = "authored"
+note = "Assertions read the output of the test-local makeOrder() fixture; shipOrder is never called."
+
+[[case]]
+id = "cp009-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_fake_timers_date.js"
+path = "test/calendar.test.js"
+origin = "authored"
+note = "Asserts the month/day of a Date produced by Jest fake timers set to a literal; isQuarterEnd is never called."
+
+[[case]]
+id = "cp009-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_tape_path_join.js"
+path = "test/resolve-asset.test.js"
+origin = "authored"
+note = "tape: path.posix.join on literals instead of resolveAsset."
+
+[[case]]
+id = "cp009-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_chai_buffer_base64.js"
+path = "test/tokens.spec.js"
+origin = "authored"
+note = "Base64 via Buffer on a literal; encodeToken is required but not called."
+
+[[case]]
+id = "cp009-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_vi_fn_fetch_stub.js"
+path = "test/health.test.js"
+origin = "authored"
+note = "Calls the local fetch stub directly and asserts its configured resolved value; checkHealth is never called."
+
+[[case]]
+id = "cp009-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_counter_untouched_by_subject.js"
+path = "tests/unit/utils/forEach.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/utils/forEach.test.js#L35-L43"
+license = "MIT"
+note = "count starts at 0 and the assertion expects 0, which looks like a constant check, but count only changes if the production forEach calls the callback; the test checks that it does not. Imports (L1-L4) and describe kept, other tests dropped."
+
+[[case]]
+id = "cp009-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_error_caught_from_subject.js"
+path = "tests/unit/helpers/validator.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/helpers/validator.test.js#L1-L66"
+license = "MIT"
+note = "error is a local assigned in catch, but it holds the AxiosError thrown by the production assertOptions. Closing of the describe added."
+
+[[case]]
+id = "cp009-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_local_fn_expected.js"
+path = "test/config.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/config.js#L41-L53"
+license = "MIT"
+note = "fn is a local function on the expected side; the actual is app.get('etag fn'), set by express when 'etag' is configured. Header and enclosing describes kept, closing braces added; path test/config.js renamed to *.test.js so it is analysed as a test."
+
+[[case]]
+id = "cp009-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_callback_count.js"
+path = "test/app.listen.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/app.listen.js#L45-L60"
+license = "MIT"
+note = "count is incremented by a test callback, but how often it runs is decided by express's listen() wrapper (the regression under test). Header kept; path renamed to *.test.js."
+
+[[case]]
+id = "cp009-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_supertest_expected_fixture.js"
+path = "test/users.test.js"
+origin = "authored"
+note = "ada is a local literal on the expected side; res.body is produced by the production app over HTTP."
+
+[[case]]
+id = "cp009-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_events_once_value.js"
+path = "test/job-queue.test.js"
+origin = "authored"
+note = "processed comes from the 'drained' event emitted by the production JobQueue, read via events.once."
+
+[[case]]
+id = "cp009-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_stream_chunks_collected.js"
+path = "test/split-lines.test.js"
+origin = "authored"
+note = "lines is collected from the production splitLines transform; the input chunks are literals."

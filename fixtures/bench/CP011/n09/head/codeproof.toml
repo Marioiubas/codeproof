@@ -1,0 +1,14 @@
+[project]
+name = "payments"
+test_command = "true"
+
+[[requirements]]
+id = "FRAUD-01"
+title = "High-velocity card use is flagged"
+criticality = "critical"
+files = ["internal/fraud/velocity.go"]
+tests = ["FRAUD-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 80.0

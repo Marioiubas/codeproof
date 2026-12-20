@@ -1,0 +1,11 @@
+[project]
+name = "identity"
+test_command = "true"
+
+[[requirements]]
+id = "PWD-03"
+title = "Password hashes are upgraded to the current cost on login"
+criticality = "high"
+files = ["pkg/password/policy.go"]
+tests = ["PWD-03"]
+min_assertions = 1

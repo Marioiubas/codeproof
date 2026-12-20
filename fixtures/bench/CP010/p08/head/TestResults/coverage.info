@@ -1,0 +1,33 @@
+SF:src/Payroll/OvertimeCalculator.cs
+FN:8,System.Decimal Payroll.OvertimeCalculator::Gross(System.Decimal,System.Decimal)
+FNDA:0,System.Decimal Payroll.OvertimeCalculator::Gross(System.Decimal,System.Decimal)
+DA:8,0
+DA:9,0
+DA:10,0
+DA:11,0
+DA:13,0
+DA:14,0
+BRDA:9,6,0,0
+BRDA:9,6,1,0
+LF:6
+LH:0
+BRF:2
+BRH:0
+FNF:1
+FNH:0
+end_of_record
+SF:src/Payroll/Timesheet.cs
+FN:7,System.Void Payroll.Timesheet::Log(System.Decimal)
+FN:9,System.Decimal Payroll.Timesheet::TotalHours()
+FNDA:2,System.Void Payroll.Timesheet::Log(System.Decimal)
+FNDA:1,System.Decimal Payroll.Timesheet::TotalHours()
+DA:5,1
+DA:7,2
+DA:9,1
+LF:3
+LH:3
+BRF:0
+BRH:0
+FNF:2
+FNH:2
+end_of_record

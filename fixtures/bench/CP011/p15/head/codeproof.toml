@@ -1,0 +1,14 @@
+[project]
+name = "accounts"
+test_command = "true"
+
+[[requirements]]
+id = "IBAN-01"
+title = "Only checksum-valid IBANs are accepted for payouts"
+criticality = "critical"
+files = ["src/Accounts/Iban.cs"]
+tests = ["IBAN-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 100.0

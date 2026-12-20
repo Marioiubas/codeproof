@@ -1,0 +1,11 @@
+[project]
+name = "warehouse"
+test_command = "true"
+
+[[requirements]]
+id = "WH-02"
+title = "Reservations never exceed available stock"
+criticality = "critical"
+files = ["src/main/kotlin/io/acme/inventory/Reservations.kt"]
+tests = ["WH-02"]
+min_assertions = 1

@@ -32,6 +32,14 @@ pub const ALLOWED_LICENSES: &[&str] = &[
     "Unlicense",
 ];
 
+/// Whether `expr` is an allowed licence, or an SPDX `OR` expression whose
+/// every choice is allowed (`MIT OR Apache-2.0`). An `AND`, a `WITH` or
+/// parentheses are refused: each would need its own reading.
+pub fn license_allowed(expr: &str) -> bool {
+    let parts: Vec<&str> = expr.split(" OR ").map(str::trim).collect();
+    !expr.trim().is_empty() && parts.iter().all(|p| ALLOWED_LICENSES.contains(p))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -187,9 +195,9 @@ pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
                         bail!("{at}: a real case needs `source`, an https URL pinned to a commit");
                     }
                     let lic = e.license.as_deref().unwrap_or("");
-                    if !ALLOWED_LICENSES.contains(&lic) {
+                    if !license_allowed(lic) {
                         bail!(
-                            "{at}: license `{lic}` is not one of {}",
+                            "{at}: license `{lic}` is not one of {}, or an `OR` choice among them",
                             ALLOWED_LICENSES.join(", ")
                         );
                     }

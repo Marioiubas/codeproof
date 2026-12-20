@@ -1,0 +1,15 @@
+[project]
+name = "booking"
+test_command = "true"
+
+[[requirements]]
+id = "BOOK-02"
+title = "Overlapping reservations for the same room are refused"
+criticality = "critical"
+files = ["src/main/kotlin/io/acme/booking/Overlap.kt"]
+tests = ["BOOK-02"]
+min_assertions = 1
+
+[requirements.evidence]
+runtime_required = true
+min_branch_coverage = 50.0

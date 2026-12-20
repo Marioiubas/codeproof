@@ -1,0 +1,11 @@
+[project]
+name = "auth"
+test_command = "true"
+
+[[requirements]]
+id = "AUTH-07"
+title = "Accounts lock after five failed logins"
+criticality = "critical"
+files = ["src/main/kotlin/io/acme/auth/Lockout.kt"]
+tests = ["AUTH-07"]
+min_assertions = 1

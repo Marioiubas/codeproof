@@ -1,0 +1,10 @@
+[project]
+name = "docs-api"
+
+[[requirements]]
+id = "TEN-01"
+title = "A tenant can never read another tenant's documents"
+criticality = "critical"
+files = ["internal/tenant/scope.go"]
+tests = ["TEN-01"]
+min_assertions = 1

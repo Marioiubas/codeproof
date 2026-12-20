@@ -1,0 +1,11 @@
+[project]
+name = "webhook-signing"
+test_command = "true"
+
+[[requirements]]
+id = "SIG-01"
+title = "Webhook signatures are verified in constant time and expire after five minutes"
+criticality = "critical"
+files = ["lib/signature.js"]
+tests = ["SIG-01"]
+min_assertions = 2

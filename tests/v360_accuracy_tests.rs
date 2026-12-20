@@ -94,6 +94,11 @@ fn the_case_loader_refuses_a_case_it_cannot_trust() {
     assert_eq!(loaded.len(), 2);
     assert!(loaded[0].positive && !loaded[1].positive);
     assert_eq!(loaded[1].origin, cases::Origin::Real);
+    // An SPDX `OR` choice is allowed only when every choice is allowed.
+    assert!(cases::license_allowed("MIT OR Apache-2.0"));
+    assert!(!cases::license_allowed("MIT OR GPL-3.0"));
+    assert!(!cases::license_allowed("MIT AND Apache-2.0"));
+    assert!(!cases::license_allowed(""));
 
     let cases_refused = [
         (
@@ -112,6 +117,28 @@ fn the_case_loader_refuses_a_case_it_cannot_trust() {
                 "rust/p.rs",
                 &format!(
                     "origin = \"real\"\nsource = \"https://github.com/o/r/blob/{SHA}/x.rs\"\nlicense = \"GPL-3.0\""
+                ),
+            ),
+            "is not one of",
+        ),
+        (
+            file_case(
+                "a",
+                "positive",
+                "rust/p.rs",
+                &format!(
+                    "origin = \"real\"\nsource = \"https://github.com/o/r/blob/{SHA}/x.rs\"\nlicense = \"MIT AND GPL-3.0\""
+                ),
+            ),
+            "is not one of",
+        ),
+        (
+            file_case(
+                "a",
+                "positive",
+                "rust/p.rs",
+                &format!(
+                    "origin = \"real\"\nsource = \"https://github.com/o/r/blob/{SHA}/x.rs\"\nlicense = \"MIT OR GPL-3.0\""
                 ),
             ),
             "is not one of",

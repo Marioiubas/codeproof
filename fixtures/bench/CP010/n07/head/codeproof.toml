@@ -1,0 +1,11 @@
+[project]
+name = "shipping"
+test_command = "true"
+
+[[requirements]]
+id = "SHIP-01"
+title = "Hazardous items cannot ship by air"
+criticality = "critical"
+files = ["lib/shipping/hazmat_rule.rb"]
+tests = ["SHIP-01"]
+min_assertions = 1

@@ -1,0 +1,11 @@
+[project]
+name = "file-store"
+test_command = "false"
+
+[[requirements]]
+id = "UPL-01"
+title = "Upload size limits depend on the plan"
+criticality = "high"
+files = ["app/limits.py"]
+tests = ["UPL-01"]
+min_assertions = 1

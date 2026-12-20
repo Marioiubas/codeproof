@@ -1,0 +1,14 @@
+[project]
+name = "cart-state"
+test_command = "true"
+
+[[requirements]]
+id = "CART-03"
+title = "Cart events never produce negative or phantom lines"
+criticality = "high"
+files = ["src/cart.ts"]
+tests = ["CART-03"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 50.0

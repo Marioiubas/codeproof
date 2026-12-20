@@ -1,0 +1,11 @@
+[project]
+name = "subscriptions"
+test_command = "true"
+
+[[requirements]]
+id = "SUB-03"
+title = "Plan changes are prorated to the day"
+criticality = "high"
+files = ["lib/billing/"]
+tests = ["SUB-03"]
+min_assertions = 1

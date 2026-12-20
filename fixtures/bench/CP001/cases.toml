@@ -1,0 +1,1382 @@
+rule = "CP001"
+
+[[case]]
+id = "cp001-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_docsrs_todo_macro.rs"
+path = "tokio/src/process/mod.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/src/process/mod.rs#L1725-L1748"
+license = "MIT"
+note = "Public methods whose bodies are todo!(\"For doc generation only\") inside a cfg(docsrs) macro_rules. Deliberate, but the definition lists todo!() and only excuses deliberate *empty* bodies, so labelled positive by plain reading. Excerpt taken verbatim from inside the enclosing module (indentation kept)."
+
+[[case]]
+id = "cp001-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_default_trait_unimplemented.rs"
+path = "tokio/src/io/bsd/poll_aio.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/src/io/bsd/poll_aio.rs#L16-L45"
+license = "MIT"
+note = "Default trait method register() whose whole body is unimplemented!(\"Use AioSource::register_borrowed instead\"). Documented and deliberate, but a stub throw in production code; definition lists unimplemented!()."
+
+[[case]]
+id = "cp001-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_busybox_install_unimplemented.rs"
+path = "examples/multicall-busybox.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/examples/multicall-busybox.rs#L13-L47"
+license = "MIT"
+note = "The --install branch is unimplemented!(\"Make hardlinks to the executable here\"): a placeholder for a feature the CLI advertises. Dropped the imports and applet_commands helper above main. clap is dual MIT/Apache-2.0."
+
+[[case]]
+id = "cp001-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_bench_parallel_todo.rs"
+path = "benches/end_to_end.rs"
+origin = "real"
+source = "https://github.com/hyperium/hyper/blob/2a6eef70dfab92c47225e7ed66a22800de2b9ee0/benches/end_to_end.rs#L307-L340"
+license = "MIT"
+note = "todo!(\"http/1 parallel >1\") branch inside client setup. Excerpt is the middle of Opts::bench; wrapped in a minimal `impl Opts { fn connect(&self, rt, addr) { ... } }` so it parses; rest of the function dropped."
+
+[[case]]
+id = "cp001-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_trait_impl_todo.rs"
+path = "src/payments/stripe.rs"
+origin = "authored"
+note = "Trait impl whose charge/refund bodies are todo!() (one with a message, one bare)."
+
+[[case]]
+id = "cp001-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_empty_persist_body.rs"
+path = "src/audit/log.rs"
+origin = "authored"
+note = "Public record() documented as appending to a file but with an empty body and no comment explaining it: empty-body stub."
+
+[[case]]
+id = "cp001-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_match_arm_todo.rs"
+path = "src/money/format.rs"
+origin = "authored"
+note = "Bare todo!() in one match arm of an otherwise implemented function (partial placeholder)."
+
+[[case]]
+id = "cp001-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_panic_not_implemented.rs"
+path = "src/codec.rs"
+origin = "authored"
+note = "panic!(\"... is not implemented yet\") in a match arm: a stub throw spelled without todo!/unimplemented!."
+
+[[case]]
+id = "cp001-rust-p09"
+label = "positive"
+language = "rust"
+file = "rust/p09_fake_success_stub.rs"
+path = "src/webhooks/verify.rs"
+origin = "authored"
+note = "Signature verification stub that returns Ok(true) with a TODO: a placeholder that makes the requirement look implemented while doing nothing. No todo!() macro; hard case."
+
+[[case]]
+id = "cp001-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_cfg_platform_noop.rs"
+path = "tokio/src/runtime/event_loop/mod.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/src/runtime/event_loop/mod.rs#L205-L218"
+license = "MIT"
+note = "Empty assert_can_park() is the cfg counterpart of a real check that only applies on one platform: deliberate no-op, which the definition's false-positive note excludes from the defect."
+
+[[case]]
+id = "cp001-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_no_64bit_atomics_noop.rs"
+path = "tokio/src/util/metric_atomics.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/src/util/metric_atomics.rs#L1-L47"
+license = "MIT"
+note = "store/add are empty on platforms without 64-bit atomics, documented on the type as no-ops: deliberate empty bodies, not stubs."
+
+[[case]]
+id = "cp001-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_metrics_disabled_noop.rs"
+path = "tokio/src/task/coop/mod.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/src/task/coop/mod.rs#L381-L408"
+license = "MIT"
+note = "Metric hook compiled to an empty fn when unstable metrics are disabled; deliberate no-op. Wrapped in `mod coop_metrics { }` (the original sits inside a larger module)."
+
+[[case]]
+id = "cp001-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_unreachable_guard.rs"
+path = "src/proto/h1/role.rs"
+origin = "real"
+source = "https://github.com/hyperium/hyper/blob/2a6eef70dfab92c47225e7ed66a22800de2b9ee0/src/proto/h1/role.rs#L1486-L1495"
+license = "MIT"
+note = "unreachable!() guarding an impossible state, not a placeholder. Wrapped in a minimal fn signature (encoder_length) so the excerpt parses."
+
+[[case]]
+id = "cp001-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_trait_signatures_only.rs"
+path = "src/session/store.rs"
+origin = "authored"
+note = "Trait method declarations without bodies (`fn save(...);`) are not empty bodies; the one default method is implemented."
+
+[[case]]
+id = "cp001-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_todo_named_identifiers.rs"
+path = "src/todo_list.rs"
+origin = "authored"
+note = "Identifiers named todo/unimplemented_count and a \"todo!\" string literal; all bodies are real."
+
+[[case]]
+id = "cp001-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_doc_example_unimplemented.rs"
+path = "src/scheduler/job.rs"
+origin = "authored"
+note = "unimplemented!() appears only inside a doc-comment code example; the code itself has no stub."
+
+[[case]]
+id = "cp001-rust-n08"
+label = "negative"
+language = "rust"
+file = "rust/n08_documented_noop_hook.rs"
+path = "src/storage/memory.rs"
+origin = "authored"
+note = "Trait hook with a comment-only body explaining why it is intentionally empty (deliberate no-op hook, excluded by the definition's false-positive note)."
+
+[[case]]
+id = "cp001-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_mark_not_cacheable_not_implemented.ts"
+path = "packages/vite/src/node/server/pluginContainer.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/pluginContainer.ts#L915-L933"
+license = "MIT"
+note = "Plugin-context method markNotCacheable() documented \"not implemented\" with body throw new Error('Not implemented'). Wrapped in a one-line class header (original PluginContext header spans L795-L798) and closing brace."
+
+[[case]]
+id = "cp001-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_plugin_build_resolve_not_implemented.ts"
+path = "packages/vite/src/node/optimizer/pluginConverter.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/optimizer/pluginConverter.ts#L45-L100"
+license = "MIT"
+note = "Object-literal shim of esbuild.PluginBuild: resolve(), the esbuild getter/setter and the Proxy fallback all throw new Error('Not implemented'). Excerpt is the body of an inner arrow function; wrapped in a named function with a 'return pluginBuild' line added."
+
+[[case]]
+id = "cp001-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_service_method_not_implemented.ts"
+path = "src/billing/subscription.service.ts"
+origin = "authored"
+note = "IDE-generated stub body throw new Error('Method not implemented.') in a service class beside an implemented method."
+
+[[case]]
+id = "cp001-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_empty_async_arrow_export.ts"
+path = "src/webhooks/stripe-handlers.ts"
+origin = "authored"
+note = "Exported async arrow function with an empty body, registered as a webhook handler."
+
+[[case]]
+id = "cp001-typescript-p05"
+label = "positive"
+language = "tsx"
+file = "typescript/p05_comment_only_submit_handler.tsx"
+path = "src/components/ChangeEmailForm.tsx"
+origin = "authored"
+note = "Form submit handler that only calls preventDefault() and has a TODO where the save should be: a stub, though the body is not literally empty. Hard case."
+
+[[case]]
+id = "cp001-typescript-p06"
+label = "positive"
+language = "tsx"
+file = "typescript/p06_hook_throws_todo.tsx"
+path = "src/hooks/useNotifications.tsx"
+origin = "authored"
+note = "useCallback body is throw new Error('TODO: implement markAllRead') inside a custom React hook."
+
+[[case]]
+id = "cp001-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_empty_interface_impl_method.ts"
+path = "src/search/meili-index.ts"
+origin = "authored"
+note = "Interface implementation method remove() with an empty async body. The class constructor is a parameter-property constructor (excluded by the definition); only remove() is the defect."
+
+[[case]]
+id = "cp001-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_fake_success_result.ts"
+path = "src/checkout/address.ts"
+origin = "authored"
+note = "validateAddress returns a success Result unconditionally with a TODO: fake-success stub with no throw. Hard case."
+
+[[case]]
+id = "cp001-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_documented_noop_run.ts"
+path = "packages/vite/src/node/optimizer/optimizer.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/optimizer/optimizer.ts#L757-L780"
+license = "MIT"
+note = "Explicit-deps optimizer: run is a no-op with a comment explaining there is no scanning in dev SSR, close has nothing to release, and registerMissingImport throws an internal-error guard. Deliberate no-ops. Truncated before the inner init(); added a 'return depsOptimizer' line and closing brace."
+
+[[case]]
+id = "cp001-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_noop_logger.ts"
+path = "packages/vite/src/module-runner/hmrLogger.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/module-runner/hmrLogger.ts#L1-L13"
+license = "MIT"
+note = "Named 'noop' arrow used to build a silent logger: a deliberate no-op. Whole file."
+
+[[case]]
+id = "cp001-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_parameter_property_constructor.ts"
+path = "packages/vite/src/node/server/bundledDev.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/bundledDev.ts#L125-L135"
+license = "MIT"
+note = "constructor(private environment: DevEnvironment) {} only declares a parameter property; the definition explicitly excludes this. Wrapped in the class header from L92 (earlier fields dropped) and a closing brace."
+
+[[case]]
+id = "cp001-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_commented_out_not_implemented.ts"
+path = "packages/vite/src/node/server/mixedModuleGraph.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/mixedModuleGraph.ts#L421-L440"
+license = "MIT"
+note = "The empty method marked '// Not implemented' sits inside a block comment (commented-out code), so no live function is a stub. Wrapped in the class header from L248 and a closing brace."
+
+[[case]]
+id = "cp001-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_declarations_only.ts"
+path = "src/core/contracts.ts"
+origin = "authored"
+note = "Interface members, abstract methods, overload signatures and a 'declare function' have no bodies; the implementation signature is real."
+
+[[case]]
+id = "cp001-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_test_noop_callbacks.test.ts"
+path = "test/uploader.test.ts"
+origin = "authored"
+note = "Empty arrow callbacks passed as test doubles inside a Vitest test file: not production code."
+
+[[case]]
+id = "cp001-typescript-n07"
+label = "negative"
+language = "tsx"
+file = "typescript/n07_default_noop_prop.tsx"
+path = "src/components/Banner.tsx"
+origin = "authored"
+note = "Documented intentional no-op used as a default prop callback."
+
+[[case]]
+id = "cp001-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_window_methods_not_implemented.js"
+path = "lib/jsdom/browser/Window.js"
+origin = "real"
+source = "https://github.com/jsdom/jsdom/blob/9ee247c02ae693a29eff4ecd1f610b313d62790b/lib/jsdom/browser/Window.js#L934-L955"
+license = "MIT"
+note = "window.alert/confirm/print/scrollTo... are installed as functions whose only action is to report \"not implemented\": stubs standing in for browser APIs. Excerpt is from inside installOwnProperties; wrapped in a named function with window/define parameters and the require of notImplementedMethod (L5) added."
+
+[[case]]
+id = "cp001-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_navigate_fetch_todo_not_implemented.js"
+path = "lib/jsdom/living/window/navigation.js"
+origin = "real"
+source = "https://github.com/jsdom/jsdom/blob/9ee247c02ae693a29eff4ecd1f610b313d62790b/lib/jsdom/living/window/navigation.js#L64-L86"
+license = "MIT"
+note = "navigateFetch() body is `// TODO:` plus a notImplemented(...) report: the spec algorithm is a placeholder. Kept L1 and L3 (use strict, notImplemented require); other requires and functions dropped."
+
+[[case]]
+id = "cp001-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_commonjs_export_not_implemented.js"
+path = "src/services/orders.js"
+origin = "authored"
+note = "Exported CommonJS function whose body is throw new Error('Not implemented')."
+
+[[case]]
+id = "cp001-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_es_class_empty_method.mjs"
+path = "src/drafts/store.mjs"
+origin = "authored"
+note = "ES module class with an empty async save() beside an implemented load()."
+
+[[case]]
+id = "cp001-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_express_route_501.js"
+path = "src/routes/projects.js"
+origin = "authored"
+note = "Express route handler that only answers 501 'Not implemented'."
+
+[[case]]
+id = "cp001-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_async_returns_empty_todo.js"
+path = "src/rates/client.js"
+origin = "authored"
+note = "getHistoricalRates returns [] with a TODO: fake-success stub with no throw. Hard case."
+
+[[case]]
+id = "cp001-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_prototype_empty_method.js"
+path = "lib/cart.js"
+origin = "authored"
+note = "Pre-ES6 prototype method assigned an empty function expression."
+
+[[case]]
+id = "cp001-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_object_method_throw_todo.js"
+path = "src/storage/index.js"
+origin = "authored"
+note = "Object-literal method in a backend table whose body is throw new Error('TODO')."
+
+[[case]]
+id = "cp001-javascript-p09"
+label = "positive"
+language = "javascript"
+file = "javascript/p09_plugin_apply_empty.js"
+path = "lib/node/NodeSourcePlugin.js"
+origin = "real"
+source = "https://github.com/webpack/webpack/blob/7e590ab50845f3e91620bb67e5578a348cb57625/lib/node/NodeSourcePlugin.js#L1-L19"
+license = "MIT"
+note = "Plugin whose apply() is documented as \"registering its hooks on the compiler\" but has an empty body (a leftover shim; nothing says the no-op is intended). Whole file. Plain reading of 'empty bodies' with no deliberate-no-op documentation: positive."
+
+[[case]]
+id = "cp001-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_exhaustive_state_guard.js"
+path = "lib/graph/ChunkGraph.js"
+origin = "real"
+source = "https://github.com/webpack/webpack/blob/7e590ab50845f3e91620bb67e5578a348cb57625/lib/graph/ChunkGraph.js#L59-L70"
+license = "MIT"
+note = "throw new Error(\"Not implemented active state\") ends an exhaustive mapping as a guard for an impossible value; the function is fully implemented. Added the use-strict line and the ModuleGraphConnection require from L26."
+
+[[case]]
+id = "cp001-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_abstract_base_method.js"
+path = "lib/util/Hash.js"
+origin = "real"
+source = "https://github.com/webpack/webpack/blob/7e590ab50845f3e91620bb67e5578a348cb57625/lib/util/Hash.js#L1-L72"
+license = "MIT"
+note = "Base class whose @abstract methods throw AbstractMethodError for subclasses to override: the JS idiom for abstract methods, not a placeholder for missing logic. Ambiguous under 'stub throws'; labelled negative by the rationale. Whole file."
+
+[[case]]
+id = "cp001-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_unsupported_protocol_error.js"
+path = "lib/helpers/fromDataURI.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/lib/helpers/fromDataURI.js#L1-L75"
+license = "MIT"
+note = "'not supported' AxiosErrors for unsupported protocols / missing Blob are input errors in a fully implemented function. Whole file."
+
+[[case]]
+id = "cp001-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_test_noop_handlers.test.js"
+path = "test/queue.test.js"
+origin = "authored"
+note = "Empty callbacks passed as test doubles inside a Jest test file: not production code."
+
+[[case]]
+id = "cp001-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_not_implemented_error_class.js"
+path = "src/http/errors.js"
+origin = "authored"
+note = "Defines and constructs a NotImplementedError class to map upstream HTTP 501 responses; no stub anywhere."
+
+[[case]]
+id = "cp001-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_documented_noop_default.js"
+path = "src/net/download.js"
+origin = "authored"
+note = "Default progress callback whose doc comment and body comment say it is intentionally a no-op."
+
+[[case]]
+id = "cp001-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_null_dependency_template.js"
+path = "lib/dependencies/core/NullDependency.js"
+origin = "real"
+source = "https://github.com/webpack/webpack/blob/7e590ab50845f3e91620bb67e5578a348cb57625/lib/dependencies/core/NullDependency.js#L1-L44"
+license = "MIT"
+note = "Template for a NullDependency, which by design renders nothing: its empty apply() is the null object's behaviour. Whole file."
+
+[[case]]
+id = "cp001-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_digest_auth_int_not_implemented.py"
+path = "httpx/_auth.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/httpx/_auth.py#L329-L340"
+license = "BSD-3-Clause"
+note = "raise NotImplementedError(\"Digest auth-int support is not yet implemented\") for a protocol option the server may request: a placeholder for an unimplemented feature branch. Added the enclosing `class DigestAuth(Auth):` line."
+
+[[case]]
+id = "cp001-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_service_function_not_implemented.py"
+path = "shop/payments/service.py"
+origin = "authored"
+note = "Module-level service function refund() whose whole body is `raise NotImplementedError` beside an implemented sibling."
+
+[[case]]
+id = "cp001-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_docstring_only_method.py"
+path = "app/notifications/mailer.py"
+origin = "authored"
+note = "Concrete method whose body is only a docstring promising to send an email: empty body."
+
+[[case]]
+id = "cp001-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_ellipsis_body_concrete.py"
+path = "app/security/keyring.py"
+origin = "authored"
+note = "`def rotate(self) -> None: ...` in a concrete class (not a Protocol, overload or abstract method): Ellipsis stub body."
+
+[[case]]
+id = "cp001-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_async_branch_not_implemented.py"
+path = "billing/invoices.py"
+origin = "authored"
+note = "async function raising NotImplementedError(\"TODO: ...\") for the paginate branch."
+
+[[case]]
+id = "cp001-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_return_zero_todo.py"
+path = "checkout/tax.py"
+origin = "authored"
+note = "sales_tax() returns a constant 0 with a TODO: a stub that makes the requirement look implemented while doing nothing. No NotImplementedError; hard case."
+
+[[case]]
+id = "cp001-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_property_not_implemented.py"
+path = "accounts/subscription.py"
+origin = "authored"
+note = "Property in a concrete dataclass raising NotImplementedError."
+
+[[case]]
+id = "cp001-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_classmethod_pass.py"
+path = "config/settings.py"
+origin = "authored"
+note = "Classmethod from_yaml whose body is just `pass` (returns None despite the annotation)."
+
+[[case]]
+id = "cp001-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_context_enter_noop.py"
+path = "src/flask/helpers.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/src/flask/helpers.py#L654-L679"
+license = "BSD-3-Clause"
+note = "__enter__ with `pass` in a context manager whose behaviour lives in __exit__: deliberate no-op, not a stub."
+
+[[case]]
+id = "cp001-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_stream_base_close_hook.py"
+path = "httpx/_types.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/httpx/_types.py#L92-L114"
+license = "BSD-3-Clause"
+note = "Base stream classes: __iter__ raises NotImplementedError(\"... must be implemented\") as an abstract-method contract for subclasses, and close()/aclose() are documented override hooks with empty bodies. Ambiguous under the detects list (NotImplementedError); labelled negative because an abstract base method does not present a requirement as implemented, which is the defect the rationale describes."
+
+[[case]]
+id = "cp001-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_notimplemented_as_validation.py"
+path = "src/requests/models.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/src/requests/models.py#L576-L630"
+license = "Apache-2.0"
+note = "NotImplementedError used as an input-validation error (streamed body plus files) inside a fully implemented method. Added `class PreparedRequest(...)` header; method truncated after the streamed-body branch."
+
+[[case]]
+id = "cp001-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_return_notimplemented_eq.py"
+path = "src/requests/structures.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/src/requests/structures.py#L76-L86"
+license = "Apache-2.0"
+note = "`return NotImplemented` in __eq__ is the binary-operator protocol, not a placeholder. Added the enclosing class line."
+
+[[case]]
+id = "cp001-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_protocol_ellipsis.py"
+path = "app/storage/blobs.py"
+origin = "authored"
+note = "Ellipsis bodies in a typing.Protocol are interface declarations; the concrete class is implemented."
+
+[[case]]
+id = "cp001-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_overload_stubs.py"
+path = "app/util/sizes.py"
+origin = "authored"
+note = "@overload signatures with `...` bodies followed by the real implementation."
+
+[[case]]
+id = "cp001-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_test_fake_mailer.py"
+path = "tests/conftest.py"
+origin = "authored"
+note = "Test-only fake with a `pass` close(); the rule concerns production functions and this is a test path."
+
+[[case]]
+id = "cp001-python-n08"
+label = "negative"
+language = "python"
+file = "python/n08_documented_noop_docstring.py"
+path = "app/cache/null.py"
+origin = "authored"
+note = "Null-object cache: docstring-only bodies that state the no-op is intentional (contrast with python-p03, whose docstring promises behaviour)."
+
+[[case]]
+id = "cp001-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_testutil_target_panics.go"
+path = "internal/testutils/balancer.go"
+origin = "real"
+source = "https://github.com/grpc/grpc-go/blob/80aaccd1c86767b29ba11a7a2486a4c6a5fba51b/internal/testutils/balancer.go#L207-L219"
+license = "Apache-2.0"
+note = "Target() body is panic(\"not implemented\"). The package is test support but the path is not a test path, so it is analysed as production. Added the package clause."
+
+[[case]]
+id = "cp001-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_platform_panic_not_implemented.go"
+path = "internal/transport/readyreader/raw_conn_nonlinux.go"
+origin = "real"
+source = "https://github.com/grpc/grpc-go/blob/80aaccd1c86767b29ba11a7a2486a4c6a5fba51b/internal/transport/readyreader/raw_conn_nonlinux.go#L21-L35"
+license = "Apache-2.0"
+note = "sysRead/wouldBlock panic with \"not implemented ... Support can be added in the future\": stub throws, even though callers are gated by isRawConnSupported. Dropped the build tag and licence header comment."
+
+[[case]]
+id = "cp001-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_panic_todo_method.go"
+path = "internal/ledger/ledger.go"
+origin = "authored"
+note = "Documented exported method whose body is panic(\"TODO\")."
+
+[[case]]
+id = "cp001-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_empty_exported_method.go"
+path = "pkg/cache/cache.go"
+origin = "authored"
+note = "Exported Invalidate documented to remove a key, with an empty body and no explanation."
+
+[[case]]
+id = "cp001-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_return_not_implemented_error.go"
+path = "internal/orders/service.go"
+origin = "authored"
+note = "Cancel returns errors.New(\"not implemented\"): Go's idiomatic stub (error return instead of a throw)."
+
+[[case]]
+id = "cp001-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_handler_501_stub.go"
+path = "internal/api/users.go"
+origin = "authored"
+note = "HTTP handler whose whole body is a TODO plus a 501 \"not implemented\" response."
+
+[[case]]
+id = "cp001-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_func_literal_unimplemented.go"
+path = "pkg/validate/rules.go"
+origin = "authored"
+note = "Function literal in a rules table whose body is panic(\"unimplemented\")."
+
+[[case]]
+id = "cp001-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_generic_sentinel_stub.go"
+path = "pkg/convert/convert.go"
+origin = "authored"
+note = "Generic function that ignores its input and returns a zero value plus an ErrNotImplemented sentinel."
+
+[[case]]
+id = "cp001-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_redirect_content_type_noop.go"
+path = "render/redirect.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/render/redirect.go#L1-L30"
+license = "MIT"
+note = "WriteContentType is empty by design and documented (a redirect writes no content type) to satisfy the Render interface."
+
+[[case]]
+id = "cp001-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_const_pool_put_noop.go"
+path = "credentials/alts/internal/conn/record.go"
+origin = "real"
+source = "https://github.com/grpc/grpc-go/blob/80aaccd1c86767b29ba11a7a2486a4c6a5fba51b/credentials/alts/internal/conn/record.go#L181-L189"
+license = "Apache-2.0"
+note = "Put is an intentional no-op on a pool that always hands out the same buffer. Added the package clause."
+
+[[case]]
+id = "cp001-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_sealed_interface_markers.go"
+path = "stats/stats.go"
+origin = "real"
+source = "https://github.com/grpc/grpc-go/blob/80aaccd1c86767b29ba11a7a2486a4c6a5fba51b/stats/stats.go#L62-L74"
+license = "Apache-2.0"
+note = "Empty unexported isRPCStats() marker methods that seal an interface; empty by design. Added the package clause."
+
+[[case]]
+id = "cp001-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_generated_unimplemented_server.go"
+path = "health/grpc_health_v1/health_grpc.pb.go"
+origin = "real"
+source = "https://github.com/grpc/grpc-go/blob/80aaccd1c86767b29ba11a7a2486a4c6a5fba51b/health/grpc_health_v1/health_grpc.pb.go#L183-L199"
+license = "Apache-2.0"
+note = "Generated UnimplementedHealthServer: methods return codes.Unimplemented by design for forward compatibility, reported to the client; not a stub standing in for missing logic. Ambiguous (\"stub throws\"); labelled negative by the rationale. Added the package clause."
+
+[[case]]
+id = "cp001-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_unknown_type_error.go"
+path = "internal/xds/rbac/converter.go"
+origin = "real"
+source = "https://github.com/grpc/grpc-go/blob/80aaccd1c86767b29ba11a7a2486a4c6a5fba51b/internal/xds/rbac/converter.go#L60-L76"
+license = "Apache-2.0"
+note = "\"custom config not implemented for type\" is the fallback error of an implemented type switch for unsupported inputs. Added the package clause."
+
+[[case]]
+id = "cp001-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_test_fake_noop.go"
+path = "internal/notify/notifier_test.go"
+origin = "authored"
+note = "Empty Close() on a test double in a _test.go file; not production code."
+
+[[case]]
+id = "cp001-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_deprecated_compat_noop.go"
+path = "pkg/client/client.go"
+origin = "authored"
+note = "Deprecated method documented as a no-op kept for API compatibility: a deliberate empty body."
+
+[[case]]
+id = "cp001-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_key_manager_not_implemented.java"
+path = "common/src/main/java/org/conscrypt/Spake2PlusKeyManager.java"
+origin = "real"
+source = "https://github.com/google/conscrypt/blob/dbd45d1b1d69eaacaa2027660ea857a43b230e28/common/src/main/java/org/conscrypt/Spake2PlusKeyManager.java#L17-L78"
+license = "Apache-2.0"
+note = "Two public methods whose bodies are throw new UnsupportedOperationException(\"Not implemented\"). Licence header comment dropped."
+
+[[case]]
+id = "cp001-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_interface_default_not_implemented.java"
+path = "core/src/main/java/com/google/adk/flows/BaseFlow.java"
+origin = "real"
+source = "https://github.com/google/adk-java/blob/5089c74ad70cca5a06688a0ce8f8b7f7ff04913d/core/src/main/java/com/google/adk/flows/BaseFlow.java#L17-L44"
+license = "Apache-2.0"
+note = "Interface default method runLive() throws UnsupportedOperationException(\"Not implemented\"): a stub default rather than a documented optional-operation contract. Licence header dropped."
+
+[[case]]
+id = "cp001-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_aapt2_dump_badging_default.java"
+path = "src/main/java/com/android/tools/build/bundletool/androidtools/Aapt2Command.java"
+origin = "real"
+source = "https://github.com/google/bundletool/blob/586a43a450712a1067f3d92cf7574dee68226302/src/main/java/com/android/tools/build/bundletool/androidtools/Aapt2Command.java#L17-L37"
+license = "Apache-2.0"
+note = "Default dumpBadging() documented as dumping badging info but throwing UnsupportedOperationException(\"Not implemented\"). Excerpt stops before the factory method; added the closing brace of the interface."
+
+[[case]]
+id = "cp001-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_supports_history_not_implemented_yet.java"
+path = "java/com/google/copybara/hg/HgDestination.java"
+origin = "real"
+source = "https://github.com/google/copybara/blob/481282d21bb899a38cef05f328877b1340e56d44/java/com/google/copybara/hg/HgDestination.java#L163-L170"
+license = "Apache-2.0"
+note = "@Override supportsHistory() throws UnsupportedOperationException(\"Not implemented yet\"). Wrapped in the enclosing nested class header `class WriterImpl implements Writer<HgRevision> {` (original is a static nested class) and a closing brace."
+
+[[case]]
+id = "cp001-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_empty_service_method.java"
+path = "src/main/java/com/acme/billing/ReceiptService.java"
+origin = "authored"
+note = "Public sendReceipt() with an empty body in a service whose collaborators are injected but unused: empty-body stub."
+
+[[case]]
+id = "cp001-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_runtime_exception_todo.java"
+path = "src/main/java/com/acme/inventory/StockAllocator.java"
+origin = "authored"
+note = "Generic RuntimeException(\"TODO: ...\") as the whole body: stub throw with a non-standard exception type."
+
+[[case]]
+id = "cp001-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_controller_501_stub.java"
+path = "src/main/java/com/acme/web/AccountController.java"
+origin = "authored"
+note = "Spring endpoint whose body is a TODO plus a 501 NOT_IMPLEMENTED response."
+
+[[case]]
+id = "cp001-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_commons_not_implemented_exception.java"
+path = "src/main/java/com/acme/export/ReportExporter.java"
+origin = "authored"
+note = "commons-lang NotImplementedException thrown for one advertised enum branch."
+
+[[case]]
+id = "cp001-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_iterator_remove_unsupported.java"
+path = "gson/src/main/java/com/google/gson/JsonStreamParser.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/main/java/com/google/gson/JsonStreamParser.java#L115-L125"
+license = "Apache-2.0"
+note = "Iterator.remove() is an optional operation; throwing UnsupportedOperationException is the documented Java contract, not a placeholder. Added the class header line."
+
+[[case]]
+id = "cp001-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_null_object_consumer.java"
+path = "gson/src/main/java/com/google/gson/stream/JsonReader.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/main/java/com/google/gson/stream/JsonReader.java#L1252-L1267"
+license = "Apache-2.0"
+note = "Null-object consumer documented as ignoring the value; its empty append() overrides are the intended behaviour. Wrapped in a `public class JsonReader implements Closeable { }` shell."
+
+[[case]]
+id = "cp001-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_documented_unsupported_accessor.java"
+path = "gson/src/main/java/com/google/gson/JsonElement.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/main/java/com/google/gson/JsonElement.java#L215-L241"
+license = "Apache-2.0"
+note = "Base-class accessors that throw UnsupportedOperationException as their documented (@throws) behaviour for element types that are not primitives; subclasses override. Wrapped in a class shell."
+
+[[case]]
+id = "cp001-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_private_ctor_holder.java"
+path = "gson/src/main/java-templates/com/google/gson/internal/GsonBuildConfig.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/main/java-templates/com/google/gson/internal/GsonBuildConfig.java#L17-L33"
+license = "Apache-2.0"
+note = "Empty private constructor that prevents instantiation of a constants holder: idiomatic, not a stub."
+
+[[case]]
+id = "cp001-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_abstract_and_interface_decls.java"
+path = "src/main/java/com/acme/rates/RateSource.java"
+origin = "authored"
+note = "Interface and abstract method declarations have no bodies at all; the concrete method is implemented."
+
+[[case]]
+id = "cp001-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_test_noop_listener.java"
+path = "src/test/java/com/acme/billing/InvoiceServiceTest.java"
+origin = "authored"
+note = "Empty listener override inside a JUnit test class: test scaffolding, not production code."
+
+[[case]]
+id = "cp001-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_documented_noop_override.java"
+path = "src/main/java/com/acme/io/DiscardingOutputStream.java"
+origin = "authored"
+note = "Discarding stream: write(int) body holds only a comment stating the discard is intended, and the private constructor is empty by idiom."
+
+[[case]]
+id = "cp001-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_zip_open_read_only_not_implemented.kt"
+path = "okio/src/zlibMain/kotlin/okio/ZipFileSystem.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/zlibMain/kotlin/okio/ZipFileSystem.kt#L75-L81"
+license = "Apache-2.0"
+note = "openReadOnly() throws UnsupportedOperationException(\"not implemented yet!\"), unlike the sibling that throws a real domain error. Wrapped in a minimal package line and `internal class ZipFileSystem : FileSystem() { }` shell (original constructor dropped)."
+
+[[case]]
+id = "cp001-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_missing_main_dispatcher_todo.kt"
+path = "kotlinx-coroutines-core/nativeOther/src/Dispatchers.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/nativeOther/src/Dispatchers.kt#L19-L27"
+license = "Apache-2.0"
+note = "Every member delegates to notImplemented() = TODO(\"Dispatchers.Main is missing ...\"). Deliberate, but TODO() is the placeholder marker the definition targets and the object stands in for a dispatcher it does not implement. Added the package line."
+
+[[case]]
+id = "cp001-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_actual_builder_todo.kt"
+path = "wire-grpc-client/src/nonJvmMain/kotlin/com/squareup/wire/GrpcRequest.kt"
+origin = "real"
+source = "https://github.com/square/wire/blob/f8f2420ef1c2e10a09e321ec74634a9a18c9c258/wire-grpc-client/src/nonJvmMain/kotlin/com/squareup/wire/GrpcRequest.kt#L16-L31"
+license = "Apache-2.0"
+note = "`actual` multiplatform builder whose every expression-bodied method is TODO(\"Not yet implemented\")."
+
+[[case]]
+id = "cp001-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_defer_todo.kt"
+path = "kotlin-analysis-api/src/main/kotlin/com/google/devtools/ksp/impl/symbol/kotlin/KSTypeArgumentLiteImpl.kt"
+origin = "real"
+source = "https://github.com/google/ksp/blob/f06db5a64e610293591eb4a7793fce618a8e9229/kotlin-analysis-api/src/main/kotlin/com/google/devtools/ksp/impl/symbol/kotlin/KSTypeArgumentLiteImpl.kt#L14-L37"
+license = "Apache-2.0"
+note = "Override defer() with block body TODO(\"Not yet implemented\") (IDE-generated stub). Kept the package line (L1), dropped the imports (L3-L12)."
+
+[[case]]
+id = "cp001-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_dom_lazy_list_empty_and_todo.kt"
+path = "redwood-lazylayout-dom/src/commonMain/kotlin/app/cash/redwood/lazylayout/dom/HTMLLazyList.kt"
+origin = "real"
+source = "https://github.com/cashapp/redwood/blob/5c49a0bcc224b7fef10316bfdeb227639bcc42ec/redwood-lazylayout-dom/src/commonMain/kotlin/app/cash/redwood/lazylayout/dom/HTMLLazyList.kt#L35-L62"
+license = "Apache-2.0"
+note = "Anonymous-object overrides: insertRows/deleteRows with empty undocumented bodies and programmaticScroll with TODO(\"Not yet implemented\"). Kept the package line (L17), dropped imports, closed the class after the excerpt."
+
+[[case]]
+id = "cp001-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_empty_suspend_function.kt"
+path = "app/src/main/kotlin/com/acme/sync/ContactSyncer.kt"
+origin = "authored"
+note = "Documented suspend fun push() with an empty block body."
+
+[[case]]
+id = "cp001-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_throw_not_implemented_error.kt"
+path = "src/main/kotlin/com/acme/payments/PaymentProcessor.kt"
+origin = "authored"
+note = "Explicit `throw NotImplementedError(...)` in one branch of a when expression (TODO() spelled out by hand)."
+
+[[case]]
+id = "cp001-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_bare_todo_extension.kt"
+path = "src/main/kotlin/com/acme/text/Slugs.kt"
+origin = "authored"
+note = "Top-level extension function with expression body `= TODO()`."
+
+[[case]]
+id = "cp001-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_blackhole_sink.kt"
+path = "okio/src/commonMain/kotlin/okio/Okio.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/commonMain/kotlin/okio/Okio.kt#L42-L51"
+license = "Apache-2.0"
+note = "Documented \"sink that writes nowhere\": empty flush()/close() are the intended null-object behaviour. Added the package line."
+
+[[case]]
+id = "cp001-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_non_disposable_handle.kt"
+path = "kotlinx-coroutines-core/common/src/Job.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/common/src/Job.kt#L657-L684"
+license = "Apache-2.0"
+note = "No-op DisposableHandle; dispose() is documented as \"Does not do anything\". Added the package line."
+
+[[case]]
+id = "cp001-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_open_hook_timed_out.kt"
+path = "okio/src/jvmMain/kotlin/okio/AsyncTimeout.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmMain/kotlin/okio/AsyncTimeout.kt#L120-L124"
+license = "Apache-2.0"
+note = "protected open hook with an empty default body, documented as the subclass callback: deliberate no-op hook. Wrapped in a minimal package line and class shell."
+
+[[case]]
+id = "cp001-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_deprecated_error_migration_stub.kt"
+path = "kotlinx-coroutines-core/common/src/flow/Migration.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/common/src/flow/Migration.kt#L11-L44"
+license = "Apache-2.0"
+note = "Hard case: observeOn() = noImpl() where noImpl throws \"Not implemented, should not be called\", but the function is @Deprecated(level = ERROR), so any call fails to compile; it exists only to point users at the Flow equivalent. It cannot make a requirement look implemented, so negative by the rationale. Added the package line."
+
+[[case]]
+id = "cp001-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_unsupported_reset_replay_cache.kt"
+path = "kotlinx-coroutines-core/common/src/flow/StateFlow.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/common/src/flow/StateFlow.kt#L403-L410"
+license = "Apache-2.0"
+note = "resetReplayCache() throws UnsupportedOperationException because a StateFlow always has a value: a documented contract, not a placeholder. Wrapped in a simplified class header (original StateFlowImpl at L336 has more supertypes) and package line."
+
+[[case]]
+id = "cp001-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_test_fake_clock.kt"
+path = "src/test/kotlin/com/acme/sessions/SessionExpiryTest.kt"
+origin = "authored"
+note = "Empty tick() on a fake clock inside a test class: not production code."
+
+[[case]]
+id = "cp001-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_todo_comment_on_real_code.kt"
+path = "src/main/kotlin/com/acme/tasks/TodoRepository.kt"
+origin = "authored"
+note = "TODO comment above an implemented function, Todo-named identifiers and a \"TODO()\" string literal; no stub."
+
+[[case]]
+id = "cp001-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_explicit_interface_values_not_implemented.cs"
+path = "Src/Newtonsoft.Json/Linq/JObject.cs"
+origin = "real"
+source = "https://github.com/JamesNK/Newtonsoft.Json/blob/52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa/Src/Newtonsoft.Json/Linq/JObject.cs#L622-L641"
+license = "MIT"
+note = "Explicit IDictionary.Values implementation `=> throw new NotImplementedException();` next to an implemented TryGetValue. Wrapped in a namespace and simplified `public partial class JObject` shell (original base list dropped)."
+
+[[case]]
+id = "cp001-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_type_handler_parse_not_implemented.cs"
+path = "Dapper/DataTableHandler.cs"
+origin = "real"
+source = "https://github.com/DapperLib/Dapper/blob/050288cf5c186af282848fbe760322c25de9a9ae/Dapper/DataTableHandler.cs#L1-L17"
+license = "Apache-2.0"
+note = "ITypeHandler.Parse body is `throw new NotImplementedException();` while SetValue is implemented. Whole file; leading UTF-8 BOM removed."
+
+[[case]]
+id = "cp001-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_converter_convert_back_not_implemented.cs"
+path = "src/Avalonia.Dialogs/Internal/FileSizeStringConverter.cs"
+origin = "real"
+source = "https://github.com/AvaloniaUI/Avalonia/blob/d07d5a0aa784adb6e7d095a551d62ee11d7d95ea/src/Avalonia.Dialogs/Internal/FileSizeStringConverter.cs#L1-L24"
+license = "MIT"
+note = "IValueConverter.ConvertBack throwing NotImplementedException: the very common one-way-converter stub. Whole file."
+
+[[case]]
+id = "cp001-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_empty_async_handler.cs"
+path = "src/Acme.Orders/Handlers/ShipOrderHandler.cs"
+origin = "authored"
+note = "MediatR-style request handler whose async Handle method has an empty body; injected collaborators unused."
+
+[[case]]
+id = "cp001-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_not_implemented_with_todo_message.cs"
+path = "src/Acme.Reporting/ReportExporter.cs"
+origin = "authored"
+note = "NotImplementedException(\"TODO: PDF export\") as a throw expression in one switch-expression arm."
+
+[[case]]
+id = "cp001-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_completed_task_stub.cs"
+path = "src/Acme.Notifications/TwilioSmsSender.cs"
+origin = "authored"
+note = "SendAsync returns Task.CompletedTask with a TODO and never sends: fake-success stub with no throw. Hard case."
+
+[[case]]
+id = "cp001-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_not_supported_not_implemented_yet.cs"
+path = "src/Acme.Storage/AzureBlobStore.cs"
+origin = "authored"
+note = "Expression-bodied members throwing NotSupportedException(\"Not implemented yet\"): a stub throw spelled with the 'unsupported' exception type."
+
+[[case]]
+id = "cp001-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_property_getter_setter_stub.cs"
+path = "src/Acme.Settings/UserPreferences.cs"
+origin = "authored"
+note = "Property accessors: getter throws NotImplementedException and setter body `set { }` is empty."
+
+[[case]]
+id = "cp001-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_virtual_lifecycle_hook.cs"
+path = "src/Serilog.Sinks.File/Sinks/File/FileLifecycleHooks.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/src/Serilog.Sinks.File/Sinks/File/FileLifecycleHooks.cs#L55-L60"
+license = "Apache-2.0"
+note = "Documented virtual extension hook with an empty default body: deliberate no-op hook. Wrapped in the file-scoped namespace and class header from L18/L24."
+
+[[case]]
+id = "cp001-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_on_rule_added_hook.cs"
+path = "src/FluentValidation/AbstractValidator.cs"
+origin = "real"
+source = "https://github.com/FluentValidation/FluentValidation/blob/5903fa65863ec66dabf10646b9c09b33130a03e8/src/FluentValidation/AbstractValidator.cs#L392-L397"
+license = "Apache-2.0"
+note = "protected virtual OnRuleAdded { } documented as an override point for customisation: deliberate no-op hook. Wrapped in namespace and simplified class header (original is `abstract partial` with interfaces)."
+
+[[case]]
+id = "cp001-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_documented_unsupported_visitor.cs"
+path = "src/Serilog/Data/LogEventPropertyValueVisitor.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/src/Serilog/Data/LogEventPropertyValueVisitor.cs#L96-L109"
+license = "Apache-2.0"
+note = "VisitUnsupportedValue validates its argument then throws NotSupportedException, documented as `<exception ...>Always`: a contract for unsupported input, not a stub. Wrapped in namespace and class header."
+
+[[case]]
+id = "cp001-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_obsolete_error_overload.cs"
+path = "src/xunit.v3.core/Record.cs"
+origin = "real"
+source = "https://github.com/xunit/xunit/blob/30bd3c420ef211e9f928f0a0337e76a987cd123b/src/xunit.v3.core/Record.cs#L71-L76"
+license = "Apache-2.0"
+note = "Hard case: throws NotImplementedException, but the overload is [Obsolete(..., true)] so calls do not compile; it exists to steer async callers to Record.ExceptionAsync. Not a placeholder for missing logic. Wrapped in namespace and class header."
+
+[[case]]
+id = "cp001-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_disposed_reader_null_object.cs"
+path = "Dapper/WrappedReader.cs"
+origin = "real"
+source = "https://github.com/DapperLib/Dapper/blob/050288cf5c186af282848fbe760322c25de9a9ae/Dapper/WrappedReader.cs#L1-L80"
+license = "Apache-2.0"
+note = "Null-object reader for the disposed state: empty private constructor, empty Close()/Dispose(bool), and members that throw ObjectDisposedException by design. Leading BOM removed; closing brace of the namespace added after the first class."
+
+[[case]]
+id = "cp001-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_test_project_fake.cs"
+path = "tests/Acme.Notifications.Tests/ReminderServiceTests.cs"
+origin = "authored"
+note = "No-op fakes (empty Record, Task.CompletedTask) inside an xUnit test class in a test project: not production code."
+
+[[case]]
+id = "cp001-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_partial_and_abstract_decls.cs"
+path = "src/Acme.Domain/Customer.cs"
+origin = "authored"
+note = "Bodiless partial method declaration and abstract method: declarations, not empty bodies."
+
+[[case]]
+id = "cp001-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_serializer_deserialize_not_implemented.rb"
+path = "activejob/lib/active_job/serializers/action_controller_parameters_serializer.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activejob/lib/active_job/serializers/action_controller_parameters_serializer.rb#L1-L26"
+license = "MIT"
+note = "Concrete serializer whose deserialize is `raise NotImplementedError` (with a comment that the value round-trips as a HashWithIndifferentAccess instead). Deliberate, but a stub throw in a concrete class; the definition lists NotImplementedError. Whole file."
+
+[[case]]
+id = "cp001-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_model_method_not_implemented.rb"
+path = "app/models/invoice.rb"
+origin = "authored"
+note = "Concrete ActiveRecord model method whose body is raise NotImplementedError."
+
+[[case]]
+id = "cp001-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_one_line_empty_method.rb"
+path = "app/services/billing/stripe_charger.rb"
+origin = "authored"
+note = "One-line `def refund(...); end`: empty body for an operation the class claims to provide."
+
+[[case]]
+id = "cp001-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_raise_todo_string.rb"
+path = "app/controllers/admin/exports_controller.rb"
+origin = "authored"
+note = "Controller action whose body is raise \"TODO: ...\" (RuntimeError from a string)."
+
+[[case]]
+id = "cp001-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_todo_comment_only_body.rb"
+path = "app/services/order_fulfillment.rb"
+origin = "authored"
+note = "Private method whose body is only a TODO comment, called from the main flow: empty body standing in for a required step."
+
+[[case]]
+id = "cp001-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_define_method_stubs.rb"
+path = "app/models/documents/lifecycle.rb"
+origin = "authored"
+note = "Metaprogrammed methods (define_method) whose block raises NotImplementedError \"... is not implemented yet\"."
+
+[[case]]
+id = "cp001-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_head_not_implemented_action.rb"
+path = "app/controllers/api/v1/webhooks_controller.rb"
+origin = "authored"
+note = "Routed controller action that only responds `head :not_implemented` (501)."
+
+[[case]]
+id = "cp001-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_fake_true_signature_check.rb"
+path = "app/lib/webhook_signature.rb"
+origin = "authored"
+note = "valid? returns true unconditionally with a TODO: fake-success stub, no exception. Hard case."
+
+[[case]]
+id = "cp001-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_null_cache_store.rb"
+path = "activesupport/lib/active_support/cache/null_store.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activesupport/lib/active_support/cache/null_store.rb#L1-L41"
+license = "MIT"
+note = "NullStore: documented cache that stores nothing, so clear/cleanup/increment/decrement/delete_matched are deliberately empty. Excerpt stops before the private section; added the three closing `end`s."
+
+[[case]]
+id = "cp001-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_private_coercion_blockers.rb"
+path = "actionpack/lib/action_dispatch/http/mime_type.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/actionpack/lib/action_dispatch/http/mime_type.rb#L425-L441"
+license = "MIT"
+note = "Private `def to_ary; end` / `def to_a; end` deliberately return nil so Array() and splat do not coerce a Mime::Type; empty by design. Wrapped in `module Mime; class Type` shell."
+
+[[case]]
+id = "cp001-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_unsupported_scheduling.rb"
+path = "activejob/lib/active_job/queue_adapters/inline_adapter.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activejob/lib/active_job/queue_adapters/inline_adapter.rb#L1-L26"
+license = "MIT"
+note = "enqueue_at raises NotImplementedError with guidance because the inline adapter cannot schedule by design: a capability error, not a placeholder. Ambiguous under the detects list; labelled negative by the rationale (nothing is made to look implemented). Whole file."
+
+[[case]]
+id = "cp001-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_capability_guard.rb"
+path = "activerecord/lib/active_record/connection_adapters/abstract_mysql_adapter.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activerecord/lib/active_record/connection_adapters/abstract_mysql_adapter.rb#L618-L634"
+license = "MIT"
+note = "`raise NotImplementedError unless supports_disabling_indexes?` is a guard clause in front of a real implementation. Wrapped in module/class shell."
+
+[[case]]
+id = "cp001-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_null_pool.rb"
+path = "activerecord/lib/active_record/connection_adapters/abstract/connection_pool.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activerecord/lib/active_record/connection_adapters/abstract/connection_pool.rb#L10-L53"
+license = "MIT"
+note = "NullPool null object: one-line empty methods (schema_cache, checkin, ...) are its behaviour, and the NotImplementedError(\"This method should never be called\") setter is a guard. Added the two closing module `end`s."
+
+[[case]]
+id = "cp001-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_spec_support_fake.rb"
+path = "spec/support/fake_sms_gateway.rb"
+origin = "authored"
+note = "Test fake under spec/support with empty connect/disconnect: test code, not production."
+
+[[case]]
+id = "cp001-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_rescue_not_implemented.rb"
+path = "lib/workers/capabilities.rb"
+origin = "authored"
+note = "NotImplementedError appears only in a rescue clause (fork unsupported on the platform) and a todo-named method is implemented."

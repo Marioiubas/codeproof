@@ -1,0 +1,11 @@
+[project]
+name = "session-service"
+test_command = "true"
+
+[[requirements]]
+id = "SESS-01"
+title = "Expired sessions are rejected"
+criticality = "critical"
+files = ["src/expiry.ts"]
+tests = ["SESS-01"]
+min_assertions = 1

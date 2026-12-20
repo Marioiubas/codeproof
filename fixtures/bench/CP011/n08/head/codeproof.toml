@@ -1,0 +1,14 @@
+[project]
+name = "loans"
+test_command = "true"
+
+[[requirements]]
+id = "LOAN-01"
+title = "Minors and repeat defaulters are rejected"
+criticality = "critical"
+files = ["src/main/kotlin/io/acme/loans/Eligibility.kt"]
+tests = ["LOAN-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 66.6

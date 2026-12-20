@@ -1,0 +1,952 @@
+rule = "CP012"
+
+# ---------------------------------------------------------------- go
+
+[[case]]
+id = "cp012-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_static_fs_response_dropped.go"
+path = "routes_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/routes_test.go#L780-L788"
+license = "MIT"
+note = "The response recorder returned for the request (which runs the production router) is dropped inside assert.NotPanics; the test only shows that serving a missing file does not crash, never that it returns 404. File header (L5-L18) and PerformRequest helper (L20-L38) from the same file included. Judgement call: the dropped value comes through a test helper wrapping production ServeHTTP."
+
+[[case]]
+id = "cp012-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_parse_value_dropped_err_only.go"
+path = "internal/cron/parse_test.go"
+origin = "authored"
+note = "Parsed schedule discarded with _, only the error is checked: shows the parser did not fail, nothing about what it parsed."
+also = ["CP015"]
+
+[[case]]
+id = "cp012-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_render_inside_not_panics.go"
+path = "internal/mailer/render_test.go"
+origin = "authored"
+note = "RenderTemplate returns the rendered body (and error); both are discarded inside a NotPanics closure."
+
+[[case]]
+id = "cp012-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_getter_result_ignored.go"
+path = "internal/session/session_test.go"
+origin = "authored"
+note = "s.ExpiresAt() is a getter whose value is thrown away; the only assertion is on the user id, unrelated to the expiry behaviour the test is named after."
+
+[[case]]
+id = "cp012-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_loop_validates_nothing_checked.go"
+path = "internal/validate/email_test.go"
+origin = "authored"
+note = "IsValidEmail's boolean is discarded in each subtest, so the test passes whether inputs are accepted or rejected. No assertions at all."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_inline_if_err_only.go"
+path = "internal/duration/human_test.go"
+origin = "authored"
+note = "Parsed duration discarded in the if-initialiser; only the error is checked, so 2d could parse to any value."
+also = ["CP015"]
+
+[[case]]
+id = "cp012-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_pure_transform_discarded.go"
+path = "internal/money/convert_test.go"
+origin = "authored"
+note = "Convert returns the converted Money; the result is dropped and the assertions re-check the unchanged input amount (production getters, so not a disconnected assertion)."
+
+[[case]]
+id = "cp012-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_blank_assign_then_unrelated.go"
+path = "internal/search/index_test.go"
+origin = "authored"
+note = "Query hits are bound and then explicitly discarded with _ = hits; the final assertion checks the index size, not ranking."
+
+[[case]]
+id = "cp012-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_mapping_bool_dropped_value_checked.go"
+path = "binding/form_mapping_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/binding/form_mapping_test.go#L22-L69"
+license = "MIT"
+note = "mapping's bool result is discarded, but its error is required nil and its real output (written into val through reflection) is asserted against tt.expect. File header and imports (L1-L21) included."
+
+[[case]]
+id = "cp012-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_cookie_error_asserted.go"
+path = "context_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/context_test.go#L1163-L1172"
+license = "MIT"
+note = "The cookie value of c.Cookie(\"nokey\") is discarded but the returned error is asserted; the first call's value is asserted. CreateTestContext's engine is discarded but the context is used. Imports added."
+
+[[case]]
+id = "cp012-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_middleware_count_after_requests.go"
+path = "routes_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/routes_test.go#L790-L809"
+license = "MIT"
+note = "Requests are made for their side effect and the recorder is dropped, but the effect under test (middleware called exactly once per request) is asserted through the counter. Header and PerformRequest helper (L5-L38) included."
+
+[[case]]
+id = "cp012-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_void_toggle_then_global.go"
+path = "mode_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/mode_test.go#L44-L50"
+license = "MIT"
+note = "DisableBindValidation() returns nothing; its effect on binding.Validator is asserted. Imports reduced."
+
+[[case]]
+id = "cp012-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_output_dropped_error_checked.go"
+path = "command_test.go"
+origin = "real"
+source = "https://github.com/spf13/cobra/blob/7e347144575b042e329f09a3d14110197f6d293a/command_test.go#L1348-L1356"
+license = "Apache-2.0"
+note = "Output is discarded with _, but the returned error is asserted non-nil and its message checked: the fix the rule names (assert the thrown error). Helpers from L30-L57 and L74-L78 of the same file included."
+
+[[case]]
+id = "cp012-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_void_next_not_panics.go"
+path = "context_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/context_test.go#L3443-L3454"
+license = "MIT"
+note = "c.Next() has no return value, so nothing is discarded; CreateTestContext's second result is dropped but the context it returns is used. Imports added."
+
+[[case]]
+id = "cp012-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_explicit_discard_balance_checked.go"
+path = "internal/bank/account_test.go"
+origin = "authored"
+note = "The error of Withdraw is explicitly discarded, but the state the call derives (balance and ledger) is asserted, which the definition accepts."
+
+[[case]]
+id = "cp012-go-n08"
+label = "negative"
+language = "go"
+file = "go/n08_cache_side_effect_counted.go"
+path = "internal/resolver/cache_test.go"
+origin = "authored"
+note = "Resolve results are discarded on purpose: the behaviour under test is caching, asserted through the upstream query counter (the definition's own false-positive example)."
+
+[[case]]
+id = "cp012-go-n09"
+label = "negative"
+language = "go"
+file = "go/n09_stdlib_return_ignored.go"
+path = "internal/server/addr_test.go"
+origin = "authored"
+note = "Only standard-library calls (os.Setenv/Unsetenv) have their error ignored; the production ListenAddr() result is asserted."
+
+# ---------------------------------------------------------------- rust
+
+[[case]]
+id = "cp012-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_unwrap_only_smoke.rs"
+path = "tests/config.rs"
+origin = "authored"
+note = "The parsed config is unwrapped and dropped; nothing about the parsed service section is checked."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_let_underscore_compress.rs"
+path = "tests/compress.rs"
+origin = "authored"
+note = "let _ = compress(&data) drops the compressed output; the assertion re-checks the input length."
+also = ["CP009"]
+
+[[case]]
+id = "cp012-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_pure_normalize_dropped.rs"
+path = "tests/normalize.rs"
+origin = "authored"
+note = "normalize takes &Path and returns a new PathBuf; the returned value is discarded and the assertion checks the untouched input."
+also = ["CP009"]
+
+[[case]]
+id = "cp012-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_async_fetch_dropped.rs"
+path = "tests/api_client.rs"
+origin = "authored"
+note = "The fetched profile is unwrapped and dropped; the only assertion is on the configured base URL, unrelated to the fetch."
+
+[[case]]
+id = "cp012-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_expect_then_error_case.rs"
+path = "tests/version_parse.rs"
+origin = "authored"
+note = "The successfully parsed prerelease Version is dropped after expect(); its pre-release fields are never checked. The two error cases are fine; the defect is the first call."
+
+[[case]]
+id = "cp012-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_next_run_ignored.rs"
+path = "tests/scheduler_tz.rs"
+origin = "authored"
+note = "next_run's computed instant is discarded with let _; the assertions check only the job registration done earlier."
+
+[[case]]
+id = "cp012-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_finish_statement.rs"
+path = "tests/fingerprint.rs"
+origin = "authored"
+note = "fp.finish() returns the hash and is used as a statement; the assertion checks bytes written by write(), not the fingerprint value the test is named for."
+
+[[case]]
+id = "cp012-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_verify_bool_dropped.rs"
+path = "tests/signing.rs"
+origin = "authored"
+note = "verify returns bool and the result is dropped, so a failing verification passes the test. No assertion at all."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_unit_results_then_exists.rs"
+path = "tokio/tests/fs_remove_file.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/fs_remove_file.rs#L1-L36"
+license = "MIT"
+note = "fs::write and fs::remove_file return io::Result<()>: unwrap checks the error and there is no value to lose; the effect is asserted with try_exists before and after."
+
+[[case]]
+id = "cp012-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_join_result_dropped_cell_checked.rs"
+path = "tokio/tests/sync_once_cell.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/sync_once_cell.rs#L177-L191"
+license = "MIT"
+note = "let _ = drops the JoinHandle/set result, but the state that call derives (ONCE now holds 5) is asserted through ONCE.get(). File attributes (L1-L10) and the two imports used (L16-L17) included."
+
+[[case]]
+id = "cp012-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_builder_add_return_dropped.rs"
+path = "crates/ignore/tests/overrides.rs"
+origin = "real"
+source = "https://github.com/BurntSushi/ripgrep/blob/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f/crates/ignore/src/overrides.rs#L186-L217"
+license = "MIT"
+note = "Inline test module from src/overrides.rs (the 'empty' test dropped, closing brace added; path changed to a tests/ path). builder.add(glob).unwrap() discards the returned &mut builder (a chaining handle), and the effect of the adds is asserted through the built Override."
+
+[[case]]
+id = "cp012-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_mock_verifies_writes.rs"
+path = "tokio/tests/io_write_all.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/io_write_all.rs#L61-L71"
+license = "MIT"
+note = "write_all returns io::Result<()>; unwrap asserts no error and there is no value to discard. tokio_test's mock checks the exact writes. File header (L1-L19) included, first test dropped."
+
+[[case]]
+id = "cp012-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_raii_guard_binding.rs"
+path = "tests/leases.rs"
+origin = "authored"
+note = "let _guard keeps the guard alive (unlike let _ =); the lease it holds is asserted through try_acquire."
+
+[[case]]
+id = "cp012-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_should_panic_constructor.rs"
+path = "tests/ratio.rs"
+origin = "authored"
+note = "Statement call whose result is unused, but #[should_panic(expected = ...)] asserts the panic, which is what the test is about."
+
+[[case]]
+id = "cp012-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_result_consumed_by_is_ok.rs"
+path = "tests/order_validate.rs"
+origin = "authored"
+note = "The return value is not discarded: it is consumed by is_ok() inside assert!. That is a weak oracle, not an ignored return."
+also = ["CP015"]
+
+[[case]]
+id = "cp012-rust-n08"
+label = "negative"
+language = "rust"
+file = "rust/n08_feed_state_asserted.rs"
+path = "tests/stream_reader.rs"
+origin = "authored"
+note = "feed's per-line return is ignored, but the state that feed builds up (record count and headers) is asserted."
+
+# ---------------------------------------------------------------- python
+
+[[case]]
+id = "cp012-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_proxy_response_dropped.py"
+path = "tests/client/test_proxies.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/client/test_proxies.py#L111-L120"
+license = "BSD-3-Clause"
+note = "The response of client.get through the proxy transport is discarded and nothing is asserted; the test only shows the request and close do not raise. Imports (L1-L4) and PROXY_URL (L31) from the same file included."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_recalculate_result_dropped.py"
+path = "tests/test_invoices.py"
+origin = "authored"
+note = "recalculate's returned totals are discarded; the assertions re-read constructor fields that recalculate does not produce."
+
+[[case]]
+id = "cp012-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_encrypt_dropped_key_checked.py"
+path = "tests/test_crypto.py"
+origin = "authored"
+note = "The ciphertext returned by encrypt is discarded; the assertion checks the key from generate_key, not anything encrypt produced."
+
+[[case]]
+id = "cp012-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_django_response_unused.py"
+path = "dashboard/tests/test_views.py"
+origin = "authored"
+note = "Django: response is bound and never used; the assertions check the user created in setUp, so the dashboard view's output is unchecked."
+
+[[case]]
+id = "cp012-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_hash_no_assertion.py"
+path = "tests/test_passwords.py"
+origin = "authored"
+note = "Two hashes are computed and both discarded; the salting the test is named for is never compared."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_async_rates_dropped.py"
+path = "tests/test_fx_client.py"
+origin = "authored"
+note = "Awaited fetch_rates result is discarded; the assertion re-checks the constructor argument."
+
+[[case]]
+id = "cp012-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_loop_normalize_dropped.py"
+path = "tests/test_phone.py"
+origin = "authored"
+note = "normalize_phone results are discarded in the loop; the assertion counts the module-level input samples."
+also = ["CP009"]
+
+[[case]]
+id = "cp012-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_unittest_parse_value_unused.py"
+path = "tests/test_rss.py"
+origin = "authored"
+note = "Classic does-not-raise test: parse_feed's items are discarded and self.fail only fires on an exception, so item order (the test name) is never checked."
+
+[[case]]
+id = "cp012-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_session_cookie_side_effect.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L384-L429"
+license = "Apache-2.0"
+note = "Two methods of TestRequests (L384-L388 and L425-L429); the intervening tests dropped and the class header and import added. s.get's response is discarded because the behaviour under test is the session cookie jar, which is asserted."
+
+[[case]]
+id = "cp012-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_try_except_error_inspected.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L251-L260"
+license = "Apache-2.0"
+note = "The call is expected to raise; the raised TooManyRedirects is inspected and the else branch fails the test otherwise. Class header and imports added."
+
+[[case]]
+id = "cp012-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_raises_with_message.py"
+path = "tests/test_multipart.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/test_multipart.py#L110-L121"
+license = "BSD-3-Clause"
+note = "client.post is a statement inside pytest.raises and the error message is then asserted. Imports and echo helper (L1-L15) included."
+
+[[case]]
+id = "cp012-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_client_get_signal_recorded.py"
+path = "tests/test_signals.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_signals.py#L1-L22"
+license = "BSD-3-Clause"
+note = "client.get('/') response discarded, but the template_rendered signal it triggers is recorded and asserted (template name and context)."
+
+[[case]]
+id = "cp012-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_capture_message_lost_event.py"
+path = "tests/test_basics.py"
+origin = "real"
+source = "https://github.com/getsentry/sentry-python/blob/50e96549632059d32df5d6d48b149d693313125f/tests/test_basics.py#L780-L793"
+license = "MIT"
+note = "capture_message's event id is discarded; the test asserts the event was dropped and recorded as lost, which is the call's derived state. Import line added."
+
+[[case]]
+id = "cp012-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_capture_exception_last_id.py"
+path = "tests/test_basics.py"
+origin = "real"
+source = "https://github.com/getsentry/sentry-python/blob/50e96549632059d32df5d6d48b149d693313125f/tests/test_basics.py#L1071-L1078"
+license = "MIT"
+note = "capture_exception returns the event id and it is discarded, but the state it sets (last_event_id) is asserted before/after. The checks are only None/not None. Import line added."
+also = ["CP015"]
+
+[[case]]
+id = "cp012-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_django_post_count.py"
+path = "shop/tests/test_views.py"
+origin = "authored"
+note = "Django test client response discarded, but the persisted Order (the effect of the POST) is asserted."
+
+[[case]]
+id = "cp012-python-n08"
+label = "negative"
+language = "python"
+file = "python/n08_return_consumed_weakly.py"
+path = "tests/test_iban.py"
+origin = "authored"
+note = "The return value is consumed by the assertion (is not None), so it is not discarded. It is a weak oracle instead."
+also = ["CP015"]
+
+[[case]]
+id = "cp012-python-n09"
+label = "negative"
+language = "python"
+file = "python/n09_raises_match.py"
+path = "tests/test_accounts.py"
+origin = "authored"
+note = "withdraw is a bare statement inside pytest.raises(match=...); the raised error is the asserted outcome, and the unchanged balance is checked too."
+
+# ---------------------------------------------------------------- java
+
+[[case]]
+id = "cp012-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_validate_not_blank_no_throw.java"
+path = "src/test/java/org/apache/commons/lang3/ValidateTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/ValidateTest.java#L972-L991"
+license = "Apache-2.0"
+note = "Validate.notBlank returns the validated string; each test discards it and asserts nothing, so they only show the call does not throw (the rule's rationale exactly). The return value is also covered by a separate test in the real class, which this case does not include. Package, imports, outer class and closing braces added."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_refund_amount_ignored.java"
+path = "src/test/java/com/acme/orders/RefundServiceTest.java"
+origin = "authored"
+note = "calculateRefund returns the refund amount; it is dropped and the assertions re-check the order's pre-existing status and id."
+
+[[case]]
+id = "cp012-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_assert_does_not_throw_supplier.java"
+path = "src/test/java/com/acme/config/YamlConfigParserTest.java"
+origin = "authored"
+note = "assertDoesNotThrow returns the parsed config from the supplier, and that value is discarded; only the absence of an exception is checked."
+
+[[case]]
+id = "cp012-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_unused_local_no_effect_checked.java"
+path = "src/test/java/com/acme/invoices/InvoiceFormatterTest.java"
+origin = "authored"
+note = "The formatted string is bound to an unused local; the assertion reads the invoice's own number, so the German date format is never checked."
+
+[[case]]
+id = "cp012-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_build_then_not_null_builder.java"
+path = "src/test/java/com/acme/http/ClientBuilderTest.java"
+origin = "authored"
+note = "build() result discarded; assertNotNull targets the builder, which can never be null here."
+also = ["CP015"]
+
+[[case]]
+id = "cp012-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_stream_without_terminal.java"
+path = "src/test/java/com/acme/pricing/PriceListTest.java"
+origin = "authored"
+note = "The mapped Stream is discarded without a terminal operation, so priceOf never even runs; the assertion checks the loaded list size."
+
+[[case]]
+id = "cp012-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_future_never_joined.java"
+path = "src/test/java/com/acme/checkout/CheckoutServiceTest.java"
+origin = "authored"
+note = "The CompletableFuture<Receipt> is bound but never joined or inspected; the assertion re-checks the cart."
+
+[[case]]
+id = "cp012-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_junit4_lookup_ignored.java"
+path = "src/test/java/com/acme/directory/UserDirectoryTest.java"
+origin = "authored"
+note = "JUnit 4: findByEmail's result is dropped; the size assertion only reflects the @Before registrations."
+
+[[case]]
+id = "cp012-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_validate_return_and_throw.java"
+path = "src/test/java/org/apache/commons/lang3/ValidateTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/ValidateTest.java#L992-L1021"
+license = "Apache-2.0"
+note = "Sibling tests of cp012-java-p01: the return value is asserted with assertSame, and the calls inside the assertIllegalArgumentException/assertNullPointerException lambdas have their thrown error asserted. Nested class headers (L972-L976), package, imports and closing braces added."
+
+[[case]]
+id = "cp012-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_unused_binding_stats_asserted.java"
+path = "gson/src/test/java/com/google/gson/functional/DelegateTypeAdapterTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/DelegateTypeAdapterTest.java#L16-L104"
+license = "Apache-2.0"
+note = "fromJson's result is bound to a variable literally named unused, but the test is about delegate adapters being invoked, which it asserts through the read/write counters; toJson's result feeds fromJson. Licence header dropped."
+
+[[case]]
+id = "cp012-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_fluent_returns_output_checked.java"
+path = "gson/src/test/java/com/google/gson/stream/JsonWriterTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/stream/JsonWriterTest.java#L81-L112"
+license = "Apache-2.0"
+note = "JsonWriter.value()/nullValue() return the writer for chaining and are used as statements; the written output is asserted for each case. Package, used imports and class declaration kept."
+
+[[case]]
+id = "cp012-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_fluent_then_assert_throws.java"
+path = "gson/src/test/java/com/google/gson/stream/JsonWriterTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/stream/JsonWriterTest.java#L149-L167"
+license = "Apache-2.0"
+note = "Chaining returns of beginObject()/name() are dropped while setting up state; the call under test runs inside assertThrows and the thrown error message is asserted."
+
+[[case]]
+id = "cp012-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_boolean_add_total_checked.java"
+path = "src/test/java/com/acme/cart/CartTest.java"
+origin = "authored"
+note = "addItem's boolean result is ignored, but its effect (quantity and total) is asserted."
+
+[[case]]
+id = "cp012-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_verify_side_effect.java"
+path = "src/test/java/com/acme/signup/RegistrationServiceTest.java"
+origin = "authored"
+note = "register's returned user is ignored because the behaviour under test is the confirmation mail, asserted with Mockito verify."
+
+[[case]]
+id = "cp012-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_junit4_expected_exception.java"
+path = "src/test/java/com/acme/bank/AccountTest.java"
+origin = "authored"
+note = "withdraw's return is unused because the call must throw; @Test(expected = ...) asserts the error."
+
+# ---------------------------------------------------------------- typescript
+
+[[case]]
+id = "cp012-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_not_throws_value_dropped.ts"
+path = "test/normalize.test.ts"
+origin = "real"
+source = "https://github.com/sindresorhus/ky/blob/1feef4d0774c3704a5bf1e36f3c9f4e10367b72a/test/normalize.ts#L48-L51"
+license = "MIT"
+note = "The normalized options returned by normalizeRetryOptions are dropped by t.notThrows; whether -0 is normalized to 0 is never checked. Imports kept; path test/normalize.ts renamed to *.test.ts."
+
+[[case]]
+id = "cp012-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_text_dropped_not_throws_async.ts"
+path = "test/main.test.ts"
+origin = "real"
+source = "https://github.com/sindresorhus/ky/blob/1feef4d0774c3704a5bf1e36f3c9f4e10367b72a/test/main.ts#L2350-L2357"
+license = "MIT"
+note = "The response body (and status) of the 500 response is dropped by t.notThrowsAsync; only the absence of a throw is shown. The three imports the test uses were added; path renamed to *.test.ts."
+
+[[case]]
+id = "cp012-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_sync_report_dropped.ts"
+path = "test/sync/accountSync.test.ts"
+origin = "authored"
+note = "The awaited report from sync.run is discarded; the assertion re-checks the constructor option."
+
+[[case]]
+id = "cp012-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_parse_csv_statement.ts"
+path = "test/csv/parse.test.ts"
+origin = "authored"
+note = "parseCsv's rows are discarded; the assertion splits the input string itself."
+also = ["CP009"]
+
+[[case]]
+id = "cp012-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_not_to_throw_tokenize.ts"
+path = "test/lang/lexer.test.ts"
+origin = "authored"
+note = "The token list returned inside the arrow is dropped by expect(...).not.toThrow()."
+
+[[case]]
+id = "cp012-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_floating_promise.ts"
+path = "test/users/client.test.ts"
+origin = "authored"
+note = "fetchUser's promise is neither awaited nor asserted (a floating promise); the assertion re-reads the constructor argument."
+
+[[case]]
+id = "cp012-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_underscore_binding.ts"
+path = "test/pricing/discount.test.ts"
+origin = "authored"
+note = "Discount bound to an underscore-prefixed unused variable; the assertion counts cart items added by the test."
+
+[[case]]
+id = "cp012-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_does_not_reject.ts"
+path = "test/db/migrate.test.ts"
+origin = "authored"
+note = "node:test: assert.doesNotReject drops the list of applied migrations that migrate() resolves to, so order (the test name) is never checked."
+
+[[case]]
+id = "cp012-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_text_dropped_request_counted.ts"
+path = "test/main.test.ts"
+origin = "real"
+source = "https://github.com/sindresorhus/ky/blob/1feef4d0774c3704a5bf1e36f3c9f4e10367b72a/test/main.ts#L983-L996"
+license = "MIT"
+note = "Body text is dropped inside t.notThrowsAsync, but the behaviour under test (timeout:false lets a slow request complete exactly once) is asserted through the server-side request counter. Imports and the fixture constant (L17) added; path renamed to *.test.ts. Judgement call: the derived state is checked through a side channel."
+
+[[case]]
+id = "cp012-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_throws_with_message.ts"
+path = "test/normalize.test.ts"
+origin = "real"
+source = "https://github.com/sindresorhus/ky/blob/1feef4d0774c3704a5bf1e36f3c9f4e10367b72a/test/normalize.ts#L17-L29"
+license = "MIT"
+note = "Calls whose results are unused sit inside t.throws with expected name and message: the thrown error is asserted. Imports kept; path renamed to *.test.ts."
+
+[[case]]
+id = "cp012-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_void_mask_calls_asserted.ts"
+path = "packages/cache/__tests__/util.test.ts"
+origin = "real"
+source = "https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/cache/__tests__/util.test.ts#L1-L37"
+license = "MIT"
+note = "maskSigUrl returns void (packages/cache/src/internal/shared/util.ts), so there is no return to discard; its effect is asserted through the mocked setSecret."
+
+[[case]]
+id = "cp012-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_dispatch_then_state.ts"
+path = "test/store/todos.test.ts"
+origin = "authored"
+note = "dispatch returns the action, which is ignored; the resulting store state is asserted."
+
+[[case]]
+id = "cp012-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_rejects_assertion.ts"
+path = "test/users/fetchUser.test.ts"
+origin = "authored"
+note = "The promise is consumed by expect(...).rejects.toThrow, asserting the thrown error."
+
+[[case]]
+id = "cp012-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_void_operator_flush.ts"
+path = "test/telemetry/batchSender.test.ts"
+origin = "authored"
+note = "flush's promise is explicitly discarded with void, but the test awaits idle() and asserts what was sent."
+
+[[case]]
+id = "cp012-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_chainable_set_then_get.ts"
+path = "test/cache/lru.test.ts"
+origin = "authored"
+note = "lru.set returns the cache and lru.get('a') is called only to touch recency; both returns are dropped, but the effect (b evicted, a kept) is asserted."
+
+# ---------------------------------------------------------------- javascript
+
+[[case]]
+id = "cp012-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_mocha_parse_assert_ok_parser.js"
+path = "test/parser.test.js"
+origin = "authored"
+note = "parse's AST is discarded; assert.ok(parser) can never fail."
+also = ["CP015"]
+
+[[case]]
+id = "cp012-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_not_to_throw_compile.js"
+path = "test/template.test.js"
+origin = "authored"
+note = "Compiled template returned inside the arrow is dropped by not.toThrow(); its output is never rendered or checked."
+
+[[case]]
+id = "cp012-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_floating_save_draft.js"
+path = "test/drafts-api.test.js"
+origin = "authored"
+note = "saveDraft's promise (with the revision number the test name promises) is not awaited; the assertion re-reads the input."
+also = ["CP009"]
+
+[[case]]
+id = "cp012-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_supertest_no_expect.js"
+path = "test/health.test.js"
+origin = "authored"
+note = "The supertest response is awaited and discarded with no .expect(); the test passes on any status."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_digest_unused.js"
+path = "test/hash.test.js"
+origin = "authored"
+note = "hash is bound but never used; the assertion checks the input buffer."
+also = ["CP009"]
+
+[[case]]
+id = "cp012-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_format_date_dropped.js"
+path = "test/format-date.test.js"
+origin = "authored"
+note = "formatDate's string is dropped; the assertion reads the input Date's year."
+also = ["CP009"]
+
+[[case]]
+id = "cp012-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_process_job_result_dropped.js"
+path = "test/worker.test.js"
+origin = "authored"
+note = "The awaited job result is discarded; the assertion checks the worker's configured concurrency."
+
+[[case]]
+id = "cp012-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_loop_no_assertion.js"
+path = "test/semver.test.js"
+origin = "authored"
+note = "isValidSemver's boolean is dropped on every iteration and nothing is asserted, so invalid results pass."
+also = ["CP003"]
+
+[[case]]
+id = "cp012-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_set_return_dropped_locals_checked.js"
+path = "test/app.locals.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/app.locals.js#L1-L26"
+license = "MIT"
+note = "app.set returns the app for chaining and is used as a statement; the setting it stores is asserted through app.locals.settings. Whole file; path test/app.locals.js renamed to *.test.js so it is analysed as a test."
+
+[[case]]
+id = "cp012-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_spread_result_dropped_side_effect.js"
+path = "tests/unit/helpers/spread.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/helpers/spread.test.js#L1-L21"
+license = "MIT"
+note = "In the first test the wrapped call's result is dropped because the callback's effect (value) is asserted; the second test asserts the returned value. Whole file."
+
+[[case]]
+id = "cp012-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_third_party_parse_not_throw.js"
+path = "tests/unit/syntaxCompat.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/syntaxCompat.test.js#L1-L30"
+license = "MIT"
+note = "The discarded return is acorn's Parser.parse, a third-party dependency, not a production call; the production files are only read as text. Whole file."
+
+[[case]]
+id = "cp012-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_supertest_chain_expect.js"
+path = "test/rate-limit.test.js"
+origin = "authored"
+note = "The supertest chains are statements, but their status assertions run in the chain's .expect(status, cb)."
+
+[[case]]
+id = "cp012-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_emit_boolean_dropped.js"
+path = "test/store.test.js"
+origin = "authored"
+note = "setState's return is ignored; the change notifications it causes are asserted through the subscriber."
+
+[[case]]
+id = "cp012-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_assert_throws_parse.js"
+path = "test/query.test.js"
+origin = "authored"
+note = "parseQuery runs inside assert.throws with name/message matchers: the thrown error is the oracle."
+
+[[case]]
+id = "cp012-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_cache_set_get.js"
+path = "test/ttl-cache.test.js"
+origin = "authored"
+note = "cache.set's return (the cache, for chaining) is ignored; the stored and expired values are asserted through get()."

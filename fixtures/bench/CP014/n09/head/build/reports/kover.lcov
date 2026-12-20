@@ -1,0 +1,17 @@
+TN:
+SF:src/main/kotlin/io/acme/inventory/Reservations.kt
+FN:3,io/acme/inventory/Reservations::<init>
+FN:4,io/acme/inventory/Reservations::reserve
+FNDA:2,io/acme/inventory/Reservations::<init>
+FNDA:3,io/acme/inventory/Reservations::reserve
+FNF:2
+FNH:2
+DA:3,2
+DA:5,3
+DA:6,2
+DA:7,2
+DA:8,1
+DA:9,1
+LF:6
+LH:6
+end_of_record

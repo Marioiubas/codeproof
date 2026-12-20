@@ -1,0 +1,14 @@
+[project]
+name = "delivery-pricing"
+test_command = "true"
+
+[[requirements]]
+id = "DEL-02"
+title = "Delivery surcharges follow distance zones and bulky items"
+criticality = "medium"
+files = ["src/geo/zone.ts", "src/geo/surcharge.ts"]
+tests = ["DEL-02"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 75.0

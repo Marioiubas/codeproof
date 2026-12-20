@@ -1,0 +1,14 @@
+[project]
+name = "cart-service"
+test_command = "true"
+
+[[requirements]]
+id = "CART-01"
+title = "Quantities are validated and coupons never make a total negative"
+criticality = "high"
+files = ["src/cart/validate.js", "src/cart/coupon.js"]
+tests = ["CART-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 60.0

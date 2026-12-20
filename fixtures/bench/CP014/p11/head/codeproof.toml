@@ -1,0 +1,11 @@
+[project]
+name = "ledger"
+test_command = "true"
+
+[[requirements]]
+id = "LED-02"
+title = "Journal entries must balance before posting"
+criticality = "critical"
+files = ["ledger/journal.py"]
+tests = ["LED-02"]
+min_assertions = 1

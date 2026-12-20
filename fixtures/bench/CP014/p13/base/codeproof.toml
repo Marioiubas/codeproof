@@ -1,0 +1,19 @@
+[project]
+name = "scheduler"
+test_command = "true"
+
+[[requirements]]
+id = "SCH-01"
+title = "Cron expressions are parsed strictly"
+criticality = "medium"
+files = ["src/cron.rs"]
+tests = ["SCH-01"]
+min_assertions = 1
+
+[[requirements]]
+id = "SCH-02"
+title = "Missed runs are coalesced into one catch-up run"
+criticality = "high"
+files = ["src/catchup.rs"]
+tests = ["SCH-02"]
+min_assertions = 1

@@ -1,0 +1,15 @@
+[project]
+name = "accounts"
+test_command = "true"
+
+[[requirements]]
+id = "ACC-04"
+title = "Weak passwords are refused at signup"
+criticality = "high"
+files = ["accounts/passwords.py"]
+tests = ["ACC-04"]
+min_assertions = 1
+
+[requirements.evidence]
+runtime_required = true
+min_line_coverage = 60.0

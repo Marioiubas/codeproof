@@ -1,0 +1,11 @@
+[project]
+name = "quote-engine"
+test_command = "true"
+
+[[requirements]]
+id = "QUOTE-01"
+title = "Quotes apply tiered volume pricing"
+criticality = "high"
+files = ["src/pricing/tiers.ts"]
+tests = ["QUOTE-01"]
+min_assertions = 1

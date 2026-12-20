@@ -1,0 +1,14 @@
+[project]
+name = "gateway"
+test_command = "true"
+
+[[requirements]]
+id = "AUTH-02"
+title = "Malformed, revoked and expired tokens are rejected"
+criticality = "critical"
+files = ["src/auth/token.ts"]
+tests = ["AUTH-02"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 80.0

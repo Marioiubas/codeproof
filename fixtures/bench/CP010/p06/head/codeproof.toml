@@ -1,0 +1,11 @@
+[project]
+name = "csv-export"
+test_command = "true"
+
+[[requirements]]
+id = "EXP-02"
+title = "Exported CSV cells are escaped against formula injection"
+criticality = "critical"
+files = ["lib/escape.js", "lib/row.js"]
+tests = ["EXP-02"]
+min_assertions = 2

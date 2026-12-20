@@ -1,0 +1,18 @@
+SF:src/Payroll/OvertimeCalculator.cs
+FN:8,System.Decimal Payroll.OvertimeCalculator::Gross(System.Decimal,System.Decimal)
+FNDA:1,System.Decimal Payroll.OvertimeCalculator::Gross(System.Decimal,System.Decimal)
+DA:8,1
+DA:9,1
+DA:10,0
+DA:11,0
+DA:13,1
+DA:14,1
+BRDA:9,6,0,0
+BRDA:9,6,1,1
+LF:6
+LH:4
+BRF:2
+BRH:1
+FNF:1
+FNH:1
+end_of_record

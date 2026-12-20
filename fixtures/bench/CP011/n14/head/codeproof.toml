@@ -1,0 +1,14 @@
+[project]
+name = "units"
+test_command = "true"
+
+[[requirements]]
+id = "UNIT-01"
+title = "Weights are converted between metric and imperial without drift"
+criticality = "medium"
+files = ["src/convert.js"]
+tests = ["UNIT-01"]
+min_assertions = 2
+
+[requirements.evidence]
+min_branch_coverage = 80.0

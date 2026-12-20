@@ -1,0 +1,11 @@
+[project]
+name = "auth-service"
+test_command = "true"
+
+[[requirements]]
+id = "MFA-01"
+title = "One-time codes expire after their validity window"
+criticality = "critical"
+files = ["src/main/java/org/acme/auth/OtpValidator.java"]
+tests = ["MFA-01"]
+min_assertions = 1

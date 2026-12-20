@@ -1,0 +1,651 @@
+rule = "CP016"
+
+# ---------------------------------------------------------------- kotlin
+# Kotest focus forms: the "f:" name prefix on a root test/container and the
+# f-prefixed DSL functions (fdescribe, fit, fcontext, fexpect, fshould, ...).
+# The definition names .only/fit/fdescribe; the "f:" prefix and fcontext/fshould
+# are Kotest's documented focus mechanism with the same effect (every other
+# root test in the spec is skipped), so they are labelled positive.
+
+[[case]]
+id = "cp016-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_describe_f_prefix.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/DescribeFocusTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/DescribeFocusTest.kt#L1-L35"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "describe(\"f:Foo\") focuses the spec; Bar and Baz never run. Whole file. Its counter-only tests have no assertions of their own (CP003)"
+
+[[case]]
+id = "cp016-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_fcontext_fexpect.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/ExpectSpecFocusTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/ExpectSpecFocusTest.kt#L1-L16"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "ExpectSpec fcontext and fexpect; the unfocused container and test would throw. Whole file; the focused bodies are empty (CP003)"
+
+[[case]]
+id = "cp016-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_freespec_f_prefix.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/FreeSpecFocusTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/FreeSpecFocusTest.kt#L1-L17"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "FreeSpec string-invoke tests with an \"f: \" prefix (with a space). Whole file"
+
+[[case]]
+id = "cp016-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_funspec_context_f_prefix.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/FunSpecContextFocusTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/FunSpecContextFocusTest.kt#L1-L23"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "two specs in one file: context(\"f:...\") and test(\"f:...\"); whole file"
+
+[[case]]
+id = "cp016-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_fcontext_fshould.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/ShouldSpecFocusTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/ShouldSpecFocusTest.kt#L1-L32"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "fcontext and fshould, including the .config(...) builder form; whole file"
+
+[[case]]
+id = "cp016-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_wordspec_f_prefix.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/WordSpecFocusTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/focus/WordSpecFocusTest.kt#L1-L30"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "WordSpec infix form: \"f:focused outer\" should { }; whole file"
+
+[[case]]
+id = "cp016-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_describe_fit.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/xmethod/DescribeSpecRootXFocusedTests.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/xmethod/DescribeSpecRootXFocusedTests.kt#L1-L27"
+license = "Apache-2.0"
+also = ["CP002", "CP003"]
+note = "root-level fit in a DescribeSpec next to an it and an xit; whole file (the xit is a skipped test, CP002)"
+
+[[case]]
+id = "cp016-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_fdescribe_left_in_spec.kt"
+path = "src/test/kotlin/com/example/cart/CartTotalsSpec.kt"
+origin = "authored"
+note = "realistic leftover fdescribe in a project DescribeSpec; the subtotal and tax blocks silently stop running"
+
+[[case]]
+id = "cp016-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_xit_and_fit_in_kdoc.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/style/DescribeSpecRootItDisabledTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/style/DescribeSpecRootItDisabledTest.kt#L1-L38"
+license = "Apache-2.0"
+also = ["CP002"]
+note = "only it and xit are called; fit(\"name\") appears in the KDoc comment only. xit is a skip, not a focus. Whole file"
+
+[[case]]
+id = "cp016-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_fcontext_only_in_comment.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/style/DescribeSpecContextPrefixTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/style/DescribeSpecContextPrefixTest.kt#L1-L42"
+license = "Apache-2.0"
+also = ["CP002", "CP003"]
+note = "fcontext is named in the KDoc and in a code comment explaining why it is NOT called; xcontext is a skip. Whole file"
+
+[[case]]
+id = "cp016-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_xdescribe_xit.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/xmethod/DescribeSpecXDisabledTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/xmethod/DescribeSpecXDisabledTest.kt#L1-L27"
+license = "Apache-2.0"
+also = ["CP002"]
+note = "xdescribe/xit disable tests (the x- prefix, CP002's domain), they do not focus anything; whole file"
+
+[[case]]
+id = "cp016-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_wordspec_xshould.kt"
+path = "kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/xmethod/WordSpecXDisabledTest.kt"
+origin = "real"
+source = "https://github.com/kotest/kotest/blob/791f7a2eebeeee6e1566c5de9676602458f1f73a/kotest-framework/kotest-framework-engine/src/jvmTest/kotlin/com/sksamuel/kotest/engine/spec/xmethod/WordSpecXDisabledTest.kt#L1-L16"
+license = "Apache-2.0"
+also = ["CP002"]
+note = "WordSpec xshould/xwhen infix disables, mirror of p06's focus; whole file"
+
+[[case]]
+id = "cp016-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_fit_curve_function.kt"
+path = "src/test/kotlin/com/example/stats/LinearRegressionTest.kt"
+origin = "authored"
+note = "a private helper named fit (least-squares fitting) called inside JUnit 5 tests; not a focus call"
+
+[[case]]
+id = "cp016-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_name_starts_with_f_not_focus.kt"
+path = "src/test/kotlin/com/example/mathx/InterpolationTest.kt"
+origin = "authored"
+note = "container named \"f(x) = 2x + 1 ...\" and a test name containing \"f(3)\": starts with f but not the f: focus prefix"
+
+[[case]]
+id = "cp016-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_custom_focus_tag.kt"
+path = "src/test/kotlin/com/example/search/RankingTest.kt"
+origin = "authored"
+note = "a NamedTag called Focus only selects tests when the build passes a tag expression; it does not stop the other tests in the file"
+
+# ---------------------------------------------------------------- ruby
+
+[[case]]
+id = "cp016-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_fit_among_its.rb"
+path = "spec/bank_api/clients/banco_security/concerns/login_spec.rb"
+origin = "real"
+source = "https://github.com/platanus/bank-api-gem/blob/5195b008a6d6916a8eee70ee62f90546d15068fa/spec/bank_api/clients/banco_security/concerns/login_spec.rb#L1-L51"
+license = "MIT"
+also = ["CP008"]
+note = "a committed fit after three plain its: with the usual filter_run_when_matching :focus the other three examples stop running. Whole file; the shared before block stubs heavily (possible CP008)"
+
+[[case]]
+id = "cp016-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_fit_with_pending.rb"
+path = "spec/default_cache_spec.rb"
+origin = "real"
+source = "https://github.com/redhotvengeance/heroku-buildpack-deep-thought/blob/c56ac9a6b6cfd395975be56c1eb1b6780311c98d/spec/default_cache_spec.rb#L1-L9"
+license = "MIT"
+note = "the only example in its file is a fit that is also pending; focus still applies (and across files narrows the run). Whole file"
+
+[[case]]
+id = "cp016-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_fit_in_nested_describe.rb"
+path = "spec/models/sequence_spec.rb"
+origin = "real"
+source = "https://github.com/thomasdarde/sequenced_mailer/blob/f6925c508994050472f37df75132f54e8c9e9a0e/spec/models/sequence_spec.rb#L1-L35"
+license = "MIT"
+note = "fit nested two levels down silences the name_and_steps_count examples; whole file"
+
+[[case]]
+id = "cp016-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_two_fits_in_contexts.rb"
+path = "spec/write_to_files/write_to_model_spec.rb"
+origin = "real"
+source = "https://github.com/vysakh0/rails_zen/blob/5551406639666cfc95afbf181b9b9218125643a0/spec/write_to_files/write_to_model_spec.rb#L1-L57"
+license = "MIT"
+note = "two fits inside contexts; the one-liner it { } and \"appends to the file\" stop running; whole file"
+
+[[case]]
+id = "cp016-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_fit_deep_in_describe.rb"
+path = "spec/chosen_attr_spec.rb"
+origin = "real"
+source = "https://github.com/vysakh0/rails_zen/blob/5551406639666cfc95afbf181b9b9218125643a0/spec/chosen_attr_spec.rb#L1-L85"
+license = "MIT"
+note = "two fits three levels deep; dropped L18-L42 (the 'y for presence' contexts) to keep the excerpt short, kept L1-L17 and L43-L85"
+
+[[case]]
+id = "cp016-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_fdescribe_request_spec.rb"
+path = "spec/requests/invoices_spec.rb"
+origin = "authored"
+note = "fdescribe on one endpoint block of a Rails request spec"
+
+[[case]]
+id = "cp016-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_fcontext_in_model_spec.rb"
+path = "spec/shipping/rate_card_spec.rb"
+origin = "authored"
+note = "fcontext (RSpec's focused context alias)"
+
+[[case]]
+id = "cp016-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_focus_metadata_symbol.rb"
+path = "spec/tokenizer_spec.rb"
+origin = "authored"
+note = "it \"...\", :focus metadata: fit is defined as it with :focus => true, so this is the same focus spelled as metadata. Hard case: no f-prefixed method name. Labelled positive by the rule's intent (a focused test); the definition's list names only .only/fit/fdescribe"
+
+[[case]]
+id = "cp016-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_fit_inside_heredoc.rb"
+path = "spec/evilution/spec_ast_cache_spec.rb"
+origin = "real"
+source = "https://github.com/marinazzio/evilution/blob/009b02a3c4d282256567050533338316b7f2681e/spec/evilution/spec_ast_cache_spec.rb#L1-L142"
+license = "MIT"
+note = "fcontext/fit/xcontext/xit appear inside a <<~RUBY heredoc that is written to a temp file for a parser test; they never run in this file. Kept L1-L21 (setup) and the one example L120-L142, closing the describes"
+
+[[case]]
+id = "cp016-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_fit_written_by_string_sub.rb"
+path = "spec/e2e/focus_filter_spec.rb"
+origin = "real"
+source = "https://github.com/vamsipavanmahesh/saboteur/blob/33a81b7eb4b88f8d94b6a34e6d7d72c74535054a/spec/e2e/focus_filter_spec.rb#L1-L32"
+license = "MIT"
+note = "'fit \"is an adult at 19\"' is a string written into a fixture spec by String#sub; this file has no focused example. Kept L1-L14 and the example L24-L32, dropped L16-L22"
+
+[[case]]
+id = "cp016-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_sandboxed_focus_group.rb"
+path = "spec/rspec/core/example_group_spec.rb"
+origin = "real"
+source = "https://github.com/rspec/rspec-core/blob/aec5f49485d97908183dbe790a7fefb8baaa8091/spec/rspec/core/example_group_spec.rb#L823-L852"
+license = "MIT"
+also = ["CP003"]
+note = "RSpec.describe \"filtered\", :focus => true is built and run inside an example (rspec-core sandboxes it); it does not focus this file's examples. Hard case. Added an enclosing describe and dedented; the inner empty examples are fixtures (CP003)"
+
+[[case]]
+id = "cp016-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_xit_xdescribe_skipped.rb"
+path = "spec/exporter/csv_spec.rb"
+origin = "authored"
+also = ["CP002"]
+note = "xit/xdescribe skip tests (CP002); they are not focus"
+
+[[case]]
+id = "cp016-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_fit_is_a_domain_method.rb"
+path = "spec/layout/box_spec.rb"
+origin = "authored"
+note = "box.fit(w, h) is the method under test, and describe \"#fit\" / context \"when fit is called\" only name it"
+
+[[case]]
+id = "cp016-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_activerecord_only.rb"
+path = "spec/models/post_spec.rb"
+origin = "authored"
+note = "ActiveRecord::Relation#only(:where) and a test name starting with 'only': neither is a focused test"
+
+[[case]]
+id = "cp016-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_focus_filter_config_only.rb"
+path = "spec/spec_helper.rb"
+origin = "authored"
+note = "spec_helper enabling filter_run_when_matching :focus: configuration, no focused example (fit/fdescribe only appear in a comment)"
+
+# ---------------------------------------------------------------- typescript
+
+[[case]]
+id = "cp016-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_describe_only_it_only.test.ts"
+path = "test/unit/test/nested-only.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/nested-only.test.ts#L1-L19"
+license = "MIT"
+also = ["CP003", "CP004"]
+note = "describe.only with a nested it.only; whole file. expect(true).toBe(true) is tautological (CP004) and the throwing tests have no assertion (CP003)"
+
+[[case]]
+id = "cp016-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_describe_only_with_options.test.ts"
+path = "test/unit/test/retry-only.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/retry-only.test.ts#L1-L15"
+license = "MIT"
+note = "describe.only taking an options object ({ retry: 1 }) before the callback; whole file"
+
+[[case]]
+id = "cp016-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_mixed_only_levels.test.ts"
+path = "test/unit/test/only.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/only.test.ts#L1-L36"
+license = "MIT"
+also = ["CP003", "CP004"]
+note = "it.only at root and deep inside describes, plus describe.only; first 36 lines of the file. Constant expectations (CP004) and assertion-free bodies (CP003) are present"
+
+[[case]]
+id = "cp016-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_platform_guard_test_only.test.ts"
+path = "packages/jest-worker/src/workers/__tests__/WorkerEdgeCases.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-worker/src/workers/__tests__/WorkerEdgeCases.test.ts#L20-L73"
+license = "MIT"
+also = ["CP003", "CP015"]
+note = "deliberate test.only inside a platform guard (with eslint-disable) used to skip the file on broken Node versions; on those platforms every other test stops running, so it is a focused test by the definition. Kept L20-L48 and the next test L69-L73, dropped the beforeAll/afterAll build steps (L50-L67); added two imports"
+
+[[case]]
+id = "cp016-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_only_via_options_object.test.ts"
+path = "test/unit/test/test-options.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/test-options.test.ts#L26-L29"
+license = "MIT"
+also = ["CP003"]
+note = "focus through Vitest's options object { only: true } rather than .only. Hard case: same effect as test.only. Kept the import and the fail helper (L1-L3)"
+
+[[case]]
+id = "cp016-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_nested_it_only.test.ts"
+path = "test/unit/test/modes.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/modes.test.ts#L98-L108"
+license = "MIT"
+note = "it.only two describes deep; the sibling's wrong assertion never runs. Added a reduced import line"
+
+[[case]]
+id = "cp016-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_playwright_describe_only.spec.ts"
+path = "tests/checkout.spec.ts"
+origin = "authored"
+note = "Playwright test.describe.only (three-segment member chain)"
+
+[[case]]
+id = "cp016-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_jasmine_fdescribe_component.spec.ts"
+path = "src/app/price-tag/price-tag.component.spec.ts"
+origin = "authored"
+note = "Angular/Jasmine fdescribe nested in a describe"
+
+[[case]]
+id = "cp016-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_only_inside_template_string.test.ts"
+path = "e2e/__tests__/globals.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/__tests__/globals.test.ts#L8-L152"
+license = "MIT"
+note = "test.only/it.only/fit/fdescribe/describe.only all live in a template literal written to a temp file for an e2e run. Kept imports and helpers L8-L30 and the 'only' test L124-L152"
+
+[[case]]
+id = "cp016-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_only_in_inline_source.test.ts"
+path = "test/e2e/test/static-collect.test.ts"
+origin = "authored"
+note = "modelled on vitest's static-collect test (test/e2e/test/static-collect.test.ts L172-L180): .only calls inside a source string passed to a collector; the assertion was rewritten, so labelled authored"
+
+[[case]]
+id = "cp016-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_query_builder_only_method.test.ts"
+path = "test/query-builder.test.ts"
+origin = "authored"
+note = "a domain method named only() on a query builder, and 'only()' in an error message"
+
+[[case]]
+id = "cp016-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_run_if_skip_if.test.ts"
+path = "test/watch.test.ts"
+origin = "authored"
+note = "it.runIf(cond) is a conditional run modifier, not focus"
+
+[[case]]
+id = "cp016-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_lint_comment_mentions_only.test.ts"
+path = "test/format-bytes.test.ts"
+origin = "authored"
+note = "it.only/fdescribe only appear in comments; it.each and a test named 'only accepts ...'"
+
+[[case]]
+id = "cp016-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_concurrent_and_sequential.test.ts"
+path = "test/limiter.test.ts"
+origin = "authored"
+note = "describe.sequential and test.concurrent are other member modifiers, not focus"
+
+[[case]]
+id = "cp016-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_fit_helper_function.test.ts"
+path = "test/image-fit.test.ts"
+origin = "authored"
+note = "imported production function named fit called inside expect; not the Jasmine/Jest fit global"
+
+# ---------------------------------------------------------------- javascript
+
+[[case]]
+id = "cp016-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_test_only_with_todo.test.js"
+path = "e2e/collect-tests/__tests__/focused.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/collect-tests/__tests__/focused.test.js#L1-L21"
+license = "MIT"
+also = ["CP002", "CP003", "CP004"]
+note = "test.only next to a throwing test and a test.todo; whole file (fixture used by Jest's own e2e suite)"
+
+[[case]]
+id = "cp016-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_jasmine_fit_promises.test.js"
+path = "e2e/jasmine-async/__tests__/promiseFit.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/jasmine-async/__tests__/promiseFit.test.js#L1-L20"
+license = "MIT"
+also = ["CP003", "CP004"]
+note = "two fit calls with promise-returning expression bodies; whole file"
+
+[[case]]
+id = "cp016-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_describe_only_each.test.js"
+path = "e2e/each/__tests__/describeOnly.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/each/__tests__/describeOnly.test.js#L1-L28"
+license = "MIT"
+note = "describe.only.each([...])(...) curried table form; whole file"
+
+[[case]]
+id = "cp016-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_describe_only_it_only.js"
+path = "e2e/focused-tests/__tests__/tests.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/focused-tests/__tests__/tests.js#L1-L26"
+license = "MIT"
+also = ["CP004"]
+note = "describe.only and it.only in a __tests__ file without a .test suffix; whole file. expect(1).toBe(1) is tautological"
+
+[[case]]
+id = "cp016-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_it_only_failing.test.js"
+path = "e2e/test-failing/__tests__/worksWithOnlyMode.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/test-failing/__tests__/worksWithOnlyMode.test.js#L1-L31"
+license = "MIT"
+also = ["CP004"]
+note = "it.only.failing and it.only.failing.each (focus in the middle of a modifier chain); first 31 lines (first describe)"
+
+[[case]]
+id = "cp016-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_mocha_root_it_only.spec.js"
+path = "test/only/global/bdd.spec.js"
+origin = "real"
+source = "https://github.com/mochajs/mocha/blob/7ba3304e7cacc9e34ee28e820fc3c9184c630d4f/test/only/global/bdd.spec.js#L1-L12"
+license = "MIT"
+also = ["CP004"]
+note = "Mocha root-level it.only with unexpected-style assertions; whole file"
+
+[[case]]
+id = "cp016-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_describe_only_todos.test.js"
+path = "e2e/test-todo/__tests__/only-todo.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/test-todo/__tests__/only-todo.test.js#L1-L16"
+license = "MIT"
+also = ["CP002", "CP003"]
+note = "describe.only whose children are an empty test and two test.todo; whole file"
+
+[[case]]
+id = "cp016-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_mocha_context_only.spec.js"
+path = "test/cron.spec.js"
+origin = "authored"
+note = "Mocha context.only (the context alias) with node:assert"
+
+[[case]]
+id = "cp016-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_forbid_only_spec.spec.js"
+path = "test/integration/options/forbidOnly.spec.cjs"
+origin = "real"
+source = "https://github.com/mochajs/mocha/blob/7ba3304e7cacc9e34ee28e820fc3c9184c630d4f/test/integration/options/forbidOnly.spec.cjs#L1-L42"
+license = "MIT"
+note = "tests the --forbid-only option: '.only' appears in strings, fixture names and test titles only. First two tests (L1-L42) plus a closing brace; saved with .js extension"
+
+[[case]]
+id = "cp016-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_suite_has_only_api.spec.js"
+path = "test/unit/suite.spec.cjs"
+origin = "real"
+source = "https://github.com/mochajs/mocha/blob/7ba3304e7cacc9e34ee28e820fc3c9184c630d4f/test/unit/suite.spec.cjs#L555-L596"
+license = "MIT"
+note = "unit tests of Suite#hasOnly/appendOnlyTest/appendOnlySuite: API names contain 'only' but nothing is focused. Kept the require lines (L1-L4) and added the enclosing describes; saved as .js"
+
+[[case]]
+id = "cp016-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_forbid_only_method.spec.js"
+path = "test/unit/mocha.spec.cjs"
+origin = "real"
+source = "https://github.com/mochajs/mocha/blob/7ba3304e7cacc9e34ee28e820fc3c9184c630d4f/test/unit/mocha.spec.cjs#L405-L419"
+license = "MIT"
+note = "mocha.forbidOnly() method calls. Added a minimal require and beforeEach building the Mocha instance (the real file builds it in an outer hook); saved as .js"
+
+[[case]]
+id = "cp016-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_only_npm_package.test.js"
+path = "test/serialize.test.js"
+origin = "authored"
+note = "calls the 'only' npm package (only(obj, 'a b')) as a plain function; not a test modifier"
+
+[[case]]
+id = "cp016-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_skip_with_reason.test.js"
+path = "test/resolve.test.js"
+origin = "authored"
+also = ["CP002"]
+note = "it.skip is the opposite modifier: it skips one test and leaves the rest running"
+
+[[case]]
+id = "cp016-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_fit_text_helper.test.js"
+path = "test/fit-text.test.js"
+origin = "authored"
+note = "a local helper const fit = (...) => fitText(...) called inside expect; shadows the name but is not Jasmine's fit"
+
+[[case]]
+id = "cp016-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_node_test_only_option_false.test.js"
+path = "test/semver-lite.test.js"
+origin = "authored"
+note = "node:test options object with only: false (focus explicitly off)"

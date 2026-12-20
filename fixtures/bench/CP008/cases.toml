@@ -1,0 +1,480 @@
+rule = "CP008"
+
+# Labelling notes for CP008 (Excessive Mocking):
+# - Definition: "Heavy mock setup within a single test case"; rationale: "A
+#   test that mocks most collaborators checks the mocks' wiring more than the
+#   code's behaviour". Positive: one test whose setup replaces most of the
+#   unit's collaborators with mocks/stubs/patches (typically four or more
+#   distinct mocked collaborators, or every collaborator), so the assertions
+#   mostly check calls between mocks.
+# - The false_positives field says the rule cannot tell an external boundary
+#   that should be mocked from a collaborator that should be real. Read
+#   plainly, mocking a boundary is not the defect: tests that stub only one
+#   boundary (network, shell, clock, logger, browser launcher), even with
+#   several stub calls on it, are negative. So are hand-written in-memory
+#   fakes, spies wrapping real functions, fake timers, env monkeypatching,
+#   mocks spread over separate tests, and fixtures merely *named* mock*.
+# - The definition's own example is only two mock calls. Two-stub tests that
+#   replace *all* of the unit's collaborators are labelled positive
+#   (javascript-p01); two-stub tests on boundaries are negative.
+# - JS test files from release-it live in test/ without a .test. suffix,
+#   which the test-file convention does not recognise; their `path` adds a
+#   `.test` suffix so they are analysed as tests (noted per case).
+
+# ---------------------------------------------------------------- typescript
+[[case]]
+id = "cp008-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_nest_class_serializer_reflector_mocks.spec.ts"
+path = "packages/common/test/serializer/class-serializer.interceptor.spec.ts"
+origin = "real"
+source = "https://github.com/nestjs/nest/blob/5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf/packages/common/test/serializer/class-serializer.interceptor.spec.ts#L161-L190"
+license = "MIT"
+note = "Execution context, call handler, reflector and transformer package all vi.fn() and configured with six mockReturnValue calls; assertions only check the reflector mock's call args. Kept the describe/let/beforeEach scaffolding (L6-7, L9-12, L15, L17-24, L59-76); dropped the sandbox line and other tests; rxjs import reduced to `of`"
+
+[[case]]
+id = "cp008-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_nest_router_context_spies.spec.ts"
+path = "packages/core/test/router/router-execution-context.spec.ts"
+origin = "real"
+source = "https://github.com/nestjs/nest/blob/5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf/packages/core/test/router/router-execution-context.spec.ts#L149-L174"
+license = "MIT"
+also = ["CP013"]
+note = "getMetadata, createGuardsFn, createPipesFn and interceptorsConsumer.intercept all spied with canned returns plus two vi.fn(); asserts only on the fnHandleResponse mock. Spies on the unit's own methods, so CP013 may also apply. Kept the lets and beforeEach (L57-65, L82-104) and the imports they use; dropped attachSocket and other tests"
+
+[[case]]
+id = "cp008-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_nest_server_nats_close_race.spec.ts"
+path = "packages/microservices/test/server/server-nats.spec.ts"
+origin = "real"
+source = "https://github.com/nestjs/nest/blob/5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf/packages/microservices/test/server/server-nats.spec.ts#L65-L90"
+license = "MIT"
+note = "Pending NATS client of vi.fn()s, spies replacing createNatsClient and start, plus the callback spy from beforeEach; assertions mostly on mocks. Kept the describe/beforeEach scaffolding (L14-42) and the ServerNats import"
+
+[[case]]
+id = "cp008-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_nest_client_rmq_stale_attempt.spec.ts"
+path = "packages/microservices/test/client/client-rmq.spec.ts"
+origin = "real"
+source = "https://github.com/nestjs/nest/blob/5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf/packages/microservices/test/client/client-rmq.spec.ts#L145-L181"
+license = "MIT"
+note = "Two vi.fn close handlers, two mockImplementationOnce client factories and a spied convertConnectionToPromise on top of the beforeEach spies on createClient/connect$/mergeDisconnectEvent. Kept the beforeEach (L37-71) and ClientRMQ import; dropped the intermediate describe blocks"
+
+[[case]]
+id = "cp008-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_jest_checkout_all_collaborators.test.ts"
+path = "src/__tests__/checkout.test.ts"
+origin = "authored"
+note = "jest.mock of all four collaborators (inventory, payments, orders repo, mailer), each given a canned result; assertions check only the calls"
+
+[[case]]
+id = "cp008-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_vitest_pricing_mocked_deps.test.ts"
+path = "test/pricing/quote.test.ts"
+origin = "authored"
+note = "vi.mock of rates, customer repo, clock and cache (one with a factory), four vi.mocked(...).mock* calls; only the arithmetic is real"
+
+[[case]]
+id = "cp008-tsx-p07"
+label = "positive"
+language = "tsx"
+file = "typescript/p07_rtl_dashboard_mocked_hooks.test.tsx"
+path = "src/components/__tests__/Dashboard.test.tsx"
+origin = "authored"
+note = "React component test with next/router and four custom hooks mocked; the component renders only mocked data"
+
+[[case]]
+id = "cp008-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_sinon_sync_service_stubs.spec.ts"
+path = "test/sync-service.spec.ts"
+origin = "authored"
+note = "Mocha/sinon: api, store, lock, clock and metrics are all object literals of sinon.stub(); assertions check stub calls"
+
+[[case]]
+id = "cp008-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_nest_merge_map_bounded_error_observer.spec.ts"
+path = "packages/platform-socket.io/test/utils/merge-map-bounded.util.spec.ts"
+origin = "real"
+source = "https://github.com/nestjs/nest/blob/5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf/packages/platform-socket.io/test/utils/merge-map-bounded.util.spec.ts#L72-L96"
+license = "MIT"
+note = "One vi.fn() as the error observer; the operator and subjects are real. Imports reduced to what the test uses; wrapped in the file's describe"
+
+[[case]]
+id = "cp008-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_nest_ws_exceptions_logger_spy.spec.ts"
+path = "packages/websockets/test/exceptions/ws-exceptions-handler.spec.ts"
+origin = "real"
+source = "https://github.com/nestjs/nest/blob/5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf/packages/websockets/test/exceptions/ws-exceptions-handler.spec.ts#L62-L81"
+license = "MIT"
+note = "Real handler; only the socket client's emit (output boundary, from beforeEach) and the logger are doubles. Kept imports and beforeEach (L1-29) and the enclosing describes"
+
+[[case]]
+id = "cp008-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_nest_cross_origin_unhandled_listener.spec.ts"
+path = "packages/core/test/security/cross-origin-protection.spec.ts"
+origin = "real"
+source = "https://github.com/nestjs/nest/blob/5c944ceeb8eda6a2753b09dee5e712dd0cca1bdf/packages/core/test/security/cross-origin-protection.spec.ts#L743-L756"
+license = "MIT"
+note = "vi.fn() as a process unhandledRejection listener plus the Logger.warn spy from beforeEach; protection logic is real. Kept TestAdapter/crossSitePost/isExcluded helpers (L298-316, L410-414) and the warn beforeEach (L707-716); imports reduced"
+
+[[case]]
+id = "cp008-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_single_fetch_boundary.test.ts"
+path = "test/rates/fetch-rates.test.ts"
+origin = "authored"
+note = "Only the global fetch (network boundary) is stubbed; parsing and filtering are real"
+
+[[case]]
+id = "cp008-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_in_memory_fakes_no_mock_library.test.ts"
+path = "test/users/register.test.ts"
+origin = "authored"
+note = "Hand-written in-memory repo, recording mailer and fixed clock; no mocking library, state asserted"
+
+[[case]]
+id = "cp008-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_fake_timers_debounce.test.ts"
+path = "test/util/debounce.test.ts"
+origin = "authored"
+note = "vi.useFakeTimers/advanceTimersByTime control time; no collaborator is mocked"
+
+[[case]]
+id = "cp008-tsx-n07"
+label = "negative"
+language = "tsx"
+file = "typescript/n07_msw_network_boundary.test.tsx"
+path = "src/components/__tests__/OrderHistory.test.tsx"
+origin = "authored"
+note = "MSW intercepts one HTTP endpoint; the component, hooks and formatting are real"
+
+[[case]]
+id = "cp008-typescript-n08"
+label = "negative"
+language = "typescript"
+file = "typescript/n08_mock_named_fixtures_pure_function.test.ts"
+path = "test/cart/summarize.test.ts"
+origin = "authored"
+note = "Plain data fixtures named mockCart/mockTaxTable passed to a pure function; nothing is mocked"
+
+# ---------------------------------------------------------------- javascript
+[[case]]
+id = "cp008-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_dotenv_config_stubs_fs_and_parse.js"
+path = "tests/test-config.js"
+origin = "real"
+source = "https://github.com/motdotla/dotenv/blob/4c5450405612e4368e0d46d44da01942cf22a707/tests/test-config.js#L251-L264"
+license = "BSD-2-Clause"
+also = ["CP013"]
+note = "Borderline by count (two stubs, like the definition's own example) but both of config()'s collaborators, fs.readFileSync and dotenv.parse, are stubbed and the test asserts the stubbed parse result comes back: it checks wiring only. Stubbing the module's own parse may also draw CP013. Kept the requires used (L1, L5-6, L8)"
+
+[[case]]
+id = "cp008-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_jest_signup_four_modules.test.js"
+path = "__tests__/signup.test.js"
+origin = "authored"
+note = "jest.mock of axios, db, queue and logger with five mockResolvedValue/mockImplementation setups"
+
+[[case]]
+id = "cp008-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_sinon_express_controller.test.js"
+path = "test/controllers/invoices.test.js"
+origin = "authored"
+note = "sinon.stub on five service functions plus a stubbed res; controller only orchestrates stubs"
+
+[[case]]
+id = "cp008-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_node_test_mock_methods.test.js"
+path = "test/release.test.js"
+origin = "authored"
+note = "node:test t.mock.method on six functions across git, changelog, prompt and npm modules"
+
+[[case]]
+id = "cp008-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_jest_spyon_service_layer.test.js"
+path = "__tests__/subscriptions.test.js"
+origin = "authored"
+note = "Seven jest.spyOn(...).mock* calls over repo, billing, mailer, audit log and feature flags"
+
+[[case]]
+id = "cp008-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_proxyquire_many_stubs.test.js"
+path = "test/sync.test.js"
+origin = "authored"
+note = "proxyquire replaces fs, checksum, api, cache and lock modules with sinon stubs"
+
+[[case]]
+id = "cp008-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_testdouble_replace.test.js"
+path = "test/import-csv.test.js"
+origin = "authored"
+note = "testdouble td.replace of four modules plus td.when stubbings; asserts summary derived from stubs and a td.verify"
+
+[[case]]
+id = "cp008-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_vitest_factories_webhook.test.js"
+path = "test/webhooks/handle.test.js"
+origin = "authored"
+note = "vi.mock factories for verify, orders, events and warehouse modules, then five mock* setups"
+
+[[case]]
+id = "cp008-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_release_it_spinner_injected_fns.js"
+path = "test/spinner.test.js"
+origin = "real"
+source = "https://github.com/release-it/release-it/blob/12c6a5923eb8f68d8427e6e72e4a1b39d2fdaf46/test/spinner.js#L26-L37"
+license = "MIT"
+note = "Two t.mock.fn(): the ora UI boundary and the task callback; Spinner and Config are real. Kept imports and getConfig helper (L1-16). Original path test/spinner.js; `.test` added so the path is a test path"
+
+[[case]]
+id = "cp008-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_release_it_npm_shell_boundary.js"
+path = "test/npm.test.js"
+origin = "real"
+source = "https://github.com/release-it/release-it/blob/12c6a5923eb8f68d8427e6e72e4a1b39d2fdaf46/test/npm.js#L158-L170"
+license = "MIT"
+note = "Hard near miss: four mock calls, but all on one boundary (shell.exec) to simulate registry errors; the npm plugin logic is real. Imports reduced; wrapped in the file's describe. Original path test/npm.js; `.test` added"
+
+[[case]]
+id = "cp008-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_dotenv_encoding_single_stub.js"
+path = "tests/test-config.js"
+origin = "real"
+source = "https://github.com/motdotla/dotenv/blob/4c5450405612e4368e0d46d44da01942cf22a707/tests/test-config.js#L231-L241"
+license = "BSD-2-Clause"
+note = "Single fs.readFileSync stub to observe the encoding option; parse/config are real. Kept the requires used (L1, L5-6, L8)"
+
+[[case]]
+id = "cp008-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_wds_open_option_boundary_mocks.test.js"
+path = "test/server/open-option.test.js"
+origin = "real"
+source = "https://github.com/webpack/webpack-dev-server/blob/aedfd38df5d29caf1d585431537cccca3ccd52fc/test/server/open-option.test.js#L705-L738"
+license = "MIT"
+note = "Real webpack compiler and dev Server started and stopped; only the `open` browser launcher module and the infrastructure logger are doubles. Kept imports, port and the describe's beforeEach/afterEach (L1-9, L13-32)"
+
+[[case]]
+id = "cp008-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_supertest_real_app_one_stub.test.js"
+path = "__tests__/todos.test.js"
+origin = "authored"
+note = "Real express app over an in-memory store via supertest; only token verification is a jest.fn"
+
+[[case]]
+id = "cp008-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_spy_wraps_real_function.test.js"
+path = "__tests__/memoize.test.js"
+origin = "authored"
+note = "jest.fn wrapping a real implementation used to count calls; no collaborator replaced"
+
+[[case]]
+id = "cp008-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_mocks_spread_over_tests.test.js"
+path = "__tests__/rate-limiter.test.js"
+origin = "authored"
+note = "Mocks spread across separate tests, each only an injected clock (the second chains three return values on that one clock); limiter logic real"
+
+# ---------------------------------------------------------------- python
+[[case]]
+id = "cp008-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_celery_result_handler_all_mocks.py"
+path = "t/unit/concurrency/test_prefork.py"
+origin = "real"
+source = "https://github.com/celery/celery/blob/0e500e09c40ad4fde502b5f3c9c45914fcee4e5c/t/unit/concurrency/test_prefork.py#L1275-L1296"
+license = "BSD-3-Clause"
+also = ["CP013"]
+note = "ResultHandler built from eleven Mock() arguments, then hub, _recv_message, on_state_change and the outq replaced by Mocks; asserts only a mock call (patches the unit's own _recv_message, so CP013 may apply). Enclosing class kept without its @t.skip.if_win32 decorator; imports reduced"
+
+[[case]]
+id = "cp008-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_celery_gcs_nine_patches.py"
+path = "t/unit/backends/test_gcs.py"
+origin = "real"
+source = "https://github.com/celery/celery/blob/0e500e09c40ad4fde502b5f3c9c45914fcee4e5c/t/unit/backends/test_gcs.py#L599-L662"
+license = "BSD-3-Clause"
+note = "Nine stacked @patch/@patch.object decorators plus five MagicMocks in one test. Kept class header and setup_method (L14-17); imports reduced"
+
+[[case]]
+id = "cp008-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_celery_cassandra_session_mocks.py"
+path = "t/unit/backends/test_cassandra.py"
+origin = "real"
+source = "https://github.com/celery/celery/blob/0e500e09c40ad4fde502b5f3c9c45914fcee4e5c/t/unit/backends/test_cassandra.py#L140-L160"
+license = "BSD-3-Clause"
+note = "cassandra module, session, execute, result set and decode all Mock()s with canned return values. Kept CASSANDRA_MODULES and the class header (L13-18, L53-54); imports reduced; setup_method omitted"
+
+[[case]]
+id = "cp008-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_celery_pidbox_parent_mocks.py"
+path = "t/unit/worker/test_control.py"
+origin = "real"
+source = "https://github.com/celery/celery/blob/0e500e09c40ad4fde502b5f3c9c45914fcee4e5c/t/unit/worker/test_control.py#L72-L96"
+license = "BSD-3-Clause"
+note = "Parent consumer, controller, app, mailbox Node, connection, channels and consumers are all Mock(); Pidbox is real but only mock calls are asserted. Wrapped in class test_Pidbox; imports reduced"
+
+[[case]]
+id = "cp008-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_stacked_patch_decorators.py"
+path = "tests/test_fulfil.py"
+origin = "authored"
+note = "Five stacked @patch decorators replacing every collaborator of fulfil_order"
+
+[[case]]
+id = "cp008-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_pytest_mock_mocker_patches.py"
+path = "tests/test_weekly_report.py"
+origin = "authored"
+note = "pytest-mock: six mocker.patch calls with return_value; only the summing is real"
+
+[[case]]
+id = "cp008-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_flask_view_magicmocks.py"
+path = "tests/test_profile_view.py"
+origin = "authored"
+note = "Flask view test with db, cache, auth and avatar service MagicMocks patched in a combined with-statement"
+
+[[case]]
+id = "cp008-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_unittest_nested_patch_object.py"
+path = "tests/test_invoices.py"
+origin = "authored"
+note = "unittest TestCase: five mock.patch.object context managers chained with backslashes"
+
+[[case]]
+id = "cp008-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_pip_retry_mock_wraps.py"
+path = "tests/unit/test_utils_retry.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/tests/unit/test_utils_retry.py#L35-L49"
+license = "MIT"
+note = "Mock(wraps=real_function) only counts calls of a real callable; retry logic real. Kept the imports used (L1, L4-9)"
+
+[[case]]
+id = "cp008-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_pip_compat_tags_one_patch.py"
+path = "tests/unit/test_utils_compatibility_tags.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/tests/unit/test_utils_compatibility_tags.py#L29-L57"
+license = "MIT"
+note = "One patch of sysconfig.get_config_var (platform boundary), wrapping the real function; tag generation real. Kept imports L1-4"
+
+[[case]]
+id = "cp008-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_pip_rmtree_errorhandler_callback.py"
+path = "tests/unit/test_utils.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/tests/unit/test_utils.py#L226-L244"
+license = "MIT"
+note = "One Mock() as the retry callback; real read-only directory on disk and real permission change asserted. Imports reduced to those used"
+
+[[case]]
+id = "cp008-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_monkeypatch_env_only.py"
+path = "tests/test_config.py"
+origin = "authored"
+note = "Several monkeypatch.setenv/delenv calls set inputs; nothing is mocked and config parsing is real"
+
+[[case]]
+id = "cp008-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_responses_http_boundary.py"
+path = "tests/test_weather_client.py"
+origin = "authored"
+note = "responses fakes one HTTP endpoint (network boundary); conversion logic real"
+
+[[case]]
+id = "cp008-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_freezegun_real_filesystem.py"
+path = "tests/test_rotate.py"
+origin = "authored"
+note = "freeze_time plus a real tmp_path filesystem; no collaborator mocked"
+
+[[case]]
+id = "cp008-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_patch_sleep_only.py"
+path = "tests/test_retry.py"
+origin = "authored"
+note = "Only time.sleep is patched, once per test, to observe the backoff delays; retry logic real"

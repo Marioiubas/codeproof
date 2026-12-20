@@ -1,0 +1,288 @@
+rule = "CP010"
+
+[[case]]
+id = "cp010-p01"
+label = "positive"
+language = "typescript"
+project = "p01"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "SESS-01 maps src/expiry.ts; the tagged test only exercises SessionStore, which imports expiry.ts type-only, so lcov records expiry.ts with 0 of 5 lines hit"
+
+[[case]]
+id = "cp010-p02"
+label = "positive"
+language = "python"
+project = "p02"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "mapped src/billing/late_fee.py is never imported by any test and is absent from the report (coverage run without source= so unimported modules are omitted); genuinely never executed"
+
+[[case]]
+id = "cp010-p03"
+label = "positive"
+language = "go"
+project = "p03"
+coverage = "lcov.info"
+origin = "authored"
+note = "requirement maps the directory internal/quota/; counter.go is fully executed but limits.go has 0 executed lines, so one mapped production file was never run"
+
+[[case]]
+id = "cp010-p04"
+label = "positive"
+language = "rust"
+project = "p04"
+coverage = "target/lcov.info"
+origin = "authored"
+note = "cargo-llvm-cov style report: mapped src/transfer.rs listed with FNDA 0 and every DA 0; the LEDG-01 test only calls Account::deposit"
+
+[[case]]
+id = "cp010-p05"
+label = "positive"
+language = "java"
+project = "p05"
+coverage = "build/reports/lcov.info"
+origin = "authored"
+note = "JaCoCo-converted lcov: CreditCheck.java (mapped) 0/4 lines; the ORD-04-tagged test only exercises Order.totalCents"
+
+[[case]]
+id = "cp010-p06"
+label = "positive"
+language = "javascript"
+project = "p06"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "requirement maps two files, lib/escape.js and lib/row.js; both are in the report with LH:0 while the tagged test only covers lib/header.js"
+
+[[case]]
+id = "cp010-p07"
+label = "positive"
+language = "ruby"
+project = "p07"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "SimpleCov lcov lists lib/shipping/hazmat_rule.rb (mapped) with all lines 0; the spec tagged SHIP-01 only requires parcel.rb"
+
+[[case]]
+id = "cp010-p08"
+label = "positive"
+language = "csharp"
+project = "p08"
+coverage = "TestResults/coverage.info"
+origin = "authored"
+note = "coverlet lcov: mapped OvertimeCalculator.cs has 0 of 6 lines executed; the PAY-02 test exercises Timesheet only"
+
+[[case]]
+id = "cp010-p09"
+label = "positive"
+language = "kotlin"
+project = "p09"
+coverage = "build/lcov.info"
+origin = "authored"
+note = "Kover lcov: mapped Lockout.kt never instantiated (0/7 lines); the AUTH-07 test checks PasswordPolicy instead"
+
+[[case]]
+id = "cp010-p10"
+label = "positive"
+language = "typescript"
+project = "p10"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "vitest/v8 report with all=false: mapped src/rollout.ts is not in the report because no test loads it; the FLAG-01 test only covers parseFlags"
+
+[[case]]
+id = "cp010-p11"
+label = "positive"
+language = "python"
+project = "p11"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "tests import the legacy app/pricing_v1.py while PRICE-05 maps app/pricing.py, which coverage lists with every line 0 (not even imported)"
+
+[[case]]
+id = "cp010-p12"
+label = "positive"
+language = "go"
+project = "p12"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "mapped pkg/retry/backoff.go has 0/4 lines hit; the NET-03 test only exercises Retryable in status.go of the same package"
+
+[[case]]
+id = "cp010-p13"
+label = "positive"
+language = "rust"
+project = "p13"
+coverage = "lcov.info"
+origin = "authored"
+note = "two requirements: INV-01's stock.rs is executed, INV-02's src/reorder.rs has 0 executed lines although a test is tagged INV-02 (it only calls Stock::take)"
+
+[[case]]
+id = "cp010-p14"
+label = "positive"
+language = "javascript"
+project = "p14"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "mapped src/notify/quietHours.mjs is only loaded by a lazy dynamic import on a branch the test never takes; lcov shows it with LH:0"
+
+[[case]]
+id = "cp010-p15"
+label = "positive"
+language = "python"
+project = "p15"
+coverage = "coverage.info"
+origin = "authored"
+note = "no test_command (report from an earlier CI run); mapped geo/radius.py is listed with all 9 lines at 0, tests only cover geo/parse.py"
+
+[[case]]
+id = "cp010-p16"
+label = "positive"
+language = "typescript"
+project = "p16"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "requirement maps directory src/billing/; index.ts is executed but refund.ts, the file with the refund cap, has 0 executed lines"
+
+[[case]]
+id = "cp010-n01"
+label = "negative"
+language = "typescript"
+project = "n01"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p01: mapped src/expiry.ts is only partly covered (3/5 lines, remainingMs never called) but it is executed, so not 'never executed'"
+
+[[case]]
+id = "cp010-n02"
+label = "negative"
+language = "python"
+project = "n02"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "the file with 0 executed lines (legacy_export.py) is not mapped to any requirement; the mapped late_fee.py is fully covered"
+
+[[case]]
+id = "cp010-n03"
+label = "negative"
+language = "go"
+project = "n03"
+coverage = "lcov.info"
+origin = "authored"
+note = "near miss of p03: in the mapped directory limits.go is only partly executed (Allowed runs, Limit never does); no mapped file has 0 executed lines"
+
+[[case]]
+id = "cp010-n04"
+label = "negative"
+language = "rust"
+project = "n04"
+coverage = "target/lcov.info"
+origin = "authored"
+note = "near miss of p04: transfer.rs is executed (6/7 lines); only the insufficient-funds return line is unhit"
+
+[[case]]
+id = "cp010-n05"
+label = "negative"
+language = "java"
+project = "n05"
+coverage = "build/reports/lcov.info"
+origin = "authored"
+note = "AuditTrail.java has 0 executed lines but is not requirement-mapped; mapped CreditCheck.java is fully covered"
+
+[[case]]
+id = "cp010-n06"
+label = "negative"
+language = "javascript"
+project = "n06"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "hard case: the test does execute lib/escape.js, but the lcov was produced from the monorepo root so SF reads packages/csv-export/lib/escape.js. The code was executed, so the rule's defect is absent; RULES.md lists this wrong-source-root situation as a false positive"
+
+[[case]]
+id = "cp010-n07"
+label = "negative"
+language = "ruby"
+project = "n07"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p07: hazmat_rule.rb is fully executed by the SHIP-01 spec; the report also lists the spec file itself"
+
+[[case]]
+id = "cp010-n08"
+label = "negative"
+language = "csharp"
+project = "n08"
+coverage = "TestResults/coverage.info"
+origin = "authored"
+note = "near miss of p08: OvertimeCalculator.cs executed (4/6 lines); the <=40h branch is untested but that is not 'never executed'"
+
+[[case]]
+id = "cp010-n09"
+label = "negative"
+language = "kotlin"
+project = "n09"
+coverage = "build/lcov.info"
+origin = "authored"
+note = "near miss of p09: Lockout.kt executed 5/7 lines; reset() never called"
+
+[[case]]
+id = "cp010-n10"
+label = "negative"
+language = "typescript"
+project = "n10"
+origin = "authored"
+note = "no coverage report is supplied; the rule is defined over runtime coverage ('Needs a coverage report'), and the tagged tests do call the mapped functions"
+
+[[case]]
+id = "cp010-n11"
+label = "negative"
+language = "python"
+project = "n11"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "ambiguous by intent: the test only imports app.pricing and reads a constant, so the functions' bodies never run, but module-level lines (constants, def statements) executed: 4 executed lines, not 0. Labelled by the definition's plain reading (0 executed lines)"
+
+[[case]]
+id = "cp010-n12"
+label = "negative"
+language = "go"
+project = "n12"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "tools/loadgen/main.go has 0 executed lines but is unmapped; mapped backoff.go fully covered"
+
+[[case]]
+id = "cp010-n13"
+label = "negative"
+language = "rust"
+project = "n13"
+coverage = "lcov.info"
+origin = "authored"
+note = "near miss of p13: both requirements' files are executed; reorder.rs is half covered (reorder_quantity unhit)"
+
+[[case]]
+id = "cp010-n14"
+label = "negative"
+language = "java"
+project = "n14"
+coverage = "build/merged.lcov"
+origin = "authored"
+note = "merged report has two records for VatRates.java: the integrationTest record is all zeros, the unitTest record shows 5 executed lines; the file was executed"
+
+[[case]]
+id = "cp010-n15"
+label = "negative"
+language = "javascript"
+project = "n15"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "mapped src/limits.js is executed indirectly through server.js by the UP-01 integration test (no unit test imports it directly)"
+
+[[case]]
+id = "cp010-n16"
+label = "negative"
+language = "typescript"
+project = "n16"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p16: same mapped directory, refund.ts now exercised by the BILL-11 tests; every mapped file has executed lines"
