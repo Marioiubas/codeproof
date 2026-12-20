@@ -223,7 +223,11 @@ fn js_name_text(node: Node<'_>, source: &str) -> String {
             .trim_matches(|c| c == '"' || c == '\'' || c == '`')
             .to_string();
     }
-    let inner = &raw[1..raw.len() - 1];
+    // Strip one quote at each end without byte-slicing: an unterminated
+    // literal can end in a multi-byte character (found by fuzzing).
+    let quotes = ['"', '\'', '`'];
+    let inner = raw.strip_prefix(quotes).unwrap_or(raw);
+    let inner = inner.strip_suffix(quotes).unwrap_or(inner);
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars();
     while let Some(c) = chars.next() {

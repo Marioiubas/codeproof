@@ -58,7 +58,7 @@ fn inputs(kind: &str) -> Vec<(String, PathBuf)> {
 /// The child side of [`replay`]: runs one input, as libFuzzer would, with
 /// any panic (caught or not) aborting the process. Without the
 /// environment variables the parent sets, it does nothing.
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn fuzz_replay_child() {
     let (Ok(target), Ok(input)) = (std::env::var(CHILD_TARGET), std::env::var(CHILD_INPUT)) else {
@@ -131,7 +131,7 @@ fn replay_all(kind: &str) -> Vec<String> {
         .collect()
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn every_saved_fuzz_crash_replays_without_panic_or_hang() {
     let failures = replay_all("regressions");
@@ -142,7 +142,7 @@ fn every_saved_fuzz_crash_replays_without_panic_or_hang() {
     );
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn every_seed_corpus_input_replays_without_panic_or_hang() {
     let seeds = inputs("corpus");
@@ -155,7 +155,7 @@ fn every_seed_corpus_input_replays_without_panic_or_hang() {
     );
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn every_fuzz_target_has_a_libfuzzer_binary_and_seeds() {
     let manifest = std::fs::read_to_string(fuzz_dir().join("Cargo.toml")).unwrap();
@@ -184,7 +184,7 @@ fn every_fuzz_target_has_a_libfuzzer_binary_and_seeds() {
     assert_eq!(bins.len(), codeproof::fuzzing::TARGETS.len());
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn the_front_end_target_reaches_every_compiled_language() {
     let mut seen = std::collections::BTreeSet::new();
@@ -221,7 +221,7 @@ fn the_front_end_target_reaches_every_compiled_language() {
     assert_eq!(seen, expected);
 }
 
-// @req CP-66
+// @req(CP-66)
 #[test]
 fn a_panicking_input_is_reported_not_swallowed() {
     // The harness's own positive control: an unknown target panics inside

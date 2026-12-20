@@ -74,3 +74,17 @@ fn a_coverage_path_in_a_sibling_directory_with_the_root_as_prefix_is_not_inside(
         "{out}"
     );
 }
+
+// @req(CP-66)
+#[test]
+fn an_unterminated_js_test_name_ending_in_a_multibyte_char_does_not_panic() {
+    // Found by the `frontend` fuzz target: `js_name_text` sliced inside `é`.
+    for (path, lang) in [
+        ("src/main_test.js", Language::JavaScript),
+        ("src/main.test.ts", Language::TypeScript),
+    ] {
+        let src = "it('é\n)\n";
+        let result = std::panic::catch_unwind(|| analyze_source(path, lang, src));
+        assert!(result.is_ok(), "{path}: analysis panicked");
+    }
+}

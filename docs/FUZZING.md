@@ -109,9 +109,7 @@ every target has a libFuzzer binary, a `[[bin]]` in `fuzz/Cargo.toml` and
 seeds, and that the front-end target reaches every language compiled
 into the build.
 
-An input whose fix belongs to work in progress elsewhere (for example a
-syntax tree deep enough to overflow a recursive walker before the
-iterative walkers of 0.38 land) waits in `fuzz/pending/<target>/`, which
+An input whose fix belongs to work in progress elsewhere waits in `fuzz/pending/<target>/`, which
 the replay does not read, with a note in `fuzz/pending/README.md` saying
 what it triggers. It moves to `fuzz/regressions/<target>/` in the change
 that fixes it, so the replay test keeps it fixed from then on.
