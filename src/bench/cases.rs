@@ -168,8 +168,18 @@ pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
             if !ids.insert(e.id.clone()) {
                 bail!("{at}: duplicate id");
             }
-            let language = super::parse_language_name(&e.language)
-                .ok_or_else(|| anyhow::anyhow!("{at}: unknown language `{}`", e.language))?;
+            let Some(language) = super::parse_language_name(&e.language) else {
+                if matches!(
+                    e.language.to_ascii_lowercase().as_str(),
+                    "kotlin" | "csharp" | "ruby"
+                ) {
+                    bail!(
+                        "{at}: `{}` is not compiled into this build; the accuracy suite needs the default features",
+                        e.language
+                    );
+                }
+                bail!("{at}: unknown language `{}`", e.language);
+            };
             match e.origin {
                 Origin::Real => {
                     let src = e.source.as_deref().unwrap_or("");
