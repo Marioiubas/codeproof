@@ -48,7 +48,10 @@ fn inputs(kind: &str) -> Vec<(String, PathBuf)> {
 /// Runs one input on its own thread; the error says how it failed.
 fn replay(target: &str, file: &Path) -> Result<(), String> {
     if !codeproof::fuzzing::TARGETS.contains(&target) {
-        return Err(format!("{}: no fuzz target named {target:?}", file.display()));
+        return Err(format!(
+            "{}: no fuzz target named {target:?}",
+            file.display()
+        ));
     }
     let data = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let (tx, rx) = mpsc::channel();
@@ -108,8 +111,8 @@ fn every_fuzz_target_has_a_libfuzzer_binary_and_seeds() {
     let manifest = std::fs::read_to_string(fuzz_dir().join("Cargo.toml")).unwrap();
     for t in codeproof::fuzzing::TARGETS {
         let src = fuzz_dir().join("fuzz_targets").join(format!("{t}.rs"));
-        let text = std::fs::read_to_string(&src)
-            .unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+        let text =
+            std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
         assert!(
             text.contains(&format!("codeproof::fuzzing::run_{t}(data)")),
             "{} must call codeproof::fuzzing::run_{t}",
