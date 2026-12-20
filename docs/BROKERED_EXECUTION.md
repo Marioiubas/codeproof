@@ -27,10 +27,24 @@ CODEPROOF_BROKER=/opt/broker/bin/broker CODEPROOF_BROKER_NETWORK=crates-io \
    servers), `wall_secs` = the CodeProof timeout, the host's policy digest.
 4. `broker exec --request --result` runs from the copy. Its stdout and
    stderr are the command's.
-5. The result decides the outcome: `succeeded` passes, `failed` fails with
-   the exit code, `timed_out`/`expired` time out. `refused`, `error`,
-   `cancelled` or an unreadable result are errors, never test results, and
-   never a fallback to trusted-local execution.
+5. The result decides the outcome: `succeeded` passes, `timed_out`/`expired`
+   time out, and `failed` fails with the exit code only when
+   `failure.reason` says the command itself failed (`nonzero_exit`,
+   `signalled`, `output_invalid`; Sandbox ADR-060). Everything else is an
+   error, never a test result, and never a fallback to trusted-local
+   execution:
+   - `refused`, including `executable_missing`. The request's executable
+     is `sh`, so this only catches a host without `sh`: a tool missing
+     inside `<command>` still exits 127 and counts as the command failing;
+   - `error` and `cancelled`;
+   - `failed` for any other reason, such as `memory_limit`;
+   - an unreadable result.
+6. The broker's `evidence_digest`, when it gives one, is checked (a
+   malformed one is an error). It binds the outcome to the executable,
+   inputs, effective policy, end state and outputs, and the broker's
+   hash-chained audit records the same digest. It is not yet written to
+   the report: that needs a new `TestRunSummary` field, a breaking
+   library-API change left for the next breaking release.
 
 Every command is a broker session in the broker's hash-chained audit log
 (`broker audit verify`, `broker evidence`).
