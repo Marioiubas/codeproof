@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.37.0] - 2026-12-20
+
+Accuracy II: language parity and an external held-out corpus. Kotlin, C# and Ruby get the data-flow rules the other languages have, the symbol index covers them and Rust, and `bench --suite heldout` measures accuracy on code the authors did not choose. That corpus is empty at release: the process for contributing to it opens now, and until non-authors contribute cases its result is INCONCLUSIVE. 1.0 waits for it; it is not replaced with an author-built set.
+
+### Added
+- **CP009, CP012 and CP013 for Kotlin, C# and Ruby** (`src/dataflow/{kotlin,csharp,ruby}.rs`). CP009 fires when every operand of an assertion is a literal or constant local; CP013 when assertions check only values a stub returned (MockK, Mockito-Kotlin, Moq, NSubstitute, FakeItEasy, RSpec doubles, `allow(..).to receive`, Minitest::Mock); CP012 for a discarded production return in a test with no non-constant assertion. The rules abstain when unsure: project assertion helpers, `verify`/`Received`, locals rebound in branches or captured by lambdas and blocks, `lateinit`, the RSpec implicit subject, `allow_any_instance_of`, void or side-effect-named methods, calls with lambda arguments, and (in Ruby) any method whose name does not look like a query.
+- **The symbol index covers Kotlin, C# and Ruby** (declarations, packages and namespaces, imports, `using`s, `require`s; Kotlin star imports and same-package names, C# enclosing namespaces) **and Rust** (`mod` trees from every crate root Cargo.toml places, `use crate::`/`self::`/`super::`, grouped and glob imports, `pub use` re-exports, workspace crates by unambiguous name). Names it cannot resolve with certainty are abstained on.
+- **tsconfig/jsconfig `paths` and `baseUrl`**, read as JSONC and followed through relative `extends` (up to 8 hops). Ambiguous or unresolvable aliases, and configs that extend a package, are abstained on.
+- **Warm index reuse:** the built index is cached under a digest of every file's contribution and of every outside file resolution read (`go.mod`, `tsconfig.json`, `Cargo.toml`). On the 20,000-file synthetic repository a warm re-scan adds 15–22 ms for the index (about 250 ms before). `perf` reports `index_ms` and `index_reused`.
+- **`verify --diff` and `mutate --diff` mutation scoped by `impact`:** mutants in changed code that no selected test can reach are reported in `out_of_scope` with a reason instead of being run. Report fields `MutationSummary.impact_scoped` and `out_of_scope` are optional and additive.
+- **The 0.27 assertion gaps:** Go testify suites (`s.Equal`, `s.Require().X`, `suite.Run` under any import alias, suites declared in sibling files); chai should-style (`x.should.equal(y)`, and `x.should.equal(x)` as CP004); `assertTrue(Boolean.TRUE)` as CP004 in Java and Kotlin; destructured `require` and import specifiers of `assert`, `node:assert` and chai, including renamed bindings.
+- **Skip and focus vocabularies in framework packs:** the built-in names now live in eight pack files under `packs/`, and a project's `[[framework_pack]]` can add `skips` and `focus` names without code. They are scoped to the project and language and are part of the cache key.
+- **Helper summaries** for returns-receiver (Rust, Python: a fluent helper's value keeps its receiver's origin), void (a Python test helper that returns nothing is not a discarded return) and throws (a helper that always raises, propagated through unconditional calls up to 8 deep; used for Python `pytest.raises`/`assertRaises` blocks).
+- **`bench --suite heldout`** reads `fixtures/heldout`: cases contributed by people who are not CodeProof authors (`heldout.toml` lists the authors), each labelled independently by two non-authors, with a third non-author settling any disagreement. It reports n, Wilson intervals, raw agreement and Cohen's kappa, and is **INCONCLUSIVE (exit 3)** when there are no cases, the corpus is one-sided, or kappa is undefined or below 0.6. `--format markdown --output docs/HELDOUT.md --check` keeps [docs/HELDOUT.md](docs/HELDOUT.md) current; CI runs it and reports exit 3 as a notice. `--corpus FILE.json` keeps its earlier meaning.
+- [docs/HELDOUT_LABELLING.md](docs/HELDOUT_LABELLING.md), the labelling guide, and a "Contributing Held-out Cases" section in CONTRIBUTING.md.
+- **Accuracy corpus:** 150 blind-labelled cases for CP009, CP012 and CP013 in Kotlin, C# and Ruby (16–17 per cell, 8 positive each; 50 excerpted from commit-pinned, permissively licensed repositories). The labeller saw neither the detectors nor their output. 18 regression cases (K17–K22, CS17–CS22, RB17–RB22).
+- Tests (CP-65): `tests/v370_{languages,gaps,index,heldout}_tests.rs`.
+
+### Measured
+@@MEASURED@@
+
+### Changed
+- `corpus/baseline.json`: FluentValidation gains 4 CP012 findings, each read and confirmed: should-not-throw tests that discard `Validate`/`ValidateAsync`'s result and assert nothing.
+- docs/EXIT_CODES.md: `bench` may exit 3 for an INCONCLUSIVE held-out suite read from a directory. This adds a case to the frozen contract; no existing code changes meaning.
+- The analysis cache's per-file extract format changed; old entries are misses.
+
+### Fixed (adversarial review before release)
+@@FIXED@@
+
 ## [0.36.0] - 2026-12-20
 
 Accuracy I: every rule measured. Every rule, and every language a rule applies to, now has at least 15 labelled cases, and [docs/ACCURACY.md](docs/ACCURACY.md) reports each rule's recall, specificity and precision with Wilson 95% intervals. The numbers are estimates on this corpus, not pass bars, and several are low: they are published as measured.
