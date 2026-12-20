@@ -1,0 +1,331 @@
+//! The on-disk accuracy corpus (`fixtures/bench`): labelled cases for every
+//! rule, with provenance, scored by `bench --suite accuracy`.
+//!
+//! Layout: one directory per rule, `fixtures/bench/<RULE>/cases.toml`, which
+//! lists that rule's cases. A case is either one source file analysed under a
+//! path of its choosing (`file` + `path`), or a small project (`project`)
+//! that runs through `verify`: its own `codeproof.toml`, test command and
+//! coverage report, and optionally a `base/` tree the project is diffed
+//! against. Project cases are how the runtime, coverage and diff rules
+//! (CP010, CP011, CP014) are scored like the static ones.
+//!
+//! A `positive` case should make its rule fire; a `negative` case is a near
+//! miss that should not. Either way every other rule that fires counts as a
+//! false positive for that rule, except rules the case lists under `also`
+//! (defects the labeller saw in real code besides the one under test), which
+//! are not scored. Labels are written before the detector is run on a case.
+
+use crate::language::Language;
+use crate::model::FindingKind;
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+/// Licences under which an excerpt of a real repository may be copied into
+/// the corpus, with its source recorded.
+pub const ALLOWED_LICENSES: &[&str] = &[
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unlicense",
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    rule: String,
+    #[serde(default, rename = "case")]
+    cases: Vec<Entry>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Label {
+    Positive,
+    Negative,
+}
+
+/// Where a case came from.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Written for the corpus by the CodeProof authors.
+    Authored,
+    /// An excerpt of a real repository, pinned to a commit.
+    Real,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    label: Label,
+    language: String,
+    /// One source file, relative to the rule directory.
+    file: Option<String>,
+    /// The repository path `file` is analysed as (test detection reads it).
+    path: Option<String>,
+    /// A project directory, relative to the rule directory, holding `head/`
+    /// and optionally `base/`.
+    project: Option<String>,
+    /// A coverage report inside the project, passed to `verify --coverage`.
+    coverage: Option<String>,
+    origin: Origin,
+    /// Commit-pinned URL of the excerpt (required when `origin = "real"`).
+    source: Option<String>,
+    license: Option<String>,
+    #[serde(default)]
+    also: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    note: Option<String>,
+}
+
+/// What the harness runs for a case.
+#[derive(Debug, Clone)]
+pub enum Subject {
+    /// One file, analysed as `path`.
+    File { path: String, source: String },
+    /// A project run through `verify`.
+    Project {
+        head: PathBuf,
+        base: Option<PathBuf>,
+        coverage: Option<String>,
+    },
+}
+
+/// One labelled case of the accuracy corpus.
+#[derive(Debug, Clone)]
+pub struct DiskCase {
+    pub id: String,
+    pub rule: FindingKind,
+    pub positive: bool,
+    pub language: Language,
+    pub subject: Subject,
+    pub origin: Origin,
+    pub source: Option<String>,
+    /// Rules not scored on this case.
+    pub also: Vec<FindingKind>,
+}
+
+fn kind_of(spec: &str) -> Option<FindingKind> {
+    FindingKind::all()
+        .iter()
+        .copied()
+        .find(|k| k.rule_id().eq_ignore_ascii_case(spec.trim()))
+}
+
+/// A commit-pinned URL: it names a 40-hex-digit commit, so the excerpt can
+/// be found again whatever happens to the branch.
+fn pinned(url: &str) -> bool {
+    url.starts_with("https://")
+        && url
+            .split(['/', '#', '?'])
+            .any(|part| part.len() == 40 && part.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Loads every case under `dir`, refusing a malformed or unpinned one: a
+/// case the harness cannot trust is an error, never a silent skip.
+pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
+    if !dir.is_dir() {
+        bail!(
+            "accuracy corpus {} not found: run `bench --suite accuracy` from a CodeProof checkout, or pass --cases DIR",
+            dir.display()
+        );
+    }
+    let mut rule_dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("Failed to read {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    rule_dirs.sort();
+    let mut out = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    for rd in rule_dirs {
+        let mf = rd.join("cases.toml");
+        if !mf.is_file() {
+            bail!("{} has no cases.toml", rd.display());
+        }
+        let raw = std::fs::read_to_string(&mf)
+            .with_context(|| format!("Failed to read {}", mf.display()))?;
+        let m: Manifest =
+            toml::from_str(&raw).with_context(|| format!("Failed to parse {}", mf.display()))?;
+        let Some(rule) = kind_of(&m.rule) else {
+            bail!("{}: unknown rule `{}`", mf.display(), m.rule);
+        };
+        let dir_name = rd.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !dir_name.eq_ignore_ascii_case(rule.rule_id()) {
+            bail!(
+                "{}: rule {} is in directory `{dir_name}`",
+                mf.display(),
+                rule.rule_id()
+            );
+        }
+        for e in m.cases {
+            let at = format!("{} case `{}`", mf.display(), e.id);
+            if !ids.insert(e.id.clone()) {
+                bail!("{at}: duplicate id");
+            }
+            let language = super::parse_language_name(&e.language)
+                .ok_or_else(|| anyhow::anyhow!("{at}: unknown language `{}`", e.language))?;
+            match e.origin {
+                Origin::Real => {
+                    let src = e.source.as_deref().unwrap_or("");
+                    if !pinned(src) {
+                        bail!("{at}: a real case needs `source`, an https URL pinned to a commit");
+                    }
+                    let lic = e.license.as_deref().unwrap_or("");
+                    if !ALLOWED_LICENSES.contains(&lic) {
+                        bail!(
+                            "{at}: license `{lic}` is not one of {}",
+                            ALLOWED_LICENSES.join(", ")
+                        );
+                    }
+                }
+                Origin::Authored => {
+                    if e.source.is_some() || e.license.is_some() {
+                        bail!("{at}: an authored case has no `source` or `license`");
+                    }
+                }
+            }
+            let mut also = Vec::new();
+            for a in &e.also {
+                let k = kind_of(a).ok_or_else(|| anyhow::anyhow!("{at}: unknown rule `{a}`"))?;
+                if k == rule {
+                    bail!("{at}: `also` cannot name the case's own rule");
+                }
+                also.push(k);
+            }
+            let subject = match (&e.file, &e.project) {
+                (Some(f), None) => {
+                    if e.coverage.is_some() {
+                        bail!("{at}: `coverage` belongs to project cases");
+                    }
+                    let path = e
+                        .path
+                        .clone()
+                        .ok_or_else(|| anyhow::anyhow!("{at}: a file case needs `path`"))?;
+                    let fp = rd.join(f);
+                    let source = std::fs::read_to_string(&fp)
+                        .with_context(|| format!("{at}: Failed to read {}", fp.display()))?;
+                    Subject::File { path, source }
+                }
+                (None, Some(p)) => {
+                    if e.path.is_some() {
+                        bail!("{at}: `path` belongs to file cases");
+                    }
+                    let pd = rd.join(p);
+                    let head = pd.join("head");
+                    if !head.is_dir() {
+                        bail!("{at}: {} has no head/ directory", pd.display());
+                    }
+                    let base = pd.join("base");
+                    Subject::Project {
+                        head,
+                        base: base.is_dir().then_some(base),
+                        coverage: e.coverage.clone(),
+                    }
+                }
+                _ => bail!("{at}: give exactly one of `file` or `project`"),
+            };
+            out.push(DiskCase {
+                id: e.id,
+                rule,
+                positive: e.label == Label::Positive,
+                language,
+                subject,
+                origin: e.origin,
+                source: e.source,
+                also,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let dst = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &dst)?;
+        } else {
+            std::fs::copy(entry.path(), &dst)?;
+        }
+    }
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<()> {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=bench",
+            "-c",
+            "user.email=bench@codeproof.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .with_context(|| format!("Failed to run git {}", args.join(" ")))?;
+    if !out.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
+
+/// Runs a project case through `verify` and returns the rules that fired.
+/// With a `base/`, the base is committed and the head laid over it
+/// uncommitted, so `--diff HEAD` sees exactly the head's changes.
+pub fn run_project(
+    head: &Path,
+    base: Option<&Path>,
+    coverage: Option<&str>,
+) -> Result<Vec<FindingKind>> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root)?;
+    if let Some(base) = base {
+        copy_tree(base, &root)?;
+        git(&root, &["init", "-q"])?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "base"])?;
+        // The head replaces the tree; .git stays.
+        for entry in std::fs::read_dir(&root)? {
+            let p = entry?.path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                std::fs::remove_dir_all(&p)?;
+            } else {
+                std::fs::remove_file(&p)?;
+            }
+        }
+    }
+    copy_tree(head, &root)?;
+    let mut opts = crate::verifier::VerifyOptions::for_path(root.clone());
+    opts.use_cache = false;
+    opts.write_artifact = false;
+    opts.diff_ref = base.map(|_| "HEAD".to_string());
+    opts.coverage_path = coverage.map(|c| root.join(c));
+    let report = crate::verifier::verify_project(&opts)?;
+    let mut kinds: Vec<FindingKind> = Vec::new();
+    for f in &report.findings {
+        if !kinds.contains(&f.kind) {
+            kinds.push(f.kind);
+        }
+    }
+    Ok(kinds)
+}

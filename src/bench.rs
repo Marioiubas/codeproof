@@ -8,6 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+pub mod cases;
+
 /// Benchmark evaluation tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,6 +18,10 @@ pub enum BenchSuite {
     Dev,
     Heldout,
     All,
+    /// Every rule measured: the regression and dev suites plus the on-disk
+    /// corpus (`fixtures/bench`), with per-rule negatives and the minimum
+    /// case counts enforced.
+    Accuracy,
 }
 
 impl BenchSuite {
@@ -25,6 +31,7 @@ impl BenchSuite {
             Self::Dev => "dev",
             Self::Heldout => "heldout",
             Self::All => "all",
+            Self::Accuracy => "accuracy",
         }
     }
 }
@@ -60,6 +67,32 @@ pub struct RuleBenchMetrics {
     pub recall: Option<f64>,
     pub precision_ci_95: Option<ConfidenceInterval>,
     pub recall_ci_95: Option<ConfidenceInterval>,
+    /// Near-miss cases labelled as not this rule (the on-disk corpus).
+    pub negatives: usize,
+    /// Negatives on which the rule stayed silent.
+    pub tn: usize,
+    /// `tn / negatives`; `None` without negatives.
+    pub specificity: Option<f64>,
+    pub specificity_ci_95: Option<ConfidenceInterval>,
+    /// Cases for this rule (positive or negative) excerpted from real
+    /// repositories, and written for the corpus.
+    pub real_cases: usize,
+    pub authored_cases: usize,
+}
+
+/// One (rule, language) cell of the accuracy suite.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellMetrics {
+    pub rule_id: String,
+    pub language: String,
+    pub positives: usize,
+    pub negatives: usize,
+    pub tp: usize,
+    pub tn: usize,
+    pub recall: Option<f64>,
+    pub recall_ci_95: Option<ConfidenceInterval>,
+    pub specificity: Option<f64>,
+    pub specificity_ci_95: Option<ConfidenceInterval>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +113,8 @@ pub struct BenchFailureDetail {
     pub kind: String,
     pub expected: Option<String>,
     pub observed: Vec<String>,
+    /// For a near-miss negative: the rule it targets.
+    pub negative_for: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,7 +146,20 @@ pub struct BenchReport {
     pub per_language: Vec<LangBenchMetrics>,
     pub misclassified: Vec<BenchFailureDetail>,
     pub unsupported_defect_classes: Vec<String>,
+    /// (rule, language) cells: the accuracy suite only.
+    pub per_rule_language: Vec<CellMetrics>,
+    /// Rules or cells below the accuracy suite's minimums ([`MIN_RULE_POSITIVES`],
+    /// [`MIN_RULE_NEGATIVES`], [`MIN_CELL_CASES`]); empty for other suites.
+    pub coverage_gaps: Vec<String>,
 }
+
+/// The accuracy suite's minimum positives and negatives per rule, and cases
+/// per (rule, language) pair the registry says the rule applies to. These
+/// are coverage floors, not evidence of accuracy: 15 of 15 detected still
+/// leaves a 95% recall interval of about [80%, 100%].
+pub const MIN_RULE_POSITIVES: usize = 15;
+pub const MIN_RULE_NEGATIVES: usize = 15;
+pub const MIN_CELL_CASES: usize = 15;
 
 /// A rule with fewer expected cases than this makes the suite-wide
 /// percentages a poor summary, so the headline is suppressed.
@@ -147,6 +195,9 @@ pub fn run_benchmark() -> BenchReport {
     evaluate_cases(BenchSuite::Regression.label(), &build_corpus())
 }
 
+/// Where `bench --suite accuracy` finds its corpus by default (from a checkout).
+pub const DEFAULT_CASES_DIR: &str = "fixtures/bench";
+
 /// Runs a selected benchmark suite (`regression`, `dev`, `heldout`, or `all`).
 pub fn run_benchmark_suite(suite: BenchSuite, corpus_path: Option<&Path>) -> Result<BenchReport> {
     let cases = match suite {
@@ -157,6 +208,9 @@ pub fn run_benchmark_suite(suite: BenchSuite, corpus_path: Option<&Path>) -> Res
                 anyhow::anyhow!("`--corpus <FILE.json>` is required when using `--suite heldout`")
             })?;
             load_external_corpus(p)?
+        }
+        BenchSuite::Accuracy => {
+            return run_accuracy_suite(corpus_path.unwrap_or(Path::new(DEFAULT_CASES_DIR)));
         }
         BenchSuite::All => {
             let mut combined = build_corpus();
@@ -240,13 +294,162 @@ fn parse_finding_kind(spec: &str) -> Option<FindingKind> {
         .find(|k| k.rule_id().eq_ignore_ascii_case(norm) || k.slug().eq_ignore_ascii_case(norm))
 }
 
+/// One case after the detector ran on it, whatever its origin.
+struct Scored {
+    id: String,
+    /// Registry language name ("TypeScript" for TSX).
+    language: &'static str,
+    expected: Option<FindingKind>,
+    /// A near-miss negative's target rule.
+    negative_for: Option<FindingKind>,
+    /// Rules not scored on this case.
+    ignore: Vec<FindingKind>,
+    origin: Option<cases::Origin>,
+    observed: Vec<FindingKind>,
+}
+
+/// The registry's name for a language: TSX is analysed with its own grammar
+/// but the registry lists it under TypeScript.
+fn registry_language(l: Language) -> &'static str {
+    match l {
+        Language::Tsx => "TypeScript",
+        other => other.display_name(),
+    }
+}
+
+fn observed_kinds(analysis: &crate::model::FileAnalysis) -> Vec<FindingKind> {
+    let mut kinds: Vec<FindingKind> = Vec::new();
+    for f in &analysis.findings {
+        if !kinds.contains(&f.kind) {
+            kinds.push(f.kind);
+        }
+    }
+    kinds
+}
+
+/// Defects besides the labelled one that the built-in cases have by the
+/// registry's own definitions, found when 0.36 triaged their errors: a test
+/// whose only assertions are tautological has "zero non-tautological
+/// assertions" (CP003), and `expect(2 + 2).toBe(4)` beside an ignored
+/// production call "depends solely on literals" (CP009). They are not
+/// scored on these cases rather than counted as extra positives, because
+/// they were identified after seeing the detector's output.
+const EMBEDDED_ALSO: &[(&str, &[FindingKind])] = {
+    use FindingKind::{AssertionlessTest as A, DisconnectedAssertion as D};
+    &[
+        ("D15", &[A]),
+        ("D16", &[A]),
+        ("D17", &[A]),
+        ("D18", &[A]),
+        ("D19", &[A]),
+        ("K06", &[A]),
+        ("K07", &[A]),
+        ("CS06", &[A]),
+        ("CS07", &[A]),
+        ("RB05", &[A]),
+        ("RB09", &[A]),
+        ("DEV-D20", &[A]),
+        ("DEV-D10", &[A, FindingKind::TautologicalAssertion]),
+        ("DEV-D13", &[A, FindingKind::TautologicalAssertion]),
+        ("DEV-D14", &[A]),
+        ("DEV-D09", &[D]),
+        ("DEV-D11", &[D]),
+        ("DEV-D12", &[D]),
+        ("DEV-D23", &[D]),
+        ("DEV-D24", &[D]),
+        ("DEV-D27", &[D]),
+        ("DEV-D34", &[D]),
+        ("DEV-D35", &[D]),
+        ("DEV-D39", &[D]),
+        ("DEV-D40", &[D]),
+    ]
+};
+
+fn score_embedded(cases: &[BenchCase]) -> Vec<Scored> {
+    cases
+        .iter()
+        .map(|case| {
+            let analysis = analyze_source(&case.file_path, case.language, &case.source)
+                .expect("benchmark fixture must parse");
+            Scored {
+                id: case.id.clone(),
+                language: registry_language(case.language),
+                expected: case.expected_defect,
+                negative_for: None,
+                ignore: EMBEDDED_ALSO
+                    .iter()
+                    .find(|(id, _)| *id == case.id)
+                    .map(|(_, ks)| ks.to_vec())
+                    .unwrap_or_default(),
+                origin: None,
+                observed: observed_kinds(&analysis),
+            }
+        })
+        .collect()
+}
+
+fn score_disk(cases: &[cases::DiskCase]) -> Result<Vec<Scored>> {
+    let mut out = Vec::with_capacity(cases.len());
+    for c in cases {
+        let observed = match &c.subject {
+            cases::Subject::File { path, source } => {
+                let analysis = analyze_source(path, c.language, source)
+                    .with_context(|| format!("bench case {}", c.id))?;
+                observed_kinds(&analysis)
+            }
+            cases::Subject::Project {
+                head,
+                base,
+                coverage,
+            } => cases::run_project(head, base.as_deref(), coverage.as_deref())
+                .with_context(|| format!("bench case {}", c.id))?,
+        };
+        out.push(Scored {
+            id: c.id.clone(),
+            language: registry_language(c.language),
+            expected: c.positive.then_some(c.rule),
+            negative_for: (!c.positive).then_some(c.rule),
+            ignore: c.also.clone(),
+            origin: Some(c.origin),
+            observed,
+        });
+    }
+    Ok(out)
+}
+
 fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     let start = Instant::now();
+    let scored = score_embedded(cases);
+    score(suite_label, &scored, start, false)
+}
 
+#[derive(Default, Clone, Copy)]
+struct RuleCounts {
+    expected: usize,
+    tp: usize,
+    fp: usize,
+    fn_count: usize,
+    negatives: usize,
+    tn: usize,
+    real: usize,
+    authored: usize,
+}
+
+#[derive(Default, Clone, Copy)]
+struct CellCounts {
+    positives: usize,
+    negatives: usize,
+    tp: usize,
+    tn: usize,
+}
+
+fn score(suite_label: &str, cases: &[Scored], start: Instant, gate: bool) -> BenchReport {
     // Scored per (case, rule): a defective case is a true positive when its
     // expected rule fires and a false negative when it does not; every other
-    // rule that fires on any case is a false positive for that rule. A clean
-    // case with no detection is a true negative.
+    // rule that fires on any case is a false positive for that rule (unless
+    // the case lists it as not scored). A clean case with no detection is a
+    // true negative; a near-miss negative is also a true negative for the
+    // rule it targets when that rule stays silent.
     let mut tp = 0usize;
     let mut fp = 0usize;
     let mut tn = 0usize;
@@ -254,11 +457,11 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     let mut wrong_rule_detections = 0usize;
     let mut misclassified = Vec::new();
 
-    // Per-rule counters: (expected, tp, fp, fn)
-    let mut rule_stats: BTreeMap<&'static str, (usize, usize, usize, usize)> = BTreeMap::new();
+    let mut rule_stats: BTreeMap<&'static str, RuleCounts> = BTreeMap::new();
     for k in FindingKind::all() {
-        rule_stats.insert(k.rule_id(), (0, 0, 0, 0));
+        rule_stats.insert(k.rule_id(), RuleCounts::default());
     }
+    let mut cells: BTreeMap<(&'static str, &'static str), CellCounts> = BTreeMap::new();
 
     // Per-language counters: (total, tp, fp, tn, fn)
     let mut lang_stats: BTreeMap<&'static str, (usize, usize, usize, usize, usize)> =
@@ -268,62 +471,61 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     let mut clean_cases = 0usize;
 
     for case in cases {
-        let lang_entry = lang_stats
-            .entry(case.language.display_name())
-            .or_insert((0, 0, 0, 0, 0));
+        let lang_entry = lang_stats.entry(case.language).or_insert((0, 0, 0, 0, 0));
         lang_entry.0 += 1;
-
-        let analysis = analyze_source(&case.file_path, case.language, &case.source)
-            .expect("benchmark fixture must parse");
-        let mut observed_kinds: Vec<FindingKind> = Vec::new();
-        for f in &analysis.findings {
-            if !observed_kinds.contains(&f.kind) {
-                observed_kinds.push(f.kind);
-            }
-        }
-        let observed_ids = || -> Vec<String> {
-            observed_kinds
-                .iter()
-                .map(|k| k.rule_id().to_string())
-                .collect()
-        };
-
-        let extras: Vec<FindingKind> = observed_kinds
+        let observed: Vec<FindingKind> = case
+            .observed
             .iter()
             .copied()
-            .filter(|k| Some(*k) != case.expected_defect)
+            .filter(|k| !case.ignore.contains(k))
+            .collect();
+        let observed_ids =
+            || -> Vec<String> { observed.iter().map(|k| k.rule_id().to_string()).collect() };
+        if let (Some(origin), Some(rule)) = (case.origin, case.expected.or(case.negative_for)) {
+            let e = rule_stats.get_mut(rule.rule_id()).expect("every rule");
+            match origin {
+                cases::Origin::Real => e.real += 1,
+                cases::Origin::Authored => e.authored += 1,
+            }
+        }
+
+        let extras: Vec<FindingKind> = observed
+            .iter()
+            .copied()
+            .filter(|k| Some(*k) != case.expected)
             .collect();
         for k in &extras {
             fp += 1;
             lang_entry.2 += 1;
             if let Some(entry) = rule_stats.get_mut(k.rule_id()) {
-                entry.2 += 1;
+                entry.fp += 1;
             }
         }
 
-        match case.expected_defect {
+        match case.expected {
             Some(expected) => {
                 defective_cases += 1;
-                if let Some(entry) = rule_stats.get_mut(expected.rule_id()) {
-                    entry.0 += 1;
-                }
-                if observed_kinds.contains(&expected) {
+                let cell = cells
+                    .entry((expected.rule_id(), case.language))
+                    .or_default();
+                cell.positives += 1;
+                let entry = rule_stats.get_mut(expected.rule_id()).expect("every rule");
+                entry.expected += 1;
+                if observed.contains(&expected) {
                     tp += 1;
                     lang_entry.1 += 1;
-                    if let Some(entry) = rule_stats.get_mut(expected.rule_id()) {
-                        entry.1 += 1;
-                    }
+                    entry.tp += 1;
+                    cell.tp += 1;
                 } else {
                     fn_count += 1;
                     lang_entry.4 += 1;
-                    if let Some(entry) = rule_stats.get_mut(expected.rule_id()) {
-                        entry.3 += 1;
-                    }
+                    entry.fn_count += 1;
                     misclassified.push(BenchFailureDetail {
                         case_id: case.id.clone(),
                         kind: "false_negative".to_string(),
                         expected: Some(expected.rule_id().to_string()),
                         observed: observed_ids(),
+                        negative_for: None,
                     });
                 }
                 if !extras.is_empty() {
@@ -333,12 +535,23 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
                         kind: "wrong_rule".to_string(),
                         expected: Some(expected.rule_id().to_string()),
                         observed: observed_ids(),
+                        negative_for: None,
                     });
                 }
             }
             None => {
                 clean_cases += 1;
-                if observed_kinds.is_empty() {
+                if let Some(target) = case.negative_for {
+                    let cell = cells.entry((target.rule_id(), case.language)).or_default();
+                    cell.negatives += 1;
+                    let entry = rule_stats.get_mut(target.rule_id()).expect("every rule");
+                    entry.negatives += 1;
+                    if !observed.contains(&target) {
+                        entry.tn += 1;
+                        cell.tn += 1;
+                    }
+                }
+                if observed.is_empty() {
                     tn += 1;
                     lang_entry.3 += 1;
                 } else {
@@ -347,6 +560,7 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
                         kind: "false_positive".to_string(),
                         expected: None,
                         observed: observed_ids(),
+                        negative_for: case.negative_for.map(|k| k.rule_id().to_string()),
                     });
                 }
             }
@@ -368,18 +582,24 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     let per_rule: Vec<RuleBenchMetrics> = FindingKind::all()
         .iter()
         .map(|k| {
-            let (expected, r_tp, r_fp, r_fn) = rule_stats[k.rule_id()];
+            let c = rule_stats[k.rule_id()];
             RuleBenchMetrics {
                 rule_id: k.rule_id().to_string(),
                 label: k.label().to_string(),
-                expected,
-                tp: r_tp,
-                fp: r_fp,
-                fn_count: r_fn,
-                precision: ratio(r_tp, r_tp + r_fp),
-                recall: ratio(r_tp, r_tp + r_fn),
-                precision_ci_95: ci(r_tp, r_tp + r_fp),
-                recall_ci_95: ci(r_tp, r_tp + r_fn),
+                expected: c.expected,
+                tp: c.tp,
+                fp: c.fp,
+                fn_count: c.fn_count,
+                precision: ratio(c.tp, c.tp + c.fp),
+                recall: ratio(c.tp, c.tp + c.fn_count),
+                precision_ci_95: ci(c.tp, c.tp + c.fp),
+                recall_ci_95: ci(c.tp, c.tp + c.fn_count),
+                negatives: c.negatives,
+                tn: c.tn,
+                specificity: ratio(c.tn, c.negatives),
+                specificity_ci_95: ci(c.tn, c.negatives),
+                real_cases: c.real,
+                authored_cases: c.authored,
             }
         })
         .collect();
@@ -400,6 +620,58 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
     } else {
         None
     };
+
+    let mut per_rule_language = Vec::new();
+    let mut coverage_gaps = Vec::new();
+    if gate {
+        for k in FindingKind::all() {
+            let c = rule_stats[k.rule_id()];
+            if c.expected < MIN_RULE_POSITIVES {
+                coverage_gaps.push(format!(
+                    "{}: {} positive case(s), needs {MIN_RULE_POSITIVES}",
+                    k.rule_id(),
+                    c.expected
+                ));
+            }
+            if c.negatives < MIN_RULE_NEGATIVES {
+                coverage_gaps.push(format!(
+                    "{}: {} negative case(s), needs {MIN_RULE_NEGATIVES}",
+                    k.rule_id(),
+                    c.negatives
+                ));
+            }
+            let languages = crate::rules::lookup(k.rule_id())
+                .map(|r| r.languages)
+                .unwrap_or(&[]);
+            for lang in languages {
+                let cell = cells
+                    .get(&(k.rule_id(), *lang))
+                    .copied()
+                    .unwrap_or_default();
+                if cell.positives + cell.negatives < MIN_CELL_CASES {
+                    coverage_gaps.push(format!(
+                        "{} × {lang}: {} case(s), needs {MIN_CELL_CASES}",
+                        k.rule_id(),
+                        cell.positives + cell.negatives
+                    ));
+                }
+            }
+        }
+        for ((rule, lang), c) in &cells {
+            per_rule_language.push(CellMetrics {
+                rule_id: rule.to_string(),
+                language: lang.to_string(),
+                positives: c.positives,
+                negatives: c.negatives,
+                tp: c.tp,
+                tn: c.tn,
+                recall: ratio(c.tp, c.positives),
+                recall_ci_95: ci(c.tp, c.positives),
+                specificity: ratio(c.tn, c.negatives),
+                specificity_ci_95: ci(c.tn, c.negatives),
+            });
+        }
+    }
 
     let per_language = lang_stats
         .into_iter()
@@ -443,7 +715,21 @@ fn evaluate_cases(suite_label: &str, cases: &[BenchCase]) -> BenchReport {
             "Semantically equivalent mutants".to_string(),
             "Multi-hop interprocedural call chains beyond direct imports and TS/JS test-helper summaries (use --coverage + behavioral contracts)".to_string(),
         ],
+        per_rule_language,
+        coverage_gaps,
     }
+}
+
+/// Runs the accuracy suite: the regression and dev suites plus the on-disk
+/// corpus in `cases_dir`, with the minimum case counts checked.
+pub fn run_accuracy_suite(cases_dir: &Path) -> Result<BenchReport> {
+    let start = Instant::now();
+    let disk = cases::load(cases_dir)?;
+    let mut embedded = build_corpus();
+    embedded.extend(build_dev_corpus());
+    let mut scored = score_embedded(&embedded);
+    scored.extend(score_disk(&disk)?);
+    Ok(score(BenchSuite::Accuracy.label(), &scored, start, true))
 }
 
 impl BenchReport {
@@ -2766,4 +3052,114 @@ fn build_dev_corpus() -> Vec<BenchCase> {
             "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass DevC40Test {\n  @Test void helperInvocationAllowedWhenChecked() {\n    assertEquals(42, DomainCalc.answer());\n  }\n}",
         ),
     ]
+}
+
+fn ci_text(ci: &Option<ConfidenceInterval>) -> String {
+    match ci {
+        Some(ci) => format!("[{:.0}%, {:.0}%]", ci.lower * 100.0, ci.upper * 100.0),
+        None => "n/a".into(),
+    }
+}
+
+/// `docs/ACCURACY.md`: the accuracy suite as a document. Deterministic (no
+/// timings), so CI can diff it against the committed copy.
+pub fn render_accuracy_markdown(report: &BenchReport) -> String {
+    let mut out = String::from(
+        "# CodeProof rule accuracy\n\n\
+<!-- GENERATED by `codeproof bench --suite accuracy --format markdown --output docs/ACCURACY.md`; CI fails if it drifts. Do not edit by hand. -->\n\n\
+Every rule's measured recall, specificity and precision on the accuracy suite: the regression and dev suites built into `bench`, plus the labelled corpus in `fixtures/bench` (each case records whether it was written for the corpus or excerpted from a real repository, and for real cases the commit-pinned source and licence).\n\n\
+How to read these numbers:\n\n\
+- They are **estimates on this corpus**, with Wilson 95% intervals, not pass bars and not field accuracy. The corpus was written or chosen by the CodeProof authors; an external held-out corpus is 0.37's work.\n\
+- **Recall** is detected positives over positives. **Specificity** is silent near-miss negatives over near-miss negatives (cases built to look like the rule's defect without being one). **Precision** is the rule's correct detections over all its detections, on every case in the suite.\n\
+- The minimums (15 positives and 15 negatives per rule, 15 cases per rule and language) are coverage floors. Even 15 of 15 detected leaves a recall interval of about [80%, 100%].\n\
+- Rules changed in the same release as the cases that exposed their errors were measured on those cases, so those rows are optimistic.\n\
+- A drop in precision after adding honest cases is not a regression. Every false positive and false negative is listed at the end.\n\n",
+    );
+    out.push_str(&format!(
+        "Suite: {} cases ({} positive, {} without the expected defect). Overall: TP {}, FP {}, TN {}, FN {}.\n\n",
+        report.total_cases, report.defective_cases, report.clean_cases, report.tp, report.fp, report.tn, report.fn_count
+    ));
+    if !report.coverage_gaps.is_empty() {
+        out.push_str("**Below the minimum case counts:**\n\n");
+        for g in &report.coverage_gaps {
+            out.push_str(&format!("- {g}\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str("## Per rule\n\n| Rule | Name | Pos | TP | Recall (95% CI) | Neg | TN | Specificity (95% CI) | FP | Precision (95% CI) | Real / authored |\n| --- | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | --- | ---: |\n");
+    for r in &report.per_rule {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} | {} {} | {} | {} | {} {} | {} | {} {} | {} / {} |\n",
+            r.rule_id,
+            r.label,
+            r.expected,
+            r.tp,
+            ratio_pct(r.recall),
+            ci_text(&r.recall_ci_95),
+            r.negatives,
+            r.tn,
+            ratio_pct(r.specificity),
+            ci_text(&r.specificity_ci_95),
+            r.fp,
+            ratio_pct(r.precision),
+            ci_text(&r.precision_ci_95),
+            r.real_cases,
+            r.authored_cases,
+        ));
+    }
+    out.push_str("\n## Per rule and language\n\nOnly the languages the rule registry says a rule applies to are required to reach 15 cases; rules that read a coverage report or a diff apply to any language and have no per-language minimum.\n\n| Rule | Language | Pos | TP | Recall (95% CI) | Neg | TN | Specificity (95% CI) |\n| --- | --- | ---: | ---: | --- | ---: | ---: | --- |\n");
+    for c in &report.per_rule_language {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} | {} {} | {} | {} | {} {} |\n",
+            c.rule_id,
+            c.language,
+            c.positives,
+            c.tp,
+            ratio_pct(c.recall),
+            ci_text(&c.recall_ci_95),
+            c.negatives,
+            c.tn,
+            ratio_pct(c.specificity),
+            ci_text(&c.specificity_ci_95),
+        ));
+    }
+    out.push_str("\n## Per language\n\n| Language | Cases | TP | FP | TN | FN | Precision | Recall |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    for l in &report.per_language {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            l.language,
+            l.total_cases,
+            l.tp,
+            l.fp,
+            l.tn,
+            l.fn_count,
+            ratio_pct(l.precision),
+            ratio_pct(l.recall)
+        ));
+    }
+    out.push_str("\n## Every error\n\n");
+    if report.misclassified.is_empty() {
+        out.push_str("None.\n");
+    } else {
+        out.push_str(
+            "| Case | Kind | Expected | Near miss for | Fired |\n| --- | --- | --- | --- | --- |\n",
+        );
+        let mut rows: Vec<&BenchFailureDetail> = report.misclassified.iter().collect();
+        rows.sort_by(|a, b| a.case_id.cmp(&b.case_id).then(a.kind.cmp(&b.kind)));
+        for m in rows {
+            out.push_str(&format!(
+                "| `{}` | {} | {} | {} | {} |\n",
+                m.case_id,
+                m.kind.replace('_', " "),
+                m.expected.as_deref().unwrap_or("none"),
+                m.negative_for.as_deref().unwrap_or(""),
+                if m.observed.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    m.observed.join(", ")
+                }
+            ));
+        }
+    }
+    out
 }

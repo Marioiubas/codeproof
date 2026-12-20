@@ -174,6 +174,7 @@ enum BenchSuiteArg {
     Dev,
     Heldout,
     All,
+    Accuracy,
 }
 
 impl From<BenchSuiteArg> for BenchSuite {
@@ -183,6 +184,7 @@ impl From<BenchSuiteArg> for BenchSuite {
             BenchSuiteArg::Dev => BenchSuite::Dev,
             BenchSuiteArg::Heldout => BenchSuite::Heldout,
             BenchSuiteArg::All => BenchSuite::All,
+            BenchSuiteArg::Accuracy => BenchSuite::Accuracy,
         }
     }
 }
@@ -482,12 +484,20 @@ enum Commands {
     },
     /// Run the CodeProof Bench accuracy harness and report Precision, Recall, F1, and 95% CIs
     Bench {
-        /// Benchmark suite to evaluate (`regression`, `dev`, `heldout`, `all`)
+        /// Benchmark suite to evaluate (`regression`, `dev`, `heldout`,
+        /// `all`, or `accuracy`: every rule measured, failing when a rule
+        /// or a (rule, language) pair has too few cases)
         #[arg(long, value_enum, default_value_t = BenchSuiteArg::Regression)]
         suite: BenchSuiteArg,
-        /// Path to an external JSON corpus file (required for `--suite heldout`)
+        /// Path to an external JSON corpus file (required for `--suite
+        /// heldout`); for `--suite accuracy`, the case directory (default
+        /// `fixtures/bench`)
         #[arg(long)]
         corpus: Option<PathBuf>,
+        /// With `--output`: compare the output with the file instead of
+        /// writing it, and exit 1 if they differ (for generated docs)
+        #[arg(long, requires = "output")]
+        check: bool,
         /// Output format (`terminal`, `json`, or `markdown`)
         #[arg(long, value_enum, default_value_t = TextFormat::Terminal)]
         format: TextFormat,
@@ -1406,20 +1416,48 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             corpus,
             format,
             output,
+            check,
             ..
         } => {
-            let report = run_benchmark_suite(suite.into(), corpus.as_deref())?;
+            let suite: BenchSuite = suite.into();
+            let report = run_benchmark_suite(suite, corpus.as_deref())?;
             let rendered = match format {
                 TextFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
+                TextFormat::Markdown if suite == BenchSuite::Accuracy => {
+                    codeproof::bench::render_accuracy_markdown(&report)
+                }
                 TextFormat::Markdown => render_bench_markdown(&report),
                 TextFormat::Terminal => render_bench_terminal(&report),
             };
-            emit_output(rendered, output.as_deref())?;
+            let mut code = ExitCode::SUCCESS;
+            match (check, output.as_deref()) {
+                (true, Some(path)) => {
+                    let committed = std::fs::read_to_string(path).unwrap_or_default();
+                    if committed.replace("\r\n", "\n") != rendered {
+                        eprintln!(
+                            "error: {} is out of date; regenerate it without --check",
+                            path.display()
+                        );
+                        code = ExitCode::from(1);
+                    }
+                }
+                _ => emit_output(rendered, output.as_deref())?,
+            }
             if let Some(why) = report.unusable() {
                 eprintln!("error: the bench run is not a measurement: {why}");
                 return Ok(ExitCode::from(1));
             }
-            Ok(ExitCode::SUCCESS)
+            if !report.coverage_gaps.is_empty() {
+                eprintln!(
+                    "error: {} rule(s) or (rule, language) pair(s) are below the minimum case counts:",
+                    report.coverage_gaps.len()
+                );
+                for g in &report.coverage_gaps {
+                    eprintln!("  {g}");
+                }
+                return Ok(ExitCode::from(1));
+            }
+            Ok(code)
         }
         Commands::Evidence(a) => accept_cli::run_evidence(a),
         Commands::Export { target } => accept_cli::run_export(target),

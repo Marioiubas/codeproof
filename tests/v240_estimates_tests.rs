@@ -872,7 +872,24 @@ fn o4_one_sided_heldout_corpus_exits_non_zero() {
 // @req(CP-52)
 #[test]
 fn o5_wrong_rule_detections_are_false_positives() {
-    let r = run_benchmark_suite(BenchSuite::Regression, None).unwrap();
+    // Since 0.36 the built-in suites record the second defects their
+    // cases have by definition as unscored, so this uses an external corpus
+    // where a second rule fires on a defective case: `assert!(true)` is a
+    // tautology (CP004, the label) and leaves the test with no
+    // non-tautological assertion (CP003, unlabelled here).
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = dir.path().join("c.json");
+    std::fs::write(
+        &corpus,
+        r##"[
+          {"id": "w1", "language": "rust", "file_path": "src/w1.rs", "expected_defect": "CP004",
+           "source": "#[cfg(test)]\nmod t { #[test] fn bad() { assert!(true); } }\n"},
+          {"id": "c1", "language": "rust", "file_path": "src/c1.rs", "expected_defect": null,
+           "source": "pub fn add(a: i32, b: i32) -> i32 { a + b }\n"}
+        ]"##,
+    )
+    .unwrap();
+    let r = run_benchmark_suite(BenchSuite::Heldout, Some(&corpus)).unwrap();
     assert!(r.wrong_rule_detections > 0);
     assert_eq!(r.fp, r.wrong_rule_detections);
     let listed = r
