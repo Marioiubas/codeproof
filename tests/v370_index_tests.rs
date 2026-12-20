@@ -764,3 +764,400 @@ fn diff_mutation_treats_entry_points_as_reached() {
     assert_eq!(s["out_of_scope"][0]["function"], "orphan", "{s}");
     assert_eq!(s["out_of_scope"].as_array().unwrap().len(), 1, "{s}");
 }
+
+// ---------------------------------------------------------------------
+// `--diff` mutation: when in doubt, a mutant stays in scope
+
+/// A committed repository whose `edit` files then change on every line
+/// (a trailing space), so every function of them is in the diff.
+fn diff_repo(files: &[(&str, &str)], edit: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, files);
+    write(
+        root,
+        &[(
+            "codeproof.toml",
+            "[project]\nname = \"m\"\ntest_command = \"true\"\n",
+        )],
+    );
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "init"]);
+    for f in edit {
+        let p = root.join(f);
+        let text = fs::read_to_string(&p).unwrap();
+        let spaced: String = text.lines().map(|l| format!("{l} \n")).collect();
+        fs::write(p, spaced).unwrap();
+    }
+    dir
+}
+
+/// `(function, reason)` of every out-of-scope mutant.
+fn skipped(summary: &serde_json::Value) -> BTreeSet<(String, String)> {
+    summary["out_of_scope"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            (
+                m["function"].as_str().unwrap_or("").to_string(),
+                m["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn only_unused_skipped(summary: &serde_json::Value, name: &str) {
+    assert_eq!(
+        skipped(summary),
+        BTreeSet::from([(
+            name.to_string(),
+            format!("no test selected by impact reaches `{name}`")
+        )]),
+        "{summary}"
+    );
+}
+
+// @req(CP-65)
+#[test]
+fn diff_mutation_keeps_methods_called_through_a_protocol_in_scope() {
+    // Each method below runs under a test that never writes its name: a
+    // trait, an interface, an operator, a formatting or sorting protocol,
+    // or a default export imported under another name. Each stays in
+    // scope; the never-referenced plain function beside it is skipped.
+
+    // Go: methods with a receiver, called through `fmt.Stringer` and
+    // `sort.Interface`.
+    let go = diff_repo(
+        &[
+            ("go.mod", "module example.com/m\n\ngo 1.21\n"),
+            (
+                "money/money.go",
+                "package money\n\nimport \"fmt\"\n\ntype Money struct{ C int }\n\nfunc (m Money) String() string {\n\treturn fmt.Sprintf(\"%d\", m.C+0)\n}\n\ntype ByC []Money\n\nfunc (b ByC) Len() int           { return len(b) }\nfunc (b ByC) Less(i, j int) bool { return b[i].C < b[j].C }\nfunc (b ByC) Swap(i, j int)      { b[i], b[j] = b[j], b[i] }\n\nfunc Unused(a int) int {\n\treturn a * 2\n}\n",
+            ),
+            (
+                "money/money_test.go",
+                "package money\n\nimport (\n\t\"fmt\"\n\t\"sort\"\n\t\"testing\"\n)\n\nfunc TestS(t *testing.T) {\n\tx := ByC{{2}, {1}}\n\tsort.Sort(x)\n\tif fmt.Sprint(x[0]) != \"1\" {\n\t\tt.Fatal(\"x\")\n\t}\n}\n",
+            ),
+        ],
+        &["money/money.go"],
+    );
+    only_unused_skipped(&mutate_diff(go.path()), "Unused");
+
+    // Rust: `impl Read for Ones`, called through `read_to_string`.
+    let rs = diff_repo(
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"ones\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "use std::io::Read;\n\npub struct Ones;\n\nimpl Read for Ones {\n    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {\n        buf[0] = 48 + 1;\n        Ok(1)\n    }\n}\n\npub fn unused(a: i32) -> i32 {\n    a * 2\n}\n",
+            ),
+            (
+                "tests/t.rs",
+                "use std::io::Read;\n\n#[test]\nfn reads() {\n    let mut s = String::new();\n    let _ = ones::Ones.take(2).read_to_string(&mut s);\n    assert_eq!(s, \"11\");\n}\n",
+            ),
+        ],
+        &["src/lib.rs"],
+    );
+    only_unused_skipped(&mutate_diff(rs.path()), "unused");
+
+    // Kotlin: `operator fun plus` used as `a + b`, and `override`s.
+    let kt = diff_repo(
+        &[
+            (
+                "src/main/kotlin/V.kt",
+                "package m\n\ndata class V(val x: Int) {\n    operator fun plus(o: V): V {\n        return V(x + o.x)\n    }\n}\n\nclass Cmp : Comparator<String> {\n    override fun compare(a: String, b: String): Int {\n        return a.length - b.length\n    }\n}\n\nfun unused(a: Int): Int {\n    return a * 2\n}\n",
+            ),
+            (
+                "src/test/kotlin/VTest.kt",
+                "package m\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass VTest {\n    @Test\n    fun adds() {\n        assertEquals(V(3), V(1) + V(2))\n        assertEquals(listOf(\"a\", \"bb\"), listOf(\"bb\", \"a\").sortedWith(Cmp()))\n    }\n}\n",
+            ),
+        ],
+        &["src/main/kotlin/V.kt"],
+    );
+    only_unused_skipped(&mutate_diff(kt.path()), "unused");
+
+    // Java: a `Comparator` without `@Override`, handed to `List.sort`.
+    let java = diff_repo(
+        &[
+            (
+                "src/main/java/m/ByLen.java",
+                "package m;\n\nimport java.util.Comparator;\n\npublic class ByLen implements Comparator<String> {\n    public int compare(String a, String b) {\n        return a.length() - b.length();\n    }\n}\n",
+            ),
+            (
+                "src/main/java/m/Util.java",
+                "package m;\n\npublic class Util {\n    public static int unused(int a) {\n        return a * 2;\n    }\n}\n",
+            ),
+            (
+                "src/test/java/m/ByLenTest.java",
+                "package m;\n\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nimport java.util.*;\n\nclass ByLenTest {\n    @Test\n    void sorts() {\n        List<String> l = new ArrayList<>(List.of(\"bb\", \"a\"));\n        l.sort(new ByLen());\n        assertEquals(\"a\", l.get(0));\n        assertEquals(0, Util.class.hashCode() * 0);\n    }\n}\n",
+            ),
+        ],
+        &["src/main/java/m/ByLen.java", "src/main/java/m/Util.java"],
+    );
+    only_unused_skipped(&mutate_diff(java.path()), "unused");
+
+    // Ruby: operators, a setter, a bang method and `coerce`.
+    let rb = diff_repo(
+        &[
+            (
+                "lib/money.rb",
+                "class Money\n  attr_reader :c\n\n  def initialize(c)\n    @c = c\n  end\n\n  def +(other)\n    Money.new(c + other.c)\n  end\n\n  def <<(x)\n    @c = @c + x\n  end\n\n  def ===(o)\n    c == o + 0\n  end\n\n  def coerce(n)\n    [Money.new(n + 0), self]\n  end\n\n  def c=(v)\n    @c = v + 0\n  end\n\n  def save!\n    @c = 1 + 0\n  end\n\n  def unused\n    c * 2\n  end\nend\n",
+            ),
+            (
+                "test/money_test.rb",
+                "require \"minitest/autorun\"\nrequire_relative \"../lib/money\"\n\nclass MoneyTest < Minitest::Test\n  def test_add\n    m = Money.new(1) + Money.new(2)\n    m << 1\n    m.c = 3\n    m.save!\n    assert_equal 1, m.c\n  end\nend\n",
+            ),
+        ],
+        &["lib/money.rb"],
+    );
+    only_unused_skipped(&mutate_diff(rb.path()), "unused");
+
+    // JavaScript: `export default function compute`, imported as `calc`.
+    let js = diff_repo(
+        &[
+            (
+                "src/calc.js",
+                "export default function compute(a, b) {\n  return a + b;\n}\n\nexport function unused(a, b) {\n  return a * b;\n}\n",
+            ),
+            (
+                "test/calc.test.js",
+                "import calc from '../src/calc.js';\n\ntest('c', () => {\n  expect(calc(1, 2)).toBe(3);\n});\n",
+            ),
+        ],
+        &["src/calc.js"],
+    );
+    only_unused_skipped(&mutate_diff(js.path()), "unused");
+}
+
+// @req(CP-65)
+#[test]
+fn diff_mutation_keeps_a_file_with_dynamic_dispatch_in_scope() {
+    // `getattr(self, "do_" + cmd)()` calls `do_add` without writing its
+    // name: every function of the file is in scope. A module the test
+    // imports but never calls into is still skipped.
+    let py = diff_repo(
+        &[
+            ("app/__init__.py", ""),
+            (
+                "app/shell.py",
+                "class Shell:\n    def run(self, cmd):\n        return getattr(self, \"do_\" + cmd)()\n\n    def do_add(self):\n        return 1 + 2\n",
+            ),
+            ("app/other.py", "def unused(a):\n    return a * 3\n"),
+            (
+                "tests/test_shell.py",
+                "from app.shell import Shell\nfrom app import other\n\n\ndef test_add():\n    assert Shell().run(\"add\") == 3\n",
+            ),
+        ],
+        &["app/shell.py", "app/other.py"],
+    );
+    let s = mutate_diff(py.path());
+    only_unused_skipped(&s, "unused");
+    assert!(
+        mutated(&s).contains(&("app/shell.py".to_string(), 6)),
+        "{s}"
+    );
+
+    // Ruby `send` and JavaScript `obj[name]()` likewise.
+    let rb = diff_repo(
+        &[
+            (
+                "lib/shell.rb",
+                "class Shell\n  def run(cmd)\n    send(\"do_#{cmd}\")\n  end\n\n  def do_add\n    1 + 2\n  end\nend\n",
+            ),
+            (
+                "test/shell_test.rb",
+                "require_relative \"../lib/shell\"\n\nclass ShellTest < Minitest::Test\n  def test_add\n    assert_equal 3, Shell.new.run(\"add\")\n  end\nend\n",
+            ),
+        ],
+        &["lib/shell.rb"],
+    );
+    assert!(skipped(&mutate_diff(rb.path())).is_empty());
+    let js = diff_repo(
+        &[
+            (
+                "src/shell.js",
+                "export class Shell {\n  run(cmd) {\n    return this['do_' + cmd]();\n  }\n\n  do_add() {\n    return 1 + 2;\n  }\n}\n",
+            ),
+            (
+                "test/shell.test.js",
+                "import { Shell } from '../src/shell.js';\n\ntest('add', () => {\n  expect(new Shell().run('add')).toBe(3);\n});\n",
+            ),
+        ],
+        &["src/shell.js"],
+    );
+    assert!(skipped(&mutate_diff(js.path())).is_empty());
+}
+
+// @req(CP-65)
+#[test]
+fn diff_mutation_resolves_workspace_packages_and_modules_of_the_repository() {
+    // An npm workspace package imported by name, and a Go module of a
+    // `go.work` workspace imported by its module path, are this
+    // repository's code: impact selects the test that imports them.
+    let js = diff_repo(
+        &[
+            (
+                "package.json",
+                "{\"name\": \"root\", \"private\": true, \"workspaces\": [\"packages/*\"]}",
+            ),
+            (
+                "packages/calc/package.json",
+                "{\"name\": \"@acme/calc\", \"main\": \"src/index.js\"}",
+            ),
+            ("packages/app/package.json", "{\"name\": \"@acme/app\"}"),
+            (
+                "packages/calc/src/index.js",
+                "export function add(a, b) {\n  return a + b;\n}\n\nexport function unused(a, b) {\n  return a * b;\n}\n",
+            ),
+            (
+                "packages/app/test/add.test.js",
+                "import { add } from '@acme/calc';\n\ntest('a', () => {\n  expect(add(1, 2)).toBe(3);\n});\n",
+            ),
+        ],
+        &["packages/calc/src/index.js"],
+    );
+    let s = mutate_diff(js.path());
+    only_unused_skipped(&s, "unused");
+    let index = index_json(js.path());
+    assert_eq!(index["languages"]["javascript"]["resolved"], 1, "{index}");
+
+    let go = diff_repo(
+        &[
+            ("go.work", "go 1.21\n\nuse (\n\t./a\n\t./b\n)\n"),
+            (
+                "a/go.mod",
+                "module example.com/a\n\ngo 1.21\n\nrequire example.com/b v0.0.0\n\nreplace example.com/b => ../b\n",
+            ),
+            ("b/go.mod", "module example.com/b\n\ngo 1.21\n"),
+            (
+                "b/calc/calc.go",
+                "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\nfunc Unused(a int) int {\n\treturn a * 2\n}\n",
+            ),
+            (
+                "a/a_test.go",
+                "package a\n\nimport (\n\t\"testing\"\n\n\t\"example.com/b/calc\"\n)\n\nfunc TestAdd(t *testing.T) {\n\tif calc.Add(1, 2) != 3 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n",
+            ),
+        ],
+        &["b/calc/calc.go"],
+    );
+    only_unused_skipped(&mutate_diff(go.path()), "Unused");
+}
+
+// @req(CP-65)
+#[test]
+fn diff_mutation_keeps_a_file_no_test_selects_in_scope_after_an_abstention() {
+    // No test imports `app/other.py`, but an import elsewhere could not be
+    // resolved, so a test may reach it that way: its mutants stay in
+    // scope. Without the abstention the file is skipped.
+    let files = |test_js: &'static str| {
+        [
+            ("app/__init__.py", ""),
+            ("app/other.py", "def mul(a, b):\n    return a * b\n"),
+            ("tests/test_x.py", "def test_x():\n    assert 1 == 1\n"),
+            ("web/x.test.js", test_js),
+        ]
+    };
+    let abstained = diff_repo(
+        &files(
+            "import { y } from './missing.js';\n\ntest('y', () => {\n  expect(y).toBe(1);\n});\n",
+        ),
+        &["app/other.py"],
+    );
+    let s = mutate_diff(abstained.path());
+    assert!(skipped(&s).is_empty(), "{s}");
+    assert!(
+        mutated(&s).contains(&("app/other.py".to_string(), 2)),
+        "{s}"
+    );
+    let clean = diff_repo(
+        &files("test('y', () => {\n  expect(1).toBe(1);\n});\n"),
+        &["app/other.py"],
+    );
+    assert_eq!(
+        skipped(&mutate_diff(clean.path())),
+        BTreeSet::from([(
+            String::new(),
+            "impact selects no test for this file".to_string()
+        )])
+    );
+}
+
+// @req(CP-65)
+#[test]
+fn a_helper_defined_twice_in_one_file_is_credited_to_neither_definition() {
+    // `src/testing.rs` defines `check_sum` at the top level (no assertion)
+    // and again in its inline test module (asserting). `calc.rs` imports
+    // the top-level one: `lax` asserts nothing and is reported.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+            ),
+            ("src/lib.rs", "pub mod calc;\n#[cfg(test)]\nmod testing;\n"),
+            (
+                "src/testing.rs",
+                "pub fn check_sum(a: i32, b: i32) {\n    let _ = (a, b);\n}\n\n#[cfg(test)]\nmod tests {\n    fn check_sum(a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n\n    #[test]\n    fn own() {\n        check_sum(1, 1);\n    }\n}\n",
+            ),
+            (
+                "src/calc.rs",
+                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::testing::check_sum;\n\n    #[test]\n    fn lax() {\n        check_sum(add(1, 2), 3);\n    }\n}\n",
+            ),
+        ],
+    );
+    let report = scan(root);
+    assert!(
+        assertionless(&report, "src/calc.rs").contains("lax"),
+        "{report}"
+    );
+
+    // Python: a free `check` and a method `check` in one module.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        &[
+            ("app/__init__.py", ""),
+            ("app/calc.py", "def add(a, b):\n    return a + b\n"),
+            (
+                "tests/test_calc.py",
+                "from app.calc import add\n\n\nclass Checker:\n    def check(self, a, b):\n        assert a == b\n\n\ndef check(a, b):\n    return a == b\n\n\ndef test_lax():\n    check(add(1, 2), 3)\n",
+            ),
+        ],
+    );
+    let report = scan(root);
+    assert!(
+        assertionless(&report, "tests/test_calc.py").contains("test_lax"),
+        "{report}"
+    );
+
+    // JavaScript: likewise.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        &[
+            (
+                "src/calc.js",
+                "export function add(a, b) {\n  return a + b;\n}\n",
+            ),
+            (
+                "test/calc.test.js",
+                "import { add } from '../src/calc.js';\n\nclass Checker {\n  check(a, b) {\n    expect(a).toBe(b);\n  }\n}\n\nfunction check(a, b) {\n  return a === b;\n}\n\ntest('lax', () => {\n  check(add(1, 2), 3);\n});\n",
+            ),
+        ],
+    );
+    let report = scan(root);
+    assert!(
+        assertionless(&report, "test/calc.test.js").contains("lax"),
+        "{report}"
+    );
+}

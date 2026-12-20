@@ -637,7 +637,7 @@ impl PackageIndex {
             micros: started.elapsed().as_micros() as u64,
         };
         for item in extracted {
-            let Some((scope, share, typed, mut h, classes, _, _)) = item else {
+            let Some((scope, share, typed, mut h, classes, file_syms, _)) = item else {
                 continue;
             };
             {
@@ -669,6 +669,12 @@ impl PackageIndex {
                         h.uncond_calls.clear();
                     }
                     Share::All => {}
+                }
+                // A helper the file defines twice (in two inline modules,
+                // or as a function and a method) is not shared: which one
+                // a call names is unknown.
+                if let Some(sym) = &file_syms {
+                    h.asserting.retain(|n| !sym.redefined.contains(n));
                 }
                 if h.is_empty() {
                     continue;
