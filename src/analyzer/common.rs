@@ -298,13 +298,24 @@ pub(crate) fn is_placeholder_message(text: &str, generic: bool) -> bool {
 /// (`mockUser`, `FakeClock`, `stub_api`, `Stub`), so `stubborn_retry` and
 /// `faker` are not.
 pub(crate) fn is_mock_name(name: &str) -> bool {
+    let boundary = |rest: &str| {
+        rest.chars()
+            .next()
+            .is_none_or(|c| c == '_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+    };
     ["mock", "fake", "stub"].iter().any(|p| {
-        name.len() >= p.len()
-            && name.is_char_boundary(p.len())
-            && name[..p.len()].eq_ignore_ascii_case(p)
-            && name[p.len()..]
-                .chars()
-                .next()
-                .is_none_or(|c| c == '_' || c.is_ascii_uppercase() || c.is_ascii_digit())
+        if name.len() < p.len()
+            || !name.is_char_boundary(p.len())
+            || !name[..p.len()].eq_ignore_ascii_case(p)
+        {
+            return false;
+        }
+        let rest = &name[p.len()..];
+        // `mockedPayment`, `fakesRepo`, `stubbedClock`: an inflection still
+        // names a double; `mockery` or `faker` does not end a word.
+        boundary(rest)
+            || ["ed", "s", "ing", "bed"]
+                .iter()
+                .any(|sfx| rest.starts_with(sfx) && boundary(&rest[sfx.len()..]))
     })
 }

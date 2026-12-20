@@ -54,7 +54,7 @@ fn walk(
                             req_ids.push(id);
                         }
                     }
-                    let receivers = go_param_names(node, source);
+                    let receivers = go_test_handles(node, source);
                     skipped = has_go_skip_call(body, source, &receivers);
                     if skipped {
                         out.findings.push(make_finding(
@@ -200,6 +200,66 @@ fn go_param_names(func: Node<'_>, source: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// The test's handles: its parameters, the parameters of nested function
+/// literals typed `*testing.T`, `*testing.B`, `*testing.F` or `testing.TB`
+/// (`t.Run("case", func(st *testing.T) { .. })`), and locals bound from a
+/// handle (`tb := testing.TB(t)`, `tt := t`).
+fn go_test_handles(func: Node<'_>, source: &str) -> Vec<String> {
+    let mut names = go_param_names(func, source);
+    if let Some(body) = func.child_by_field_name("body") {
+        collect_go_handles(body, source, &mut names);
+    }
+    names
+}
+
+fn collect_go_handles(node: Node<'_>, source: &str, names: &mut Vec<String>) {
+    match node.kind() {
+        "func_literal" => {
+            if let Some(params) = node.child_by_field_name("parameters") {
+                let mut c = params.walk();
+                for p in params.named_children(&mut c) {
+                    let ty = p
+                        .child_by_field_name("type")
+                        .map(|t| node_text(t, source).replace(' ', ""))
+                        .unwrap_or_default();
+                    if matches!(
+                        ty.as_str(),
+                        "*testing.T" | "*testing.B" | "*testing.F" | "testing.TB"
+                    ) {
+                        let mut pc = p.walk();
+                        for n in p.children_by_field_name("name", &mut pc) {
+                            names.push(node_text(n, source).to_string());
+                        }
+                    }
+                }
+            }
+        }
+        "short_var_declaration" | "assignment_statement" => {
+            let right = node
+                .child_by_field_name("right")
+                .map(|r| node_text(r, source).replace(' ', ""))
+                .unwrap_or_default();
+            let inner = right
+                .strip_prefix("testing.TB(")
+                .and_then(|r| r.strip_suffix(')'))
+                .unwrap_or(&right);
+            if names.iter().any(|n| n == inner)
+                && let Some(left) = node.child_by_field_name("left")
+            {
+                let text = node_text(left, source).trim().to_string();
+                if !text.contains(',') {
+                    names.push(text);
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut c = node.walk();
+    for child in node.named_children(&mut c) {
+        collect_go_handles(child, source, names);
+    }
 }
 
 /// Whether `receiver` is the test's own handle: one of its parameters, or a

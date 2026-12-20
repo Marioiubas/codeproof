@@ -692,3 +692,322 @@ fn a_call_expected_to_raise_is_not_an_ignored_return() {
         "{k:?}"
     );
 }
+
+fn git_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap()
+}
+
+/// A CP010 case without a base and a CP014 pair with one.
+fn hermetic_corpus(root: &Path) {
+    project(
+        &root.join("CP010/p/head"),
+        UNEXECUTED,
+        "test_command = \"true\"",
+    );
+    write(
+        &root.join("CP010/cases.toml"),
+        "rule = \"CP010\"\n[[case]]\nid = \"p\"\nlabel = \"positive\"\nlanguage = \"typescript\"\nproject = \"p\"\ncoverage = \"coverage/lcov.info\"\norigin = \"authored\"\n",
+    );
+    for (name, cmd) in [("p", "false"), ("n", "true")] {
+        let d = root.join("CP014").join(name);
+        project(
+            &d.join("base"),
+            EXECUTED,
+            &format!("test_command = \"{cmd}\""),
+        );
+        project(
+            &d.join("head"),
+            EXECUTED,
+            &format!("test_command = \"{cmd}\""),
+        );
+        write(
+            &d.join("head/src/expiry.ts"),
+            "export function isExpired(exp: number): boolean {\n  return exp <= 100;\n}\n",
+        );
+    }
+    write(
+        &root.join("CP014/cases.toml"),
+        "rule = \"CP014\"\n[[case]]\nid = \"dp\"\nlabel = \"positive\"\nlanguage = \"typescript\"\nproject = \"p\"\ncoverage = \"coverage/lcov.info\"\norigin = \"authored\"\n[[case]]\nid = \"dn\"\nlabel = \"negative\"\nlanguage = \"typescript\"\nproject = \"n\"\ncoverage = \"coverage/lcov.info\"\norigin = \"authored\"\n",
+    );
+}
+
+// @req(CP-64)
+#[test]
+fn project_cases_never_touch_the_callers_repository_config_or_ignores() {
+    let t = tempfile::tempdir().unwrap();
+    let corpus_dir = t.path().join("corpus");
+    hermetic_corpus(&corpus_dir);
+    // A repository the caller's environment points at.
+    let victim = t.path().join("victim");
+    write(&victim.join("a"), "keep\n");
+    git_in(&victim, &["init", "-q"]);
+    git_in(&victim, &["add", "-A"]);
+    git_in(&victim, &["commit", "-q", "-m", "one"]);
+    // A host whose global config runs a failing hook, and an enclosing
+    // repository (TMPDIR inside it) that ignores every TypeScript file.
+    let hook_dir = t.path().join("hooks");
+    write(&hook_dir.join("pre-commit"), "#!/bin/sh\nexit 1\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            hook_dir.join("pre-commit"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let global = t.path().join("gitconfig");
+    write(
+        &global,
+        &format!("[core]\n\thooksPath = {}\n", hook_dir.display()),
+    );
+    let host = t.path().join("host");
+    write(&host.join(".gitignore"), "*.ts\n*.toml\n");
+    git_in(&host, &["init", "-q"]);
+    fs::create_dir_all(host.join("tmp")).unwrap();
+
+    let envs: [Vec<(&str, PathBuf)>; 2] = [
+        vec![("GIT_DIR", victim.join(".git"))],
+        vec![
+            ("GIT_INDEX_FILE", victim.join(".git/index")),
+            ("GIT_CONFIG_GLOBAL", global.clone()),
+            ("TMPDIR", host.join("tmp")),
+        ],
+    ];
+    for env in &envs {
+        let mut cmd = Command::new(bin());
+        cmd.args([
+            "bench", "--suite", "accuracy", "--format", "json", "--corpus",
+        ])
+        .arg(&corpus_dir)
+        .current_dir(repo())
+        .env("NO_COLOR", "1");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let o = cmd.output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_ne!(o.status.code(), Some(2), "{env:?}: {err}");
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json report");
+        for (rule, want) in [("CP010", (1, 1, 0, 0)), ("CP014", (1, 1, 1, 1))] {
+            let m = v["per_rule"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["rule_id"] == rule)
+                .unwrap();
+            let got = (
+                m["expected"].as_u64().unwrap(),
+                m["tp"].as_u64().unwrap(),
+                m["negatives"].as_u64().unwrap(),
+                m["tn"].as_u64().unwrap(),
+            );
+            assert_eq!(
+                got,
+                (want.0, want.1, want.2, want.3),
+                "{rule} under {env:?}: {err}"
+            );
+        }
+    }
+    // The victim keeps its one commit and a readable index.
+    let count = git_in(&victim, &["rev-list", "--count", "HEAD"]);
+    assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "1");
+    assert!(git_in(&victim, &["status", "--porcelain"]).status.success());
+}
+
+// @req(CP-64)
+#[test]
+fn the_loader_reads_only_the_corpus_and_ids_are_plain() {
+    let files = [("rust/p.rs", TODO_RS)];
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let refused = [
+        file_case("a", "positive", "../outside.rs", "origin = \"authored\""),
+        file_case(
+            "a",
+            "positive",
+            outside.path().to_str().unwrap(),
+            "origin = \"authored\"",
+        ),
+    ];
+    for manifest in &refused {
+        let err = load_err("CP001", manifest, &files);
+        assert!(err.contains("relative path inside"), "{err}");
+    }
+    let err = load_err(
+        "CP001",
+        &file_case("t|1", "positive", "rust/p.rs", "origin = \"authored\""),
+        &files,
+    );
+    assert!(err.contains("letters, digits"), "{err}");
+    // A commit hash in the fragment or query does not pin the excerpt.
+    for src in [
+        format!("https://github.com/o/r/blob/main/a.py#{SHA}"),
+        format!("https://github.com/o/r/blob/main/a.py?ref={SHA}"),
+    ] {
+        let err = load_err(
+            "CP001",
+            &file_case(
+                "a",
+                "positive",
+                "rust/p.rs",
+                &format!("origin = \"real\"\nsource = \"{src}\"\nlicense = \"MIT\""),
+            ),
+            &files,
+        );
+        assert!(err.contains("pinned to a commit"), "{src}: {err}");
+    }
+    #[cfg(unix)]
+    {
+        let t = corpus(
+            "CP001",
+            &file_case("a", "positive", "rust/link.rs", "origin = \"authored\""),
+            &files,
+        );
+        std::os::unix::fs::symlink(outside.path(), t.path().join("CP001/rust/link.rs")).unwrap();
+        let err = format!("{:#}", cases::load(t.path()).unwrap_err());
+        assert!(err.contains("symbolic link"), "{err}");
+    }
+}
+
+// @req(CP-64)
+#[test]
+fn check_is_only_for_the_accuracy_markdown_and_reports_a_missing_file() {
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("out.json");
+    let (code, _, err) = run(
+        &repo(),
+        &[
+            "bench",
+            "--suite",
+            "regression",
+            "--format",
+            "json",
+            "--output",
+            out.to_str().unwrap(),
+            "--check",
+        ],
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("--suite accuracy --format markdown"), "{err}");
+    let c = corpus(
+        "CP017",
+        &file_case("x", "negative", "rust/n.rs", "origin = \"authored\""),
+        &[("rust/n.rs", REAL_RS)],
+    );
+    let missing = t.path().join("missing.md");
+    let (code, _, err) = run(
+        &repo(),
+        &[
+            "bench",
+            "--suite",
+            "accuracy",
+            "--corpus",
+            c.path().to_str().unwrap(),
+            "--format",
+            "markdown",
+            "--output",
+            missing.to_str().unwrap(),
+            "--check",
+        ],
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("cannot read"), "{err}");
+    assert!(!missing.exists());
+}
+
+// @req(CP-64)
+#[test]
+fn review_fixes_keep_what_0_35_detected() {
+    let begin = |kind: &str| format!("-----BEGIN {kind}PRIVATE {}-----", "KEY");
+    let end = |kind: &str| format!("-----END {kind}PRIVATE {}-----", "KEY");
+    let body = "MIIEpAIBAAKCAQEAbench0legacy0rsa0value0not0real0000000000000000";
+    // Legacy encrypted RSA: headers and a blank line before the body.
+    let legacy = format!(
+        "KEY = \"\"\"{}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\n{body}\n{}\"\"\"\n",
+        begin("RSA "),
+        end("RSA ")
+    );
+    // Built from string pieces.
+    let split = format!(
+        "const KEY = \"{}\" +\n  \"\\n\" +\n  \"{body}\" +\n  \"{}\";\n",
+        begin(""),
+        end("")
+    );
+    // A header constant followed by unrelated code is still not a key.
+    let marker = format!(
+        "const BEGIN = \"{}\";\nconst averyveryverylongidentifiernamethatislongerthanthirtytwo = 1;\n",
+        begin("")
+    );
+    let k = scan_kinds(&[
+        ("src/legacy.py", &legacy),
+        ("src/split.js", &split),
+        ("src/marker.js", &marker),
+        (
+            "src/svc.js",
+            "export function mockedPayment() { return 1; }\nexport function fakesRepo() { return 2; }\nexport function mockeryHelp() { return 3; }\n",
+        ),
+        (
+            "tests/await.test.ts",
+            "import { load } from '../src/load';\n\ntest('strong awaited', async () => {\n  const v = await load();\n  expect(v).toBeDefined();\n  await expect(v).toEqual({ a: 1 });\n});\n",
+        ),
+        (
+            "tests/weak.test.ts",
+            "import { load } from '../src/load';\n\ntest('weak awaited', async () => {\n  const v = await load();\n  await expect(v).toBeDefined();\n});\n",
+        ),
+        (
+            "src/load.ts",
+            "export async function load() { return { a: 1 }; }\n",
+        ),
+        (
+            "tests/read.test.ts",
+            "import { load } from '../src/load';\n\ntest('read inside callback', async () => {\n  const want = [1, 2];\n  await new Promise<void>((r) => setTimeout(() => { want.join(','); r(); }, 0));\n  expect(want).toEqual([1, 2]);\n});\n",
+        ),
+        (
+            "pkg/sub_test.go",
+            "package pkg\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) {\n\tt.Run(\"case\", func(st *testing.T) {\n\t\tst.Skip(\"flaky\")\n\t\tif Add(1, 1) != 2 {\n\t\t\tst.Fatal(\"math\")\n\t\t}\n\t})\n}\n",
+        ),
+        (
+            "pkg/alias_test.go",
+            "package pkg\n\nimport \"testing\"\n\nfunc TestAlias(t *testing.T) {\n\ttb := testing.TB(t)\n\ttb.Skip(\"later\")\n\tif Add(1, 1) != 2 {\n\t\tt.Fatal(\"math\")\n\t}\n}\n",
+        ),
+        (
+            "pkg/add.go",
+            "package pkg\n\nfunc Add(a, b int) int { return a + b }\n",
+        ),
+        (
+            "tests/test_awaits.py",
+            "from unittest import mock\nfrom app import notify\n\nasync def test_sends():\n    sender = mock.AsyncMock()\n    await notify(sender, 'hi')\n    sender.send.assert_awaited_once()\n",
+        ),
+    ]);
+    assert!(has(&k, "src/legacy.py", "hardcoded_secret"), "{k:?}");
+    assert!(has(&k, "src/split.js", "hardcoded_secret"), "{k:?}");
+    assert!(!has(&k, "src/marker.js", "hardcoded_secret"), "{k:?}");
+    let mocks: Vec<_> = k
+        .iter()
+        .filter(|(f, kd)| f == "src/svc.js" && kd == "mocked_production")
+        .collect();
+    assert_eq!(
+        mocks.len(),
+        2,
+        "mockedPayment and fakesRepo, not mockeryHelp: {k:?}"
+    );
+    assert!(!has(&k, "tests/await.test.ts", "weak_oracle"), "{k:?}");
+    assert!(has(&k, "tests/weak.test.ts", "weak_oracle"), "{k:?}");
+    assert!(
+        has(&k, "tests/read.test.ts", "disconnected_assertion"),
+        "a read-only call in a callback writes nothing: {k:?}"
+    );
+    assert!(has(&k, "pkg/sub_test.go", "skipped_test"), "{k:?}");
+    assert!(has(&k, "pkg/alias_test.go", "skipped_test"), "{k:?}");
+    assert!(
+        !has(&k, "tests/test_awaits.py", "assertionless_test"),
+        "{k:?}"
+    );
+}

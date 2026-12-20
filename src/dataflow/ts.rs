@@ -625,6 +625,38 @@ pub(super) fn handle_expression_statement<'a>(
     collect_assertions_in_node(inner, source, symbols, state);
 }
 
+/// Methods that change the receiver in place (arrays, maps, sets, dates).
+const MUTATORS: &[&str] = &[
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "set",
+    "add",
+    "delete",
+    "clear",
+    "append",
+    "assign",
+    "setTime",
+    "setFullYear",
+    "setMonth",
+    "setDate",
+    "setHours",
+    "setMinutes",
+    "setSeconds",
+    "setMilliseconds",
+    "resolve",
+    "reject",
+    "next",
+    "write",
+    "emit",
+];
+
 /// Identifiers assigned, updated or mutated (`x.push(..)`, `x.k = ..`)
 /// inside a function nested in `node`.
 fn collect_callback_written_locals(
@@ -644,9 +676,15 @@ fn collect_callback_written_locals(
                 node.child_by_field_name("left")
             }
             "update_expression" => node.child_by_field_name("argument"),
+            // Only a mutating method writes: `want.join(",")` or
+            // `n.toFixed()` inside a callback leaves the local as it was.
             "call_expression" => node
                 .child_by_field_name("function")
                 .filter(|f| f.kind() == "member_expression")
+                .filter(|f| {
+                    f.child_by_field_name("property")
+                        .is_some_and(|p| MUTATORS.contains(&node_text(p, source)))
+                })
                 .and_then(|f| f.child_by_field_name("object")),
             _ => None,
         };

@@ -13,10 +13,10 @@ Accuracy I: every rule measured. Every rule, and every language a rule applies t
   - The suite exits 1, naming each gap, when a rule has fewer than 15 positive or 15 negative cases, or a (rule, language) pair the registry lists has fewer than 15 cases.
 - **Per-rule and per-language metrics:** specificity and negatives per rule, a new (rule, language) table, and real versus authored counts.
 - **`bench --format markdown`** for the accuracy suite writes a deterministic report (no timings) listing every misclassified case. **`--check`** compares it with the file at `--output` and exits 1 if they differ. CI runs `bench --suite accuracy --format markdown --output docs/ACCURACY.md --check`.
-- 13 tests (CP-64): the loader's refusals, counting, project cases, the minimum-count gate, the committed corpus and ACCURACY.md, and one test per detector fix below, each paired with a control that must still be detected.
+- 18 tests (CP-64): the loader's refusals, counting, project cases and their isolation from the caller's git setup, the minimum-count gate, `--check`, the committed corpus and ACCURACY.md, and one test per detector fix below, each paired with a control that must still be detected.
 
 ### Changed (detector fixes from triaging the first measurement)
-The first full run found 181 false positives and 315 false negatives. Four review passes, one per group of rules, sorted every disagreement by the docs/RULES.md definitions alone. They found 14 label errors, and no case was relabelled to agree with the detector. The fixes below took the false positives to 151 and the false negatives to 308. Because these rules were changed on the cases that exposed their errors, their rows are optimistic, and ACCURACY.md says so.
+The first full run found 181 false positives and 315 false negatives. Four review passes, one per group of rules, sorted every disagreement by the docs/RULES.md definitions alone. They found 14 label errors, and no case was relabelled to agree with the detector. The fixes below took the false positives to 151 and the false negatives to 307. Because these rules were changed on the cases that exposed their errors, their rows are optimistic, and ACCURACY.md says so.
 - **CP006:** in JS/TS, Go and Java a mock name must end a word (`mockUser`, not `mockupLayout`), as Python and Rust already required. `conftest.py` is test support.
 - **CP002:** a Go `.Skip()`, `.SkipNow()` or `.Skipf()` counts only on the test's own handle (a parameter, or a suite's `s.T()`), not on `lexer.Skip()`.
 - **CP007:** a PEM header is a secret only when key material follows it, so a parser's `BEGIN … PRIVATE KEY` constant is not. EC, OpenSSH and encrypted private keys are now detected too.
@@ -31,6 +31,17 @@ The first full run found 181 false positives and 315 false negatives. Four revie
 - **CP010:** a mapped file with no instrumented line (an empty `__init__.py`) is not "never executed".
 
 ### Fixed (triage, corpus)
+- An adversarial review of this release, run before merging, found the following problems. Each now has a regression test.
+  - **Project cases are isolated from the caller.** They ran git with the caller's environment: with `GIT_DIR` or `GIT_INDEX_FILE` set (as git hooks set them), the bench committed to, or corrupted the index of, another repository. Host hooks and global config also ran. Bench git now drops those variables, reads no global or system config, and runs no hooks. Every project case is also its own repository, so a `.gitignore` in a directory enclosing `TMPDIR` cannot hide its files.
+  - **The loader reads only the corpus.** A case path must be relative, without `..` and without symbolic links. A source is pinned only by a commit hash in its path, not its query or fragment. An id is letters, digits, `.`, `_` and `-`, so it cannot break ACCURACY.md's tables.
+  - **`--check` is for the accuracy markdown.** With other suites or formats, whose output carries timings, it is refused with exit 2. An unreadable file is reported as such, not as "out of date".
+  - **Detector fixes that had lost true positives 0.35 found:**
+    - CP015: `await expect(..)` and `return expect(..)` are matchers again.
+    - CP007: the key body is found after legacy `Proc-Type:`/`DEK-Info:` headers, a blank line, string concatenation or line continuations; a following line must be base64 only.
+    - CP009/CP012: only a mutating method (`push`, `set`, `add` and similar) called in a callback counts as writing a local; `want.join(',')` does not.
+    - CP002: a skip through a subtest's handle (`t.Run(.., func(st *testing.T) { st.Skip() })`) or an alias (`tb := testing.TB(t)`) counts.
+    - CP006: `mockedPayment`, `fakesRepo` and `stubbedClock` are mock names; `mockery` is not.
+  - CP003: `assert_awaited_once`, `assert_awaited_with`, `assert_any_await` and `assert_has_awaits` count.
 - 14 label errors, each recorded in the case's `note`. In 13 cases another rule's defect was present by its definition and was added to `also`. In one, an excerpt had dropped its final assertion; it was restored from the pinned source.
 - The 25 detections the 0.35 embedded suites counted as wrong-rule false positives were triaged by definition: each is a real CP003 or CP009 defect, recorded as unscored (`EMBEDDED_ALSO`) rather than counted as an extra true positive, because they were found after seeing the detector's output. The regression and dev suites now have no false positive.
 

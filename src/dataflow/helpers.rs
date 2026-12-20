@@ -852,7 +852,7 @@ pub fn python_enclosing_class(node: Node<'_>, source: &str) -> Option<String> {
 /// modules and snapshot matchers. A helper merely named `assert_*` is not
 /// credited by its name: it counts only once resolved and seen to assert.
 pub fn python_call_asserts(call_text: &str) -> bool {
-    const MOCK_ASSERTS: [&str; 10] = [
+    const MOCK_ASSERTS: [&str; 14] = [
         "assert_called",
         "assert_called_once",
         "assert_called_with",
@@ -861,6 +861,10 @@ pub fn python_call_asserts(call_text: &str) -> bool {
         "assert_any_call",
         "assert_has_calls",
         "assert_awaited",
+        "assert_awaited_once",
+        "assert_awaited_with",
+        "assert_any_await",
+        "assert_has_awaits",
         "assert_awaited_once_with",
         "assert_not_awaited",
     ];

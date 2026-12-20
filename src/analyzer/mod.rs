@@ -897,7 +897,7 @@ fn detect_hardcoded_secrets(source: &str, file: &str, out: &mut FileAnalysis) {
         }
 
         if pem_begins_key(raw_line, pem_tail)
-            && pem_has_key_body(raw_line, lines.get(idx + 1).copied(), pem_tail)
+            && pem_has_key_body(raw_line, &lines[idx + 1..], pem_tail)
         {
             out.findings.push(Finding {
                 kind: FindingKind::HardcodedSecret,
@@ -955,7 +955,7 @@ fn pem_begins_key(line: &str, tail: &str) -> bool {
 /// on the rest of its line (after an escaped `\n`) or on the next line. A
 /// bare header (`BEGIN_PRIVATE_KEY = "-----BEGIN …-----"`, a parser
 /// constant, or a header an encoder writes) carries no key.
-fn pem_has_key_body(line: &str, next: Option<&str>, tail: &str) -> bool {
+fn pem_has_key_body(line: &str, following: &[&str], tail: &str) -> bool {
     let after = line
         .find(tail)
         .map(|i| &line[i + tail.len()..])
@@ -973,7 +973,34 @@ fn pem_has_key_body(line: &str, next: Option<&str>, tail: &str) -> bool {
         }
         best >= 32
     };
-    run(&after.replace("\\n", " ")) || next.is_some_and(run)
+    if run(&after.replace("\\n", " ")) {
+        return true;
+    }
+    // The body may follow a few lines on: after legacy encryption headers
+    // (`Proc-Type:`, `DEK-Info:`), a blank line, or string-building noise
+    // (`"\n" +`, `""`). The first other line decides.
+    for next in following.iter().take(8) {
+        let t = next.trim();
+        // Quotes, concatenation and escapes go; spaces stay, so `const
+        // name = 1` never reads as one base64 run.
+        let stripped: String = t
+            .replace("\\n", "")
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\'' | '`' | '+' | ',' | ';' | '(' | ')' | '\\'))
+            .collect();
+        let bare = stripped.trim();
+        let header = bare.starts_with("Proc-Type:") || bare.starts_with("DEK-Info:");
+        if bare.is_empty() || header {
+            continue;
+        }
+        // A body line is base64 and nothing else (once quotes and
+        // concatenation are gone): a long identifier is not key material.
+        return bare.len() >= 32
+            && bare
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='));
+    }
+    false
 }
 
 fn has_prefixed_token(
@@ -1174,8 +1201,10 @@ fn classify_assertion_line(line: &str) -> Option<OracleStrength> {
 
     // JavaScript / TypeScript expect(...) matchers. A method `.expect(`
     // (Rust's `Result::expect`, `x.expect("msg")`) is not a matcher.
-    if compact.match_indices("expect(").any(|(i, _)| {
-        compact[..i]
+    // The boundary is checked on the line with its spaces, so `await
+    // expect(` and `return expect(` are matchers.
+    if l.match_indices("expect(").any(|(i, _)| {
+        l[..i]
             .chars()
             .next_back()
             .is_none_or(|c| !(c == '.' || c == '_' || c.is_ascii_alphanumeric()))

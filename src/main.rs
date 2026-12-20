@@ -1420,6 +1420,14 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             ..
         } => {
             let suite: BenchSuite = suite.into();
+            // Only the accuracy markdown is free of timings; any other
+            // output differs on every run, so a check of it could never pass.
+            if check && !(suite == BenchSuite::Accuracy && matches!(format, TextFormat::Markdown)) {
+                eprintln!(
+                    "error: --check compares a generated document; use it with --suite accuracy --format markdown"
+                );
+                return Ok(ExitCode::from(2));
+            }
             let report = run_benchmark_suite(suite, corpus.as_deref())?;
             let rendered = match format {
                 TextFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),
@@ -1432,7 +1440,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let mut code = ExitCode::SUCCESS;
             match (check, output.as_deref()) {
                 (true, Some(path)) => {
-                    let committed = std::fs::read_to_string(path).unwrap_or_default();
+                    let committed = match std::fs::read_to_string(path) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            eprintln!("error: cannot read {}: {e}", path.display());
+                            return Ok(ExitCode::from(1));
+                        }
+                    };
                     if committed.replace("\r\n", "\n") != rendered {
                         eprintln!(
                             "error: {} is out of date; regenerate it without --check",

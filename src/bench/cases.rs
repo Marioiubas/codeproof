@@ -125,13 +125,39 @@ fn kind_of(spec: &str) -> Option<FindingKind> {
         .find(|k| k.rule_id().eq_ignore_ascii_case(spec.trim()))
 }
 
-/// A commit-pinned URL: it names a 40-hex-digit commit, so the excerpt can
-/// be found again whatever happens to the branch.
+/// A commit-pinned URL: an https URL whose path (not its query or fragment)
+/// names a 40-hex-digit commit, so the excerpt can be found again whatever
+/// happens to the branch.
 fn pinned(url: &str) -> bool {
-    url.starts_with("https://")
-        && url
-            .split(['/', '#', '?'])
-            .any(|part| part.len() == 40 && part.chars().all(|c| c.is_ascii_hexdigit()))
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let path = rest.split(['#', '?']).next().unwrap_or("");
+    let mut parts = path.split('/');
+    let host = parts.next().unwrap_or("");
+    !host.is_empty()
+        && parts.any(|part| part.len() == 40 && part.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Resolves a manifest path inside the rule's directory, refusing an
+/// absolute path, `..`, or a symbolic link: a case reads only the corpus.
+fn inside(rd: &Path, rel: &str, at: &str) -> Result<std::path::PathBuf> {
+    let p = Path::new(rel);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        bail!("{at}: `{rel}` must be a relative path inside the rule's directory");
+    }
+    let full = rd.join(p);
+    let mut cur = rd.to_path_buf();
+    for c in p.components() {
+        cur.push(c);
+        if std::fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!("{at}: `{rel}` goes through a symbolic link");
+        }
+    }
+    Ok(full)
 }
 
 /// Loads every case under `dir`, refusing a malformed or unpinned one: a
@@ -173,6 +199,14 @@ pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
         }
         for e in m.cases {
             let at = format!("{} case `{}`", mf.display(), e.id);
+            if e.id.is_empty()
+                || !e
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                bail!("{at}: an id is letters, digits, `.`, `_` and `-` only");
+            }
             if !ids.insert(e.id.clone()) {
                 bail!("{at}: duplicate id");
             }
@@ -225,7 +259,7 @@ pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
                         .path
                         .clone()
                         .ok_or_else(|| anyhow::anyhow!("{at}: a file case needs `path`"))?;
-                    let fp = rd.join(f);
+                    let fp = inside(&rd, f, &at)?;
                     let source = std::fs::read_to_string(&fp)
                         .with_context(|| format!("{at}: Failed to read {}", fp.display()))?;
                     Subject::File { path, source }
@@ -234,7 +268,7 @@ pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
                     if e.path.is_some() {
                         bail!("{at}: `path` belongs to file cases");
                     }
-                    let pd = rd.join(p);
+                    let pd = inside(&rd, p, &at)?;
                     let head = pd.join("head");
                     if !head.is_dir() {
                         bail!("{at}: {} has no head/ directory", pd.display());
@@ -268,7 +302,14 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let dst = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            bail!(
+                "{} is a symbolic link: a case's files must be in the corpus",
+                entry.path().display()
+            );
+        }
+        if ft.is_dir() {
             copy_tree(&entry.path(), &dst)?;
         } else {
             std::fs::copy(entry.path(), &dst)?;
@@ -277,9 +318,16 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Runs git inside a case's temporary repository and nowhere else. The
+/// hardened command drops `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`
+/// (which would point it at another repository) and disables hooks; the
+/// host's global and system configuration is not read either, so the result
+/// does not depend on the machine the suite runs on.
 fn git(dir: &Path, args: &[&str]) -> Result<()> {
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
+    let out = crate::git::hardened_git(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap_or(dir))
         .args([
             "-c",
             "user.name=bench",
@@ -314,9 +362,12 @@ pub fn run_project(
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("p");
     std::fs::create_dir_all(&root)?;
+    // Always a repository of its own, so a `.gitignore` in a directory
+    // enclosing the temporary directory (TMPDIR inside a checkout) never
+    // hides the case's files.
+    git(&root, &["init", "-q"])?;
     if let Some(base) = base {
         copy_tree(base, &root)?;
-        git(&root, &["init", "-q"])?;
         git(&root, &["add", "-A"])?;
         git(&root, &["commit", "-q", "-m", "base"])?;
         // The head replaces the tree; .git stays.

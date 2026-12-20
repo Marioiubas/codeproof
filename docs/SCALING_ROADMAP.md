@@ -752,6 +752,7 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - Many triaged errors are known detector limits, left in the measurement rather than fixed here. Examples: CP006 checks function names but not classes, constants or fields; CP005 skips test code; CP012 suppresses every discarded call once any production-derived assertion exists; CP015's weak-assertion vocabulary is incomplete. Recall below 50% for CP005, CP006, CP009 and CP012 is the measured state, not a target.
 - Each project case runs tests only when it names a `test_command`, so results do not depend on the installed toolchains. Runtime evidence in the corpus is therefore either a configured command (`true`, `false`, or a script) or none.
 - The "11 known false positives" were the embedded suites' wrong-rule detections; with 0.35's larger dev suite there were 25. All were real CP003 or CP009 defects by definition, and are recorded as unscored rather than counted as true positives.
+- An adversarial review before merging found that bench project cases inherited the caller's git environment and enclosing `.gitignore`, that the loader accepted paths outside the corpus, and that four of the detector fixes had lost true positives 0.35 found (CP015 `await expect`, CP007 legacy encrypted keys, CP002 subtest handles, CP009 read-only calls in callbacks). All were fixed with regression tests before release (see the changelog).
 
 ---
 
