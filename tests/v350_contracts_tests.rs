@@ -888,8 +888,8 @@ fn compat_fixtures_are_all_committed_and_hold_only_public_keys() {
         let dir = fixture(ver);
         for key in ["gate.pub.pem", "reviewer.pub.pem"] {
             let p = dir.join(key);
-            let text = std::fs::read_to_string(&p)
-                .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            let text =
+                std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
             assert!(
                 text.starts_with("-----BEGIN PUBLIC KEY-----"),
                 "{} is not a public key",
