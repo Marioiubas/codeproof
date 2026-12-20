@@ -56,6 +56,10 @@ pub struct FileSymbols {
     /// never credited.
     #[serde(default)]
     pub rebound: BTreeSet<String>,
+    /// Kotlin, C#, Ruby: the classes, objects, interfaces, structs, records
+    /// and Ruby modules the file declares (Ruby also as written, `A::B`).
+    #[serde(default)]
+    pub types: BTreeSet<String>,
 }
 
 /// One import binding.
@@ -107,8 +111,11 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
             }
             Language::Java => java_node(n, source, &mut s, &mut binds),
             Language::Go => go_node(n, source, &mut s, &mut binds),
+            Language::Kotlin => kotlin_node(n, source, &mut s, &mut binds),
+            Language::CSharp => csharp_node(n, source, &mut s, &mut binds),
+            Language::Ruby => ruby_node(n, source, &mut s, &mut binds),
             // Not indexed yet: helpers resolve within a directory scope.
-            Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => {}
+            Language::Rust => {}
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
@@ -712,6 +719,243 @@ fn go_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<
     }
 }
 
+/// A dotted name as written, without whitespace or backquotes.
+fn dotted(n: Node<'_>, source: &str) -> String {
+    node_text(n, source)
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '`')
+        .collect()
+}
+
+fn capitalized(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+fn kotlin_node(
+    n: Node<'_>,
+    source: &str,
+    s: &mut FileSymbols,
+    binds: &mut BTreeMap<String, usize>,
+) {
+    match n.kind() {
+        "identifier" => {
+            let t = node_text(n, source).trim().trim_matches('`');
+            // Capitalized names (classes of the package used without an
+            // import) and the names of called functions.
+            let callee = n
+                .parent()
+                .is_some_and(|p| p.kind() == "call_expression" && p.child(0) == Some(n));
+            if capitalized(t) || callee {
+                s.references.insert(t.to_string());
+            }
+        }
+        "function_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().trim_matches('`').to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "class_declaration" | "object_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                s.types
+                    .insert(node_text(name, source).trim().trim_matches('`').to_string());
+            }
+        }
+        "package_header" => {
+            let mut w = n.walk();
+            if let Some(q) = n
+                .named_children(&mut w)
+                .find(|c| c.kind() == "qualified_identifier")
+            {
+                s.package = Some(dotted(q, source));
+            }
+        }
+        "import" => {
+            let mut w = n.walk();
+            let kids: Vec<Node<'_>> = n.children(&mut w).collect();
+            let Some(q) = kids.iter().find(|c| c.kind() == "qualified_identifier") else {
+                return;
+            };
+            let path = dotted(*q, source);
+            let line = line_of(n);
+            if kids.iter().any(|c| c.kind() == "*") {
+                s.imports.push(Import {
+                    local: "*".into(),
+                    spec: path,
+                    kind: ImportKind::Star,
+                    line,
+                });
+                return;
+            }
+            let alias = kids
+                .iter()
+                .skip_while(|c| c.kind() != "as")
+                .find(|c| c.kind() == "identifier")
+                .map(|a| node_text(*a, source).trim().trim_matches('`').to_string());
+            let last = path.rsplit('.').next().unwrap_or(&path).to_string();
+            s.imports.push(Import {
+                local: alias.unwrap_or(last),
+                spec: path,
+                kind: ImportKind::Module,
+                line,
+            });
+        }
+        _ => {}
+    }
+}
+
+fn csharp_node(
+    n: Node<'_>,
+    source: &str,
+    s: &mut FileSymbols,
+    binds: &mut BTreeMap<String, usize>,
+) {
+    match n.kind() {
+        "identifier" => {
+            let t = node_text(n, source).trim().trim_start_matches('@');
+            if capitalized(t) {
+                s.references.insert(t.to_string());
+            }
+        }
+        "method_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "class_declaration"
+        | "struct_declaration"
+        | "record_declaration"
+        | "record_struct_declaration"
+        | "interface_declaration"
+        | "enum_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                s.types.insert(node_text(name, source).trim().to_string());
+            }
+        }
+        "namespace_declaration" | "file_scoped_namespace_declaration" => {
+            if s.package.is_none()
+                && let Some(name) = n.child_by_field_name("name")
+            {
+                s.package = Some(dotted(name, source));
+            }
+        }
+        "using_directive" => {
+            let mut w = n.walk();
+            let kids: Vec<Node<'_>> = n.children(&mut w).collect();
+            let is_static = kids.iter().any(|c| c.kind() == "static");
+            let alias = n.child_by_field_name("name");
+            let Some(target) = kids.iter().rev().find(|c| {
+                c.is_named()
+                    && alias.is_none_or(|a| a.id() != c.id())
+                    && matches!(c.kind(), "identifier" | "qualified_name" | "generic_name")
+            }) else {
+                return;
+            };
+            let spec = dotted(*target, source);
+            let line = line_of(n);
+            let imp = match (alias, is_static) {
+                (Some(a), _) => Import {
+                    local: node_text(a, source).trim().to_string(),
+                    spec,
+                    kind: ImportKind::Module,
+                    line,
+                },
+                // `using static T;`: T's members, unqualified.
+                (None, true) => Import {
+                    local: "*".into(),
+                    spec,
+                    kind: ImportKind::Star,
+                    line,
+                },
+                // `using N;`: the types of namespace N.
+                (None, false) => Import {
+                    local: "*".into(),
+                    spec,
+                    kind: ImportKind::Module,
+                    line,
+                },
+            };
+            s.imports.push(imp);
+        }
+        _ => {}
+    }
+}
+
+fn ruby_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
+    match n.kind() {
+        "constant" => {
+            s.references.insert(node_text(n, source).trim().to_string());
+        }
+        "scope_resolution" => {
+            s.references.insert(dotted(n, source));
+        }
+        "method" | "singleton_method" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "class" | "module" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let full = dotted(name, source);
+                let last = full.rsplit("::").next().unwrap_or(&full).to_string();
+                s.types.insert(last);
+                s.types.insert(full);
+            }
+        }
+        "call" => {
+            if n.child_by_field_name("receiver").is_some() {
+                return;
+            }
+            let Some(m) = n.child_by_field_name("method") else {
+                return;
+            };
+            let m = node_text(m, source).trim();
+            if !matches!(m, "require" | "require_relative") {
+                return;
+            }
+            let Some(args) = n.child_by_field_name("arguments") else {
+                return;
+            };
+            let line = line_of(n);
+            let first = args.named_child(0);
+            let literal = first.filter(|f| {
+                f.kind() == "string" && {
+                    let mut w = f.walk();
+                    f.named_children(&mut w)
+                        .all(|c| c.kind() == "string_content")
+                }
+            });
+            match literal {
+                Some(f) if args.named_child_count() == 1 => {
+                    let path = unquote(node_text(f, source));
+                    s.imports.push(Import {
+                        local: "*".into(),
+                        spec: if m == "require_relative" {
+                            format!("./{path}")
+                        } else {
+                            path
+                        },
+                        kind: ImportKind::Star,
+                        line,
+                    });
+                }
+                _ => s.imports.push(Import {
+                    local: String::new(),
+                    spec: node_text(n, source).trim().chars().take(80).collect(),
+                    kind: ImportKind::Dynamic,
+                    line,
+                }),
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One file as the index sees it.
 pub struct IndexInput<'a> {
     pub rel_path: &'a str,
@@ -740,6 +984,9 @@ pub struct FileBindings {
     /// Bare names bound by an import to a definition that provably does
     /// not assert (Python and JavaScript only).
     pub shadowed: BTreeSet<String>,
+    /// Kotlin, C#, Ruby: names the file uses that resolve to a declaration
+    /// of the repository's production code (not test code), unambiguously.
+    pub production: BTreeSet<String>,
 }
 
 /// Why an import was not resolved.
@@ -782,7 +1029,10 @@ fn family(l: Language) -> Option<&'static str> {
         Language::JavaScript | Language::TypeScript | Language::Tsx => Some("javascript"),
         Language::Java => Some("java"),
         Language::Go => Some("go"),
-        Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => None,
+        Language::Kotlin => Some("kotlin"),
+        Language::CSharp => Some("csharp"),
+        Language::Ruby => Some("ruby"),
+        Language::Rust => None,
     }
 }
 
@@ -814,6 +1064,10 @@ fn module_id(input: &IndexInput<'_>) -> Option<String> {
             }
             Some(rel.rsplit_once('/').map_or("", |(d, _)| d).to_string())
         }
+        // One module per file: a Kotlin or C# file declares any number of
+        // types and functions of its package, a Ruby file is `require`d by
+        // path.
+        "kotlin" | "csharp" | "ruby" => Some(rel.to_string()),
         _ => None,
     }
 }
@@ -827,6 +1081,13 @@ struct Module {
     /// rebound in their file): their summary is unknown.
     ambiguous: BTreeSet<String>,
     go_package: Option<String>,
+    /// Kotlin package, C# namespace.
+    package: Option<String>,
+    /// Kotlin, C#, Ruby: the types the module declares.
+    types: BTreeSet<String>,
+    /// Test code (see [`is_test_support`]): its declarations are never
+    /// production code.
+    test: bool,
 }
 
 type DefRef = (&'static str, String, String);
@@ -834,6 +1095,11 @@ type DefRef = (&'static str, String, String);
 enum Resolved {
     Module(String),
     Modules(Vec<String>),
+    /// Every top-level declaration of these modules, unqualified (Kotlin
+    /// `import p.*`, C# `using static T;`, a Ruby `require`).
+    Stars(Vec<String>),
+    /// The types of these modules, by their names (a C# `using N;`).
+    Types(Vec<String>),
     External,
     Abstain(&'static str),
 }
@@ -903,6 +1169,11 @@ impl SymbolIndex {
             if fam == "go" {
                 m.go_package = input.symbols.package.clone();
             }
+            if matches!(fam, "kotlin" | "csharp") {
+                m.package = input.symbols.package.clone();
+            }
+            m.types.extend(input.symbols.types.iter().cloned());
+            m.test |= support;
             for d in &input.symbols.defined {
                 // Only test code asserts: a production method that
                 // validates its input (`expect(JsonToken.NULL)`) is not a
@@ -955,6 +1226,43 @@ impl SymbolIndex {
                     }
                 }
             }
+            // Kotlin: the top-level declarations of the file's own package
+            // are in scope without an import.
+            if fam == "kotlin" {
+                let pkg = input.symbols.package.clone().unwrap_or_default();
+                let ids: Vec<String> = tables
+                    .kt_by_package
+                    .get(&pkg)
+                    .into_iter()
+                    .flatten()
+                    .filter(|id| id.as_str() != input.rel_path)
+                    .cloned()
+                    .collect();
+                if !ids.is_empty() {
+                    out.push(("*".to_string(), ImportKind::Star, ids));
+                }
+            }
+            // C#: the types of the file's namespace and of every enclosing
+            // namespace are in scope without a `using`.
+            if fam == "csharp" {
+                let mut ns = input.symbols.package.clone().unwrap_or_default();
+                loop {
+                    let ids: Vec<String> = tables
+                        .cs_by_namespace
+                        .get(&ns)
+                        .into_iter()
+                        .flatten()
+                        .filter(|id| id.as_str() != input.rel_path)
+                        .cloned()
+                        .collect();
+                    out.extend(cs_type_bindings(&ids, ms, &input.symbols.references));
+                    match ns.rsplit_once('.') {
+                        Some((outer, _)) => ns = outer.to_string(),
+                        None if !ns.is_empty() => ns = String::new(),
+                        None => break,
+                    }
+                }
+            }
             for imp in &input.symbols.imports {
                 st.imports += 1;
                 let r = if imp.kind == ImportKind::Dynamic {
@@ -965,6 +1273,9 @@ impl SymbolIndex {
                         "javascript" => resolve_js(input.rel_path, &imp.spec, ms),
                         "java" => resolve_java(imp, ms, &tables),
                         "go" => go_mods.resolve(input, &imp.spec, ms),
+                        "kotlin" => resolve_kotlin(imp, ms, &tables),
+                        "csharp" => resolve_csharp(imp, ms, &tables),
+                        "ruby" => resolve_ruby(input.rel_path, &imp.spec, ms),
                         _ => Resolved::External,
                     }
                 };
@@ -995,7 +1306,25 @@ impl SymbolIndex {
                         if matches!(kind, ImportKind::Name(_)) && fam == "go" {
                             kind = ImportKind::Module;
                         }
+                        // Kotlin: an imported top-level function is a name,
+                        // not a class to call through.
+                        if fam == "kotlin" {
+                            let name = imp.spec.rsplit('.').next().unwrap_or(&imp.spec);
+                            if ms.get(&id).is_some_and(|m| {
+                                m.defs.contains_key(name) && !m.types.contains(name)
+                            }) {
+                                kind = ImportKind::Name(name.to_string());
+                            }
+                        }
                         out.push((local, kind, vec![id]));
+                    }
+                    Resolved::Stars(ids) => {
+                        st.resolved += 1;
+                        out.push(("*".to_string(), ImportKind::Star, ids));
+                    }
+                    Resolved::Types(ids) => {
+                        st.resolved += 1;
+                        out.extend(cs_type_bindings(&ids, ms, &input.symbols.references));
                     }
                     Resolved::Modules(ids) => {
                         st.resolved += 1;
@@ -1017,13 +1346,18 @@ impl SymbolIndex {
                     }
                 }
             }
-            Some((fam, out, st, abst))
+            let (prod, prod_deps) = production_names(input, fam, &out, ms, &tables);
+            Some((fam, out, st, abst, prod, prod_deps))
         });
         let mut resolved: BTreeMap<&str, Vec<Bound>> = BTreeMap::new();
+        let mut production: BTreeMap<&str, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
         for (input, item) in inputs.iter().zip(per_file) {
-            let Some((fam, out, st, abst)) = item else {
+            let Some((fam, out, st, abst, prod, prod_deps)) = item else {
                 continue;
             };
+            if !prod.is_empty() || !prod_deps.is_empty() {
+                production.insert(input.rel_path, (prod, prod_deps));
+            }
             let t = ix.stats.entry(fam).or_default();
             t.imports += st.imports;
             t.resolved += st.resolved;
@@ -1334,6 +1668,10 @@ impl SymbolIndex {
                     }
                 }
             }
+            if let Some((prod, prod_deps)) = production.get(input.rel_path) {
+                b.production.extend(prod.iter().cloned());
+                deps.extend(prod_deps.iter().cloned());
+            }
             // A name with an asserting and a non-asserting binding is not
             // credited.
             let both: Vec<String> = b.asserting.intersection(&b.shadowed).cloned().collect();
@@ -1409,6 +1747,22 @@ const TEST_FRAMEWORKS: &[&str] = &[
     "vitest",
     "@jest/globals",
     "@testing-library",
+    // Kotlin
+    "io.kotest",
+    "io.mockk",
+    "kotlin.test",
+    // C#
+    "Xunit",
+    "NUnit",
+    "Microsoft.VisualStudio.TestTools",
+    "Moq",
+    "NSubstitute",
+    "FakeItEasy",
+    "FluentAssertions",
+    // Ruby
+    "rspec",
+    "minitest",
+    "test/unit",
 ];
 
 /// True for test code: a test file, a file under a test-support directory,
@@ -1459,6 +1813,13 @@ struct Tables {
     py_segments: BTreeSet<String>,
     /// Java package → the ids of its classes.
     java_by_package: BTreeMap<String, Vec<String>>,
+    /// Kotlin package → the ids of its files.
+    kt_by_package: BTreeMap<String, Vec<String>>,
+    /// C# namespace → the ids of its files.
+    cs_by_namespace: BTreeMap<String, Vec<String>>,
+    /// Ruby constant → (the production files declaring it, declared in
+    /// test code too).
+    rb_constants: BTreeMap<String, (Vec<String>, bool)>,
 }
 
 impl Tables {
@@ -1480,6 +1841,27 @@ impl Tables {
                 .entry(pkg.to_string())
                 .or_default()
                 .push(id.clone());
+        }
+        for (fam, table) in [
+            ("kotlin", &mut t.kt_by_package),
+            ("csharp", &mut t.cs_by_namespace),
+        ] {
+            for (id, m) in modules.get(fam).into_iter().flatten() {
+                table
+                    .entry(m.package.clone().unwrap_or_default())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+        for (id, m) in modules.get("ruby").into_iter().flatten() {
+            for c in &m.types {
+                let e = t.rb_constants.entry(c.clone()).or_default();
+                if m.test {
+                    e.1 = true;
+                } else {
+                    e.0.push(id.clone());
+                }
+            }
         }
         t
     }
@@ -1645,6 +2027,231 @@ fn java_external_or_abstain(spec: &str, t: &Tables) -> Resolved {
     } else {
         Resolved::External
     }
+}
+
+/// Bindings of the types `ids` declare that the file names (C#: a type
+/// of a visible namespace is used by its name).
+fn cs_type_bindings(
+    ids: &[String],
+    ms: &BTreeMap<String, Module>,
+    references: &BTreeSet<String>,
+) -> Vec<(String, ImportKind, Vec<String>)> {
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(m) = ms.get(id) else { continue };
+        for t in &m.types {
+            if references.contains(t) {
+                out.push((t.clone(), ImportKind::Module, vec![id.clone()]));
+            }
+        }
+    }
+    out
+}
+
+/// True when `pkg`, or a package enclosing it, is one of the repository's.
+fn ours(pkg: &str, table: &BTreeMap<String, Vec<String>>) -> bool {
+    let mut cur = pkg;
+    while !cur.is_empty() {
+        if table.contains_key(cur) {
+            return true;
+        }
+        cur = cur.rsplit_once('.').map_or("", |(p, _)| p);
+    }
+    false
+}
+
+/// The one file of `ids` that declares `name` (a type or a function).
+fn declaring(ids: &[String], ms: &BTreeMap<String, Module>, name: &str) -> Resolved {
+    let hits: Vec<&String> = ids
+        .iter()
+        .filter(|id| {
+            ms.get(*id)
+                .is_some_and(|m| m.types.contains(name) || m.defs.contains_key(name))
+        })
+        .collect();
+    match hits.as_slice() {
+        [one] => Resolved::Module((*one).clone()),
+        [] => Resolved::Abstain("unresolved repository declaration"),
+        _ => Resolved::Abstain("declared in more than one file"),
+    }
+}
+
+fn resolve_kotlin(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+    let spec = imp.spec.as_str();
+    if imp.kind == ImportKind::Star {
+        return match t.kt_by_package.get(spec) {
+            Some(ids) => Resolved::Stars(ids.clone()),
+            None if ours(spec, &t.kt_by_package) => {
+                Resolved::Abstain("unresolved repository package")
+            }
+            None => Resolved::External,
+        };
+    }
+    // `p.Outer.Inner` is declared in Outer's file.
+    let mut cur = spec;
+    while let Some((pkg, name)) = cur.rsplit_once('.') {
+        if let Some(ids) = t.kt_by_package.get(pkg) {
+            return declaring(ids, ms, name);
+        }
+        if capitalized(pkg.rsplit('.').next().unwrap_or(pkg)) {
+            cur = pkg;
+            continue;
+        }
+        break;
+    }
+    let pkg = spec.rsplit_once('.').map_or("", |(p, _)| p);
+    if ours(pkg, &t.kt_by_package) {
+        Resolved::Abstain("unresolved repository package")
+    } else {
+        Resolved::External
+    }
+}
+
+fn resolve_csharp(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+    let spec = imp.spec.as_str();
+    // `using N;`: a namespace.
+    if imp.kind == ImportKind::Module && imp.local == "*" {
+        if let Some(ids) = t.cs_by_namespace.get(spec) {
+            return Resolved::Types(ids.clone());
+        }
+        let prefix = format!("{spec}.");
+        return if t.cs_by_namespace.keys().any(|k| k.starts_with(&prefix)) {
+            // A namespace of the repository's that only holds others.
+            Resolved::Types(Vec::new())
+        } else {
+            Resolved::External
+        };
+    }
+    // An alias or `using static`: a type.
+    let Some((ns, name)) = spec.rsplit_once('.') else {
+        return Resolved::External;
+    };
+    let r = match t.cs_by_namespace.get(ns) {
+        Some(ids) => declaring(ids, ms, name),
+        None if ours(ns, &t.cs_by_namespace) => {
+            Resolved::Abstain("unresolved repository namespace")
+        }
+        None => Resolved::External,
+    };
+    match (r, &imp.kind) {
+        (Resolved::Module(id), ImportKind::Star) => Resolved::Stars(vec![id]),
+        (r, _) => r,
+    }
+}
+
+fn resolve_ruby(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolved {
+    let with_ext = |p: &str| {
+        if p.ends_with(".rb") {
+            p.to_string()
+        } else {
+            format!("{p}.rb")
+        }
+    };
+    if let Some(rel) = spec.strip_prefix("./") {
+        let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+        let joined = if dir.is_empty() {
+            with_ext(rel)
+        } else {
+            format!("{dir}/{}", with_ext(rel))
+        };
+        return match normalize(&joined) {
+            Some(id) if ms.contains_key(&id) => Resolved::Stars(vec![id]),
+            _ => Resolved::Abstain("unresolved require_relative"),
+        };
+    }
+    // `require "a/b"`: a file on the load path, which is `lib/` (or the
+    // repository root) in the repository's own code.
+    let target = with_ext(spec);
+    let suffix = format!("/{target}");
+    let hits: Vec<&String> = ms
+        .keys()
+        .filter(|id| **id == target || id.ends_with(&suffix))
+        .collect();
+    let lib: Vec<&&String> = hits
+        .iter()
+        .filter(|id| ***id == format!("lib/{target}") || id.ends_with(&format!("/lib/{target}")))
+        .collect();
+    match (hits.as_slice(), lib.as_slice()) {
+        ([], _) => Resolved::External,
+        ([one], _) => Resolved::Stars(vec![(*one).clone()]),
+        (_, [one]) => Resolved::Stars(vec![(**one).clone()]),
+        _ => Resolved::Abstain("ambiguous require"),
+    }
+}
+
+/// Kotlin, C#, Ruby: the names a file uses that resolve, unambiguously,
+/// to declarations of the repository's production code, and the files
+/// declaring them. A name that a test file also declares where the file
+/// can see it, or that the file declares or binds itself, is abstained on.
+fn production_names(
+    input: &IndexInput<'_>,
+    fam: &str,
+    out: &[(String, ImportKind, Vec<String>)],
+    ms: &BTreeMap<String, Module>,
+    t: &Tables,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut seen: BTreeMap<String, (BTreeSet<String>, bool)> = BTreeMap::new();
+    if !matches!(fam, "kotlin" | "csharp" | "ruby") {
+        return Default::default();
+    }
+    let mut note = |name: &str, id: &str| {
+        if let Some(m) = ms.get(id) {
+            let e = seen.entry(name.to_string()).or_default();
+            if m.test {
+                e.1 = true;
+            } else {
+                e.0.insert(id.to_string());
+            }
+        }
+    };
+    let refs = &input.symbols.references;
+    for (local, kind, ids) in out {
+        match kind {
+            ImportKind::Module | ImportKind::Name(_) if local != "*" => {
+                for id in ids {
+                    note(local, id);
+                }
+            }
+            // Ruby's required files are not where its constants come from
+            // (any loaded file can declare them); see below.
+            ImportKind::Star if fam != "ruby" => {
+                for id in ids {
+                    let Some(m) = ms.get(id) else { continue };
+                    for name in m.types.iter().chain(m.defs.keys()) {
+                        if refs.contains(name) {
+                            note(name, id);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if fam == "ruby" {
+        // Constants are global once loaded (and autoloaded in Rails).
+        for r in refs {
+            if let Some((prod, test)) = t.rb_constants.get(r) {
+                let e = seen.entry(r.clone()).or_default();
+                e.0.extend(prod.iter().filter(|id| *id != input.rel_path).cloned());
+                e.1 |= *test;
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    let mut deps = BTreeSet::new();
+    for (name, (ids, test)) in seen {
+        if test
+            || ids.is_empty()
+            || input.symbols.defined.contains(&name)
+            || input.symbols.types.contains(&name)
+            || input.symbols.rebound.contains(&name)
+        {
+            continue;
+        }
+        deps.extend(ids);
+        names.insert(name);
+    }
+    (names, deps)
 }
 
 /// Go module paths, read from the `go.mod` files above each Go file.

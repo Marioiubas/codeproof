@@ -75,6 +75,16 @@ pub struct FileHelpers {
     /// file, like `foreign`.
     #[serde(default)]
     pub call_sites: BTreeMap<String, BTreeSet<String>>,
+    /// Names (classes, objects, functions, Ruby constants) that the symbol
+    /// index resolved, for this file, to definitions in the repository's
+    /// production code (Kotlin, C#, Ruby). Per file, like `foreign`.
+    #[serde(default)]
+    pub production: BTreeSet<String>,
+    /// The symbol index ran for this file: `production` is then the whole
+    /// set of production names it sees, and any other name is abstained on
+    /// rather than guessed from the file alone. Per file.
+    #[serde(default)]
+    pub production_indexed: bool,
 }
 
 impl FileHelpers {
@@ -91,6 +101,8 @@ impl FileHelpers {
         self.imported_asserting
             .extend(other.imported_asserting.iter().cloned());
         self.shadowed.extend(other.shadowed.iter().cloned());
+        self.production.extend(other.production.iter().cloned());
+        self.production_indexed |= other.production_indexed;
         for (name, callees) in &other.calls {
             self.calls
                 .entry(name.clone())
@@ -137,6 +149,8 @@ impl FileHelpers {
             && self.overridden.is_empty()
             && self.imported_asserting.is_empty()
             && self.shadowed.is_empty()
+            && self.production.is_empty()
+            && !self.production_indexed
     }
 
     /// A call to an asserting helper: by its bare name, through `self`/

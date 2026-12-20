@@ -1,0 +1,1253 @@
+//! Ruby test data flow (CP009, CP012, CP013): RSpec examples, Minitest
+//! methods and `test "…" do` blocks.
+//!
+//! A value is **production-derived** when it comes from a constant the
+//! file resolves to the repository's production code: through the symbol
+//! index when the whole repository is analysed (`helpers.production`), and
+//! from the file alone otherwise (the described class, the class a Minitest
+//! case is named after, the classes it instantiates). A value is **mocked**
+//! when a stubbed double, or a production object whose method is stubbed
+//! (`allow(obj).to receive(:m)`), returns it. Anything else that is not a
+//! literal is unknown, and unknown abstains.
+
+use super::*;
+use crate::analyzer::common::Assertion;
+use crate::analyzer::ruby::{assertion_at, call_parts};
+
+/// Runs CP009, CP012 and CP013 over the Ruby tests the analyzer found.
+pub fn analyze_ruby_tests(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    h: &helpers::FileHelpers,
+    tests: &[DfTest<'_>],
+    out: &mut FileAnalysis,
+) {
+    if tests.is_empty() {
+        return;
+    }
+    let cx = Rb::new(root, source, h);
+    for t in tests {
+        let mut st = St::default();
+        cx.seed_enclosing(t.node, &mut st);
+        collect_escaped(&cx, t.body, &mut st.escaped);
+        cx.body(t.body, &mut st);
+        report_flow(
+            &st.flow,
+            "Ruby",
+            assertion::Family::Ruby,
+            file,
+            &t.name,
+            source,
+            out,
+        );
+    }
+}
+
+struct Rb<'a> {
+    source: &'a str,
+    h: &'a helpers::FileHelpers,
+    /// Production constants (`Calculator`, `Billing::Invoice`).
+    production: BTreeSet<String>,
+    /// The constants the file's example groups describe.
+    described: Vec<String>,
+}
+
+#[derive(Default)]
+struct St<'a> {
+    env: BTreeMap<String, ValueOrigin>,
+    /// Names bound to a double, and whether it was given behaviour.
+    mocks: BTreeMap<String, bool>,
+    /// `allow(obj).to receive(:m)`: (receiver as written, method).
+    partial: BTreeSet<(String, String)>,
+    escaped: BTreeSet<String>,
+    flow: Flow<'a>,
+}
+
+/// Classes of the core and standard libraries, and of test libraries.
+const LIBRARY_CONSTANTS: &[&str] = &[
+    "String",
+    "Array",
+    "Hash",
+    "Struct",
+    "Data",
+    "Object",
+    "BasicObject",
+    "Class",
+    "Module",
+    "Set",
+    "Time",
+    "Date",
+    "DateTime",
+    "StringIO",
+    "File",
+    "Dir",
+    "IO",
+    "Tempfile",
+    "OpenStruct",
+    "Mutex",
+    "Queue",
+    "Thread",
+    "Proc",
+    "Random",
+    "BigDecimal",
+    "Logger",
+    "URI",
+    "Pathname",
+    "Rational",
+    "Complex",
+    "Range",
+    "Regexp",
+    "Integer",
+    "Float",
+    "Comparable",
+    "Enumerator",
+    "Fiber",
+    "ConditionVariable",
+    "Monitor",
+    "Exception",
+    "Minitest",
+    "RSpec",
+    "Rails",
+    "ActiveSupport",
+    "ActiveRecord",
+    "FactoryBot",
+    "Faker",
+    "JSON",
+    "YAML",
+    "Timecop",
+    "WebMock",
+    "VCR",
+    "Mocha",
+    "Kernel",
+    "Process",
+    "Signal",
+    "ENV",
+    "Digest",
+    "SecureRandom",
+    "Base64",
+    "CSV",
+    "ERB",
+    "Net",
+    "Socket",
+    "OptionParser",
+    "Benchmark",
+    "Concurrent",
+];
+
+fn is_library_constant(c: &str) -> bool {
+    let first = c.split("::").next().unwrap_or(c);
+    LIBRARY_CONSTANTS.contains(&first)
+        || c.ends_with("Error")
+        || c.ends_with("Exception")
+        || c.ends_with("Factory")
+        || c.ends_with("Helper")
+        || c.ends_with("Helpers")
+        || c.ends_with("Support")
+        || c.ends_with("Fixture")
+        || c.ends_with("Builder")
+        || c.ends_with("Double")
+        || c.ends_with("Stub")
+        || c.ends_with("Fake")
+        || c.ends_with("Spy")
+        || c.ends_with("Mock")
+}
+
+/// Methods whose result, on a constant, is a constant.
+const PURE_METHODS: &[&str] = &[
+    "length",
+    "size",
+    "count",
+    "empty?",
+    "any?",
+    "none?",
+    "nil?",
+    "zero?",
+    "positive?",
+    "negative?",
+    "even?",
+    "odd?",
+    "upcase",
+    "downcase",
+    "capitalize",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "chomp",
+    "chars",
+    "bytes",
+    "lines",
+    "split",
+    "to_s",
+    "to_i",
+    "to_f",
+    "to_r",
+    "to_sym",
+    "to_a",
+    "to_h",
+    "to_str",
+    "first",
+    "last",
+    "min",
+    "max",
+    "sum",
+    "sort",
+    "reverse",
+    "uniq",
+    "flatten",
+    "compact",
+    "include?",
+    "start_with?",
+    "end_with?",
+    "key?",
+    "has_key?",
+    "keys",
+    "values",
+    "fetch",
+    "dig",
+    "abs",
+    "round",
+    "floor",
+    "ceil",
+    "succ",
+    "pred",
+    "freeze",
+    "dup",
+    "frozen?",
+    "join",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "==",
+    "eql?",
+    "equal?",
+    "sub",
+    "gsub",
+    "tr",
+    "center",
+    "ljust",
+    "rjust",
+    "slice",
+    "take",
+    "drop",
+    "zip",
+    "inspect",
+    "hash",
+];
+
+/// Calls whose block runs in place, as part of the example.
+const INLINE_BLOCKS: &[&str] = &[
+    "aggregate_failures",
+    "travel_to",
+    "travel",
+    "freeze_time",
+    "freeze",
+    "within",
+    "tap",
+    "then",
+    "times",
+    "each",
+    "each_with_index",
+    "each_pair",
+    "stub",
+    "with_env",
+    "with_options",
+    "silence",
+    "capture_io",
+];
+
+/// RSpec message-expectation matchers: they check behaviour, not a value.
+const BEHAVIOUR_MATCHERS: &[&str] = &[
+    "receive",
+    "receive_messages",
+    "receive_message_chain",
+    "have_received",
+    "raise_error",
+    "raise_exception",
+    "change",
+    "output",
+    "yield_control",
+    "yield_with_args",
+    "yield_with_no_args",
+    "yield_successive_args",
+    "throw_symbol",
+    "satisfy",
+    "make_request",
+    "have_enqueued_job",
+    "have_been_enqueued",
+    "have_enqueued_mail",
+    "have_broadcasted_to",
+    "perform_under",
+];
+
+/// Discarded calls whose result is the point: predicates, conversions and
+/// computations. Ruby methods all return something, so any other name may
+/// be a command run for its effect.
+fn is_query_name(m: &str) -> bool {
+    m.ends_with('?')
+        || m.starts_with("to_")
+        || [
+            "calculate",
+            "compute",
+            "parse",
+            "format",
+            "convert",
+            "find",
+            "total",
+            "sum",
+            "average",
+            "count",
+            "price",
+            "score",
+        ]
+        .iter()
+        .any(|p| m.starts_with(p))
+}
+
+fn text<'s>(n: Node<'_>, source: &'s str) -> &'s str {
+    node_text(n, source).trim()
+}
+
+fn args_of(call: Node<'_>) -> Vec<Node<'_>> {
+    let Some(a) = call.child_by_field_name("arguments") else {
+        return Vec::new();
+    };
+    let mut w = a.walk();
+    a.named_children(&mut w).collect()
+}
+
+fn block_of(call: Node<'_>) -> Option<Node<'_>> {
+    call.child_by_field_name("block")
+}
+
+/// The statements of a body, a block or a method.
+fn statements(n: Node<'_>) -> Vec<Node<'_>> {
+    match n.kind() {
+        "do_block" | "block" => n
+            .child_by_field_name("body")
+            .map(statements)
+            .unwrap_or_default(),
+        "method" | "singleton_method" => match n.child_by_field_name("body") {
+            Some(b) => statements(b),
+            None => Vec::new(),
+        },
+        _ => {
+            let mut w = n.walk();
+            n.named_children(&mut w)
+                .filter(|c| {
+                    !matches!(
+                        c.kind(),
+                        "block_parameters" | "comment" | "rescue" | "ensure" | "else"
+                    )
+                })
+                .collect()
+        }
+    }
+}
+
+/// The local, instance variable or constant a receiver chain starts from.
+fn root_name(n: Node<'_>, source: &str) -> Option<String> {
+    match n.kind() {
+        "identifier" | "instance_variable" | "constant" | "scope_resolution" => {
+            Some(text(n, source).to_string())
+        }
+        "call" => root_name(n.child_by_field_name("receiver")?, source),
+        "element_reference" => root_name(n.child_by_field_name("object")?, source),
+        "parenthesized_statements" => root_name(n.named_child(0)?, source),
+        _ => None,
+    }
+}
+
+/// `double(…)`, `instance_double(…)`, `spy(…)`, `Minitest::Mock.new`,
+/// mocha's `mock(…)`/`stub(…)`; and whether it comes with behaviour
+/// (`instance_double(Repo, find: user)`).
+fn mock_creation(n: Node<'_>, source: &str) -> Option<bool> {
+    let (m, recv) = call_parts(n, source)?;
+    match recv {
+        None if matches!(
+            m,
+            "double"
+                | "instance_double"
+                | "class_double"
+                | "object_double"
+                | "spy"
+                | "instance_spy"
+                | "class_spy"
+                | "object_spy"
+                | "mock"
+                | "stub"
+                | "stub_everything"
+        ) =>
+        {
+            Some(
+                args_of(n)
+                    .iter()
+                    .any(|a| matches!(a.kind(), "pair" | "hash")),
+            )
+        }
+        Some(r) if m == "new" && text(r, source) == "Minitest::Mock" => Some(false),
+        _ => None,
+    }
+}
+
+impl<'a> Rb<'a> {
+    fn new(root: Node<'_>, source: &'a str, h: &'a helpers::FileHelpers) -> Self {
+        let mut declared = BTreeSet::new();
+        let mut production = BTreeSet::new();
+        let mut described = Vec::new();
+        for n in crate::analyzer::common::descendants(root) {
+            match n.kind() {
+                "class" | "module" => {
+                    if let Some(name) = n.child_by_field_name("name") {
+                        let name = text(name, source);
+                        declared.insert(name.to_string());
+                        if !h.production_indexed && n.kind() == "class" {
+                            // `CalculatorTest`, `TestCalculator`.
+                            let last = name.rsplit("::").next().unwrap_or(name);
+                            let base = last
+                                .strip_suffix("Test")
+                                .or_else(|| last.strip_suffix("Spec"))
+                                .or_else(|| last.strip_prefix("Test"));
+                            if let Some(b) = base
+                                && b.starts_with(|c: char| c.is_ascii_uppercase())
+                                && !is_library_constant(b)
+                            {
+                                production.insert(b.to_string());
+                            }
+                        }
+                    }
+                }
+                "call" => {
+                    let Some((m, recv)) = call_parts(n, source) else {
+                        continue;
+                    };
+                    let on_rspec = recv.is_none_or(|r| text(r, source) == "RSpec");
+                    if on_rspec
+                        && matches!(m, "describe" | "context" | "feature")
+                        && let Some(first) = args_of(n).first()
+                        && matches!(first.kind(), "constant" | "scope_resolution")
+                    {
+                        let c = text(*first, source).trim_start_matches("::").to_string();
+                        if !is_library_constant(&c) {
+                            described.push(c.clone());
+                            if !h.production_indexed {
+                                production.insert(c);
+                            }
+                        }
+                    }
+                    if !h.production_indexed
+                        && m == "new"
+                        && let Some(r) = recv
+                        && matches!(r.kind(), "constant" | "scope_resolution")
+                    {
+                        let c = text(r, source).trim_start_matches("::");
+                        if !is_library_constant(c) {
+                            production.insert(c.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if h.production_indexed {
+            production = h.production.clone();
+        }
+        production.retain(|n| !declared.contains(n));
+        // `Billing::Invoice` also answers to `Invoice` inside its module.
+        Rb {
+            source,
+            h,
+            production,
+            described,
+        }
+    }
+
+    fn is_production_constant(&self, c: &str) -> bool {
+        let c = c.trim_start_matches("::");
+        self.production.contains(c)
+            || c.rsplit("::")
+                .next()
+                .is_some_and(|last| last != c && self.production.contains(last))
+    }
+
+    /// `let`/`subject` definitions and `before`/`setup` assignments of
+    /// the groups around an example: production objects and doubles it
+    /// can use. Anything else stays unknown.
+    fn seed_enclosing(&self, test: Node<'_>, st: &mut St<'_>) {
+        let source = self.source;
+        let mut bodies = Vec::new();
+        let mut cur = test.parent();
+        while let Some(p) = cur {
+            if matches!(p.kind(), "body_statement" | "block_body") {
+                bodies.push(p);
+            }
+            cur = p.parent();
+        }
+        bodies.reverse();
+        // Lets are lazy and may name each other: two passes.
+        for _ in 0..2 {
+            for body in &bodies {
+                let mut w = body.walk();
+                for c in body.named_children(&mut w) {
+                    let Some((m, None)) = call_parts(c, source) else {
+                        continue;
+                    };
+                    if !matches!(m, "let" | "let!" | "subject" | "subject!") {
+                        continue;
+                    }
+                    let Some(value) = block_of(c).and_then(|b| statements(b).last().copied())
+                    else {
+                        continue;
+                    };
+                    let mut names = Vec::new();
+                    if let Some(first) = args_of(c).first() {
+                        names.push(text(*first, source).trim_start_matches(':').to_string());
+                    }
+                    if m.starts_with("subject") {
+                        names.push("subject".to_string());
+                    }
+                    if let Some(stubbed) = mock_creation(value, source) {
+                        for n in names {
+                            let s = st.mocks.get(&n).copied().unwrap_or(false) || stubbed;
+                            st.mocks.insert(n, s);
+                        }
+                        continue;
+                    }
+                    let o = self.eval(value, st);
+                    if matches!(
+                        o,
+                        ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
+                    ) {
+                        for n in names {
+                            st.env.insert(n, o);
+                        }
+                    }
+                }
+            }
+        }
+        // `before { allow(x).to receive(:m) }`, `before { @calc = … }`,
+        // and Minitest's `def setup`.
+        for body in &bodies {
+            let mut w = body.walk();
+            for c in body.named_children(&mut w) {
+                let hook = match c.kind() {
+                    "call" => call_parts(c, source)
+                        .filter(|(m, r)| r.is_none() && *m == "before")
+                        .and_then(|_| block_of(c)),
+                    "method" => c
+                        .child_by_field_name("name")
+                        .filter(|n| text(*n, source) == "setup")
+                        .map(|_| c),
+                    _ => None,
+                };
+                let Some(hook) = hook else { continue };
+                for s in statements(hook) {
+                    match s.kind() {
+                        "assignment" => {
+                            if let (Some(l), Some(r)) = (
+                                s.child_by_field_name("left"),
+                                s.child_by_field_name("right"),
+                            ) && l.kind() == "instance_variable"
+                            {
+                                let name = text(l, source).to_string();
+                                if let Some(stubbed) = mock_creation(r, source) {
+                                    st.mocks.insert(name, stubbed);
+                                    continue;
+                                }
+                                let o = self.eval(r, st);
+                                if matches!(
+                                    o,
+                                    ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
+                                ) {
+                                    st.env.insert(name, o);
+                                }
+                            }
+                        }
+                        "call" => {
+                            self.note_stub(s, st);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Records the behaviour a stubbing statement gives: `allow(x).to
+    /// receive(:m)`, `x.stub(:m, v)`, `x.stubs(:m)`, `x.expect(:m, v)`.
+    /// True when the statement stubs.
+    fn note_stub(&self, n: Node<'_>, st: &mut St<'_>) -> bool {
+        let source = self.source;
+        let Some((m, recv)) = call_parts(n, source) else {
+            return false;
+        };
+        let target_methods = |n: Node<'_>| -> Vec<String> {
+            // `receive(:m)`, `receive(:m).and_return(v)`, `receive_messages(a: 1)`.
+            let mut out = Vec::new();
+            for d in crate::analyzer::common::descendants(n) {
+                if let Some((dm, None)) = call_parts(d, source) {
+                    match dm {
+                        "receive" => {
+                            if let Some(a) = args_of(d).first() {
+                                out.push(text(*a, source).trim_start_matches(':').to_string());
+                            }
+                        }
+                        "receive_messages" => {
+                            for a in args_of(d) {
+                                for p in crate::analyzer::common::descendants(a) {
+                                    if p.kind() == "pair"
+                                        && let Some(k) = p.child_by_field_name("key")
+                                    {
+                                        out.push(
+                                            text(k, source)
+                                                .trim_start_matches(':')
+                                                .trim_end_matches(':')
+                                                .to_string(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            out
+        };
+        match (m, recv) {
+            ("to", Some(r)) => {
+                let Some(("allow", None)) = call_parts(r, source) else {
+                    return false;
+                };
+                let Some(target) = args_of(r).first().copied() else {
+                    return true;
+                };
+                let t = text(target, source).to_string();
+                if let Some(s) = st.mocks.get_mut(&t) {
+                    *s = true;
+                    return true;
+                }
+                for method in args_of(n).into_iter().flat_map(target_methods) {
+                    st.partial.insert((t.clone(), method));
+                }
+                true
+            }
+            ("stub" | "stubs" | "expects" | "expect", Some(r)) => {
+                let t = text(r, source).to_string();
+                if let Some(s) = st.mocks.get_mut(&t) {
+                    *s = true;
+                    return true;
+                }
+                if m == "expect" {
+                    return false;
+                }
+                if let Some(a) = args_of(n).first() {
+                    st.partial
+                        .insert((t, text(*a, source).trim_start_matches(':').to_string()));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn body<'t>(&self, body: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        for s in statements(body) {
+            self.stmt(s, st);
+        }
+    }
+
+    fn stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let source = self.source;
+        match n.kind() {
+            "assignment" => {
+                let (Some(l), Some(r)) = (
+                    n.child_by_field_name("left"),
+                    n.child_by_field_name("right"),
+                ) else {
+                    return;
+                };
+                if !matches!(l.kind(), "identifier" | "instance_variable") {
+                    return;
+                }
+                let name = text(l, source).to_string();
+                if let Some(stubbed) = mock_creation(r, source) {
+                    st.env.remove(&name);
+                    st.mocks.insert(name, stubbed);
+                    return;
+                }
+                let origin = if self.is_assertion(r) {
+                    self.record_assertion(r, n, st);
+                    ValueOrigin::Unknown
+                } else {
+                    self.eval(r, st)
+                };
+                st.mocks.remove(&name);
+                st.env.insert(name, origin);
+            }
+            "operator_assignment" => {
+                if let Some(l) = n.child_by_field_name("left") {
+                    st.env
+                        .insert(text(l, source).to_string(), ValueOrigin::Unknown);
+                }
+            }
+            "call" => self.expr_stmt(n, st),
+            "if"
+            | "unless"
+            | "while"
+            | "until"
+            | "for"
+            | "case"
+            | "begin"
+            | "if_modifier"
+            | "unless_modifier"
+            | "while_modifier"
+            | "until_modifier"
+            | "then"
+            | "else"
+            | "when"
+            | "body_statement"
+            | "parenthesized_statements" => {
+                let before = st.env.clone();
+                let ignored_before = st.flow.ignored.len();
+                let rescues = n.kind() == "begin" && {
+                    let mut w = n.walk();
+                    n.named_children(&mut w).any(|c| c.kind() == "rescue")
+                };
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    match c.kind() {
+                        "then" | "else" | "when" | "if" | "unless" | "elsif" | "begin"
+                        | "body_statement" => self.stmt(c, st),
+                        "ensure" => self.body(c, st),
+                        "rescue" => {}
+                        _ if matches!(
+                            n.kind(),
+                            "begin"
+                                | "then"
+                                | "else"
+                                | "body_statement"
+                                | "parenthesized_statements"
+                        ) || (n.kind().ends_with("_modifier")
+                            && Some(c) == n.child_by_field_name("body")) =>
+                        {
+                            self.stmt(c, st)
+                        }
+                        _ if n.kind() == "for" || n.kind() == "while" || n.kind() == "until" => {
+                            if c.kind() == "do" {
+                                self.body(c, st);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // `begin; call; rescue E; end` expects `call` to raise.
+                if rescues {
+                    st.flow.ignored.truncate(ignored_before);
+                }
+                for (k, prev) in before {
+                    if let Some(cur) = st.env.get_mut(&k)
+                        && *cur != prev
+                    {
+                        *cur = join_strict(prev, *cur);
+                    }
+                }
+            }
+            "elsif" => {
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    if matches!(c.kind(), "then" | "else" | "elsif") {
+                        self.stmt(c, st);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_assertion(&self, n: Node<'_>) -> bool {
+        matches!(assertion_at(n, self.source), Assertion::Yes)
+    }
+
+    fn expr_stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let source = self.source;
+        if self.is_assertion(n) {
+            self.record_assertion(n, n, st);
+            return;
+        }
+        if self.note_stub(n, st) {
+            return;
+        }
+        let Some((m, recv)) = call_parts(n, source) else {
+            return;
+        };
+        if let Some(callee) = crate::analyzer::ruby::written_callee(n, source)
+            && self.h.is_asserting_call(&callee)
+        {
+            self.record_unknown_assertion(n, st);
+            return;
+        }
+        if let Some(b) = block_of(n) {
+            if INLINE_BLOCKS.contains(&m) {
+                // `Calc.stub(:rate, 2) do … end` stubs while its block runs.
+                let mut added = None;
+                if m == "stub"
+                    && let (Some(r), Some(a)) = (recv, args_of(n).first())
+                {
+                    let key = (
+                        text(r, source).to_string(),
+                        text(*a, source).trim_start_matches(':').to_string(),
+                    );
+                    if st.partial.insert(key.clone()) {
+                        added = Some(key);
+                    }
+                }
+                self.body(b, st);
+                if let Some(k) = added {
+                    st.partial.remove(&k);
+                }
+                return;
+            }
+            if self.asserts_within(b) {
+                self.record_unknown_assertion(n, st);
+                return;
+            }
+        }
+        if let Some(sym) = self.production_call(n, m, recv, st) {
+            let mut ids = Vec::new();
+            collect_identifiers(n, source, &mut ids);
+            st.flow.ignored.push((n, sym, ids));
+        }
+    }
+
+    fn asserts_within(&self, n: Node<'_>) -> bool {
+        crate::analyzer::common::descendants(n)
+            .into_iter()
+            .any(|d| {
+                self.is_assertion(d)
+                    || crate::analyzer::ruby::written_callee(d, self.source)
+                        .is_some_and(|c| self.h.is_asserting_call(&c))
+            })
+    }
+
+    /// A discarded query on a production object or class: a predicate,
+    /// a conversion or a computation (see [`is_query_name`]).
+    fn production_call(
+        &self,
+        n: Node<'_>,
+        m: &str,
+        recv: Option<Node<'_>>,
+        st: &St<'_>,
+    ) -> Option<String> {
+        let r = recv?;
+        if !is_query_name(m) || m.ends_with('!') || m.ends_with('=') || block_of(n).is_some() {
+            return None;
+        }
+        if root_name(r, self.source).is_some_and(|x| st.mocks.contains_key(&x)) {
+            return None;
+        }
+        (self.eval(r, st) == ValueOrigin::ProductionDerived)
+            .then(|| format!("{}.{m}", helpers::as_written(text(r, self.source))))
+    }
+
+    fn record_unknown_assertion<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let mut ids = Vec::new();
+        collect_identifiers(n, self.source, &mut ids);
+        st.flow.asserted_identifiers.extend(ids);
+        st.flow.assertions.push(AssertionRecord {
+            node: n,
+            origin: ValueOrigin::Unknown,
+            text: node_text(n, self.source).trim(),
+        });
+    }
+
+    fn record_assertion<'t>(&self, n: Node<'t>, at: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let source = self.source;
+        if let Some(("flunk" | "fail", None)) = call_parts(n, source) {
+            return;
+        }
+        let mut ids = Vec::new();
+        collect_identifiers(n, source, &mut ids);
+        st.flow.asserted_identifiers.extend(ids);
+        let origin = self.assertion_origin(n, st);
+        st.flow.assertions.push(AssertionRecord {
+            node: at,
+            origin,
+            text: node_text(n, source).trim(),
+        });
+    }
+
+    /// What an assertion checks: its subject and the arguments of its
+    /// matcher. A block subject (`expect { … }`, `assert_raises { … }`)
+    /// and message expectations check behaviour, not a value: unknown.
+    fn assertion_origin(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        let Some((m, recv)) = call_parts(n, source) else {
+            return ValueOrigin::Unknown;
+        };
+        if block_of(n).is_some() {
+            return ValueOrigin::Unknown;
+        }
+        let args = args_of(n);
+        match m {
+            "to" | "not_to" | "to_not" | "should" | "should_not" => {
+                let subject = match recv {
+                    Some(r) if r.kind() == "identifier" && text(r, source) == "is_expected" => {
+                        self.lookup("subject", st)
+                    }
+                    Some(r) => match call_parts(r, source) {
+                        Some(("expect", None)) if m.starts_with("to") || m.starts_with("not") => {
+                            if block_of(r).is_some() {
+                                return ValueOrigin::Unknown;
+                            }
+                            let a = args_of(r);
+                            if a.is_empty() {
+                                return ValueOrigin::Unknown;
+                            }
+                            a.iter().fold(ValueOrigin::LocalPure, |o, x| {
+                                join_strict(o, self.eval(*x, st))
+                            })
+                        }
+                        _ if m.starts_with("should") => self.eval(r, st),
+                        _ => return ValueOrigin::Unknown,
+                    },
+                    None => return ValueOrigin::Unknown,
+                };
+                if args.is_empty() {
+                    return ValueOrigin::Unknown;
+                }
+                args.iter()
+                    .fold(subject, |o, a| join_strict(o, self.eval_matcher(*a, st)))
+            }
+            _ if m.starts_with("must_") || m.starts_with("wont_") => {
+                let subject = match recv {
+                    Some(r) => match call_parts(r, source) {
+                        Some(("_" | "value" | "expect", None)) => {
+                            if block_of(r).is_some() {
+                                return ValueOrigin::Unknown;
+                            }
+                            args_of(r).iter().fold(ValueOrigin::LocalPure, |o, x| {
+                                join_strict(o, self.eval(*x, st))
+                            })
+                        }
+                        _ => self.eval(r, st),
+                    },
+                    None => return ValueOrigin::Unknown,
+                };
+                if matches!(
+                    m,
+                    "must_raise" | "must_output" | "must_be_silent" | "must_throw"
+                ) {
+                    return ValueOrigin::Unknown;
+                }
+                args.iter()
+                    .fold(subject, |o, a| join_strict(o, self.eval(*a, st)))
+            }
+            _ if (m.starts_with("assert") || m.starts_with("refute")) && recv.is_none() => {
+                if matches!(
+                    m,
+                    "assert_raises"
+                        | "assert_raise"
+                        | "assert_nothing_raised"
+                        | "assert_mock"
+                        | "assert_received"
+                        | "assert_called"
+                        | "assert_not_called"
+                        | "assert_output"
+                        | "assert_silent"
+                        | "assert_throws"
+                        | "assert_difference"
+                        | "assert_no_difference"
+                        | "assert_changes"
+                        | "assert_no_changes"
+                        | "assert_enqueued_jobs"
+                        | "assert_performed_jobs"
+                        | "assert_emails"
+                        | "assert_response"
+                        | "assert_redirected_to"
+                        | "assert_select"
+                        | "assert_template"
+                ) || args.is_empty()
+                {
+                    return ValueOrigin::Unknown;
+                }
+                // The trailing message is not a checked value.
+                let checked: Vec<Node<'_>> = match m {
+                    "assert" | "refute" | "assert_nil" | "refute_nil" | "assert_empty"
+                    | "refute_empty" | "assert_predicate" => args.iter().take(1).copied().collect(),
+                    _ => args.clone(),
+                };
+                checked.iter().fold(ValueOrigin::LocalPure, |o, a| {
+                    if a.kind() == "pair" {
+                        o
+                    } else {
+                        join_strict(o, self.eval(*a, st))
+                    }
+                })
+            }
+            _ => ValueOrigin::Unknown,
+        }
+    }
+
+    /// A matcher: built from its arguments (`eq(5)`, `be_within(1).of(3)`,
+    /// `be > 3`, `be_valid`), except message expectations.
+    fn eval_matcher(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        match n.kind() {
+            "identifier" => {
+                let name = text(n, source);
+                if st.env.contains_key(name) || st.mocks.contains_key(name) {
+                    self.eval(n, st)
+                } else {
+                    ValueOrigin::LocalPure
+                }
+            }
+            "call" => {
+                let Some((m, recv)) = call_parts(n, source) else {
+                    return ValueOrigin::Unknown;
+                };
+                if BEHAVIOUR_MATCHERS.contains(&m) || block_of(n).is_some() {
+                    return ValueOrigin::Unknown;
+                }
+                if recv.is_none() && (st.env.contains_key(m) || st.mocks.contains_key(m)) {
+                    return self.eval(n, st);
+                }
+                let mut out = match recv {
+                    // `eq(1).and eq(2)`, `be_within(1).of(3)`.
+                    Some(r) => self.eval_matcher(r, st),
+                    None => ValueOrigin::LocalPure,
+                };
+                for a in args_of(n) {
+                    out = join_strict(
+                        out,
+                        if a.kind() == "pair" {
+                            a.child_by_field_name("value")
+                                .map(|v| self.eval_matcher(v, st))
+                                .unwrap_or(ValueOrigin::Unknown)
+                        } else {
+                            self.eval_matcher(a, st)
+                        },
+                    );
+                }
+                out
+            }
+            "binary" => {
+                let mut out = ValueOrigin::LocalPure;
+                for side in ["left", "right"] {
+                    if let Some(c) = n.child_by_field_name(side) {
+                        out = join_strict(out, self.eval_matcher(c, st));
+                    }
+                }
+                out
+            }
+            _ => self.eval(n, st),
+        }
+    }
+
+    fn lookup(&self, name: &str, st: &St<'_>) -> ValueOrigin {
+        if st.mocks.contains_key(name) {
+            return ValueOrigin::Unknown;
+        }
+        match st.env.get(name) {
+            Some(o) if *o == ValueOrigin::LocalPure && st.escaped.contains(name) => {
+                ValueOrigin::Unknown
+            }
+            Some(o) => *o,
+            None => ValueOrigin::Unknown,
+        }
+    }
+
+    fn eval(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        match n.kind() {
+            "integer" | "float" | "rational" | "complex" | "true" | "false" | "nil"
+            | "simple_symbol" | "character" | "hash_key_symbol" => ValueOrigin::LocalPure,
+            "string" | "delimited_symbol" | "heredoc_body" => {
+                let mut out = ValueOrigin::LocalPure;
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    if c.kind() == "interpolation" {
+                        let mut w2 = c.walk();
+                        for e in c.named_children(&mut w2) {
+                            out = join_strict(out, self.eval(e, st));
+                        }
+                    }
+                }
+                out
+            }
+            "array"
+            | "hash"
+            | "pair"
+            | "range"
+            | "parenthesized_statements"
+            | "binary"
+            | "unary"
+            | "conditional" => {
+                let mut out = ValueOrigin::LocalPure;
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    if c.kind() == "comment" {
+                        continue;
+                    }
+                    out = join_strict(out, self.eval(c, st));
+                }
+                out
+            }
+            "identifier" | "instance_variable" => {
+                let name = text(n, source);
+                if name == "described_class" {
+                    return if self
+                        .described
+                        .last()
+                        .is_some_and(|c| self.is_production_constant(c))
+                    {
+                        ValueOrigin::ProductionDerived
+                    } else {
+                        ValueOrigin::Unknown
+                    };
+                }
+                self.lookup(name, st)
+            }
+            "constant" | "scope_resolution" => {
+                if self.is_production_constant(text(n, source)) {
+                    ValueOrigin::ProductionDerived
+                } else {
+                    ValueOrigin::Unknown
+                }
+            }
+            "call" => self.eval_call(n, st),
+            _ => ValueOrigin::Unknown,
+        }
+    }
+
+    fn eval_call(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        let Some((m, recv)) = call_parts(n, source) else {
+            return ValueOrigin::Unknown;
+        };
+        let Some(r) = recv else {
+            // A `let` read with parentheses, or `subject`.
+            if args_of(n).is_empty() && block_of(n).is_none() {
+                return self.lookup(m, st);
+            }
+            return ValueOrigin::Unknown;
+        };
+        if mock_creation(n, source).is_some() {
+            return ValueOrigin::Unknown;
+        }
+        let rt = text(r, source);
+        if let Some(stubbed) = st.mocks.get(rt) {
+            return if *stubbed {
+                ValueOrigin::MockedProduction
+            } else {
+                ValueOrigin::Unknown
+            };
+        }
+        let recv_origin = self.eval(r, st);
+        if recv_origin == ValueOrigin::ProductionDerived
+            && st.partial.contains(&(rt.to_string(), m.to_string()))
+        {
+            return ValueOrigin::MockedProduction;
+        }
+        let block = block_of(n).is_some();
+        match recv_origin {
+            ValueOrigin::ProductionDerived => ValueOrigin::ProductionDerived,
+            ValueOrigin::MockedProduction => ValueOrigin::MockedProduction,
+            ValueOrigin::LocalPure if PURE_METHODS.contains(&m) && !block => {
+                args_of(n).into_iter().fold(ValueOrigin::LocalPure, |o, a| {
+                    join_strict(o, self.eval(a, st))
+                })
+            }
+            _ => ValueOrigin::Unknown,
+        }
+    }
+}
+
+/// Locals mutated or handed to other code within the example: compound
+/// assignments, `<<`, assignments inside blocks, call arguments and
+/// receivers of calls that are not assertions or pure methods.
+fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
+    let source = cx.source;
+    let mut stack = vec![(body, false)];
+    while let Some((n, in_block)) = stack.pop() {
+        match n.kind() {
+            "operator_assignment" => {
+                if let Some(r) = n
+                    .child_by_field_name("left")
+                    .and_then(|l| root_name(l, source))
+                {
+                    out.insert(r);
+                }
+            }
+            "assignment" if in_block => {
+                if let Some(r) = n
+                    .child_by_field_name("left")
+                    .and_then(|l| root_name(l, source))
+                {
+                    out.insert(r);
+                }
+            }
+            "binary" => {
+                if n.child_by_field_name("operator")
+                    .is_some_and(|o| text(o, source) == "<<")
+                    && let Some(r) = n
+                        .child_by_field_name("left")
+                        .and_then(|l| root_name(l, source))
+                {
+                    out.insert(r);
+                }
+            }
+            "call" => {
+                // An assertion reads its operands.
+                if cx.is_assertion(n) {
+                    continue;
+                }
+                for a in args_of(n) {
+                    if matches!(a.kind(), "identifier" | "instance_variable") {
+                        out.insert(text(a, source).to_string());
+                    }
+                }
+                if let Some((m, Some(r))) = call_parts(n, source)
+                    && !PURE_METHODS.contains(&m)
+                    && let Some(root) = root_name(r, source)
+                {
+                    out.insert(root);
+                }
+            }
+            _ => {}
+        }
+        let nested = in_block || (matches!(n.kind(), "block" | "do_block") && n.id() != body.id());
+        let mut w = n.walk();
+        for c in n.children(&mut w) {
+            stack.push((c, nested));
+        }
+    }
+}
+
+fn collect_identifiers(n: Node<'_>, source: &str, out: &mut Vec<String>) {
+    for d in crate::analyzer::common::descendants(n) {
+        if matches!(d.kind(), "identifier" | "instance_variable") {
+            let t = text(d, source).to_string();
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    }
+}

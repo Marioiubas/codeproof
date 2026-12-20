@@ -1,0 +1,1375 @@
+//! C# test data flow (CP009, CP012, CP013): xUnit, NUnit and MSTest
+//! methods.
+//!
+//! A value is **production-derived** when it comes from a name the file
+//! resolves to the repository's production code: through the symbol index
+//! when the whole repository is analysed (`helpers.production`), and from
+//! the file alone otherwise (the class its test class is named after, the
+//! classes it constructs). A value is **mocked** when a Moq, NSubstitute or
+//! FakeItEasy mock that the file stubs returns it. Anything else that is
+//! not a literal is unknown, and unknown abstains.
+
+use super::*;
+use crate::analyzer::common::Assertion;
+use crate::analyzer::csharp::{assertion_at, written_callee};
+
+/// Runs CP009, CP012 and CP013 over the C# tests the analyzer found.
+pub fn analyze_csharp_tests(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    h: &helpers::FileHelpers,
+    tests: &[DfTest<'_>],
+    out: &mut FileAnalysis,
+) {
+    if tests.is_empty() {
+        return;
+    }
+    let cx = Cs::new(root, source, h);
+    for t in tests {
+        let mut st = St::default();
+        cx.seed_enclosing(t.node, &mut st);
+        collect_escaped(&cx, t.body, &mut st.escaped);
+        cx.body(t.body, &mut st);
+        // `[ExpectedException(typeof(E))]`: the call is expected to throw.
+        if expects_exception(t.node, source) {
+            st.flow.ignored.clear();
+        }
+        st.flow.ignored.retain(|(_, sym, _)| {
+            let base = sym.rsplit('.').next().unwrap_or(sym);
+            !h.returns_nothing(base)
+        });
+        report_flow(
+            &st.flow,
+            "C#",
+            assertion::Family::CSharp,
+            file,
+            &t.name,
+            source,
+            out,
+        );
+    }
+}
+
+struct Cs<'a> {
+    source: &'a str,
+    h: &'a helpers::FileHelpers,
+    /// Names of production classes.
+    production: BTreeSet<String>,
+    /// Mocks (or Moq `Mock<T>` holders) given behaviour anywhere in the
+    /// file: `m.Setup(…)`, `sub.Find(1).Returns(x)`,
+    /// `A.CallTo(() => fake.Find(1)).Returns(x)`, `Mock.Of<T>(x => …)`.
+    stubbed: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct St<'a> {
+    env: BTreeMap<String, ValueOrigin>,
+    /// Names bound to a mock object (`Substitute.For<T>()`,
+    /// `A.Fake<T>()`, `Mock.Of<T>()`, `holder.Object`), mapped to the name
+    /// whose stubbing gives it behaviour.
+    mocks: BTreeMap<String, String>,
+    /// Names bound to a Moq `Mock<T>` holder.
+    holders: BTreeSet<String>,
+    escaped: BTreeSet<String>,
+    flow: Flow<'a>,
+}
+
+/// Classes of the base class library and test libraries: constructing one
+/// is not calling the code under test.
+const LIBRARY_TYPES: &[&str] = &[
+    "List",
+    "Dictionary",
+    "HashSet",
+    "SortedSet",
+    "SortedDictionary",
+    "Queue",
+    "Stack",
+    "LinkedList",
+    "ConcurrentDictionary",
+    "ConcurrentQueue",
+    "ConcurrentBag",
+    "StringBuilder",
+    "Uri",
+    "DateTime",
+    "DateTimeOffset",
+    "TimeSpan",
+    "Guid",
+    "Random",
+    "Stopwatch",
+    "CancellationTokenSource",
+    "CancellationToken",
+    "MemoryStream",
+    "StreamReader",
+    "StreamWriter",
+    "StringReader",
+    "StringWriter",
+    "HttpClient",
+    "HttpRequestMessage",
+    "HttpResponseMessage",
+    "StringContent",
+    "Task",
+    "TaskCompletionSource",
+    "Mock",
+    "Fixture",
+    "Object",
+    "String",
+    "Exception",
+    "Version",
+    "Regex",
+    "Tuple",
+    "KeyValuePair",
+    "Lazy",
+    "Thread",
+    "SemaphoreSlim",
+    "ManualResetEvent",
+    "AutoResetEvent",
+    "Decimal",
+    "BigInteger",
+    "ServiceCollection",
+    "ConfigurationBuilder",
+    "WebApplicationFactory",
+    "DbContextOptionsBuilder",
+];
+
+/// Methods and properties whose result, on a constant, is a constant.
+const PURE_METHODS: &[&str] = &[
+    "Length",
+    "Count",
+    "ToString",
+    "ToUpper",
+    "ToLower",
+    "ToUpperInvariant",
+    "ToLowerInvariant",
+    "Trim",
+    "TrimStart",
+    "TrimEnd",
+    "Substring",
+    "Contains",
+    "StartsWith",
+    "EndsWith",
+    "IndexOf",
+    "Replace",
+    "Split",
+    "PadLeft",
+    "PadRight",
+    "Equals",
+    "CompareTo",
+    "First",
+    "Last",
+    "ToList",
+    "ToArray",
+    "Sum",
+    "Max",
+    "Min",
+    "Reverse",
+    "Concat",
+    "Format",
+    "Join",
+    "Parse",
+    "Abs",
+    "Round",
+    "Floor",
+    "Ceiling",
+];
+
+/// Static classes whose methods compute their result from their arguments.
+const PURE_CLASSES: &[&str] = &["Math", "string", "String", "Convert", "int", "decimal"];
+
+/// NUnit constraint roots: `Is.EqualTo(5)`, `Has.Count.EqualTo(2)`.
+const CONSTRAINT_ROOTS: &[&str] = &[
+    "Is", "Has", "Does", "Throws", "Contains", "Iz", "Not", "Text",
+];
+
+/// Calls that give a mock behaviour: never production calls.
+const STUBBING: &[&str] = &[
+    "Setup",
+    "SetupGet",
+    "SetupSet",
+    "SetupSequence",
+    "SetupProperty",
+    "SetupAllProperties",
+    "Returns",
+    "ReturnsAsync",
+    "ReturnsForAnyArgs",
+    "ReturnsNull",
+    "Throws",
+    "ThrowsAsync",
+    "ThrowsForAnyArgs",
+    "Callback",
+    "CallTo",
+    "CallsBaseMethod",
+    "Invokes",
+    "DoesNothing",
+    "When",
+    "Do",
+    "Raise",
+    "Raises",
+    "ClearReceivedCalls",
+    "Reset",
+];
+
+/// Statement-level names of methods called for their effect.
+fn is_side_effect_name(name: &str) -> bool {
+    [
+        "Set",
+        "Add",
+        "Put",
+        "Clear",
+        "Close",
+        "Reset",
+        "Register",
+        "Init",
+        "Start",
+        "Stop",
+        "Shutdown",
+        "Dispose",
+        "Remove",
+        "Delete",
+        "Save",
+        "Store",
+        "Update",
+        "Insert",
+        "Write",
+        "Send",
+        "Publish",
+        "Emit",
+        "Subscribe",
+        "Flush",
+        "Print",
+        "Log",
+        "Configure",
+        "Seed",
+        "Enqueue",
+        "Push",
+        "Load",
+        "Open",
+        "Initialize",
+        "Apply",
+        "Handle",
+        "Execute",
+        "Run",
+        "Process",
+        "Invoke",
+        "Wait",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
+}
+
+fn text<'s>(n: Node<'_>, source: &'s str) -> &'s str {
+    node_text(n, source).trim()
+}
+
+/// A name without its type arguments (`For<IRepo>` → `For`).
+fn simple_name<'s>(n: Node<'_>, source: &'s str) -> &'s str {
+    let t = text(n, source);
+    t.split('<').next().unwrap_or(t).trim()
+}
+
+/// The name of an invocation and the receiver it is called on.
+fn inv_parts<'t, 's>(n: Node<'t>, source: &'s str) -> Option<(&'s str, Option<Node<'t>>)> {
+    if n.kind() != "invocation_expression" {
+        return None;
+    }
+    let f = n.child_by_field_name("function")?;
+    match f.kind() {
+        "member_access_expression" => Some((
+            simple_name(f.child_by_field_name("name")?, source),
+            f.child_by_field_name("expression"),
+        )),
+        "identifier" | "generic_name" => Some((simple_name(f, source), None)),
+        _ => None,
+    }
+}
+
+/// The argument expressions of an invocation or object creation.
+fn args_of(n: Node<'_>) -> Vec<Node<'_>> {
+    let Some(list) = n.child_by_field_name("arguments") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut w = list.walk();
+    for a in list.named_children(&mut w) {
+        if a.kind() == "argument" {
+            let mut w2 = a.walk();
+            // `name: value`, `ref x`, `out var x`: the value is last.
+            if let Some(e) = a.named_children(&mut w2).last() {
+                out.push(e);
+            }
+        }
+    }
+    out
+}
+
+fn is_lambda(n: Node<'_>) -> bool {
+    matches!(
+        n.kind(),
+        "lambda_expression" | "anonymous_method_expression"
+    )
+}
+
+/// The local or field a receiver chain starts from (`repo` for
+/// `repo.Find(1).Name`, `this._repo.Find(1)`).
+fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
+    match n.kind() {
+        "identifier" => Some(text(n, source).to_string()),
+        "member_access_expression" => {
+            let e = n.child_by_field_name("expression")?;
+            if e.kind() == "this_expression" {
+                return n
+                    .child_by_field_name("name")
+                    .map(|x| text(x, source).to_string());
+            }
+            root_ident(e, source)
+        }
+        "invocation_expression" => root_ident(n.child_by_field_name("function")?, source),
+        "parenthesized_expression" | "await_expression" | "postfix_unary_expression" => {
+            root_ident(n.named_child(0)?, source)
+        }
+        "element_access_expression" => root_ident(n.child_by_field_name("expression")?, source),
+        _ => None,
+    }
+}
+
+/// `x` or `this.x`: the name, when `n` is exactly a local or field.
+fn plain_name(n: Node<'_>, source: &str) -> Option<String> {
+    match n.kind() {
+        "identifier" => Some(text(n, source).to_string()),
+        "member_access_expression"
+            if n.child_by_field_name("expression")
+                .is_some_and(|e| e.kind() == "this_expression") =>
+        {
+            n.child_by_field_name("name")
+                .map(|x| text(x, source).to_string())
+        }
+        _ => None,
+    }
+}
+
+/// `new Mock<T>(…)`.
+fn is_holder_creation(n: Node<'_>, source: &str) -> bool {
+    n.kind() == "object_creation_expression"
+        && n.child_by_field_name("type")
+            .is_some_and(|t| simple_name(t, source) == "Mock")
+}
+
+/// `Substitute.For<T>()`, `A.Fake<T>()`, `Mock.Of<T>()`.
+fn is_mock_creation(n: Node<'_>, source: &str) -> bool {
+    let n = if n.kind() == "cast_expression" {
+        match n.child_by_field_name("value") {
+            Some(v) => v,
+            None => return false,
+        }
+    } else {
+        n
+    };
+    match inv_parts(n, source) {
+        Some((name, Some(r))) => matches!(
+            (text(r, source), name),
+            ("Substitute", "For" | "ForPartsOf" | "ForTypeForwardingTo")
+                | ("A", "Fake")
+                | ("Mock", "Of")
+        ),
+        _ => false,
+    }
+}
+
+/// The declared names and initial values of a variable declaration.
+fn declarators<'t>(decl: Node<'t>, source: &str) -> Vec<(String, Option<Node<'t>>)> {
+    let mut out = Vec::new();
+    let mut w = decl.walk();
+    for d in decl.named_children(&mut w) {
+        if d.kind() != "variable_declarator" {
+            continue;
+        }
+        let Some(name) = d.child_by_field_name("name") else {
+            continue;
+        };
+        let mut value = None;
+        let mut after_eq = false;
+        let mut w2 = d.walk();
+        for c in d.children(&mut w2) {
+            if c.kind() == "=" {
+                after_eq = true;
+            } else if after_eq && c.is_named() {
+                value = Some(c);
+                break;
+            }
+        }
+        out.push((text(name, source).to_string(), value));
+    }
+    out
+}
+
+fn attribute_names(n: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut w = n.walk();
+    for l in n.children(&mut w) {
+        if l.kind() != "attribute_list" {
+            continue;
+        }
+        let mut w2 = l.walk();
+        for a in l.named_children(&mut w2) {
+            if a.kind() == "attribute"
+                && let Some(name) = a.child_by_field_name("name")
+            {
+                let t = simple_name(name, source);
+                let t = t.rsplit('.').next().unwrap_or(t);
+                out.push(t.trim_end_matches("Attribute").to_string());
+            }
+        }
+    }
+    out
+}
+
+fn expects_exception(method: Node<'_>, source: &str) -> bool {
+    attribute_names(method, source)
+        .iter()
+        .any(|a| a == "ExpectedException")
+}
+
+/// The statements of a block or an embedded statement.
+fn statements(n: Node<'_>) -> Vec<Node<'_>> {
+    match n.kind() {
+        "block" => {
+            let mut w = n.walk();
+            n.named_children(&mut w).collect()
+        }
+        "arrow_expression_clause" => n.named_child(0).into_iter().collect(),
+        _ => vec![n],
+    }
+}
+
+impl<'a> Cs<'a> {
+    fn new(root: Node<'_>, source: &'a str, h: &'a helpers::FileHelpers) -> Self {
+        let mut declared = BTreeSet::new();
+        let mut production = BTreeSet::new();
+        let mut stubbed = BTreeSet::new();
+        for n in crate::analyzer::common::descendants(root) {
+            match n.kind() {
+                "class_declaration"
+                | "struct_declaration"
+                | "record_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "method_declaration"
+                | "local_function_statement" => {
+                    if let Some(name) = n.child_by_field_name("name") {
+                        let name = text(name, source);
+                        declared.insert(name.to_string());
+                        // `CalculatorTests` tests `Calculator`.
+                        if !h.production_indexed && n.kind() == "class_declaration" {
+                            for sfx in ["Tests", "Test", "Should", "Facts", "Specs", "Spec"] {
+                                if let Some(base) = name.strip_suffix(sfx)
+                                    && base.starts_with(|c: char| c.is_ascii_uppercase())
+                                {
+                                    production.insert(base.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                "object_creation_expression" if !h.production_indexed => {
+                    if let Some(t) = n.child_by_field_name("type")
+                        && matches!(t.kind(), "identifier" | "generic_name" | "qualified_name")
+                    {
+                        let name = simple_name(t, source);
+                        let name = name.rsplit('.').next().unwrap_or(name);
+                        if name.starts_with(|c: char| c.is_ascii_uppercase())
+                            && !is_library_type(name)
+                        {
+                            production.insert(name.to_string());
+                        }
+                    }
+                }
+                "invocation_expression" => collect_stubbed(n, source, &mut stubbed),
+                _ => {}
+            }
+        }
+        if h.production_indexed {
+            production = h.production.clone();
+        }
+        production.retain(|n| !declared.contains(n));
+        Cs {
+            source,
+            h,
+            production,
+            stubbed,
+        }
+    }
+
+    /// Fields of the test class, and what its constructor and set-up
+    /// methods assign to them: production objects and mocks the test can
+    /// use. Anything else stays unknown.
+    fn seed_enclosing(&self, test: Node<'_>, st: &mut St<'_>) {
+        let source = self.source;
+        let mut classes = Vec::new();
+        let mut cur = test.parent();
+        while let Some(p) = cur {
+            if p.kind() == "declaration_list" {
+                classes.push(p);
+            }
+            cur = p.parent();
+        }
+        for list in classes.into_iter().rev() {
+            let mut w = list.walk();
+            let members: Vec<Node<'_>> = list.named_children(&mut w).collect();
+            for m in &members {
+                if !matches!(m.kind(), "field_declaration" | "property_declaration") {
+                    continue;
+                }
+                let mut w2 = m.walk();
+                if let Some(decl) = m
+                    .named_children(&mut w2)
+                    .find(|c| c.kind() == "variable_declaration")
+                {
+                    let holder_type = decl
+                        .child_by_field_name("type")
+                        .is_some_and(|t| simple_name(t, source) == "Mock");
+                    for (name, value) in declarators(decl, source) {
+                        if holder_type {
+                            st.holders.insert(name);
+                            continue;
+                        }
+                        if let Some(v) = value {
+                            self.seed_binding(name, v, st);
+                        }
+                    }
+                } else if m.kind() == "property_declaration"
+                    && let (Some(name), Some(v)) = (
+                        m.child_by_field_name("name"),
+                        m.child_by_field_name("value"),
+                    )
+                {
+                    self.seed_binding(text(name, source).to_string(), v, st);
+                }
+            }
+            // Constructors and `[SetUp]`/`[TestInitialize]` methods.
+            for m in &members {
+                let setup = m.kind() == "constructor_declaration"
+                    || (m.kind() == "method_declaration"
+                        && attribute_names(*m, source).iter().any(|a| {
+                            matches!(a.as_str(), "SetUp" | "TestInitialize" | "OneTimeSetUp")
+                        }));
+                if !setup {
+                    continue;
+                }
+                let Some(body) = m.child_by_field_name("body") else {
+                    continue;
+                };
+                for s in statements(body) {
+                    let Some(e) = (s.kind() == "expression_statement")
+                        .then(|| s.named_child(0))
+                        .flatten()
+                        .filter(|e| e.kind() == "assignment_expression")
+                    else {
+                        continue;
+                    };
+                    if let (Some(l), Some(r)) = (
+                        e.child_by_field_name("left"),
+                        e.child_by_field_name("right"),
+                    ) && let Some(name) = plain_name(l, source)
+                    {
+                        self.seed_binding(name, r, st);
+                    }
+                }
+            }
+        }
+    }
+
+    fn seed_binding(&self, name: String, v: Node<'_>, st: &mut St<'_>) {
+        if is_holder_creation(v, self.source) {
+            st.holders.insert(name);
+            return;
+        }
+        if let Some(target) = self.mock_target(v, st) {
+            st.mocks.insert(name, target);
+            return;
+        }
+        let o = self.eval(v, st);
+        if matches!(
+            o,
+            ValueOrigin::ProductionDerived | ValueOrigin::MockedProduction
+        ) {
+            let o = match st.env.get(&name) {
+                Some(prev) => join_strict(*prev, o),
+                None => o,
+            };
+            st.env.insert(name, o);
+        }
+    }
+
+    /// The name whose stubbing gives `v` behaviour, when `v` is a mock
+    /// object: `Substitute.For<T>()` (the bound name itself, marked by an
+    /// empty target), `holder.Object`, or an alias of a mock.
+    fn mock_target(&self, v: Node<'_>, st: &St<'_>) -> Option<String> {
+        let source = self.source;
+        if is_mock_creation(v, source) {
+            return Some(String::new());
+        }
+        if v.kind() == "member_access_expression"
+            && v.child_by_field_name("name")
+                .is_some_and(|n| text(n, source) == "Object")
+            && let Some(h) = v
+                .child_by_field_name("expression")
+                .and_then(|e| plain_name(e, source))
+            && st.holders.contains(&h)
+        {
+            return Some(h);
+        }
+        let n = plain_name(v, source)?;
+        st.mocks
+            .get(&n)
+            .map(|t| if t.is_empty() { n } else { t.clone() })
+    }
+
+    fn body<'t>(&self, body: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        for s in statements(body) {
+            self.stmt(s, st);
+        }
+    }
+
+    fn bind<'t>(&self, name: String, v: Node<'t>, at: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let source = self.source;
+        if is_holder_creation(v, source) {
+            st.env.remove(&name);
+            st.mocks.remove(&name);
+            st.holders.insert(name);
+            return;
+        }
+        if let Some(target) = self.mock_target(v, st) {
+            let target = if target.is_empty() {
+                name.clone()
+            } else {
+                target
+            };
+            st.env.remove(&name);
+            st.mocks.insert(name, target);
+            return;
+        }
+        // `var ex = Assert.Throws<E>(() => …)`: an assertion whose result
+        // is bound.
+        let inner = if v.kind() == "await_expression" {
+            v.named_child(0).unwrap_or(v)
+        } else {
+            v
+        };
+        let origin = if self.is_assertion(inner) {
+            self.record_assertion(inner, at, st);
+            ValueOrigin::Unknown
+        } else {
+            self.eval(v, st)
+        };
+        st.mocks.remove(&name);
+        st.holders.remove(&name);
+        st.env.insert(name, origin);
+    }
+
+    fn stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let source = self.source;
+        match n.kind() {
+            "local_declaration_statement" | "using_statement" | "fixed_statement" => {
+                let mut w = n.walk();
+                let kids: Vec<Node<'t>> = n.named_children(&mut w).collect();
+                for c in &kids {
+                    if c.kind() == "variable_declaration" {
+                        for (name, value) in declarators(*c, source) {
+                            match value {
+                                Some(v) => self.bind(name, v, n, st),
+                                None => {
+                                    st.env.insert(name, ValueOrigin::Unknown);
+                                }
+                            }
+                        }
+                    }
+                }
+                if n.kind() != "local_declaration_statement"
+                    && let Some(b) = n.child_by_field_name("body")
+                {
+                    self.branch(&[b], false, st);
+                }
+            }
+            "expression_statement" => {
+                let Some(e) = n.named_child(0) else { return };
+                self.expr_stmt(e, n, st);
+            }
+            "block" => self.body(n, st),
+            "if_statement" | "for_statement" | "foreach_statement" | "while_statement"
+            | "do_statement" | "lock_statement" | "checked_statement" | "unsafe_statement"
+            | "switch_statement" => {
+                let mut parts = Vec::new();
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    if c.kind().ends_with("_statement") || c.kind() == "block" {
+                        parts.push(c);
+                    } else if c.kind() == "switch_body" {
+                        let mut w2 = c.walk();
+                        for sec in c.named_children(&mut w2) {
+                            let mut w3 = sec.walk();
+                            parts.extend(sec.named_children(&mut w3).filter(|x| {
+                                x.kind().ends_with("_statement") || x.kind() == "block"
+                            }));
+                        }
+                    }
+                }
+                self.branch(&parts, false, st);
+            }
+            "try_statement" => {
+                let mut parts = Vec::new();
+                let mut has_catch = false;
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    match c.kind() {
+                        "block" => parts.push(c),
+                        "catch_clause" | "finally_clause" => {
+                            has_catch |= c.kind() == "catch_clause";
+                            let mut w2 = c.walk();
+                            parts.extend(c.named_children(&mut w2).filter(|x| x.kind() == "block"));
+                        }
+                        _ => {}
+                    }
+                }
+                self.branch(&parts, has_catch, st);
+            }
+            _ => {}
+        }
+    }
+
+    /// Statements that may or may not run: a name they rebind joins its
+    /// old and new origins. With `try_catch`, the first block's discarded
+    /// calls are expected to throw.
+    fn branch<'t>(&self, parts: &[Node<'t>], try_catch: bool, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let before = st.env.clone();
+        for (i, p) in parts.iter().enumerate() {
+            let ignored_before = st.flow.ignored.len();
+            if p.kind() == "block" {
+                self.body(*p, st);
+            } else {
+                self.stmt(*p, st);
+            }
+            if try_catch && i == 0 {
+                st.flow.ignored.truncate(ignored_before);
+            }
+        }
+        for (k, prev) in before {
+            if let Some(cur) = st.env.get_mut(&k)
+                && *cur != prev
+            {
+                *cur = join_strict(prev, *cur);
+            }
+        }
+    }
+
+    fn is_assertion(&self, n: Node<'_>) -> bool {
+        matches!(assertion_at(n, self.source), Assertion::Yes)
+    }
+
+    fn expr_stmt<'t>(&self, e: Node<'t>, at: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let source = self.source;
+        match e.kind() {
+            "await_expression" => {
+                if let Some(inner) = e.named_child(0) {
+                    self.expr_stmt(inner, at, st);
+                }
+                return;
+            }
+            "assignment_expression" => {
+                let op = e
+                    .child_by_field_name("operator")
+                    .map(|o| text(o, source))
+                    .unwrap_or("=");
+                if let (Some(l), Some(r)) = (
+                    e.child_by_field_name("left"),
+                    e.child_by_field_name("right"),
+                ) && let Some(name) = plain_name(l, source)
+                {
+                    if op == "=" {
+                        self.bind(name, r, at, st);
+                    } else {
+                        st.env.insert(name, ValueOrigin::Unknown);
+                    }
+                }
+                return;
+            }
+            "invocation_expression" => {}
+            _ => return,
+        }
+        // `Assert.Multiple(() => { … })` runs its assertions in place.
+        if let Some(("Multiple" | "MultipleAsync", Some(r))) = inv_parts(e, source)
+            && text(r, source).ends_with("Assert")
+        {
+            for a in args_of(e) {
+                if is_lambda(a)
+                    && let Some(b) = a.child_by_field_name("body")
+                {
+                    self.body(b, st);
+                }
+            }
+            return;
+        }
+        if self.is_assertion(e) {
+            self.record_assertion(e, at, st);
+            return;
+        }
+        if let Some(callee) = written_callee(e, source)
+            && self.h.is_asserting_call(&callee)
+        {
+            self.record_unknown_assertion(e, st);
+            return;
+        }
+        if self
+            .chain_names(e)
+            .iter()
+            .any(|f| STUBBING.contains(&f.as_str()))
+        {
+            return;
+        }
+        let Some((name, recv)) = inv_parts(e, source) else {
+            return;
+        };
+        if args_of(e)
+            .into_iter()
+            .any(|a| is_lambda(a) && self.asserts_within(a))
+        {
+            self.record_unknown_assertion(e, st);
+            return;
+        }
+        if let Some(sym) = self.production_call(e, name, recv, st) {
+            let mut ids = Vec::new();
+            collect_identifiers(e, source, &mut ids);
+            st.flow.ignored.push((at, sym, ids));
+        }
+    }
+
+    /// The names of the calls of a chain, outermost first.
+    fn chain_names(&self, n: Node<'_>) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = Some(n);
+        while let Some(c) = cur {
+            match c.kind() {
+                "invocation_expression" => {
+                    let Some((f, r)) = inv_parts(c, self.source) else {
+                        break;
+                    };
+                    out.push(f.to_string());
+                    cur = r;
+                }
+                "member_access_expression" => cur = c.child_by_field_name("expression"),
+                _ => break,
+            }
+        }
+        out
+    }
+
+    fn asserts_within(&self, n: Node<'_>) -> bool {
+        crate::analyzer::common::descendants(n)
+            .into_iter()
+            .any(|d| {
+                self.is_assertion(d)
+                    || written_callee(d, self.source).is_some_and(|c| self.h.is_asserting_call(&c))
+            })
+    }
+
+    /// A discarded call to production code: a method of a production
+    /// object or class. Setters, commands and methods declared `void`
+    /// return nothing worth asserting.
+    fn production_call(
+        &self,
+        n: Node<'_>,
+        name: &str,
+        recv: Option<Node<'_>>,
+        st: &St<'_>,
+    ) -> Option<String> {
+        if is_side_effect_name(name) {
+            return None;
+        }
+        let r = recv?;
+        if self.mock_target(r, st).is_some()
+            || root_ident(r, self.source)
+                .is_some_and(|m| st.mocks.contains_key(&m) || st.holders.contains(&m))
+        {
+            return None;
+        }
+        let _ = n;
+        (self.eval(r, st) == ValueOrigin::ProductionDerived)
+            .then(|| format!("{}.{name}", helpers::as_written(text(r, self.source))))
+    }
+
+    fn record_unknown_assertion<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let mut ids = Vec::new();
+        collect_identifiers(n, self.source, &mut ids);
+        st.flow.asserted_identifiers.extend(ids);
+        st.flow.assertions.push(AssertionRecord {
+            node: n,
+            origin: ValueOrigin::Unknown,
+            text: node_text(n, self.source).trim(),
+        });
+    }
+
+    fn record_assertion<'t>(&self, n: Node<'t>, at: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let source = self.source;
+        // `Assert.Fail("…")` fails unconditionally: no value is checked.
+        if let Some(("Fail", Some(r))) = inv_parts(n, source)
+            && text(r, source).ends_with("Assert")
+        {
+            return;
+        }
+        let mut ids = Vec::new();
+        collect_identifiers(n, source, &mut ids);
+        st.flow.asserted_identifiers.extend(ids);
+        let origin = self.assertion_origin(n, st);
+        st.flow.assertions.push(AssertionRecord {
+            node: at,
+            origin,
+            text: node_text(n, source).trim(),
+        });
+    }
+
+    /// What an assertion checks: every argument along its chain and the
+    /// subject the chain starts from. A lambda (`Assert.Throws(() => …)`)
+    /// and mock verification check behaviour, not a value: unknown.
+    fn assertion_origin(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        let mut out = ValueOrigin::LocalPure;
+        let mut saw = false;
+        let mut cur = n;
+        loop {
+            match cur.kind() {
+                "invocation_expression" => {
+                    let Some((name, recv)) = inv_parts(cur, source) else {
+                        return ValueOrigin::Unknown;
+                    };
+                    if name.starts_with("Verify")
+                        || name.starts_with("Received")
+                        || name.starts_with("DidNotReceive")
+                        || name.starts_with("MustHaveHappened")
+                        || name.starts_with("MustNotHaveHappened")
+                        || name == "EnsureSuccessStatusCode"
+                    {
+                        return ValueOrigin::Unknown;
+                    }
+                    for a in args_of(cur) {
+                        if is_lambda(a) {
+                            return ValueOrigin::Unknown;
+                        }
+                        saw = true;
+                        out = join_strict(out, self.eval_operand(a, st));
+                    }
+                    match recv {
+                        Some(r) => cur = r,
+                        None => break,
+                    }
+                }
+                // `.And.Be(3)`, `.Which.Name`.
+                "member_access_expression"
+                    if cur.child_by_field_name("name").is_some_and(|x| {
+                        matches!(text(x, source), "And" | "Which" | "Subject" | "Not")
+                    }) =>
+                {
+                    match cur.child_by_field_name("expression") {
+                        Some(e) => cur = e,
+                        None => break,
+                    }
+                }
+                _ => {
+                    // `Assert`, `ClassicAssert`, `Should`: the class, not a
+                    // value.
+                    let t = text(cur, source);
+                    let last = t.rsplit('.').next().unwrap_or(t);
+                    if !matches!(
+                        last,
+                        "Assert"
+                            | "ClassicAssert"
+                            | "CollectionAssert"
+                            | "StringAssert"
+                            | "FileAssert"
+                            | "DirectoryAssert"
+                            | "Should"
+                    ) {
+                        saw = true;
+                        out = join_strict(out, self.eval_operand(cur, st));
+                    }
+                    break;
+                }
+            }
+        }
+        if saw { out } else { ValueOrigin::Unknown }
+    }
+
+    /// An assertion operand: an NUnit constraint (`Is.EqualTo(5)`,
+    /// `Is.Not.Null`) is built from its arguments.
+    fn eval_operand(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        if matches!(
+            n.kind(),
+            "invocation_expression" | "member_access_expression"
+        ) {
+            // Down the chain to the root.
+            let mut args = Vec::new();
+            let mut cur = n;
+            loop {
+                match cur.kind() {
+                    "invocation_expression" => {
+                        args.extend(args_of(cur));
+                        match cur.child_by_field_name("function") {
+                            Some(f) => cur = f,
+                            None => break,
+                        }
+                    }
+                    "member_access_expression" => match cur.child_by_field_name("expression") {
+                        Some(e) => cur = e,
+                        None => break,
+                    },
+                    _ => break,
+                }
+            }
+            if cur.kind() == "identifier"
+                && CONSTRAINT_ROOTS.contains(&text(cur, source))
+                && !self.production.contains(text(cur, source))
+            {
+                return args.into_iter().fold(ValueOrigin::LocalPure, |o, a| {
+                    if is_lambda(a) {
+                        ValueOrigin::Unknown
+                    } else {
+                        join_strict(o, self.eval_operand(a, st))
+                    }
+                });
+            }
+        }
+        self.eval(n, st)
+    }
+
+    fn eval(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        match n.kind() {
+            "integer_literal"
+            | "real_literal"
+            | "character_literal"
+            | "string_literal"
+            | "verbatim_string_literal"
+            | "raw_string_literal"
+            | "boolean_literal"
+            | "null_literal"
+            | "typeof_expression"
+            | "default_expression"
+            | "sizeof_expression" => ValueOrigin::LocalPure,
+            "interpolated_string_expression" => {
+                let mut out = ValueOrigin::LocalPure;
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    if c.kind() == "interpolation" {
+                        let mut w2 = c.walk();
+                        for e in c.named_children(&mut w2) {
+                            if !matches!(
+                                e.kind(),
+                                "interpolation_brace"
+                                    | "interpolation_alignment_clause"
+                                    | "interpolation_format_clause"
+                            ) {
+                                out = join_strict(out, self.eval(e, st));
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            "identifier" => {
+                let name = text(n, source);
+                if st.mocks.contains_key(name) || st.holders.contains(name) {
+                    return ValueOrigin::Unknown;
+                }
+                if let Some(o) = st.env.get(name) {
+                    if *o == ValueOrigin::LocalPure && st.escaped.contains(name) {
+                        return ValueOrigin::Unknown;
+                    }
+                    return *o;
+                }
+                if self.production.contains(name) {
+                    return ValueOrigin::ProductionDerived;
+                }
+                ValueOrigin::Unknown
+            }
+            "parenthesized_expression" | "binary_expression" | "conditional_expression" => {
+                let mut out = ValueOrigin::LocalPure;
+                let mut w = n.walk();
+                for c in n.named_children(&mut w) {
+                    out = join_strict(out, self.eval(c, st));
+                }
+                out
+            }
+            "prefix_unary_expression" => {
+                if n.child(0)
+                    .is_some_and(|o| matches!(text(o, source), "++" | "--"))
+                {
+                    return ValueOrigin::Unknown;
+                }
+                n.named_child(0)
+                    .map(|c| self.eval(c, st))
+                    .unwrap_or(ValueOrigin::Unknown)
+            }
+            "cast_expression" => n
+                .child_by_field_name("value")
+                .map(|v| self.eval(v, st))
+                .unwrap_or(ValueOrigin::Unknown),
+            "await_expression" | "checked_expression" => n
+                .named_child(0)
+                .map(|v| self.eval(v, st))
+                .unwrap_or(ValueOrigin::Unknown),
+            "member_access_expression" => {
+                let (Some(e), Some(name)) = (
+                    n.child_by_field_name("expression"),
+                    n.child_by_field_name("name"),
+                ) else {
+                    return ValueOrigin::Unknown;
+                };
+                if e.kind() == "this_expression" {
+                    let name = text(name, source);
+                    if st.mocks.contains_key(name) || st.holders.contains(name) {
+                        return ValueOrigin::Unknown;
+                    }
+                    return st.env.get(name).copied().unwrap_or(ValueOrigin::Unknown);
+                }
+                match self.eval(e, st) {
+                    ValueOrigin::LocalPure if !PURE_METHODS.contains(&text(name, source)) => {
+                        ValueOrigin::Unknown
+                    }
+                    o => o,
+                }
+            }
+            "object_creation_expression" => {
+                let Some(t) = n.child_by_field_name("type") else {
+                    return ValueOrigin::Unknown;
+                };
+                let name = simple_name(t, source);
+                let name = name.rsplit('.').next().unwrap_or(name);
+                if self.production.contains(name) {
+                    ValueOrigin::ProductionDerived
+                } else {
+                    ValueOrigin::Unknown
+                }
+            }
+            "invocation_expression" => self.eval_call(n, st),
+            _ => ValueOrigin::Unknown,
+        }
+    }
+
+    fn eval_call(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        let Some((name, recv)) = inv_parts(n, source) else {
+            return ValueOrigin::Unknown;
+        };
+        let args = args_of(n);
+        let join_args = |init: ValueOrigin| {
+            args.iter().fold(init, |o, a| {
+                if is_lambda(*a) {
+                    ValueOrigin::Unknown
+                } else {
+                    join_strict(o, self.eval(*a, st))
+                }
+            })
+        };
+        let Some(r) = recv else {
+            if name == "nameof" {
+                return ValueOrigin::LocalPure;
+            }
+            return if self.production.contains(name) {
+                ValueOrigin::ProductionDerived
+            } else {
+                ValueOrigin::Unknown
+            };
+        };
+        if is_mock_creation(n, source) {
+            return ValueOrigin::Unknown;
+        }
+        // A call on a mock itself (`repo.Find(1)`, `_repo.Object.Find(1)`).
+        if let Some(target) = self.mock_target(r, st) {
+            let target = if target.is_empty() {
+                plain_name(r, source).unwrap_or_default()
+            } else {
+                target
+            };
+            return if self.stubbed.contains(&target) {
+                ValueOrigin::MockedProduction
+            } else {
+                ValueOrigin::Unknown
+            };
+        }
+        if PURE_CLASSES.contains(&text(r, source)) {
+            return join_args(ValueOrigin::LocalPure);
+        }
+        match self.eval(r, st) {
+            ValueOrigin::ProductionDerived => ValueOrigin::ProductionDerived,
+            ValueOrigin::MockedProduction => ValueOrigin::MockedProduction,
+            ValueOrigin::LocalPure if PURE_METHODS.contains(&name) => {
+                join_args(ValueOrigin::LocalPure)
+            }
+            _ => ValueOrigin::Unknown,
+        }
+    }
+}
+
+fn is_library_type(name: &str) -> bool {
+    LIBRARY_TYPES.contains(&name)
+        || name.ends_with("Exception")
+        || name.ends_with("Builder")
+        || name.ends_with("Fixture")
+        || name.ends_with("Stub")
+        || name.ends_with("Fake")
+        || name.ends_with("Dummy")
+        || name.ends_with("Spy")
+        || name.ends_with("Options")
+        || name.ends_with("EventArgs")
+        || name.ends_with("Attribute")
+        || crate::analyzer::common::is_mock_name(name)
+}
+
+/// Mocks given behaviour by this call: `holder.Setup(…)`,
+/// `sub.Find(1).Returns(x)`, `A.CallTo(() => fake.Find(1)).Returns(x)`,
+/// and `var m = Mock.Of<T>(x => …)`.
+fn collect_stubbed(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+    let Some((name, recv)) = inv_parts(n, source) else {
+        return;
+    };
+    match name {
+        "Setup" | "SetupGet" | "SetupSequence" | "SetupProperty" | "SetupAllProperties" => {
+            if let Some(r) = recv.and_then(|r| root_ident(r, source)) {
+                out.insert(r);
+            }
+        }
+        "Returns" | "ReturnsAsync" | "ReturnsForAnyArgs" | "ReturnsLazily" => {
+            let Some(r) = recv else { return };
+            // FakeItEasy: `A.CallTo(() => fake.Find(1)).Returns(x)`.
+            if let Some(("CallTo", Some(a))) = inv_parts(r, source)
+                && text(a, source) == "A"
+            {
+                for l in args_of(r) {
+                    for d in crate::analyzer::common::descendants(l) {
+                        if let Some((_, Some(rr))) = inv_parts(d, source)
+                            && let Some(root) = root_ident(rr, source)
+                        {
+                            out.insert(root);
+                        }
+                    }
+                }
+                return;
+            }
+            if let Some(root) = root_ident(r, source) {
+                out.insert(root);
+            }
+        }
+        "Of" if recv.is_some_and(|r| text(r, source) == "Mock") && !args_of(n).is_empty() => {
+            // `var repo = Mock.Of<IRepo>(r => r.Find(1) == user)`.
+            let mut p = n.parent();
+            while let Some(x) = p {
+                if x.kind() == "variable_declarator" {
+                    if let Some(name) = x.child_by_field_name("name") {
+                        out.insert(text(name, source).to_string());
+                    }
+                    break;
+                }
+                if x.kind() == "assignment_expression" {
+                    if let Some(name) = x
+                        .child_by_field_name("left")
+                        .and_then(|l| plain_name(l, source))
+                    {
+                        out.insert(name);
+                    }
+                    break;
+                }
+                p = x.parent();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Locals mutated or handed to other code within the test: increments,
+/// compound assignments, assignments inside lambdas, `ref`/`out`
+/// arguments, call arguments and receivers of calls that are not
+/// assertions or pure methods.
+fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
+    let source = cx.source;
+    let mut stack = vec![(body, false)];
+    while let Some((n, in_lambda)) = stack.pop() {
+        match n.kind() {
+            "prefix_unary_expression" | "postfix_unary_expression" => {
+                if n.children(&mut n.walk())
+                    .any(|o| matches!(text(o, source), "++" | "--"))
+                    && let Some(r) = n.named_child(0).and_then(|a| root_ident(a, source))
+                {
+                    out.insert(r);
+                }
+            }
+            "assignment_expression" => {
+                let op = n
+                    .child_by_field_name("operator")
+                    .map(|o| text(o, source))
+                    .unwrap_or("=");
+                if (op != "=" || in_lambda)
+                    && let Some(r) = n
+                        .child_by_field_name("left")
+                        .and_then(|l| root_ident(l, source))
+                {
+                    out.insert(r);
+                }
+            }
+            "invocation_expression" | "object_creation_expression" => {
+                // An assertion reads its operands.
+                if cx.is_assertion(n) {
+                    continue;
+                }
+                for a in args_of(n) {
+                    if a.kind() == "identifier" {
+                        out.insert(text(a, source).to_string());
+                    }
+                }
+                if let Some((name, Some(r))) = inv_parts(n, source)
+                    && !PURE_METHODS.contains(&name)
+                    && let Some(root) = root_ident(r, source)
+                {
+                    out.insert(root);
+                }
+            }
+            _ => {}
+        }
+        let nested = in_lambda || (is_lambda(n) && n.id() != body.id());
+        let mut w = n.walk();
+        for c in n.children(&mut w) {
+            stack.push((c, nested));
+        }
+    }
+}
+
+fn collect_identifiers(n: Node<'_>, source: &str, out: &mut Vec<String>) {
+    for d in crate::analyzer::common::descendants(n) {
+        if d.kind() == "identifier" {
+            let t = text(d, source).to_string();
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    }
+}
