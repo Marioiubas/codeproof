@@ -426,3 +426,496 @@ file = "python/n07_patch_requests_real_mapping.py"
 path = "tests/test_github.py"
 origin = "authored"
 note = "Patches requests.get as seen from repostats.github; get_stars is real. 42 originates in mock data but is extracted by production code (and the 404 branch returns a derived 0)."
+
+# ---------------------------------------------------------------- kotlin
+[[case]]
+id = "cp013-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_mockk_subject_class_stubbed.kt"
+path = "src/test/kotlin/com/acme/pricing/PricingServiceTest.kt"
+origin = "authored"
+note = "PricingServiceTest mocks PricingService itself, stubs quote and asserts the stubbed 42.00: only the mock is checked."
+
+[[case]]
+id = "cp013-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_mockk_object_subject_function.kt"
+path = "src/test/kotlin/com/acme/tax/TaxCalculatorTest.kt"
+origin = "authored"
+note = "mockkObject on the TaxCalculator object under test, every { vatFor } returns 20.0, then asserts vatFor returns 20.0."
+
+[[case]]
+id = "cp013-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_spyk_replaces_asserted_method.kt"
+path = "src/test/kotlin/com/acme/ratelimit/RateLimiterTest.kt"
+origin = "authored"
+note = "Partial mock (spyk) of the RateLimiter under test, but the one stubbed method, isAllowed, is exactly the method asserted; the configured true/true/false sequence is read back."
+
+[[case]]
+id = "cp013-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_mockk_static_top_level_subject.kt"
+path = "src/test/kotlin/com/acme/text/SlugifyTest.kt"
+origin = "authored"
+note = "mockkStatic on the file class of the top-level slugify function under test; the assertion reads the stubbed \"hello-world\"."
+
+[[case]]
+id = "cp013-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_coevery_subject_suspend_function.kt"
+path = "src/test/kotlin/com/acme/weather/WeatherClientTest.kt"
+origin = "authored"
+note = "WeatherClientTest mocks WeatherClient and coEvery-stubs its suspend forecast; the assertion and coVerify only see the mock and the test's own call."
+
+[[case]]
+id = "cp013-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_mockito_kotlin_subject_stub.kt"
+path = "src/test/kotlin/com/acme/validation/EmailValidatorTest.kt"
+origin = "authored"
+note = "mockito-kotlin mock of the EmailValidator under test with canned answers for both inputs; the assertions and verify echo the stubs."
+
+[[case]]
+id = "cp013-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_kotest_subject_throws_configured.kt"
+path = "src/test/kotlin/com/acme/csv/CsvParserTest.kt"
+origin = "authored"
+note = "The mocked result is a thrown exception: the CsvParser under test is a MockK mock configured to throw, and shouldThrow plus the message assertion check the mock's error."
+
+[[case]]
+id = "cp013-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_mockk_constructor_subject.kt"
+path = "src/test/kotlin/com/acme/invoices/InvoiceNumberGeneratorTest.kt"
+origin = "authored"
+note = "mockkConstructor on InvoiceNumberGenerator, the class under test; next() of any constructed instance returns the stubbed \"INV-0001\", which is asserted."
+
+[[case]]
+id = "cp013-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_relaxed_mock_value_class_default.kt"
+path = "modules/mockk/src/jvmTest/kotlin/io/mockk/it/KotlinxDatetimeInstantReturnOnRelaxedMockTest.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/jvmTest/kotlin/io/mockk/it/KotlinxDatetimeInstantReturnOnRelaxedMockTest.kt#L1-L95"
+license = "Apache-2.0"
+note = "In mockk's own tests the module under test is mockk; PlainValueReturner is a test fixture. The asserted PlainValue(0) is produced by mockk's relaxed-answer logic, which is what the test checks. Kept: package and used imports (L1-L3, L8-L9), class line (L18), fixtures (L29-L33, L39-L42) and the test (L90-L95); closing brace added. Hard negative: looks like asserting a mock's return."
+
+[[case]]
+id = "cp013-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_relaxed_instant_real_formatting.kt"
+path = "modules/mockk/src/jvmTest/kotlin/io/mockk/it/KotlinxDatetimeInstantReturnOnRelaxedMockTest.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/jvmTest/kotlin/io/mockk/it/KotlinxDatetimeInstantReturnOnRelaxedMockTest.kt#L1-L80"
+license = "Apache-2.0"
+note = "The relaxed mock is of a fixture interface; the module under test is mockk, and its relaxed Instant is passed through real java.time formatting whose output is asserted. Header and imports (L1-L9), class and fixture interface (L18-L23), and the test with its comment (L65-L80) kept; closing brace added."
+
+[[case]]
+id = "cp013-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_mocked_hashmap_returns_argument.kt"
+path = "modules/mockk/src/jvmTest/kotlin/io/mockk/jvm/HashMapMockTest.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/jvmTest/kotlin/io/mockk/jvm/HashMapMockTest.kt#L1-L27"
+license = "Apache-2.0"
+note = "mockk's own test mocks java.util.HashMap (not the module under test, which is mockk) and checks that returnsArgument and verify work. Package, used imports (L1-L6, L8, L13), class and first test (L15-L27) kept; the other (disabled) tests dropped; closing brace added."
+
+[[case]]
+id = "cp013-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_spy_fixture_stubbed_return.kt"
+path = "modules/mockk/src/commonTest/kotlin/io/mockk/it/SpyTest.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/commonTest/kotlin/io/mockk/it/SpyTest.kt#L1-L151"
+license = "Apache-2.0"
+note = "Asserts the null stubbed on a spy, but the spied class is a test fixture and the module under test is mockk: the test checks that stubbing overrides the original method (all executed flags stay false). Header (L1-L12), overrideCallOriginal (L40-L55) and fixtures (L119-L151) kept. Hard negative by the 'module under test' wording."
+
+[[case]]
+id = "cp013-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_gateway_mocked_real_checkout.kt"
+path = "src/test/kotlin/com/acme/checkout/CheckoutServiceTest.kt"
+origin = "authored"
+note = "Only the PaymentGateway dependency is mocked; the real CheckoutService turns the declined result into receipt status, outstanding amount and reason, which are asserted."
+
+[[case]]
+id = "cp013-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_spyk_loader_stubbed_real_convert.kt"
+path = "src/test/kotlin/com/acme/fx/CurrencyConverterTest.kt"
+origin = "authored"
+note = "Partial mock of the subject, but only its rate loader is stubbed; convert stays real and its multiplication and half-even rounding (10.825 -> 10.82) are asserted."
+
+[[case]]
+id = "cp013-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_clock_object_mocked_real_expiry.kt"
+path = "src/test/kotlin/com/acme/auth/TokenTest.kt"
+origin = "authored"
+note = "mockkObject replaces only the SystemClock dependency; Token.isExpired is real."
+
+[[case]]
+id = "cp013-kotlin-n08"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n08_relaxed_logger_real_return.kt"
+path = "src/test/kotlin/com/acme/importer/CsvImporterTest.kt"
+origin = "authored"
+note = "A relaxed mock stands in for the logger collaborator; the real CsvImporter's counts and skipped lines are asserted, plus the warning it logged."
+
+[[case]]
+id = "cp013-kotlin-n09"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n09_constructor_mock_of_fixture_class.kt"
+path = "modules/mockk/src/commonTest/kotlin/io/mockk/it/ConstructorMockTest.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/commonTest/kotlin/io/mockk/it/ConstructorMockTest.kt#L1-L64"
+license = "Apache-2.0"
+note = "Structurally identical to cp013-kotlin-p08 (mockkConstructor, then the stubbed property is asserted), but ExampleClass is a test fixture and the module under test is mockk, whose constructor mocking is what the test checks. Package and used imports (L1-L2, L8, L11, L16-L17), class and fixture (L20-L23) and test1 (L57-L64) kept; closing brace added. Hard negative."
+
+
+# ---------------------------------------------------------------- csharp
+[[case]]
+id = "cp013-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_moq_subject_interface_quote.cs"
+path = "tests/Acme.Pricing.Tests/PricingServiceTests.cs"
+origin = "authored"
+note = "PricingServiceTests mocks IPricingService, the service under test, sets Quote to return 42.00 and asserts 42.00."
+
+[[case]]
+id = "cp013-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_nsubstitute_for_parts_of_replaced_method.cs"
+path = "tests/Acme.Discounts.Tests/DiscountCalculatorTests.cs"
+origin = "authored"
+note = "Partial substitute (ForPartsOf) of the DiscountCalculator under test, but the one configured method, Apply, is exactly the method asserted."
+
+[[case]]
+id = "cp013-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_moq_callbase_virtual_subject_method.cs"
+path = "tests/Acme.Tax.Tests/TaxCalculatorTests.cs"
+origin = "authored"
+note = "Moq CallBase mock of the TaxCalculator class under test with VatFor overridden to 20; the assertion reads the overridden VatFor."
+
+[[case]]
+id = "cp013-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_mstest_returns_async_subject_client.cs"
+path = "tests/Acme.Weather.Tests/WeatherClientTests.cs"
+origin = "authored"
+note = "Async variant: WeatherClientTests mocks IWeatherClient with ReturnsAsync; the awaited result and Verify only echo the setup and the test's own call."
+
+[[case]]
+id = "cp013-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_moq_subject_throws_configured.cs"
+path = "tests/Acme.Csv.Tests/CsvParserTests.cs"
+origin = "authored"
+note = "The mocked result is an exception: the ICsvParser under test is set up to throw, and Assert.Throws plus the message check read the configured error."
+
+[[case]]
+id = "cp013-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_nsubstitute_subject_validator_received.cs"
+path = "tests/Acme.Auth.Tests/TokenValidatorTests.cs"
+origin = "authored"
+note = "NSubstitute substitute for ITokenValidator, the subject of TokenValidatorTests; Assert.True reads the configured return and Received(1) echoes the test's own call."
+
+[[case]]
+id = "cp013-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_nunit_setup_sequence_subject_generator.cs"
+path = "tests/Acme.Ids.Tests/SequentialIdGeneratorTests.cs"
+origin = "authored"
+note = "SetupSequence on a mock of IIdGenerator, the generator under test; both assertions read the configured sequence."
+
+[[case]]
+id = "cp013-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_fakeiteasy_subject_slugifier.cs"
+path = "tests/Acme.Text.Tests/SlugifierTests.cs"
+origin = "authored"
+note = "FakeItEasy fake of ISlugifier, the subject of SlugifierTests, returns the [InlineData] expected value, which is then asserted."
+
+[[case]]
+id = "cp013-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_substituted_metrics_real_behavior_decides.cs"
+path = "test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs#L1-L33"
+license = "BSD-3-Clause"
+note = "Only the HealthMetrics collaborator is substituted; the real AdvancedCircuitBehavior decides shouldBreak from the supplied health info and thresholds, and that decision is asserted. Lines L1-L33 verbatim, closing brace added."
+
+[[case]]
+id = "cp013-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_substituted_metrics_values_exposed.cs"
+path = "test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs#L1-L92"
+license = "BSD-3-Clause"
+note = "HealthMetrics (a collaborator) is substituted and the real AdvancedCircuitBehavior is asserted to expose its FailureCount and FailureRate. Hard negative: the asserted values are the mocked ones passed through, but the mock is not the module under test. Header (L1-L10) and the theory plus helper (L69-L92) kept."
+
+[[case]]
+id = "cp013-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_substituted_limiter_real_strategy_rejects.cs"
+path = "test/Polly.RateLimiting.Tests/RateLimiterResilienceStrategyTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.RateLimiting.Tests/RateLimiterResilienceStrategyTests.cs#L1-L154"
+license = "BSD-3-Clause"
+note = "RateLimiter and RateLimitLease (System.Threading.RateLimiting types) are substituted; the real Polly rate-limiter strategy turns the rejected lease into a RateLimiterRejectedException with RetryAfter and telemetry, which is asserted. Fields (L1-L12), Execute_LeaseRejected (L37-L89) and the helpers (L130-L154) kept; the other tests dropped."
+
+[[case]]
+id = "cp013-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_gateway_mocked_real_checkout.cs"
+path = "tests/Acme.Checkout.Tests/CheckoutServiceTests.cs"
+origin = "authored"
+note = "Only the IPaymentGateway dependency is mocked; the real CheckoutService derives the receipt status and outstanding amount."
+
+[[case]]
+id = "cp013-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_clock_substituted_real_expiry.cs"
+path = "tests/Acme.Auth.Tests/AccessTokenTests.cs"
+origin = "authored"
+note = "NSubstitute replaces only the IClock; AccessToken.IsExpired is real."
+
+[[case]]
+id = "cp013-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_partial_mock_loader_real_render.cs"
+path = "tests/Acme.Reports.Tests/SalesReportTests.cs"
+origin = "authored"
+note = "CallBase partial mock of the SalesReport under test, but only its data loader LoadRows is replaced; Render stays real and its formatted table and total are asserted."
+
+[[case]]
+id = "cp013-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_repository_returns_entity_real_mapping.cs"
+path = "tests/Acme.Customers.Tests/CustomerProfileServiceTests.cs"
+origin = "authored"
+note = "The repository dependency returns a canned Customer; the real CustomerProfileService derives the display name and age, which the mock does not contain."
+
+[[case]]
+id = "cp013-csharp-n08"
+label = "negative"
+language = "csharp"
+file = "csharp/n08_http_handler_mocked_real_client_parses.cs"
+path = "tests/Acme.GitHub.Tests/RepoStatsClientTests.cs"
+origin = "authored"
+note = "HttpMessageHandler is mocked to return JSON; the real RepoStatsClient sends the request and extracts the stargazer count. 42 originates in the mock data but is extracted by production code."
+
+[[case]]
+id = "cp013-csharp-n09"
+label = "negative"
+language = "csharp"
+file = "csharp/n09_substituted_metrics_state_decides_increment.cs"
+path = "test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs#L1-L91"
+license = "BSD-3-Clause"
+note = "HealthMetrics is a substituted collaborator; the real AdvancedCircuitBehavior decides, per circuit state, whether to call IncrementFailure, and that decision is what Received/DidNotReceive observe. Header and field (L1-L9), the theory (L35-L56) and Create (L89-L91) kept; closing brace added."
+
+
+# ---------------------------------------------------------------- ruby
+[[case]]
+id = "cp013-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_allow_subject_class_method.rb"
+path = "spec/billing/invoice_spec.rb"
+origin = "authored"
+note = "allow(Billing::Invoice).to receive(:compute_total).and_return(42) in the Invoice spec, then expects compute_total(...) to eq 42: only the stub is checked."
+
+[[case]]
+id = "cp013-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_allow_any_instance_of_subject.rb"
+path = "spec/rate_limiter_spec.rb"
+origin = "authored"
+note = "allow_any_instance_of(RateLimiter) stubs allowed? on the class under test, and the expectation reads the stubbed true."
+
+[[case]]
+id = "cp013-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_minitest_stub_subject_module.rb"
+path = "test/pricing_test.rb"
+origin = "authored"
+note = "Minitest stub replaces Pricing.apply_discount (the module under test) with 80 and asserts 80."
+
+[[case]]
+id = "cp013-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_subject_instance_raises_configured_error.rb"
+path = "spec/csv_tools/parser_spec.rb"
+origin = "authored"
+note = "The mocked result is an error: parse on the subject instance is stubbed to raise, and raise_error checks the stubbed class and message."
+
+[[case]]
+id = "cp013-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_expect_receive_subject_with_args.rb"
+path = "spec/shipping/rates_spec.rb"
+origin = "authored"
+note = "expect(Shipping::Rates).to receive(:quote).with(...).and_return(12.00) on the module under test, then the test calls quote with the same arguments and asserts 12.00; the argument check only echoes the test's own call."
+
+[[case]]
+id = "cp013-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_instance_double_of_subject_class.rb"
+path = "spec/auth/token_verifier_spec.rb"
+origin = "authored"
+note = "The TokenVerifier spec uses an instance_double of TokenVerifier itself with canned claims, and asserts those claims."
+
+[[case]]
+id = "cp013-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_minitest_mock_as_subject.rb"
+path = "test/geo/geocoder_test.rb"
+origin = "authored"
+note = "The geocoder under test is replaced wholesale by a Minitest::Mock; assert_equal and verify read the expectation the test set. Judgement call: the mock is not tied to the Geo::Geocoder constant, but it stands in for the subject named by the test."
+
+[[case]]
+id = "cp013-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_described_class_call_stubbed.rb"
+path = "spec/orders/place_order_spec.rb"
+origin = "authored"
+note = "allow(described_class).to receive(:call) on Orders::PlaceOrder, the service under test; both expectations read the stubbed result."
+
+[[case]]
+id = "cp013-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_line_editor_mocked_real_ask.rb"
+path = "spec/shell/basic_spec.rb"
+origin = "real"
+source = "https://github.com/rails/thor/blob/e0c1effe644a13fea2c307d1b88935908cc5eb07/spec/shell/basic_spec.rb#L1-L95"
+license = "MIT"
+note = "Only Thor::LineEditor (the input collaborator) is mocked; Shell::Basic#ask is real. The first example's asserted \"Sure\" is the mocked input passed through, the second shows ask's own work (\"CHOCOLATE\" matched case-insensitively and returned as \"chocolate\"). Header (L1-L7) and two #ask examples (L48-L52, L91-L95) kept; closing ends added. Hard negative."
+
+[[case]]
+id = "cp013-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_request_raw_body_stubbed_real_formatter.rb"
+path = "spec/httparty/logger/curl_formatter_spec.rb"
+origin = "real"
+source = "https://github.com/jnunemaker/httparty/blob/179731c798c1d86e9f658f81bb7cd19539ef3ab5/spec/httparty/logger/curl_formatter_spec.rb#L1-L34"
+license = "MIT"
+note = "The stubs are on the request, the Net::HTTP response and a logger double; the CurlFormatter under test is real and the line it logs is asserted. Lines L1-L34 verbatim; the remaining contexts dropped and closing ends added."
+
+[[case]]
+id = "cp013-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_net_response_body_stubbed_real_predicate.rb"
+path = "spec/httparty/response_spec.rb"
+origin = "real"
+source = "https://github.com/jnunemaker/httparty/blob/179731c798c1d86e9f658f81bb7cd19539ef3ab5/spec/httparty/response_spec.rb#L1-L323"
+license = "MIT"
+also = ["CP015"]
+note = "Only Net::HTTP response bodies are stubbed; HTTParty::Response#information? and #success? are real and asserted (truthiness only). Header and before (L1-L14) and the first two examples (L304-L323) kept; closing ends added."
+
+[[case]]
+id = "cp013-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_app_close_expected_real_connection_close.rb"
+path = "spec/faraday/connection_spec.rb"
+origin = "real"
+source = "https://github.com/lostisland/faraday/blob/461fa17d51eb53a3a52a2deea57e423514798f68/spec/faraday/connection_spec.rb#L75-L212"
+license = "MIT"
+note = "The message expectation is on conn.app (the middleware stack, a collaborator); Faraday::Connection#close is real and the test checks it delegates. Describe and lets (L75-L78) and the #close block (L204-L212) kept; closing end added."
+
+[[case]]
+id = "cp013-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_gateway_stubbed_real_checkout.rb"
+path = "spec/checkout/service_spec.rb"
+origin = "authored"
+note = "Only the Payments::Gateway dependency is stubbed; Checkout::Service#pay is real and its derived receipt fields are asserted."
+
+[[case]]
+id = "cp013-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_time_stubbed_real_expiry.rb"
+path = "test/auth/token_test.rb"
+origin = "authored"
+note = "Minitest stub replaces only Time.now; Auth::Token#expired? is real."
+
+[[case]]
+id = "cp013-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_subject_loader_stubbed_real_render.rb"
+path = "spec/reports/sales_report_spec.rb"
+origin = "authored"
+note = "Partial double on the subject, but only its loader load_rows is stubbed; render is real and its formatted table and total are asserted."
+
+[[case]]
+id = "cp013-ruby-n08"
+label = "negative"
+language = "ruby"
+file = "ruby/n08_webmock_http_real_client_parses.rb"
+path = "spec/github/repo_stats_spec.rb"
+origin = "authored"
+note = "WebMock stubs HTTP only; Github::RepoStats#stars is real, extracts 42 from the JSON and maps a 404 to 0."
+
+[[case]]
+id = "cp013-ruby-n09"
+label = "negative"
+language = "ruby"
+file = "ruby/n09_net_response_stubbed_real_raise_on.rb"
+path = "spec/httparty/response_spec.rb"
+origin = "real"
+source = "https://github.com/jnunemaker/httparty/blob/179731c798c1d86e9f658f81bb7cd19539ef3ab5/spec/httparty/response_spec.rb#L1-L72"
+license = "MIT"
+note = "Only the Net::HTTP response's body is stubbed; HTTParty::Response.new is real and raises ResponseError for a status listed in raise_on. The expected message embeds the stubbed body, but the raising and the message format are production behaviour. Header and before (L1-L14), the describe line (L30) and the raise_on example (L53-L72) kept; closing ends added."
