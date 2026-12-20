@@ -389,6 +389,34 @@ impl Drop for IsolatedWorkspace {
                 }
             }
         }
+        // On Windows a read-only *file* cannot be deleted; clear the
+        // attribute on every regular file and directory (links untouched).
+        #[cfg(windows)]
+        {
+            let mut stack = vec![self.dir.path().to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for e in entries.flatten() {
+                    let Ok(t) = e.file_type() else { continue };
+                    if t.is_symlink() {
+                        continue;
+                    }
+                    if let Ok(meta) = e.metadata() {
+                        let mut perm = meta.permissions();
+                        if perm.readonly() {
+                            #[allow(clippy::permissions_set_readonly_false)]
+                            perm.set_readonly(false);
+                            let _ = std::fs::set_permissions(e.path(), perm);
+                        }
+                    }
+                    if t.is_dir() {
+                        stack.push(e.path());
+                    }
+                }
+            }
+        }
     }
 }
 

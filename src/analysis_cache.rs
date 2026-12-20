@@ -37,6 +37,7 @@ pub fn default_cache_dir() -> Option<PathBuf> {
             std::env::var_os("LOCALAPPDATA")
                 .filter(|_| cfg!(windows))
                 .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
                 .map(|p| p.join("codeproof"))
         })
         .or_else(|| {

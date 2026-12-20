@@ -51,3 +51,26 @@ fn constants_in_raw_strings_and_char_literals_are_still_disconnected() {
         );
     }
 }
+
+// @req(CP-66)
+#[test]
+fn a_coverage_path_in_a_sibling_directory_with_the_root_as_prefix_is_not_inside() {
+    use codeproof::runtime::normalize_coverage_path;
+    use std::path::Path;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("repo");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(d.path().join("repo2/src")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "").unwrap();
+    std::fs::write(d.path().join("repo2/src/x.rs"), "").unwrap();
+    let inside = normalize_coverage_path(&root, &root.join("src/a.rs").to_string_lossy());
+    assert_eq!(inside, "src/a.rs");
+    let sib = d.path().join("repo2/src/x.rs");
+    let out = normalize_coverage_path(&root, &sib.to_string_lossy());
+    assert_ne!(out, "2/src/x.rs");
+    assert!(!out.starts_with('2'), "{out}");
+    assert!(
+        Path::new(&out).is_absolute() || out.contains("repo2"),
+        "{out}"
+    );
+}

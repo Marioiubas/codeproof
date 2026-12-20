@@ -82,7 +82,8 @@ pub fn strip_verbatim(s: &str) -> Cow<'_, str> {
         };
         (out, &rest[2.min(rest.len())..])
     };
-    if stripped.len() > 260 {
+    // MAX_PATH (260) counts the terminating NUL.
+    if stripped.len() >= 260 {
         return Cow::Borrowed(s);
     }
     for comp in tail.split(is_sep).filter(|c| !c.is_empty()) {
@@ -159,15 +160,42 @@ pub fn is_portable_relative(rel: &str) -> bool {
 /// root; drive letter upper-cased, server and share lower-cased) and its
 /// components, dropping empty and `.` components. Pure string logic, the
 /// same on every platform.
+/// For comparing two paths only: drops a verbatim prefix whatever follows
+/// it (`\\?\C:\x` → `C:\x`, `\\?\UNC\s\h` → `\\s\h`). Canonical OS paths
+/// carry the prefix whenever they are long or unusual, so whether the plain
+/// form would mean the same file (what [`strip_verbatim`] checks) does not
+/// matter when both sides are canonical; `..` is refused separately.
+fn verbatim_for_compare(s: &str) -> String {
+    let n = s.replace('\\', "/");
+    let rest = n.strip_prefix("//?/").or_else(|| n.strip_prefix("/??/"));
+    match rest {
+        Some(r)
+            if r.len() >= 4 && r[..3].eq_ignore_ascii_case("UNC") && r.as_bytes()[3] == b'/' =>
+        {
+            format!("//{}", &r[4..])
+        }
+        Some(r)
+            if r.len() >= 2 && r.as_bytes()[0].is_ascii_alphabetic() && r.as_bytes()[1] == b':' =>
+        {
+            r.to_string()
+        }
+        _ => n,
+    }
+}
+
 fn split_windows(s: &str) -> (String, Vec<String>) {
-    let norm = strip_verbatim(s).replace('\\', "/");
+    let norm = verbatim_for_compare(s);
     let (prefix, rest) = if let Some(unc) = norm.strip_prefix("//") {
         let mut it = unc.splitn(3, '/');
         let server = it.next().unwrap_or("");
         let share = it.next().unwrap_or("");
         let rest = it.next().unwrap_or("");
         (
-            format!("//{}/{}", server.to_lowercase(), share.to_lowercase()),
+            format!(
+                "//{}/{}",
+                server.to_ascii_lowercase(),
+                share.to_ascii_lowercase()
+            ),
             rest,
         )
     } else if norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && &norm[1..2] == ":" {
@@ -209,8 +237,11 @@ pub fn strip_root_prefix(root: &str, path: &str, case_insensitive: bool) -> Opti
         return None;
     }
     let same = |a: &String, b: &String| {
+        // ASCII folding only: Unicode lower-casing would equate, e.g., the
+        // Kelvin sign with `k`, which NTFS keeps apart. A non-ASCII case
+        // difference therefore reads as "outside" (fail closed).
         if case_insensitive {
-            a.to_lowercase() == b.to_lowercase()
+            a.eq_ignore_ascii_case(b)
         } else {
             a == b
         }
@@ -350,6 +381,11 @@ pub fn to_repo_relative(root: &Path, path: &Path) -> Option<String> {
 /// verbatim prefixes, so `\\?\C:\Repo\x` is inside `c:\repo`, while a
 /// drive-relative `C:x` or a different drive or UNC share never is.
 pub fn is_inside(root: &Path, path: &Path) -> bool {
+    use std::path::Component;
+    let dotdot = |p: &Path| p.components().any(|c| c == Component::ParentDir);
+    if dotdot(root) || dotdot(path) {
+        return false;
+    }
     if path.starts_with(root) {
         return true;
     }
@@ -628,5 +664,58 @@ mod tests {
             let e = read_to_string(&d.path().join("con.py")).unwrap_err();
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
         }
+    }
+
+    // @req(CP-66)
+    #[test]
+    fn canonical_verbatim_paths_compare_inside_whatever_their_length_or_names() {
+        let root = r"\\?\C:\repo";
+        let long = format!(r"\\?\C:\repo\{}\{}.rs", "d".repeat(150), "f".repeat(120));
+        assert_eq!(
+            strip_root_prefix(&strip_verbatim(root), &strip_verbatim(&long), true).as_deref(),
+            Some(format!("{}/{}.rs", "d".repeat(150), "f".repeat(120)).as_str())
+        );
+        for (p, rel) in [
+            (r"\\?\C:\repo\aux", "aux"),
+            (r"\\?\C:\repo\src\x.", "src/x."),
+            (r"\\?\C:\repo\a b \x", "a b /x"),
+            (r"\\?\UNC\srv\share\repo\x", "x"),
+        ] {
+            let r = if p.contains("UNC") {
+                r"\\srv\share\repo"
+            } else {
+                root
+            };
+            assert_eq!(strip_root_prefix(r, p, true).as_deref(), Some(rel), "{p}");
+        }
+        // Still never inside: another drive, share, or a `..`.
+        assert_eq!(strip_root_prefix(root, r"\\?\D:\repo\x", true), None);
+        assert_eq!(strip_root_prefix(root, r"\\?\C:\repo\..\x", true), None);
+        // A plain string of exactly 260 characters is not de-verbatimised.
+        let at = format!(r"\\?\C:\{}", "a".repeat(257));
+        assert_eq!(strip_verbatim(&at), at.as_str());
+    }
+
+    // @req(CP-66)
+    #[test]
+    fn case_folding_is_ascii_only_and_dotdot_is_never_inside() {
+        assert_eq!(
+            strip_root_prefix(r"C:\Work\K", r"c:\work\k\x", true).as_deref(),
+            Some("x")
+        );
+        // Kelvin sign and Angstrom sign are distinct from k and å on NTFS.
+        assert_eq!(
+            strip_root_prefix(r"C:\work\k", "C:\\work\\\u{212A}\\secret", true),
+            None
+        );
+        assert_eq!(
+            strip_root_prefix("C:\\work\\\u{e5}", "C:\\work\\\u{212B}\\s", true),
+            None
+        );
+        assert!(!is_inside(
+            Path::new("/repo"),
+            Path::new("/repo/../etc/passwd")
+        ));
+        assert!(is_inside(Path::new("/repo"), Path::new("/repo/src/a.rs")));
     }
 }

@@ -105,28 +105,32 @@ pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
         trimmed_raw.replace('\\', "/")
     };
 
+    // A directory prefix matches only at a component boundary: `/x/repo`
+    // is not a prefix of `/x/repo2/src/a.rs`.
+    fn under<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+        let rest = path.strip_prefix(dir)?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| rest.trim_start_matches('/'))
+    }
     let mut normalized = candidate;
     let root_norm = root.to_string_lossy().replace('\\', "/");
     let root_trimmed = root_norm.trim_end_matches('/');
-    if !root_trimmed.is_empty() && normalized.starts_with(root_trimmed) {
-        normalized = normalized[root_trimmed.len()..]
-            .trim_start_matches('/')
-            .to_string();
+    if !root_trimmed.is_empty()
+        && let Some(rest) = under(&normalized, root_trimmed)
+    {
+        normalized = rest.to_string();
     }
     if let Ok(canon) = crate::paths::canonicalize(root) {
         let canon_norm = canon.to_string_lossy().replace('\\', "/");
         let canon_trimmed = canon_norm.trim_end_matches('/');
-        if !canon_trimmed.is_empty() && normalized.starts_with(canon_trimmed) {
-            normalized = normalized[canon_trimmed.len()..]
-                .trim_start_matches('/')
-                .to_string();
+        if !canon_trimmed.is_empty()
+            && let Some(rest) = under(&normalized, canon_trimmed)
+        {
+            normalized = rest.to_string();
         } else if let Some(no_private) = canon_trimmed.strip_prefix("/private")
             && !no_private.is_empty()
-            && normalized.starts_with(no_private)
+            && let Some(rest) = under(&normalized, no_private)
         {
-            normalized = normalized[no_private.len()..]
-                .trim_start_matches('/')
-                .to_string();
+            normalized = rest.to_string();
         }
     }
     // Windows coverage tools often spell the drive or directories in another
@@ -242,6 +246,20 @@ fn collect_node_per_test_v8_coverage(
     if node_tests.is_empty() {
         anyhow::bail!(
             "Cannot auto-collect runtime coverage: no `[project].coverage_command` configured and no Node.js JS/TS test files found; pass `--coverage <PATH>` or configure `[project].coverage_command` + `[project].coverage_path`."
+        );
+    }
+
+    // The per-test commands are quoted for a POSIX shell. On Windows, a
+    // local run without `sh.exe` falls back to `cmd.exe`, where `'` is not a
+    // quote: a test name with `&` would start a second command and the
+    // pattern would never match. Refuse rather than mis-run.
+    if cfg!(windows)
+        && policy.mode == crate::model::ExecutionMode::TrustedLocal
+        && crate::runner::windows_sh(std::env::var_os("PATH"), std::env::var_os("ProgramFiles"))
+            .is_none()
+    {
+        anyhow::bail!(
+            "Cannot auto-collect per-test coverage on Windows without a POSIX `sh` (Git for Windows): the commands are quoted for sh, not cmd.exe. Install Git for Windows or configure `[project].coverage_command`."
         );
     }
 

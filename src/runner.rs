@@ -312,9 +312,18 @@ pub fn shell_command(command: &str) -> Command {
             None => {
                 use std::os::windows::process::CommandExt;
                 let mut c = Command::new("cmd.exe");
-                // `/s` strips exactly the outer quotes, so the line reaches
-                // cmd unchanged whatever quotes it contains.
-                c.args(["/d", "/s", "/c"]).raw_arg(format!("\"{command}\""));
+                c.args(["/d", "/s", "/c"]);
+                if command.contains(['\n', '\r']) {
+                    // cmd runs only the first line of a multi-line command,
+                    // which could pass while the rest never ran: fail it.
+                    c.raw_arg(
+                        "\"echo codeproof: cmd.exe cannot run a multi-line command; install Git for Windows so sh.exe is available 1>&2 & exit 1\"",
+                    );
+                } else {
+                    // `/s` strips exactly the outer quotes, so the line
+                    // reaches cmd unchanged whatever quotes it contains.
+                    c.raw_arg(format!("\"{command}\""));
+                }
                 c
             }
         }
@@ -338,8 +347,12 @@ pub fn windows_sh(
     let from_path = path.into_iter().flat_map(|p| {
         p.to_string_lossy()
             .split(';')
-            .filter(|d| !d.trim().is_empty())
-            .map(|d| std::path::Path::new(d.trim().trim_matches('"')).join("sh.exe"))
+            .map(|d| d.trim().trim_matches('"'))
+            // Only absolute entries: a relative one (`.`, `tools`) resolves
+            // against the working directory, which is the scanned
+            // repository, so a committed `sh.exe` would run.
+            .filter(|d| is_absolute_dir(d))
+            .map(|d| std::path::Path::new(d).join("sh.exe"))
             .collect::<Vec<_>>()
     });
     let git = program_files.map(|p| {
@@ -349,6 +362,19 @@ pub fn windows_sh(
             .join("sh.exe")
     });
     from_path.chain(git).find(|c| c.is_file())
+}
+
+/// Whether a PATH entry is absolute: `C:\\…` or `C:/…`, a UNC `\\\\server…`,
+/// or (for tests on Unix) `/…`. Drive-relative `C:x` is not.
+fn is_absolute_dir(d: &str) -> bool {
+    let b = d.as_bytes();
+    d.starts_with("\\\\")
+        || d.starts_with("//")
+        || d.starts_with('/')
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/'))
 }
 
 /// The Windows system variables a command needs after `env_clear`
@@ -622,6 +648,31 @@ mod tests {
         // Neither: `cmd.exe` is used instead.
         assert_eq!(windows_sh(path(&[&a]), None), None);
         assert_eq!(windows_sh(None, None), None);
+        // A relative PATH entry is never searched, even when it names a
+        // directory holding `sh.exe`: it would resolve against the scanned
+        // repository. (Built as a `../..`-path to `b` from the working
+        // directory, on Unix where both are on one root.)
+        #[cfg(unix)]
+        {
+            let cwd = std::env::current_dir().unwrap();
+            let up = "../".repeat(cwd.components().count() - 1);
+            let rel = format!("{up}{}", b.display().to_string().trim_start_matches('/'));
+            assert!(std::path::Path::new(&rel).join("sh.exe").is_file());
+            assert_eq!(windows_sh(Some(rel.clone().into()), None), None, "{rel}");
+            assert_eq!(windows_sh(Some(format!(".;{rel}").into()), None), None);
+        }
+        for (d, abs) in [
+            (r"C:\Windows", true),
+            ("c:/git/bin", true),
+            (r"\\srv\share\bin", true),
+            ("/usr/bin", true),
+            (".", false),
+            ("tools", false),
+            (r"C:tools", false),
+            (r"..\bin", false),
+        ] {
+            assert_eq!(is_absolute_dir(d), abs, "{d}");
+        }
     }
 
     // @req(CP-66)
