@@ -300,4 +300,14 @@ impl AnalysisCache {
     pub fn put_extract<T: Serialize>(&self, key: &str, value: &T) {
         self.write("extract", key, value);
     }
+
+    /// A cached repository-wide entry of `kind` (the symbol index).
+    pub fn get_kind<T: serde::de::DeserializeOwned>(&self, kind: &str, key: &str) -> Option<T> {
+        self.read(kind, key)
+    }
+
+    /// Stores a repository-wide entry of `kind`.
+    pub fn put_kind<T: Serialize>(&self, kind: &str, key: &str, value: &T) {
+        self.write(kind, key, value);
+    }
 }

@@ -205,6 +205,10 @@ impl AnalysisOptions {
 pub struct AnalysisStats {
     pub cache_hits: usize,
     pub cache_misses: usize,
+    /// True when the symbol index was replayed from the cache.
+    pub index_reused: bool,
+    /// Time spent on the symbol index, in microseconds.
+    pub index_micros: u64,
 }
 
 static DEFAULT_OPTIONS: std::sync::RwLock<Option<AnalysisOptions>> = std::sync::RwLock::new(None);
@@ -383,7 +387,12 @@ pub fn analyze_repo_with(
             }
             (analysis, false)
         });
-        let mut stats = AnalysisStats::default();
+        let timing = packages.index_timing();
+        let mut stats = AnalysisStats {
+            index_reused: timing.reused,
+            index_micros: timing.micros,
+            ..AnalysisStats::default()
+        };
         let mut analyses = Vec::with_capacity(outcomes.len());
         // The first error in file order, so the message is the same for
         // every worker count.
@@ -458,6 +467,7 @@ pub struct PackageIndex {
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
     symbols: crate::index::SymbolIndex,
+    index_timing: crate::index::cache::IndexTiming,
     /// Framework-pack assertions per language family (see [`crate::packs`]).
     packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
 }
@@ -521,11 +531,13 @@ impl PackageIndex {
                 Option<crate::index::FileSymbols>,
             )>;
             let key = cache.map(|_| crate::analysis_cache::extract_key(f));
-            let cached: Option<Extract> = match (cache, &key) {
+            // With a cache, each extract is stored with the digest of what
+            // it contributes to the symbol index (see `index::cache`).
+            let cached: Option<(Extract, Option<String>)> = match (cache, &key) {
                 (Some(c), Some(k)) => c.get_extract(k),
                 _ => None,
             };
-            let extract: Extract = cached.unwrap_or_else(|| {
+            let (extract, contribution): (Extract, Option<String>) = cached.unwrap_or_else(|| {
                 let fresh = (|| {
                     let tree = parse_guarded(f.language, &f.source).ok()?;
                     let h = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -550,24 +562,41 @@ impl PackageIndex {
                         .flatten();
                     Some((h, classes, symbols))
                 })();
+                let contribution = cache.and_then(|_| {
+                    let (h, _, sym) = fresh.as_ref()?;
+                    crate::index::cache::contribution_digest(&(h, sym.as_ref()?))
+                });
+                let stored = (fresh, contribution);
                 if let (Some(c), Some(k)) = (cache, &key) {
-                    c.put_extract(k, &fresh);
+                    c.put_extract(k, &stored);
                 }
-                fresh
+                stored
             });
             let (h, classes, symbols) = extract?;
-            Some((scope, share, typed, h, classes, symbols))
+            Some((scope, share, typed, h, classes, symbols, contribution))
         });
         // The symbol index reads every file's own helpers and symbols,
         // before scope sharing filters them.
-        let symbols = {
+        let started = std::time::Instant::now();
+        let (symbols, reused) = {
+            let mut parts: Vec<crate::index::cache::KeyPart<'_>> = Vec::new();
+            let mut keyed = cache.is_some();
             let inputs: Vec<crate::index::IndexInput<'_>> = files
                 .iter()
                 .zip(&extracted)
                 .filter_map(|(f, item)| {
-                    let (_, _, _, h, _, Some(sym)) = item.as_ref()? else {
+                    let (_, _, _, h, _, Some(sym), contribution) = item.as_ref()? else {
                         return None;
                     };
+                    match contribution {
+                        Some(c) if keyed => parts.push(crate::index::cache::KeyPart {
+                            rel_path: &f.rel_path,
+                            abs_path: &f.abs_path,
+                            language: f.language,
+                            contribution: c,
+                        }),
+                        _ => keyed = false,
+                    }
                     Some(crate::index::IndexInput {
                         rel_path: &f.rel_path,
                         abs_path: &f.abs_path,
@@ -577,10 +606,30 @@ impl PackageIndex {
                     })
                 })
                 .collect();
-            crate::index::SymbolIndex::build(&inputs, jobs)
+            // Past the deadline the inputs may be partial: never stored.
+            let key = (keyed && !crate::deadline::expired())
+                .then(|| crate::index::cache::index_key(&parts));
+            match (cache, &key) {
+                (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
+                    Some(ix) => (ix, true),
+                    None => {
+                        let probes = crate::index::cache::Probes::default();
+                        let ix = crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
+                        if !crate::deadline::expired() {
+                            crate::index::cache::store(c, k, &ix, probes);
+                        }
+                        (ix, false)
+                    }
+                },
+                _ => (crate::index::SymbolIndex::build(&inputs, jobs), false),
+            }
+        };
+        let index_timing = crate::index::cache::IndexTiming {
+            reused,
+            micros: started.elapsed().as_micros() as u64,
         };
         for item in extracted {
-            let Some((scope, share, typed, mut h, classes, _)) = item else {
+            let Some((scope, share, typed, mut h, classes, _, _)) = item else {
                 continue;
             };
             {
@@ -620,8 +669,14 @@ impl PackageIndex {
             typed_value,
             py_overridden,
             symbols,
+            index_timing,
             packs: Default::default(),
         }
+    }
+
+    /// Whether the symbol index was replayed, and the time it took.
+    pub fn index_timing(&self) -> crate::index::cache::IndexTiming {
+        self.index_timing
     }
 
     /// The repository's symbol index.

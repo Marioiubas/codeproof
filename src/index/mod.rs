@@ -29,6 +29,8 @@
 //! Imports that look local but cannot be resolved, ambiguous modules and
 //! dynamic imports are reported as abstentions, never guessed.
 
+pub mod cache;
+
 use crate::analyzer::node_text;
 use crate::dataflow::helpers::FileHelpers;
 use crate::language::Language;
@@ -732,7 +734,7 @@ pub enum Summary {
 }
 
 /// What a file's imports contribute to its helpers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileBindings {
     /// Callees, exactly as written, that reach an asserting definition
     /// (`check`, `h.check`, `testutil.Equal`).
@@ -743,7 +745,7 @@ pub struct FileBindings {
 }
 
 /// Why an import was not resolved.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abstention {
     pub file: String,
     pub line: usize,
@@ -752,7 +754,7 @@ pub struct Abstention {
 }
 
 /// Counts for one language family.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanguageStats {
     pub files: usize,
     pub modules: usize,
@@ -881,6 +883,12 @@ impl SymbolIndex {
     /// Builds the index over `inputs` (in file order: the result does not
     /// depend on it, but abstentions are listed in it).
     pub fn build(inputs: &[IndexInput<'_>], jobs: usize) -> Self {
+        Self::build_probed(inputs, jobs, &cache::Probes::default())
+    }
+
+    /// [`SymbolIndex::build`], recording in `probes` every file outside the
+    /// scanned sources that resolution reads (see [`cache`]).
+    pub fn build_probed(inputs: &[IndexInput<'_>], jobs: usize, probes: &cache::Probes) -> Self {
         let mut ix = SymbolIndex::default();
         // Modules, per family.
         let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
@@ -964,7 +972,7 @@ impl SymbolIndex {
                         "python" => resolve_python(input.rel_path, imp, ms, &tables),
                         "javascript" => resolve_js(input.rel_path, &imp.spec, ms),
                         "java" => resolve_java(imp, ms, &tables),
-                        "go" => go_mods.resolve(input, &imp.spec, ms),
+                        "go" => go_mods.resolve(input, &imp.spec, ms, probes),
                         _ => Resolved::External,
                     }
                 };
@@ -1656,7 +1664,11 @@ struct GoModules {
 impl GoModules {
     /// The `(module path, repository-relative directory)` of the `go.mod`
     /// governing `input`.
-    fn module_of(&self, input: &IndexInput<'_>) -> Option<(String, String)> {
+    fn module_of(
+        &self,
+        input: &IndexInput<'_>,
+        probes: &cache::Probes,
+    ) -> Option<(String, String)> {
         let depth = input.rel_path.matches('/').count();
         let mut dir = input.abs_path.parent()?.to_path_buf();
         let mut rel: Vec<&str> = input.rel_path.split('/').collect();
@@ -1667,8 +1679,8 @@ impl GoModules {
                     return hit;
                 }
             } else {
-                let found = std::fs::read_to_string(dir.join("go.mod"))
-                    .ok()
+                let found = probes
+                    .read(&dir.join("go.mod"))
                     .and_then(|text| {
                         text.lines().find_map(|l| {
                             l.trim()
@@ -1694,8 +1706,9 @@ impl GoModules {
         input: &IndexInput<'_>,
         spec: &str,
         ms: &BTreeMap<String, Module>,
+        probes: &cache::Probes,
     ) -> Resolved {
-        let Some((module, base)) = self.module_of(input) else {
+        let Some((module, base)) = self.module_of(input, probes) else {
             return Resolved::External;
         };
         let rest = if spec == module {
