@@ -189,6 +189,9 @@ impl From<BenchSuiteArg> for BenchSuite {
     }
 }
 
+// Parsed once per run, so variant size does not matter; `PathBuf` is larger
+// on Windows, where the lint would otherwise fire.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Run verification: AST integrity scan, tests, requirements traceability, and optional mutation testing

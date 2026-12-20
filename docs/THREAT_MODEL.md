@@ -5,14 +5,14 @@
 | Mode | Command Execution | Intended Use |
 | --- | --- | --- |
 | `static_only` | **Forbidden** (`ensure_can_execute()` fails closed) | Inspecting untrusted repositories via `codeproof scan` or `verify --skip-tests`. |
-| `trusted_local` | Native execution via `sh -c` with sanitized env, 1 MiB/stream cap, and process-group `SIGKILL` timeout | Local developer repos and trusted CI runners. |
+| `trusted_local` | Native execution via `sh -c` with sanitized env, 1 MiB/stream cap, and process-group `SIGKILL` timeout (on Windows: Git for Windows' `sh -c`, else `cmd.exe /c`, and a job object; see [WINDOWS.md](WINDOWS.md)) | Local developer repos and trusted CI runners. |
 | `isolated` | Hardened Docker/Podman container (`--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges:true`, `--pids-limit 256`, stripped host secrets/PATH); **fails closed** when image missing or daemon unreachable | Sandboxed test, coverage, and mutation execution without silent host fallback. |
 
 ## 2. Subprocess & Container Hardening
 
 - **Environment Sanitization**: `cmd.env_clear()` clears inherited host variables and strips any variable containing `SECRET`, `TOKEN`, `KEY`, `PASS`, `CREDENTIAL`, `AUTH`, `AWS_`, `OPENAI_`, `ANTHROPIC_`, `GH_`, or `GITHUB_`. In `isolated` mode, host path variables (`PATH`, `HOME`, `CARGO_*`, `RUSTUP_HOME`, etc.) are also excluded and workspace-nested `extra_env` paths remap to `/workspace/...`.
 - **Input Validation**: `ContainerIsolationConfig::validate` rejects empty values or whitespace / shell metacharacters in container image, network, memory/CPU limits, and mount paths.
-- **Process-Group & Container Timeout Cleanup**: On Unix, child commands run in their own process group (`process_group(0)`). On timeout, `libc::kill(-pgid, SIGKILL)` terminates descendant processes and `isolated` mode runs `<docker|podman> rm -f <container_name>`.
+- **Process-Group & Container Timeout Cleanup**: On Unix, child commands run in their own process group (`process_group(0)`); on Windows they run in a job object that is terminated after the command exits or times out. On timeout, `libc::kill(-pgid, SIGKILL)` terminates descendant processes and `isolated` mode runs `<docker|podman> rm -f <container_name>`.
 - **Bounded Output & Secret Redaction**: `stdout` and `stderr` are capped at 1 MiB per stream (`output_truncated` flag) and `redact_secrets` masks high-confidence key/token patterns before persistence.
 
 ## 3. Behavioral Contracts & Artifact Attestation

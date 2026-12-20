@@ -2,7 +2,6 @@ use crate::config::ContractSpec;
 use crate::contracts::{ContractAdapter, ContractRunConfig, check_json_fields};
 use crate::exec::redact_secrets;
 use crate::model::{ContractOutcome, ContractResult};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -82,6 +81,9 @@ impl ContractAdapter for SqliteContractAdapter {
         if let Ok(path_env) = std::env::var("PATH") {
             cmd.env("PATH", path_env);
         }
+        // sqlite3.exe needs `SystemRoot` and friends once the environment is cleared.
+        #[cfg(windows)]
+        cmd.envs(crate::runner::windows_system_env(std::env::vars()));
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -223,15 +225,15 @@ impl ContractAdapter for SqliteContractAdapter {
 }
 
 fn resolve_confined_db(root: &Path, raw_db: &str) -> Result<PathBuf, String> {
-    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_root = crate::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let candidate = if Path::new(raw_db).is_absolute() {
         PathBuf::from(raw_db)
     } else {
         canon_root.join(raw_db)
     };
-    let canon_db = fs::canonicalize(&candidate)
+    let canon_db = crate::paths::canonicalize(&candidate)
         .map_err(|_| format!("SQLite database `{raw_db}` does not exist or cannot be resolved"))?;
-    if !canon_db.starts_with(&canon_root) {
+    if !crate::paths::is_inside(&canon_root, &canon_db) {
         return Err(format!(
             "Refused SQLite path `{raw_db}` outside workspace root `{}`",
             canon_root.display()

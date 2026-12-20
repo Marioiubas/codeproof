@@ -98,7 +98,7 @@ struct IstanbulFileEntry {
 pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
     let trimmed_raw = raw.trim();
     let candidate = if Path::new(trimmed_raw).is_absolute()
-        && let Ok(canon_raw) = fs::canonicalize(trimmed_raw)
+        && let Ok(canon_raw) = crate::paths::canonicalize(trimmed_raw)
     {
         canon_raw.to_string_lossy().replace('\\', "/")
     } else {
@@ -113,7 +113,7 @@ pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
             .trim_start_matches('/')
             .to_string();
     }
-    if let Ok(canon) = fs::canonicalize(root) {
+    if let Ok(canon) = crate::paths::canonicalize(root) {
         let canon_norm = canon.to_string_lossy().replace('\\', "/");
         let canon_trimmed = canon_norm.trim_end_matches('/');
         if !canon_trimmed.is_empty() && normalized.starts_with(canon_trimmed) {
@@ -128,6 +128,20 @@ pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
                 .trim_start_matches('/')
                 .to_string();
         }
+    }
+    // Windows coverage tools often spell the drive or directories in another
+    // case (`c:\users\...`), or use a verbatim `\\?\` path: compare
+    // component-wise, ignoring case, against the canonical root.
+    if cfg!(windows)
+        && crate::paths::is_rooted_or_prefixed(&normalized)
+        && let Ok(canon) = crate::paths::canonicalize(root)
+        && let Some(rel) = crate::paths::strip_root_prefix(
+            &canon.to_string_lossy(),
+            &normalized,
+            crate::paths::CASE_INSENSITIVE_PATHS,
+        )
+    {
+        normalized = rel;
     }
     while let Some(stripped) = normalized.strip_prefix("./") {
         normalized = stripped.to_string();

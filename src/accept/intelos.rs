@@ -327,7 +327,7 @@ struct Binds {
 }
 
 fn absolute(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok()
+    crate::paths::canonicalize(path).ok()
 }
 
 /// Builds `binds`: the repository commit and every file the verdict used.

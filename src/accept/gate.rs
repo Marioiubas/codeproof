@@ -16,6 +16,7 @@ use super::evidence::{
     AcceptanceReport, EvidenceIntegrity, Integrity, SourceRef, Subject, sha256_hex,
 };
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
 use globset::{Glob, GlobSetBuilder};
 use jiff::Timestamp;
@@ -193,7 +194,7 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
 /// so it is an error rather than a constant.
 fn submodule_head(dir: &Path) -> Result<String> {
     let top = repo_toplevel(dir)?;
-    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+    let same = |a: &Path, b: &Path| match (a.canonical(), b.canonical()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };

@@ -778,6 +778,7 @@ fn project_cases_never_touch_the_callers_repository_config_or_ignores() {
     // repository (TMPDIR inside it) that ignores every TypeScript file.
     let hook_dir = t.path().join("hooks");
     write(&hook_dir.join("pre-commit"), "#!/bin/sh\nexit 1\n");
+    // Unix needs the hook executable; Windows git runs it through `sh`.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -894,6 +895,7 @@ fn the_loader_reads_only_the_corpus_and_ids_are_plain() {
         );
         assert!(err.contains("pinned to a commit"), "{src}: {err}");
     }
+    // Unix only: a symbolic link needs the create-symlink privilege on Windows.
     #[cfg(unix)]
     {
         let t = corpus(

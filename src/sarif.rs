@@ -1,4 +1,5 @@
 use crate::model::{Finding, MutantStatus, MutationSummary, Severity, VerificationReport};
+use crate::paths::PathExt as _;
 use anyhow::Result;
 use serde_json::{Value, json};
 
@@ -33,7 +34,7 @@ pub fn repo_prefix(project_root: &std::path::Path) -> String {
     let Ok(top) = crate::accept::gate::repo_toplevel(project_root) else {
         return String::new();
     };
-    let (Ok(top), Ok(root)) = (top.canonicalize(), project_root.canonicalize()) else {
+    let (Ok(top), Ok(root)) = (top.canonical(), project_root.canonical()) else {
         return String::new();
     };
     match root.strip_prefix(&top) {

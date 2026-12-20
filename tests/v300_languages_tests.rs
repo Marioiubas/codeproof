@@ -525,7 +525,6 @@ fn framework_packs_credit_vocabularies_and_reject_unknown_languages() {
     assert!(err.contains("bad") && err.contains("cobol"), "{err}");
 }
 
-#[cfg(unix)]
 fn verify_json(root: &Path) -> (i32, serde_json::Value) {
     let out = Command::new(bin())
         .args(["--color", "never", "verify"])
@@ -538,7 +537,6 @@ fn verify_json(root: &Path) -> (i32, serde_json::Value) {
     (out.status.code().unwrap_or(-1), v)
 }
 
-#[cfg(unix)]
 // @req(CP-58)
 #[test]
 fn results_files_are_evidence_only_when_written_by_this_run() {
@@ -1022,7 +1020,6 @@ fn debug_pass_findings_stay_fixed() {
 }
 
 /// One repository with one requirement, verified with a results file.
-#[cfg(unix)]
 fn verify_results(files: &[(&str, &str)], tests: &str, command: &str) -> (i32, serde_json::Value) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1043,7 +1040,6 @@ fn verify_results(files: &[(&str, &str)], tests: &str, command: &str) -> (i32, s
 }
 
 /// Results-file matching found wrong by the 0.30 debug pass (CP-58).
-#[cfg(unix)]
 // @req(CP-58)
 #[test]
 fn debug_pass_results_matching() {

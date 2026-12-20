@@ -12,6 +12,7 @@ use codeproof::accept::intelos::{self, ExportOptions};
 use codeproof::accept::policy::Policy;
 use codeproof::accept::{fleet, keys, policy_layers, translog};
 use codeproof::api::{self, ApiConfig};
+use codeproof::paths::PathExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -309,8 +310,8 @@ pub fn run_evidence(a: EvidenceArgs) -> Result<ExitCode> {
 }
 
 fn repo_relative(repo: &Path, file: &Path) -> Option<String> {
-    let repo = repo.canonicalize().ok()?;
-    let file = file.canonicalize().ok()?;
+    let repo = repo.canonical().ok()?;
+    let file = file.canonical().ok()?;
     file.strip_prefix(&repo)
         .ok()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -1720,7 +1721,7 @@ pub fn run_remote(a: RemoteArgs) -> Result<ExitCode> {
     let coord = remote::Coordinator::from_env()?;
     let root = a
         .root
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("{} not found", a.root.display()))?;
     let (cfg, _) = codeproof::config::CodeProofConfig::load(&root, None)?;
     let command = a

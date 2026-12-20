@@ -53,6 +53,10 @@ schemars = { version = "1.2", features = ["jiff02"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# Job objects: the Windows counterpart of killing a test command's process group.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [features]
 # Each language family added in 0.30 links a large tree-sitter grammar (C# alone is
 # several megabytes). All are on by default; build with

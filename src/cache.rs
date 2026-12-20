@@ -1,4 +1,5 @@
 use crate::model::{Mutant, MutantStatus};
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,9 +43,16 @@ pub fn default_cache_path(root: &Path) -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
+        .or_else(|| {
+            // Windows sets no `HOME` outside a Unix-like shell.
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|_| cfg!(windows))
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        })
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
     let digest = hex::encode(Sha256::digest(canonical.to_string_lossy().as_bytes()));
     base.join("codeproof")
         .join(&digest[..16])

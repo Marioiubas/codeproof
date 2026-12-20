@@ -18,6 +18,7 @@ use crate::model::{
 };
 use crate::mutation::{MutationOptions, run_mutation_testing};
 use crate::observed::Observation;
+use crate::paths::PathExt as _;
 use crate::runner::run_command_with_policy;
 use crate::runtime::{
     build_execution_graph, collect_runtime_coverage, load_runtime_coverage,
@@ -118,7 +119,7 @@ pub fn resolve_execution_policy(
 /// are not directories. A typo in CI must be an error, never a vacuous PASS.
 pub fn resolve_project_root(path: &Path) -> Result<PathBuf> {
     let root = path
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("Project path {} does not exist", path.display()))?;
     if !root.is_dir() {
         anyhow::bail!("Project path {} is not a directory", path.display());
