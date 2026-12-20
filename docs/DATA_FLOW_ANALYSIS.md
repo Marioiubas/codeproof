@@ -30,6 +30,16 @@ Java, Go and Rust also get a repository-wide index of function names, built from
 
 A name declared with a real return value anywhere stays a possible discarded return. A Rust builder taken and returned by value (`fn with(self) -> Self`) is not fluent: dropping its result loses the configured value.
 
+### Helper summaries (v0.37)
+
+Besides *asserts*, a test helper is summarised as:
+
+- **void**: it returns nothing. Python test helpers are summarised too: a function with no `return` of a value and no `yield`. Calling one imported from a test module (relative, or with a `test`, `tests` or `conftest` segment) discards nothing (CP012); the same name imported from production code still does.
+- **returns-receiver**: it hands back its own receiver (`return self`, `return this`, a `&mut Self` builder, or a Rust `fn tagged(mut self) -> Self` ending in `self`). In Rust and Python the value of such a call has the receiver's origin (CP009): a local value passed through one stays local. A name that any declaration returns another value from is not one.
+- **throws**: one of the body's own statements raises (`raise` other than `AssertionError`, `throw`), or it unconditionally calls a helper that always raises. A `with pytest.raises(...)` / `assertRaises` block whose every statement calls such a helper expects an exception that production code never gets to raise: the assertion is disconnected (CP009).
+
+Summaries propagate over the helpers' calls up to `helpers::SUMMARY_DEPTH` (8) calls deep. A recursive cycle never raises by itself, so it stays unknown, and an unknown summary changes nothing.
+
 Two Java constructs count as assertions:
 
 - **Truth's `Expect` rule**: `expect.that(x)...` and `expect.withMessage(m).that(x)...` are assertions.

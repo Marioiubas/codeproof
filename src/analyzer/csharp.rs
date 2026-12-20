@@ -135,7 +135,10 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
         // `[Explicit]` (runs only when named).
         let compact: String = a.chars().filter(|c| !c.is_whitespace()).collect();
         let skip_arg = matches!(name, "Fact" | "Theory") && compact.contains("Skip=");
-        if skip_arg || matches!(name, "Ignore" | "Explicit") {
+        if skip_arg
+            || crate::packs::is_skip("csharp", name)
+            || crate::packs::is_skip("csharp", a.split('(').next().unwrap_or(a).trim())
+        {
             return Some((TestKind::Skipped, format!("[{a}]")));
         }
     }

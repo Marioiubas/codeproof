@@ -350,6 +350,10 @@ pub fn analyze_repo_with(
         packages.set_packs(
             crate::packs::vocabulary(&config.framework_packs).map_err(|e| anyhow::anyhow!(e))?,
         );
+        packages.set_markers(
+            crate::packs::project_markers(&config.framework_packs)
+                .map_err(|e| anyhow::anyhow!(e))?,
+        );
         let ts_digest = crate::analysis_cache::digest_debug(&ts_helpers);
         let outcomes = par_map(&files, jobs, |file| {
             // Between files: past the deadline, stop instead of starting another.
@@ -460,6 +464,8 @@ pub struct PackageIndex {
     symbols: crate::index::SymbolIndex,
     /// Framework-pack assertions per language family (see [`crate::packs`]).
     packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
+    /// The project's own framework-pack skip and focus names per family.
+    markers: std::collections::BTreeMap<&'static str, crate::packs::Markers>,
 }
 
 fn typed_key(l: Language) -> Option<&'static str> {
@@ -589,10 +595,12 @@ impl PackageIndex {
                         .entry(k)
                         .or_default()
                         .extend(h.no_return.iter().cloned());
+                    // A by-value builder (`fn tagged(mut self) -> Self`)
+                    // returns a value too.
                     typed_value
                         .entry(k)
                         .or_default()
-                        .extend(h.returns_value.iter().cloned());
+                        .extend(h.returns_value.iter().chain(&h.moves_receiver).cloned());
                 }
                 if let Some(classes) = classes {
                     py_classes.extend(classes);
@@ -604,6 +612,10 @@ impl PackageIndex {
                         h.no_return.clear();
                         h.returns_value.clear();
                         h.calls.clear();
+                        h.returns_receiver.clear();
+                        h.moves_receiver.clear();
+                        h.throws.clear();
+                        h.uncond_calls.clear();
                     }
                     Share::All => {}
                 }
@@ -621,6 +633,7 @@ impl PackageIndex {
             py_overridden,
             symbols,
             packs: Default::default(),
+            markers: Default::default(),
         }
     }
 
@@ -635,6 +648,14 @@ impl PackageIndex {
         packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     ) {
         self.packs = packs;
+    }
+
+    /// Applies the project's own framework-pack skip and focus names.
+    pub fn set_markers(
+        &mut self,
+        markers: std::collections::BTreeMap<&'static str, crate::packs::Markers>,
+    ) {
+        self.markers = markers;
     }
 
     /// What `file` can see from the rest of the repository, if anything.
@@ -686,6 +707,13 @@ impl PackageIndex {
                     .cloned(),
             );
         }
+        if let Some(m) = self
+            .markers
+            .get(crate::packs::language_family(file.language))
+        {
+            out.pack_skips.extend(m.skips.iter().cloned());
+            out.pack_focus.extend(m.focus.iter().cloned());
+        }
         (!out.is_empty()).then_some(out)
     }
 }
@@ -730,6 +758,14 @@ fn analyze_source_with_helpers(
     package: Option<&crate::dataflow::helpers::FileHelpers>,
 ) -> Result<FileAnalysis> {
     let is_test_file = Language::is_test_file(Path::new(rel_path));
+    // The project's own skip and focus names, for this file's analysis.
+    let _markers = crate::packs::ProjectMarkers::enter(
+        crate::packs::language_family(language),
+        crate::packs::Markers {
+            skips: package.map(|p| p.pack_skips.clone()).unwrap_or_default(),
+            focus: package.map(|p| p.pack_focus.clone()).unwrap_or_default(),
+        },
+    );
     let tree = match parse_guarded(language, source) {
         Ok(t) => t,
         Err(reason) => {

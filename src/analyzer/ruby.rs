@@ -188,15 +188,15 @@ fn block_body(call: Node<'_>) -> Option<Node<'_>> {
 }
 
 const LEAVES: &[&str] = &["it", "specify", "example", "scenario", "its", "test"];
-const SKIP_LEAVES: &[&str] = &[
-    "xit",
-    "xspecify",
-    "xexample",
-    "xscenario",
-    "skip",
-    "pending",
-];
-const FOCUS_LEAVES: &[&str] = &["fit", "fspecify", "fexample", "fscenario", "focus"];
+/// Examples that skip (`xit`, `pending`) or focus (`fit`) come from the
+/// framework packs.
+fn skip_leaf(m: &str) -> bool {
+    crate::packs::is_skip("ruby", m)
+}
+
+fn focus_leaf(m: &str) -> bool {
+    crate::packs::is_focus("ruby", m)
+}
 const CONTAINERS: &[&str] = &[
     "describe",
     "context",
@@ -254,9 +254,7 @@ fn walk(
                         scope.focused = true;
                     }
                 } else if recv.is_none()
-                    && (LEAVES.contains(&m)
-                        || SKIP_LEAVES.contains(&m)
-                        || FOCUS_LEAVES.contains(&m))
+                    && (LEAVES.contains(&m) || skip_leaf(m) || focus_leaf(m))
                     && is_test_file
                     && (m != "test" || scope.test_class)
                     && declares_example(node, m, source)
@@ -265,9 +263,9 @@ fn walk(
                     let name = string_arg(node, source).unwrap_or_else(|| m.to_string());
                     let kind = if body.is_none() {
                         TestKind::Todo
-                    } else if SKIP_LEAVES.contains(&m) || meta_skip || scope.skipped {
+                    } else if skip_leaf(m) || meta_skip || scope.skipped {
                         TestKind::Skipped
-                    } else if FOCUS_LEAVES.contains(&m) || meta_focus {
+                    } else if focus_leaf(m) || meta_focus {
                         TestKind::Focused
                     } else if body.is_some_and(|b| skips_itself(b, source)) {
                         TestKind::Skipped

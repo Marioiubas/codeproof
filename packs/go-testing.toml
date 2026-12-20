@@ -1,0 +1,5 @@
+# Go's testing package: `t.Skip()`, `t.SkipNow()`, `t.Skipf()` on the test's
+# handle (or a suite's `s.T()`), outside any `if`, `switch` or `select`.
+name = "go-testing"
+language = "go"
+skips = ["Skip", "SkipNow", "Skipf"]

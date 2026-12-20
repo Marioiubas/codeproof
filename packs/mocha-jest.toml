@@ -1,0 +1,6 @@
+# Mocha, Jasmine, Jest, Vitest and Playwright: `xit`/`xdescribe` and
+# `.skip`/`.fixme` skip a test or suite; `fit`/`fdescribe` and `.only` focus one.
+name = "mocha-jest"
+language = "javascript"
+skips = ["xit", "xtest", "xspecify", "xdescribe", "xcontext", ".skip", ".fixme"]
+focus = ["fit", "fdescribe", "fcontext", ".only"]

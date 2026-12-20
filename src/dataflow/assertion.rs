@@ -358,6 +358,10 @@ fn parse_js(text: &str) -> Option<Check> {
         let (_, actual, rest) = split_call(text)?;
         return parse_js_chain(actual.trim(), rest);
     }
+    // should-style: `x.should.equal(y)`, `x.should.be.true`.
+    if let Some((actual, rest)) = js_should_split(text) {
+        return parse_js_chain(strip_parens(actual.trim()), rest);
+    }
     let (callee, args, _) = split_call(text)?;
     let args = split_args(args);
     let (recv, method) = match callee.rsplit_once('.') {
@@ -388,6 +392,31 @@ fn parse_js(text: &str) -> Option<Check> {
         }
         _ => None,
     }
+}
+
+/// A should-style chain (`x.should.equal(y)`, `(a === b).should.be.true`):
+/// the subject and the matcher chain after `.should`, split at the first
+/// top-level `.should` that is followed by a matcher. `should.equal(a, b)`
+/// (should.js's static form) has no subject and is not split.
+pub fn js_should_split(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0i32;
+    let mut it = Scanner::new(text);
+    while let Some((i, c)) = it.next_code() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '.' if depth == 0 && text[i..].starts_with(".should.") => {
+                let actual = text[..i].trim();
+                let rest = &text[i + ".should".len()..];
+                if actual.is_empty() || rest.trim() == "." {
+                    return None;
+                }
+                return Some((actual, rest));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The matcher chain after `expect(actual)`: `.toBe(x)`, `.not.toEqual(x)`,
@@ -671,9 +700,12 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
 
 /// A boolean literal in any family.
 fn literal_bool(e: &str) -> Option<bool> {
-    match strip_parens(e.trim()) {
-        "true" | "True" => Some(true),
-        "false" | "False" => Some(false),
+    let e = strip_parens(e.trim());
+    // Java's and Kotlin's boxed constants: `assertTrue(Boolean.TRUE)`.
+    let e = e.strip_prefix("java.lang.").unwrap_or(e);
+    match e {
+        "true" | "True" | "Boolean.TRUE" => Some(true),
+        "false" | "False" | "Boolean.FALSE" => Some(false),
         _ => None,
     }
 }
