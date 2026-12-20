@@ -72,6 +72,8 @@ struct St<'a> {
     /// Names bound to a Moq `Mock<T>` holder.
     holders: BTreeSet<String>,
     escaped: BTreeSet<String>,
+    /// Every name bound so far, in order (see the branch statements).
+    bound: Vec<String>,
     flow: Flow<'a>,
 }
 
@@ -584,7 +586,7 @@ impl<'a> Cs<'a> {
             st.holders.insert(name);
             return;
         }
-        if let Some(target) = self.mock_target(v, st) {
+        if let Some(target) = self.stand_in_target(v, st) {
             st.mocks.insert(name, target);
             return;
         }
@@ -604,7 +606,7 @@ impl<'a> Cs<'a> {
     /// The name whose stubbing gives `v` behaviour, when `v` is a mock
     /// object: `Substitute.For<T>()` (the bound name itself, marked by an
     /// empty target), `holder.Object`, or an alias of a mock.
-    fn mock_target(&self, v: Node<'_>, st: &St<'_>) -> Option<String> {
+    fn stand_in_target(&self, v: Node<'_>, st: &St<'_>) -> Option<String> {
         let source = self.source;
         if is_mock_creation(v, source) {
             return Some(String::new());
@@ -623,6 +625,23 @@ impl<'a> Cs<'a> {
         st.mocks
             .get(&n)
             .map(|t| if t.is_empty() { n } else { t.clone() })
+    }
+
+    /// A block or lambda that runs in place but may run any number of
+    /// times (`each`, `forEach`, `Assert.Multiple`): what it binds depends
+    /// on the code that calls it.
+    fn body_conditionally<'t>(&self, body: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let mark = st.bound.len();
+        self.body(body, st);
+        for name in st.bound.split_off(mark) {
+            if let Some(cur) = st.env.get_mut(&name) {
+                *cur = join_strict(*cur, ValueOrigin::Unknown);
+            }
+            st.bound.push(name);
+        }
     }
 
     fn body<'t>(&self, body: Node<'t>, st: &mut St<'t>)
@@ -645,7 +664,7 @@ impl<'a> Cs<'a> {
             st.holders.insert(name);
             return;
         }
-        if let Some(target) = self.mock_target(v, st) {
+        if let Some(target) = self.stand_in_target(v, st) {
             let target = if target.is_empty() {
                 name.clone()
             } else {
@@ -670,6 +689,7 @@ impl<'a> Cs<'a> {
         };
         st.mocks.remove(&name);
         st.holders.remove(&name);
+        st.bound.push(name.clone());
         st.env.insert(name, origin);
     }
 
@@ -688,6 +708,7 @@ impl<'a> Cs<'a> {
                             match value {
                                 Some(v) => self.bind(name, v, n, st),
                                 None => {
+                                    st.bound.push(name.clone());
                                     st.env.insert(name, ValueOrigin::Unknown);
                                 }
                             }
@@ -754,6 +775,7 @@ impl<'a> Cs<'a> {
         'a: 't,
     {
         let before = st.env.clone();
+        let bound_mark = st.bound.len();
         for (i, p) in parts.iter().enumerate() {
             let ignored_before = st.flow.ignored.len();
             if p.kind() == "block" {
@@ -765,12 +787,14 @@ impl<'a> Cs<'a> {
                 st.flow.ignored.truncate(ignored_before);
             }
         }
-        for (k, prev) in before {
-            if let Some(cur) = st.env.get_mut(&k)
-                && *cur != prev
-            {
-                *cur = join_strict(prev, *cur);
+        // A name bound under a condition, a loop or a `try` holds a
+        // value that depends on which way the code under test went.
+        for name in st.bound.split_off(bound_mark) {
+            let prev = before.get(&name).copied().unwrap_or(ValueOrigin::Unknown);
+            if let Some(cur) = st.env.get_mut(&name) {
+                *cur = join_strict(join_strict(prev, *cur), ValueOrigin::Unknown);
             }
+            st.bound.push(name);
         }
     }
 
@@ -803,6 +827,7 @@ impl<'a> Cs<'a> {
                     if op == "=" {
                         self.bind(name, r, at, st);
                     } else {
+                        st.bound.push(name.clone());
                         st.env.insert(name, ValueOrigin::Unknown);
                     }
                 }
@@ -819,7 +844,7 @@ impl<'a> Cs<'a> {
                 if is_lambda(a)
                     && let Some(b) = a.child_by_field_name("body")
                 {
-                    self.body(b, st);
+                    self.body_conditionally(b, st);
                 }
             }
             return;
@@ -897,17 +922,17 @@ impl<'a> Cs<'a> {
         recv: Option<Node<'_>>,
         st: &St<'_>,
     ) -> Option<String> {
-        if is_side_effect_name(name) {
+        // A callback or configuration lambda: registered, not computed.
+        if is_side_effect_name(name) || args_of(n).into_iter().any(is_lambda) {
             return None;
         }
         let r = recv?;
-        if self.mock_target(r, st).is_some()
+        if self.stand_in_target(r, st).is_some()
             || root_ident(r, self.source)
                 .is_some_and(|m| st.mocks.contains_key(&m) || st.holders.contains(&m))
         {
             return None;
         }
-        let _ = n;
         (self.eval(r, st) == ValueOrigin::ProductionDerived)
             .then(|| format!("{}.{name}", helpers::as_written(text(r, self.source))))
     }
@@ -1205,7 +1230,7 @@ impl<'a> Cs<'a> {
             return ValueOrigin::Unknown;
         }
         // A call on a mock itself (`repo.Find(1)`, `_repo.Object.Find(1)`).
-        if let Some(target) = self.mock_target(r, st) {
+        if let Some(target) = self.stand_in_target(r, st) {
             let target = if target.is_empty() {
                 plain_name(r, source).unwrap_or_default()
             } else {
@@ -1312,9 +1337,14 @@ fn collect_stubbed(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
 /// assertions or pure methods.
 fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
     let source = cx.source;
-    let mut stack = vec![(body, false)];
-    while let Some((n, in_lambda)) = stack.pop() {
+    // (node, inside a lambda that may run later, inside an assertion)
+    let mut stack = vec![(body, false, false)];
+    while let Some((n, in_lambda, in_assert)) = stack.pop() {
         match n.kind() {
+            // A lambda captures what it reads.
+            "identifier" if in_lambda => {
+                out.insert(text(n, source).to_string());
+            }
             "prefix_unary_expression" | "postfix_unary_expression" => {
                 if n.children(&mut n.walk())
                     .any(|o| matches!(text(o, source), "++" | "--"))
@@ -1336,11 +1366,22 @@ fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                     out.insert(r);
                 }
             }
-            "invocation_expression" | "object_creation_expression" => {
-                // An assertion reads its operands.
-                if cx.is_assertion(n) {
-                    continue;
+            "argument" => {
+                // `ref x`, `out x`: the callee writes it.
+                if n.children(&mut n.walk()).any(|c| {
+                    matches!(c.kind(), "ref" | "out") || matches!(text(c, source), "ref" | "out")
+                }) && let Some(r) = n
+                    .named_children(&mut n.walk())
+                    .last()
+                    .and_then(|a| root_ident(a, source))
+                {
+                    out.insert(r);
                 }
+            }
+            // An assertion reads its operands.
+            "invocation_expression" | "object_creation_expression"
+                if !in_assert && !cx.is_assertion(n) =>
+            {
                 for a in args_of(n) {
                     if a.kind() == "identifier" {
                         out.insert(text(a, source).to_string());
@@ -1355,12 +1396,28 @@ fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
             }
             _ => {}
         }
-        let nested = in_lambda || (is_lambda(n) && n.id() != body.id());
+        let assert = in_assert || cx.is_assertion(n);
+        let nested =
+            in_lambda || (is_lambda(n) && n.id() != body.id() && !runs_in_place(n, source));
         let mut w = n.walk();
         for c in n.children(&mut w) {
-            stack.push((c, nested));
+            stack.push((c, nested, assert));
         }
     }
+}
+
+/// `Assert.Multiple(() => { … })` runs its lambda in place.
+fn runs_in_place(lambda: Node<'_>, source: &str) -> bool {
+    lambda
+        .parent()
+        .filter(|p| p.kind() == "argument")
+        .and_then(|p| p.parent())
+        .and_then(|l| l.parent())
+        .and_then(|c| inv_parts(c, source))
+        .is_some_and(|(name, r)| {
+            matches!(name, "Multiple" | "MultipleAsync")
+                && r.is_some_and(|r| text(r, source).ends_with("Assert"))
+        })
 }
 
 fn collect_identifiers(n: Node<'_>, source: &str, out: &mut Vec<String>) {

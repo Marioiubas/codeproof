@@ -48,6 +48,8 @@ pub fn analyze_kotlin_tests(
 struct Kt<'a> {
     source: &'a str,
     h: &'a helpers::FileHelpers,
+    /// Classes, objects and functions this file declares.
+    declared: BTreeSet<String>,
     /// Names of production classes, objects and functions.
     production: BTreeSet<String>,
     /// Mocks given behaviour (`every { m.f() } returns x`,
@@ -63,6 +65,8 @@ struct St<'a> {
     /// Locals mutated or handed to other code: a constant they were
     /// initialised with may no longer be their value.
     escaped: BTreeSet<String>,
+    /// Every name bound so far, in order (see the branch statements).
+    bound: Vec<String>,
     flow: Flow<'a>,
 }
 
@@ -278,6 +282,67 @@ const PURE_METHODS: &[&str] = &[
     "toByteArray",
     "lines",
     "abs",
+];
+
+/// Assertion functions of the standard library and test libraries
+/// (JUnit, `kotlin.test`, AssertJ, Truth, Hamcrest, Strikt, assertk,
+/// Kotest, MockK).
+const LIBRARY_ASSERTIONS: &[&str] = &[
+    "assertEquals",
+    "assertNotEquals",
+    "assertTrue",
+    "assertFalse",
+    "assertNull",
+    "assertNotNull",
+    "assertSame",
+    "assertNotSame",
+    "assertThat",
+    "assertContentEquals",
+    "assertIs",
+    "assertIsNot",
+    "assertArrayEquals",
+    "assertIterableEquals",
+    "assertLinesMatch",
+    "assertContains",
+    "assertWithMessage",
+    "assertAbout",
+    "assertFailsWith",
+    "assertFails",
+    "assertThrows",
+    "assertDoesNotThrow",
+    "assertTimeout",
+    "assertTimeoutPreemptively",
+    "assertAll",
+    "assertSoftly",
+    "assertInstanceOf",
+    "assertThatThrownBy",
+    "assertThatCode",
+    "assertThatExceptionOfType",
+    "assert",
+    "check",
+    "require",
+    "checkNotNull",
+    "requireNotNull",
+    "expectThat",
+    "expectThrows",
+    "expectCatching",
+    "expect",
+    "shouldThrow",
+    "shouldThrowAny",
+    "shouldThrowExactly",
+    "shouldNotThrow",
+    "shouldNotThrowAny",
+    "verify",
+    "coVerify",
+    "verifyAll",
+    "verifyOrder",
+    "verifySequence",
+    "coVerifyAll",
+    "coVerifyOrder",
+    "confirmVerified",
+    "verifyNoInteractions",
+    "verifyNoMoreInteractions",
+    "verifyZeroInteractions",
 ];
 
 /// Calls whose trailing lambda runs in place, as part of the test.
@@ -554,6 +619,7 @@ impl<'a> Kt<'a> {
         Kt {
             source,
             h,
+            declared,
             production,
             stubbed,
         }
@@ -616,6 +682,23 @@ impl<'a> Kt<'a> {
         }
     }
 
+    /// A block or lambda that runs in place but may run any number of
+    /// times (`each`, `forEach`, `Assert.Multiple`): what it binds depends
+    /// on the code that calls it.
+    fn body_conditionally<'t>(&self, body: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let mark = st.bound.len();
+        self.body(body, st);
+        for name in st.bound.split_off(mark) {
+            if let Some(cur) = st.env.get_mut(&name) {
+                *cur = join_strict(*cur, ValueOrigin::Unknown);
+            }
+            st.bound.push(name);
+        }
+    }
+
     fn body<'t>(&self, body: Node<'t>, st: &mut St<'t>)
     where
         'a: 't,
@@ -635,6 +718,7 @@ impl<'a> Kt<'a> {
                 let (names, value) = property_parts(n, source);
                 let Some(v) = value else {
                     for name in names {
+                        st.bound.push(name.clone());
                         st.env.insert(name, ValueOrigin::Unknown);
                     }
                     return;
@@ -656,6 +740,7 @@ impl<'a> Kt<'a> {
                 };
                 for name in names {
                     st.mocks.remove(&name);
+                    st.bound.push(name.clone());
                     st.env.insert(name, origin);
                 }
             }
@@ -675,6 +760,7 @@ impl<'a> Kt<'a> {
                     } else {
                         ValueOrigin::Unknown
                     };
+                    st.bound.push(name.clone());
                     st.env.insert(name, o);
                 }
             }
@@ -684,6 +770,7 @@ impl<'a> Kt<'a> {
             "if_expression" | "for_statement" | "while_statement" | "do_while_statement"
             | "when_expression" | "try_expression" | "block" => {
                 let before = st.env.clone();
+                let bound_mark = st.bound.len();
                 let ignored_before = st.flow.ignored.len();
                 let has_catch = n.kind() == "try_expression" && {
                     let mut w = n.walk();
@@ -725,12 +812,14 @@ impl<'a> Kt<'a> {
                         _ => {}
                     }
                 }
-                for (k, prev) in before {
-                    if let Some(cur) = st.env.get_mut(&k)
-                        && *cur != prev
-                    {
-                        *cur = join_strict(prev, *cur);
+                // A name bound under a condition, a loop or a `try` holds a
+                // value that depends on which way the code under test went.
+                for name in st.bound.split_off(bound_mark) {
+                    let prev = before.get(&name).copied().unwrap_or(ValueOrigin::Unknown);
+                    if let Some(cur) = st.env.get_mut(&name) {
+                        *cur = join_strict(join_strict(prev, *cur), ValueOrigin::Unknown);
                     }
+                    st.bound.push(name);
                 }
             }
             _ => {}
@@ -782,7 +871,7 @@ impl<'a> Kt<'a> {
         let (_, lambda) = call_args(n);
         if let Some(l) = lambda {
             if INLINE_SCOPES.contains(&name) {
-                self.body(l, st);
+                self.body_conditionally(l, st);
                 return;
             }
             if self.lambda_asserts(l) {
@@ -832,7 +921,14 @@ impl<'a> Kt<'a> {
         recv: Option<&str>,
         st: &St<'_>,
     ) -> Option<String> {
-        if is_side_effect_name(name) {
+        // A callback or configuration lambda: registered, not computed.
+        let (args, lambda) = call_args(n);
+        if is_side_effect_name(name)
+            || lambda.is_some()
+            || args
+                .iter()
+                .any(|a| matches!(a.kind(), "lambda_literal" | "callable_reference"))
+        {
             return None;
         }
         match recv {
@@ -881,12 +977,45 @@ impl<'a> Kt<'a> {
         let mut ids = Vec::new();
         collect_identifiers(n, source, &mut ids);
         st.flow.asserted_identifiers.extend(ids);
-        let origin = self.assertion_origin(n, st);
+        // A helper of the project's own (`assertLog()`, `assertParses("x")`)
+        // checks whatever it computes from its arguments: unknown.
+        let origin = if self.library_assertion(n) {
+            self.assertion_origin(n, st)
+        } else {
+            ValueOrigin::Unknown
+        };
         st.flow.assertions.push(AssertionRecord {
             node: at,
             origin,
             text: node_text(n, source).trim(),
         });
+    }
+
+    /// True when the chain starts from a value or from an assertion
+    /// function of a test library.
+    fn library_assertion(&self, n: Node<'_>) -> bool {
+        if n.kind() != "call_expression" {
+            return true;
+        }
+        let mut cur = n;
+        loop {
+            let next = cur
+                .child(0)
+                .filter(|f| f.kind() == "navigation_expression")
+                .and_then(|f| f.child(0));
+            match next {
+                Some(c) if c.kind() == "call_expression" => cur = c,
+                Some(_) => return true,
+                None => break,
+            }
+        }
+        match call_parts(cur, self.source) {
+            Some((name, None)) => {
+                !self.declared.contains(name)
+                    && LIBRARY_ASSERTIONS.contains(&name.trim_matches('`'))
+            }
+            _ => true,
+        }
     }
 
     /// What an assertion checks: every operand of its chain or infix
@@ -1229,9 +1358,14 @@ fn is_side_effect_name(name: &str) -> bool {
 /// or pure methods.
 fn collect_escaped(cx: &Kt<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
     let source = cx.source;
-    let mut stack = vec![(body, false)];
-    while let Some((n, in_lambda)) = stack.pop() {
+    // (node, inside a lambda that may run later, inside an assertion)
+    let mut stack = vec![(body, false, false)];
+    while let Some((n, in_lambda, in_assert)) = stack.pop() {
         match n.kind() {
+            // A lambda captures what it reads.
+            "identifier" if in_lambda => {
+                out.insert(node_text(n, source).trim().trim_matches('`').to_string());
+            }
             "unary_expression" => {
                 if n.child_by_field_name("operator")
                     .is_some_and(|o| matches!(node_text(o, source), "++" | "--"))
@@ -1255,10 +1389,8 @@ fn collect_escaped(cx: &Kt<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                     out.insert(r);
                 }
             }
-            "call_expression" => {
-                if cx.is_assertion(n) {
-                    continue;
-                }
+            // An assertion reads its operands.
+            "call_expression" if !in_assert && !cx.is_assertion(n) => {
                 let (args, _) = call_args(n);
                 for a in args {
                     if a.kind() == "identifier" {
@@ -1277,12 +1409,25 @@ fn collect_escaped(cx: &Kt<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
             }
             _ => {}
         }
-        let nested = in_lambda || (n.kind() == "lambda_literal" && n.id() != body.id());
+        let assert = in_assert || cx.is_assertion(n);
+        let nested = in_lambda
+            || (n.kind() == "lambda_literal" && n.id() != body.id() && !runs_in_place(n, source));
         let mut w = n.walk();
         for c in n.children(&mut w) {
-            stack.push((c, nested));
+            stack.push((c, nested, assert));
         }
     }
+}
+
+/// A lambda passed to a scope function (`runTest { … }`, `x.apply { … }`)
+/// runs in place.
+fn runs_in_place(lambda: Node<'_>, source: &str) -> bool {
+    lambda
+        .parent()
+        .filter(|p| p.kind() == "annotated_lambda")
+        .and_then(|p| p.parent())
+        .and_then(|c| call_parts(c, source))
+        .is_some_and(|(name, _)| INLINE_SCOPES.contains(&name))
 }
 
 fn collect_identifiers(n: Node<'_>, source: &str, out: &mut Vec<String>) {

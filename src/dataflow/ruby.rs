@@ -32,6 +32,9 @@ pub fn analyze_ruby_tests(
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
+        if st.hook_asserts {
+            st.flow.ignored.clear();
+        }
         report_flow(
             &st.flow,
             "Ruby",
@@ -61,6 +64,11 @@ struct St<'a> {
     /// `allow(obj).to receive(:m)`: (receiver as written, method).
     partial: BTreeSet<(String, String)>,
     escaped: BTreeSet<String>,
+    /// A `before` hook of an enclosing group asserts (sets a message
+    /// expectation): the example is checked there.
+    hook_asserts: bool,
+    /// Every name bound so far, in order (see the branch statements).
+    bound: Vec<String>,
     flow: Flow<'a>,
 }
 
@@ -258,6 +266,61 @@ const INLINE_BLOCKS: &[&str] = &[
     "capture_io",
 ];
 
+/// Minitest's and Test::Unit's assertions (and Rails' `assert_not_*`).
+fn is_library_assertion(m: &str) -> bool {
+    let base = m
+        .strip_prefix("refute")
+        .or_else(|| m.strip_prefix("assert_not"))
+        .or_else(|| m.strip_prefix("assert"))
+        .unwrap_or(m);
+    matches!(
+        base,
+        "" | "_equal"
+            | "_equals"
+            | "_nil"
+            | "_empty"
+            | "_includes"
+            | "_include"
+            | "_in_delta"
+            | "_in_epsilon"
+            | "_instance_of"
+            | "_kind_of"
+            | "_match"
+            | "_no_match"
+            | "_operator"
+            | "_predicate"
+            | "_respond_to"
+            | "_same"
+            | "_true"
+            | "_false"
+            | "_block"
+            | "_path_exists"
+            | "_raises"
+            | "_raise"
+            | "_nothing_raised"
+            | "_mock"
+            | "_received"
+            | "_called"
+            | "_output"
+            | "_silent"
+            | "_throws"
+            | "_difference"
+            | "_no_difference"
+            | "_changes"
+            | "_no_changes"
+            | "_enqueued_jobs"
+            | "_performed_jobs"
+            | "_emails"
+            | "_response"
+            | "_redirected_to"
+            | "_select"
+            | "_template"
+            | "_not_equal"
+            | "_not_nil"
+            | "_not_same"
+    )
+}
+
 /// RSpec message-expectation matchers: they check behaviour, not a value.
 const BEHAVIOUR_MATCHERS: &[&str] = &[
     "receive",
@@ -363,7 +426,7 @@ fn root_name(n: Node<'_>, source: &str) -> Option<String> {
 /// `double(…)`, `instance_double(…)`, `spy(…)`, `Minitest::Mock.new`,
 /// mocha's `mock(…)`/`stub(…)`; and whether it comes with behaviour
 /// (`instance_double(Repo, find: user)`).
-fn mock_creation(n: Node<'_>, source: &str) -> Option<bool> {
+fn creates_double(n: Node<'_>, source: &str) -> Option<bool> {
     let (m, recv) = call_parts(n, source)?;
     match recv {
         None if matches!(
@@ -508,7 +571,7 @@ impl<'a> Rb<'a> {
                     if m.starts_with("subject") {
                         names.push("subject".to_string());
                     }
-                    if let Some(stubbed) = mock_creation(value, source) {
+                    if let Some(stubbed) = creates_double(value, source) {
                         for n in names {
                             let s = st.mocks.get(&n).copied().unwrap_or(false) || stubbed;
                             st.mocks.insert(n, s);
@@ -543,6 +606,9 @@ impl<'a> Rb<'a> {
                     _ => None,
                 };
                 let Some(hook) = hook else { continue };
+                if self.asserts_within(hook) {
+                    st.hook_asserts = true;
+                }
                 for s in statements(hook) {
                     match s.kind() {
                         "assignment" => {
@@ -552,7 +618,7 @@ impl<'a> Rb<'a> {
                             ) && l.kind() == "instance_variable"
                             {
                                 let name = text(l, source).to_string();
-                                if let Some(stubbed) = mock_creation(r, source) {
+                                if let Some(stubbed) = creates_double(r, source) {
                                     st.mocks.insert(name, stubbed);
                                     continue;
                                 }
@@ -653,6 +719,23 @@ impl<'a> Rb<'a> {
         }
     }
 
+    /// A block or lambda that runs in place but may run any number of
+    /// times (`each`, `forEach`, `Assert.Multiple`): what it binds depends
+    /// on the code that calls it.
+    fn body_conditionally<'t>(&self, body: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        let mark = st.bound.len();
+        self.body(body, st);
+        for name in st.bound.split_off(mark) {
+            if let Some(cur) = st.env.get_mut(&name) {
+                *cur = join_strict(*cur, ValueOrigin::Unknown);
+            }
+            st.bound.push(name);
+        }
+    }
+
     fn body<'t>(&self, body: Node<'t>, st: &mut St<'t>)
     where
         'a: 't,
@@ -679,7 +762,7 @@ impl<'a> Rb<'a> {
                     return;
                 }
                 let name = text(l, source).to_string();
-                if let Some(stubbed) = mock_creation(r, source) {
+                if let Some(stubbed) = creates_double(r, source) {
                     st.env.remove(&name);
                     st.mocks.insert(name, stubbed);
                     return;
@@ -691,10 +774,12 @@ impl<'a> Rb<'a> {
                     self.eval(r, st)
                 };
                 st.mocks.remove(&name);
+                st.bound.push(name.clone());
                 st.env.insert(name, origin);
             }
             "operator_assignment" => {
                 if let Some(l) = n.child_by_field_name("left") {
+                    st.bound.push(text(l, source).to_string());
                     st.env
                         .insert(text(l, source).to_string(), ValueOrigin::Unknown);
                 }
@@ -717,6 +802,7 @@ impl<'a> Rb<'a> {
             | "body_statement"
             | "parenthesized_statements" => {
                 let before = st.env.clone();
+                let bound_mark = st.bound.len();
                 let ignored_before = st.flow.ignored.len();
                 let rescues = n.kind() == "begin" && {
                     let mut w = n.walk();
@@ -753,12 +839,14 @@ impl<'a> Rb<'a> {
                 if rescues {
                     st.flow.ignored.truncate(ignored_before);
                 }
-                for (k, prev) in before {
-                    if let Some(cur) = st.env.get_mut(&k)
-                        && *cur != prev
-                    {
-                        *cur = join_strict(prev, *cur);
+                // A name bound under a condition, a loop or a `try` holds a
+                // value that depends on which way the code under test went.
+                for name in st.bound.split_off(bound_mark) {
+                    let prev = before.get(&name).copied().unwrap_or(ValueOrigin::Unknown);
+                    if let Some(cur) = st.env.get_mut(&name) {
+                        *cur = join_strict(join_strict(prev, *cur), ValueOrigin::Unknown);
                     }
+                    st.bound.push(name);
                 }
             }
             "elsif" => {
@@ -813,7 +901,7 @@ impl<'a> Rb<'a> {
                         added = Some(key);
                     }
                 }
-                self.body(b, st);
+                self.body_conditionally(b, st);
                 if let Some(k) = added {
                     st.partial.remove(&k);
                 }
@@ -959,6 +1047,14 @@ impl<'a> Rb<'a> {
                 }
                 args.iter()
                     .fold(subject, |o, a| join_strict(o, self.eval(*a, st)))
+            }
+            // A helper of the project's own (`assert_query "a=1", "a" => "1"`)
+            // checks whatever it computes from its arguments.
+            _ if (m.starts_with("assert") || m.starts_with("refute"))
+                && recv.is_none()
+                && !is_library_assertion(m) =>
+            {
+                ValueOrigin::Unknown
             }
             _ if (m.starts_with("assert") || m.starts_with("refute")) && recv.is_none() => {
                 if matches!(
@@ -1149,7 +1245,7 @@ impl<'a> Rb<'a> {
             }
             return ValueOrigin::Unknown;
         };
-        if mock_creation(n, source).is_some() {
+        if creates_double(n, source).is_some() {
             return ValueOrigin::Unknown;
         }
         let rt = text(r, source);
@@ -1185,18 +1281,15 @@ impl<'a> Rb<'a> {
 /// receivers of calls that are not assertions or pure methods.
 fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
     let source = cx.source;
-    let mut stack = vec![(body, false)];
-    while let Some((n, in_block)) = stack.pop() {
+    // (node, inside a block that may run later, inside an assertion)
+    let mut stack = vec![(body, false, false)];
+    while let Some((n, in_block, in_assert)) = stack.pop() {
         match n.kind() {
-            "operator_assignment" => {
-                if let Some(r) = n
-                    .child_by_field_name("left")
-                    .and_then(|l| root_name(l, source))
-                {
-                    out.insert(r);
-                }
+            // A block captures what it reads.
+            "identifier" | "instance_variable" if in_block => {
+                out.insert(text(n, source).to_string());
             }
-            "assignment" if in_block => {
+            "operator_assignment" => {
                 if let Some(r) = n
                     .child_by_field_name("left")
                     .and_then(|l| root_name(l, source))
@@ -1214,14 +1307,31 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                     out.insert(r);
                 }
             }
-            "call" => {
-                // An assertion reads its operands.
-                if cx.is_assertion(n) {
-                    continue;
+            "element_reference" if !in_assert => {
+                // `h[:k] = v` reaches here through its assignment.
+                if n.parent().is_some_and(|p| {
+                    matches!(p.kind(), "assignment" | "operator_assignment")
+                        && p.child_by_field_name("left")
+                            .is_some_and(|l| l.id() == n.id())
+                }) && let Some(r) = root_name(n, source)
+                {
+                    out.insert(r);
                 }
+            }
+            // An assertion reads its operands.
+            "call" if !in_assert && !cx.is_assertion(n) => {
                 for a in args_of(n) {
-                    if matches!(a.kind(), "identifier" | "instance_variable") {
-                        out.insert(text(a, source).to_string());
+                    // `f(x)`, `f(key: x)`, `f([x])`.
+                    for d in std::iter::once(a).chain(crate::analyzer::common::descendants(a)) {
+                        if matches!(d.kind(), "identifier" | "instance_variable")
+                            && d.parent().is_none_or(|p| {
+                                p.kind() != "call"
+                                    || p.child_by_field_name("method")
+                                        .is_none_or(|m| m.id() != d.id())
+                            })
+                        {
+                            out.insert(text(d, source).to_string());
+                        }
                     }
                 }
                 if let Some((m, Some(r))) = call_parts(n, source)
@@ -1233,12 +1343,24 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
             }
             _ => {}
         }
-        let nested = in_block || (matches!(n.kind(), "block" | "do_block") && n.id() != body.id());
+        let assert = in_assert || cx.is_assertion(n);
+        let nested = in_block
+            || (matches!(n.kind(), "block" | "do_block" | "lambda")
+                && n.id() != body.id()
+                && !runs_in_place(n, source));
         let mut w = n.walk();
         for c in n.children(&mut w) {
-            stack.push((c, nested));
+            stack.push((c, nested, assert));
         }
     }
+}
+
+/// The block of `aggregate_failures`, `travel_to`, `each`, …: run in place.
+fn runs_in_place(block: Node<'_>, source: &str) -> bool {
+    block
+        .parent()
+        .and_then(|c| call_parts(c, source))
+        .is_some_and(|(m, _)| INLINE_BLOCKS.contains(&m))
 }
 
 fn collect_identifiers(n: Node<'_>, source: &str, out: &mut Vec<String>) {
