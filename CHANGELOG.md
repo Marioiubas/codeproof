@@ -19,7 +19,15 @@ Accuracy II: language parity and an external held-out corpus. Kotlin, C# and Rub
 - Tests (CP-65): `tests/v370_{languages,gaps,index,heldout}_tests.rs`.
 
 ### Measured
-@@MEASURED@@
+[docs/ACCURACY.md](docs/ACCURACY.md) now scores 2,017 cases: TP 682, FP 159, TN 867, FN 365 overall (0.36: 1,849 cases, TP 659, FP 151, FN 307 before this release's cases were added). On the new blind-labelled Kotlin, C# and Ruby cells the rules raise no false positive (specificity 100% in all nine) and find few defects:
+
+| Rule | Kotlin | C# | Ruby |
+| --- | --- | --- | --- |
+| CP009 | 3 of 9 | 2 of 9 | 3 of 9 |
+| CP012 | 1 of 9 | 1 of 9 | 1 of 9 |
+| CP013 | 3 of 9 | 5 of 9 | 3 of 9 |
+
+Most misses are calls wrapped in `assertDoesNotThrow { }` or made on a mock, where the rules abstain by design. CP012's recall is low in every language (23.9% overall). No detector was changed to fit these cases. The 0.27 gap fixes moved Go precision from 72.5% to 77.9% and CP002's recall from 82.2% to 83.3%; the review fixes removed one C# CP013 false positive. The held-out suite is INCONCLUSIVE: it has no cases yet.
 
 ### Changed
 - `corpus/baseline.json`: FluentValidation gains 4 CP012 findings, each read and confirmed: should-not-throw tests that discard `Validate`/`ValidateAsync`'s result and assert nothing.
@@ -27,7 +35,16 @@ Accuracy II: language parity and an external held-out corpus. Kotlin, C# and Rub
 - The analysis cache's per-file extract format changed; old entries are misses.
 
 ### Fixed (adversarial review before release)
-@@FIXED@@
+Three independent reviewers tried to break this release before it merged. Every bug below was reproduced first and now has a regression test with a control that must keep its verdict.
+- **`verify --diff` mutation scoping skipped code that tests run.** Reach is by name, so a function called through a protocol or by a computed name was reported out of scope although a selected test executes it: JS default exports, Go methods behind interfaces (`String`, `Less`), Kotlin operators, Ruby `+`, Rust `impl Read`, Java `Comparator.compare`, Python `getattr` dispatch. Such methods and files are now always in scope (see [docs/RUNTIME_EVIDENCE.md](docs/RUNTIME_EVIDENCE.md#diff-scoped-mutation---diff-v0370)). JS workspace packages and Go multi-module repositories (`go.work`, `replace`) resolve instead of looking external, and a changed file no test is selected for stays in scope when the index abstained on any import. Gaps remain (cross-file dynamic dispatch, reflection, macro-built names), so **`--no-impact-scope`** mutates every changed line as 0.36 did.
+- **A helper defined twice in one file** (a Rust inline `mod tests`, or a Python/JS free function beside a same-named method) let an asserting definition credit calls to a non-asserting one. Such names are now credited to neither. This also predated 0.37.
+- **Kotlin, C# and Ruby false positives:** assignments in Kotlin `when` entries and brace-less `if`/`for`/`while` bodies, and in Ruby `rescue` clauses, were not followed (CP009 on the "raised flag" idiom); Kotlin `"v=$n"` and `"""…"""` templates counted as literals; production functions named like matchers (`beautify`, `containsDigit`) were read as matchers in single-file mode; Ruby matcher arguments with a receiver (`eq(helper.compute)`) were literal; writes through local functions, object expressions, tuple and multiple assignment, assignments inside expressions and aliased Ruby collections were missed. **CP013** treated partial mocks and real-method stubs as mocks: NSubstitute `ForPartsOf`, Moq `CallBase`, Mockito `thenCallRealMethod`, MockK `callOriginal`, RSpec `and_call_original`; these are now spies, where only explicitly stubbed members are mocked.
+- **C# and Ruby data flow was quadratic** in the tests of a file (4,000 tests: 82 s); Kotlin too. Class-level bindings are computed once per class: 3,000 tests now take under 0.4 s in each language.
+- **The parser could run forever.** A malformed Kotlin file with a U+FFFD character made tree-sitter-kotlin-ng's scanner loop with growing memory (4.6 GB after 150 s). Every parse now has a budget (3 s plus 1 s per 100 KB); a file over it is reported unanalysed (CP100, exit 3), never a hang. The budget is wall-clock time, so a heavily loaded machine could mark a very large file unanalysed. This predated 0.37.
+- **Held-out suite:** an adjudicator who labelled the case is refused (a third person settles); Cohen's kappa is computed from integer counts, so exactly 0.6 is not "below 0.6"; `--check` is refused for the held-out suite over a JSON corpus, whose output carries timings.
+- **Go:** `suite.Run` under an aliased testify import (`tsuite.Run`) hands the test to the suite, so the outer `Test*` is not assertionless.
+- **Python throws summary:** a helper raises unconditionally only if no earlier statement can return; `if ok: return cfg` followed by `raise` is conditional (it had produced a CP009 false positive).
+- The C# CP012 message names the receiver as written (`new Calc().ComputeAsync`, not `newCalc()`), which changes the finding symbol for such receivers. Gradle `src/testFixtures` is test support, not production.
 
 ## [0.36.0] - 2026-12-20
 
