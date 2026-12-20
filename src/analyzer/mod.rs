@@ -514,7 +514,7 @@ impl PackageIndex {
                 return None;
             }
             let typed = typed_key(f.language);
-            let indexed = f.language != Language::Rust;
+            let indexed = true;
             let (scope, share) = match package_scope(f.language, &f.rel_path) {
                 Some(s) => s,
                 // Go production files: only their return types and

@@ -618,6 +618,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "impact_scoped": {
+          "description": "`--diff` runs: true when mutants were scoped to the changed\nfunctions that the tests selected by `impact` reach.",
+          "type": "boolean"
+        },
         "infra_errors": {
           "default": 0,
           "format": "uint",
@@ -628,6 +632,13 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "out_of_scope": {
+          "description": "`--diff` runs: mutants on changed lines that were not tested because\nno test selected by `impact` reaches them.",
+          "items": {
+            "$ref": "#/$defs/SkippedMutant"
+          },
+          "type": "array"
         },
         "prioritized_covered_candidates": {
           "default": 0,
@@ -1099,6 +1110,43 @@
         "low"
       ],
       "type": "string"
+    },
+    "SkippedMutant": {
+      "description": "A mutant left out of a `--diff` run as out of the impact scope.",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "function": {
+          "description": "The function the mutant sits in, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "file",
+        "line",
+        "operator",
+        "reason"
+      ],
+      "type": "object"
     },
     "TestRunSummary": {
       "description": "Result of running the configured or auto-detected test suite.",

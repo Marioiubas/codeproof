@@ -288,6 +288,27 @@ pub struct MutationSummary {
     #[serde(default)]
     pub fast_fail_kills: usize,
     pub results: Vec<MutantResult>,
+    /// `--diff` runs: true when mutants were scoped to the changed
+    /// functions that the tests selected by `impact` reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub impact_scoped: bool,
+    /// `--diff` runs: mutants on changed lines that were not tested because
+    /// no test selected by `impact` reaches them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub out_of_scope: Vec<SkippedMutant>,
+}
+
+/// A mutant left out of a `--diff` run as out of the impact scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SkippedMutant {
+    pub id: String,
+    pub file: String,
+    pub line: usize,
+    pub operator: String,
+    /// The function the mutant sits in, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    pub reason: String,
 }
 
 /// Business/engineering criticality of a tracked requirement.

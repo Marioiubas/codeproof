@@ -30,6 +30,13 @@
 //! dynamic imports are reported as abstentions, never guessed.
 
 pub mod cache;
+pub mod reach;
+mod rust_mod;
+mod tsconfig;
+
+pub use rust_mod::RustModDecl;
+
+pub use tsconfig::strip_jsonc;
 
 use crate::analyzer::node_text;
 use crate::dataflow::helpers::FileHelpers;
@@ -58,6 +65,16 @@ pub struct FileSymbols {
     /// never credited.
     #[serde(default)]
     pub rebound: BTreeSet<String>,
+    /// Rust: the `mod name;` declarations (see [`rust_mod`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rust_mods: Vec<RustModDecl>,
+    /// Rust: the names of inline modules (`mod tests { .. }`), folded
+    /// into the file's module.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub inline_mods: BTreeSet<String>,
+    /// Rust: each free function's callees as written, for summaries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub call_sites: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// One import binding.
@@ -109,8 +126,9 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
             }
             Language::Java => java_node(n, source, &mut s, &mut binds),
             Language::Go => go_node(n, source, &mut s, &mut binds),
+            Language::Rust => rust_mod::rust_node(n, source, &mut s, &mut binds),
             // Not indexed yet: helpers resolve within a directory scope.
-            Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => {}
+            Language::Kotlin | Language::CSharp | Language::Ruby => {}
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
@@ -784,7 +802,17 @@ fn family(l: Language) -> Option<&'static str> {
         Language::JavaScript | Language::TypeScript | Language::Tsx => Some("javascript"),
         Language::Java => Some("java"),
         Language::Go => Some("go"),
-        Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => None,
+        Language::Rust => Some("rust"),
+        Language::Kotlin | Language::CSharp | Language::Ruby => None,
+    }
+}
+
+/// `local.name`, or `local::name` in Rust.
+fn member(fam: &str, local: &str, name: &str) -> String {
+    if fam == "rust" {
+        format!("{local}::{name}")
+    } else {
+        format!("{local}.{name}")
     }
 }
 
@@ -893,13 +921,19 @@ impl SymbolIndex {
         // Modules, per family.
         let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
         let mut file_module: BTreeMap<&str, (&'static str, String)> = BTreeMap::new();
+        let rust_tree = rust_mod::RustTree::build(inputs, probes);
         for input in inputs {
             let Some(fam) = family(input.language) else {
                 continue;
             };
             let support = is_test_support(input);
             ix.stats.entry(fam).or_default().files += 1;
-            let Some(id) = module_id(input) else {
+            let id = if fam == "rust" {
+                rust_tree.module_of(input.rel_path).cloned()
+            } else {
+                module_id(input)
+            };
+            let Some(id) = id else {
                 continue;
             };
             let m = modules
@@ -916,7 +950,10 @@ impl SymbolIndex {
                 // validates its input (`expect(JsonToken.NULL)`) is not a
                 // test helper.
                 let asserts = support && input.helpers.asserting.contains(d);
-                let callees = input.helpers.call_sites.get(d).cloned().unwrap_or_default();
+                let mut callees = input.helpers.call_sites.get(d).cloned().unwrap_or_default();
+                if let Some(more) = input.symbols.call_sites.get(d) {
+                    callees.extend(more.iter().cloned());
+                }
                 if input.symbols.rebound.contains(d) || m.defs.contains_key(d) {
                     m.ambiguous.insert(d.clone());
                 }
@@ -936,6 +973,7 @@ impl SymbolIndex {
             st.definitions = ms.values().map(|m| m.defs.len()).sum();
         }
         let go_mods = GoModules::default();
+        let ts_configs = tsconfig::TsConfigs::default();
         let tables = Tables::new(&modules);
         // Each file's import bindings, resolved to module ids.
         // file → [(local, kind, module ids)]
@@ -963,6 +1001,10 @@ impl SymbolIndex {
                     }
                 }
             }
+            if fam == "rust" {
+                rust_tree.resolve_file(input, &mut st, &mut abst, &mut out);
+                return Some((fam, out, st, abst));
+            }
             for imp in &input.symbols.imports {
                 st.imports += 1;
                 let r = if imp.kind == ImportKind::Dynamic {
@@ -970,7 +1012,14 @@ impl SymbolIndex {
                 } else {
                     match fam {
                         "python" => resolve_python(input.rel_path, imp, ms, &tables),
-                        "javascript" => resolve_js(input.rel_path, &imp.spec, ms),
+                        "javascript" => match resolve_js(input.rel_path, &imp.spec, ms) {
+                            // A bare specifier: a path alias or `baseUrl`
+                            // module of the nearest tsconfig, if any.
+                            Resolved::External | Resolved::Abstain("path alias") => ts_configs
+                                .resolve(input.abs_path, input.rel_path, &imp.spec, ms, probes)
+                                .unwrap_or_else(|| resolve_js(input.rel_path, &imp.spec, ms)),
+                            r => r,
+                        },
                         "java" => resolve_java(imp, ms, &tables),
                         "go" => go_mods.resolve(input, &imp.spec, ms, probes),
                         _ => Resolved::External,
@@ -1053,7 +1102,12 @@ impl SymbolIndex {
                 // for an imported class, `this.positive` in Java). A method
                 // call on a value (`thing.check`) is never resolved to a
                 // function that merely shares its name.
-                if let Some((recv, name)) = callee.rsplit_once('.') {
+                let member = if fam == "rust" {
+                    callee.rsplit_once("::")
+                } else {
+                    callee.rsplit_once('.')
+                };
+                if let Some((recv, name)) = member {
                     if fam == "java"
                         && (recv == "this" || module.rsplit('.').next() == Some(recv))
                         && has(module, name)
@@ -1297,7 +1351,7 @@ impl SymbolIndex {
                                                 .into_iter()
                                                 .flatten()
                                             {
-                                                b.asserting.insert(format!("{local}.{d}"));
+                                                b.asserting.insert(member(fam, local, d));
                                             }
                                         }
                                         break;
@@ -1326,14 +1380,23 @@ impl SymbolIndex {
                         }
                         ImportKind::Module => {
                             for d in asserting_defs.into_iter().flatten() {
-                                b.asserting.insert(format!("{local}.{d}"));
+                                b.asserting.insert(member(fam, local, d));
                             }
                         }
                         ImportKind::Star => {
                             for d in asserting_defs.into_iter().flatten() {
                                 // A name the file defines or binds itself is
                                 // not the star import's.
-                                if !rebound.contains(*d) && !input.symbols.defined.contains(*d) {
+                                // Rust: an explicit `use` of the name shadows
+                                // a glob.
+                                let explicit = fam == "rust"
+                                    && input.symbols.imports.iter().any(|i| {
+                                        i.local == *d && !matches!(i.kind, ImportKind::Star)
+                                    });
+                                if !rebound.contains(*d)
+                                    && !input.symbols.defined.contains(*d)
+                                    && !explicit
+                                {
                                     b.asserting.insert((*d).to_string());
                                 }
                             }
@@ -1569,7 +1632,7 @@ fn normalize(path: &str) -> Option<String> {
 
 fn resolve_js(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolved {
     if !(spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == "..") {
-        return if spec.starts_with("@/") || spec.starts_with("~/") || spec.starts_with('#') {
+        return if tsconfig::looks_like_alias(spec) {
             Resolved::Abstain("path alias")
         } else {
             Resolved::External
@@ -1789,7 +1852,7 @@ pub fn render_index(report: &IndexReport) -> String {
             s.unknown
         ));
     }
-    out.push_str("\nRust is not indexed: its helpers are still matched by name within a crate or test tree.\n");
+    out.push_str("\nRust: macros are not expanded; `impact` still selects every test when a Rust file changes, because paths written without a `use` are not tracked.\n");
     if !report.abstentions.is_empty() {
         out.push_str(&format!(
             "\nAbstained on {} import(s): nothing was credited or shadowed through them.\n",
@@ -1869,23 +1932,50 @@ pub fn impact_report(
     base: &str,
     jobs: usize,
 ) -> anyhow::Result<ImpactReport> {
-    use crate::dataflow::helpers::package_scope;
     let changed = crate::git_diff::changed_files(root, base)?;
     let files = crate::analyzer::collect_source_files(root, config)?;
     let packages = crate::analyzer::with_large_stack(|| {
         crate::analyzer::PackageIndex::build_cached(&files, jobs, None)
     });
     let ix = packages.symbol_index();
+    let (selected, everything, tests) = select_tests(&files, ix, &changed);
+    Ok(ImpactReport {
+        schema_version: INDEX_REPORT_SCHEMA.to_string(),
+        base: crate::term::sanitize(base),
+        changed_files: changed.iter().map(|c| crate::term::sanitize(c)).collect(),
+        selected: selected
+            .into_iter()
+            .map(|(file, reason)| SelectedTest {
+                file: crate::term::sanitize(&file),
+                reason,
+            })
+            .collect(),
+        test_files: tests,
+        everything: everything.is_some(),
+    })
+}
+
+/// The test files `changed` can affect, each with its reason; the reason
+/// every test is selected, if the change cannot be scoped; and the number
+/// of test files (see [`impact_report`]).
+pub fn select_tests(
+    files: &[crate::analyzer::ScannedFile],
+    ix: &SymbolIndex,
+    changed: &[String],
+) -> (BTreeMap<String, String>, Option<String>, usize) {
+    use crate::dataflow::helpers::package_scope;
     let is_test = |f: &crate::analyzer::ScannedFile| Language::is_test_file(Path::new(&f.rel_path));
     let tests: Vec<&crate::analyzer::ScannedFile> = files.iter().filter(|f| is_test(f)).collect();
     let source: BTreeMap<&str, &crate::analyzer::ScannedFile> =
         files.iter().map(|f| (f.rel_path.as_str(), f)).collect();
     let mut selected: BTreeMap<String, String> = BTreeMap::new();
     let mut everything: Option<String> = None;
-    for c in &changed {
+    for c in changed {
         match source.get(c.as_str()) {
             Some(f) if f.language == Language::Rust => {
-                everything.get_or_insert(format!("{c} changed (Rust is not indexed)"));
+                everything.get_or_insert(format!(
+                    "{c} changed (Rust paths and macros are not tracked)"
+                ));
             }
             Some(_) => {}
             None if is_inert_document(c) => {}
@@ -1974,20 +2064,7 @@ pub fn impact_report(
             }
         }
     }
-    Ok(ImpactReport {
-        schema_version: INDEX_REPORT_SCHEMA.to_string(),
-        base: crate::term::sanitize(base),
-        changed_files: changed.iter().map(|c| crate::term::sanitize(c)).collect(),
-        selected: selected
-            .into_iter()
-            .map(|(file, reason)| SelectedTest {
-                file: crate::term::sanitize(&file),
-                reason,
-            })
-            .collect(),
-        test_files: tests.len(),
-        everything: everything.is_some(),
-    })
+    (selected, everything, tests.len())
 }
 
 /// Renders an [`ImpactReport`].
