@@ -1241,3 +1241,40 @@ fn a_file_the_parser_cannot_finish_is_reported_unanalysed() {
     // Unanalysed files exit 3: never a clean pass.
     assert_eq!(status.code(), Some(3), "{v}");
 }
+
+// @req(CP-65)
+#[test]
+fn gradle_test_fixtures_are_test_support_not_production() {
+    let fixture = r#"package acme
+
+class CalcFixture {
+    fun sample(): Int = 7
+}
+"#;
+    let test = r#"package acme
+
+import org.junit.jupiter.api.Test
+
+class CalcTest {
+    @Test fun discardsAFixture() {
+        CalcFixture().sample()
+    }
+
+    @Test fun discardsProduction() {
+        Calc().compute()
+    }
+}
+"#;
+    let file = "src/test/kotlin/acme/CalcTest.kt";
+    let found = scan(&[
+        (KT_CALC_PATH, KT_CALC),
+        ("src/testFixtures/kotlin/acme/CalcFixture.kt", fixture),
+        (file, test),
+    ]);
+    // Control: a discarded production result is still flagged.
+    assert_eq!(
+        reported(&found, IGNORED, file),
+        ["Calc().compute"],
+        "{found:?}"
+    );
+}
