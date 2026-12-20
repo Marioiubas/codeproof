@@ -39,10 +39,12 @@ CODEPROOF_BROKER=/opt/broker/bin/broker CODEPROOF_BROKER_NETWORK=crates-io \
    - `error` and `cancelled`;
    - `failed` for any other reason, such as `memory_limit`;
    - an unreadable result.
-6. The broker's `evidence_digest`, when it gives one, is recorded in the
-   report as `broker_evidence`. It binds the outcome to the executable,
+6. The broker's `evidence_digest`, when it gives one, is checked (a
+   malformed one is an error). It binds the outcome to the executable,
    inputs, effective policy, end state and outputs, and the broker's
-   hash-chained audit records the same digest. It is not a signature.
+   hash-chained audit records the same digest. It is not yet written to
+   the report: that needs a new `TestRunSummary` field, a breaking
+   library-API change left for the next breaking release.
 
 Every command is a broker session in the broker's hash-chained audit log
 (`broker audit verify`, `broker evidence`).

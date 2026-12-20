@@ -5,8 +5,7 @@
 ### Changed
 - **Brokered execution:** a `failed` broker result is a failing test only when the command itself failed (`nonzero_exit`, `signalled`, `output_invalid`). A session the broker killed at its memory limit, or a `failed` result with no reason or an unknown one, is an error and no longer a test result. A broker refusal, including `executable_missing`, remains an error. Because CodeProof runs `sh -c <command>`, the broker checks only that `sh` exists: a tool missing inside the command still exits 127 and is reported as the command failing, as in the other execution modes.
 
-### Added
-- **`broker_evidence`** in a test run of a brokered verification report: the broker's `evidence_digest` (Sandbox `exec_evidence/v1`), when the broker gives one. It is omitted otherwise, so other reports are unchanged. A malformed digest is an error.
+- **Brokered execution:** the broker's `evidence_digest` (Sandbox `exec_evidence/v1`) is read and checked; a malformed one is an error. It is not yet written to the verification report, because a new `TestRunSummary` field is a breaking library-API change (cargo-semver-checks), so that waits for the next breaking release.
 
 ## [0.36.0] - 2026-12-20
 

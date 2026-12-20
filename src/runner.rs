@@ -18,7 +18,10 @@ pub struct CommandExecution {
     pub duration_ms: u64,
     pub stdout: String,
     pub stderr: String,
-    /// `ExecutionMode::Brokered`: the broker's evidence digest, if it gave one.
+    /// `ExecutionMode::Brokered`: the broker's evidence digest, if it gave
+    /// one (validated). Not yet in the report: adding it to
+    /// `TestRunSummary` is a breaking library-API change, so it waits for
+    /// the next breaking release.
     pub broker_evidence: Option<String>,
 }
 
@@ -40,7 +43,6 @@ impl CommandExecution {
                 !self.output_truncated,
             ),
             refused_results: Vec::new(),
-            broker_evidence: self.broker_evidence,
         }
     }
 }
