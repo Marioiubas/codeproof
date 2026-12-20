@@ -110,6 +110,16 @@ pub struct FileHelpers {
     pub pack_skips: BTreeSet<String>,
     #[serde(default)]
     pub pack_focus: BTreeSet<String>,
+    /// Names (classes, objects, functions, Ruby constants) that the symbol
+    /// index resolved, for this file, to definitions in the repository's
+    /// production code (Kotlin, C#, Ruby). Per file, like `foreign`.
+    #[serde(default)]
+    pub production: BTreeSet<String>,
+    /// The symbol index ran for this file: `production` is then the whole
+    /// set of production names it sees, and any other name is abstained on
+    /// rather than guessed from the file alone. Per file.
+    #[serde(default)]
+    pub production_indexed: bool,
 }
 
 impl FileHelpers {
@@ -139,6 +149,8 @@ impl FileHelpers {
                 .or_default()
                 .extend(callees.iter().cloned());
         }
+        self.production.extend(other.production.iter().cloned());
+        self.production_indexed |= other.production_indexed;
         for (name, callees) in &other.calls {
             self.calls
                 .entry(name.clone())
@@ -213,6 +225,8 @@ impl FileHelpers {
             && self.uncond_calls.is_empty()
             && self.pack_skips.is_empty()
             && self.pack_focus.is_empty()
+            && self.production.is_empty()
+            && !self.production_indexed
     }
 
     /// Go: the methods the package's test files declare on testify suite

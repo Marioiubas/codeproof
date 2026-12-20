@@ -473,6 +473,8 @@ fn typed_key(l: Language) -> Option<&'static str> {
         Language::Java => Some("java"),
         Language::Go => Some("go"),
         Language::Rust => Some("rust"),
+        Language::Kotlin => Some("kotlin"),
+        Language::CSharp => Some("csharp"),
         _ => None,
     }
 }
@@ -692,6 +694,15 @@ impl PackageIndex {
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
             out.shadowed.extend(b.shadowed.iter().cloned());
+            out.production.extend(b.production.iter().cloned());
+        }
+        // The data flow of these languages resolves production names through
+        // the index alone, never by guessing from the file.
+        if matches!(
+            file.language,
+            Language::Kotlin | Language::CSharp | Language::Ruby
+        ) {
+            out.production_indexed = true;
         }
         if let Some(names) = self.packs.get(crate::packs::language_family(file.language)) {
             // Only the names the file could call, so a pack does not change

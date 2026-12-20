@@ -283,7 +283,7 @@ test("flow", () => {
 - **Slug:** `disconnected_assertion`
 - **Severity:** High
 - **Evidence:** Data-Flow
-- **Languages:** TypeScript, JavaScript, Rust, Python, Go, Java
+- **Languages:** TypeScript, JavaScript, Rust, Python, Go, Java, Kotlin, C#, Ruby
 - **Suppress:** `codeproof:ignore[disconnected_assertion]` on the line or the line above
 
 **Detects.** Assertions depending solely on local constants, literals, or pure fixture helpers
@@ -373,7 +373,7 @@ Good:
 - **Slug:** `ignored_production_return`
 - **Severity:** Medium
 - **Evidence:** Data-Flow
-- **Languages:** TypeScript, JavaScript, Rust, Python, Go, Java
+- **Languages:** TypeScript, JavaScript, Rust, Python, Go, Java, Kotlin, C#, Ruby
 - **Suppress:** `codeproof:ignore[ignored_production_return]` on the line or the line above
 
 **Detects.** Production call whose return value is discarded without asserting derived state
@@ -409,7 +409,7 @@ test("rejects expired", () => {
 - **Slug:** `critical_behavior_hidden_behind_mocks`
 - **Severity:** High
 - **Evidence:** Data-Flow
-- **Languages:** TypeScript, JavaScript, Python
+- **Languages:** TypeScript, JavaScript, Python, Kotlin, C#, Ruby
 - **Suppress:** `codeproof:ignore[critical_behavior_hidden_behind_mocks]` on the line or the line above
 
 **Detects.** Test mocks/patches the module under test and asserts only mocked results

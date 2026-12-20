@@ -17,7 +17,18 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &file_helpers(root, source).with_package(package);
-    walk(root, source, file, is_test_file, Scope::default(), h, out);
+    let mut tests = Vec::new();
+    walk(
+        root,
+        source,
+        file,
+        is_test_file,
+        Scope::default(),
+        h,
+        out,
+        &mut tests,
+    );
+    crate::dataflow::analyze_ruby_tests(root, source, file, h, &tests, out);
 }
 
 #[derive(Clone, Copy, Default)]
@@ -33,7 +44,10 @@ struct Scope {
 
 /// The method a call invokes and its receiver: `expect(x).to` →
 /// (`to`, `expect(x)`).
-fn call_parts<'t, 's>(n: Node<'t>, source: &'s str) -> Option<(&'s str, Option<Node<'t>>)> {
+pub(crate) fn call_parts<'t, 's>(
+    n: Node<'t>,
+    source: &'s str,
+) -> Option<(&'s str, Option<Node<'t>>)> {
     if n.kind() != "call" {
         return None;
     }
@@ -44,7 +58,7 @@ fn call_parts<'t, 's>(n: Node<'t>, source: &'s str) -> Option<(&'s str, Option<N
     ))
 }
 
-fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
+pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     let (m, recv) = call_parts(n, source)?;
     Some(match recv {
         Some(r) => format!(
@@ -57,7 +71,7 @@ fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
 
 /// `expect(x).to …`, `is_expected.to …`, `x.should …`, Minitest
 /// `assert_*`/`refute_*`/`flunk`, minitest/spec `_(x).must_*`.
-fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
+pub(crate) fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
     let Some((m, recv)) = call_parts(n, source) else {
         return Assertion::No;
     };
@@ -206,14 +220,16 @@ const CONTAINERS: &[&str] = &[
     "shared_context",
 ];
 
-fn walk(
-    node: Node<'_>,
+#[allow(clippy::too_many_arguments)]
+fn walk<'t>(
+    node: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
     scope: Scope,
     h: &FileHelpers,
     out: &mut FileAnalysis,
+    tests: &mut Vec<crate::dataflow::DfTest<'t>>,
 ) {
     let mut scope = scope;
     match node.kind() {
@@ -291,6 +307,7 @@ fn walk(
                         file,
                         h,
                         out,
+                        tests,
                     );
                     return;
                 }
@@ -322,6 +339,7 @@ fn walk(
                     file,
                     h,
                     out,
+                    tests,
                 );
                 return;
             }
@@ -333,7 +351,7 @@ fn walk(
     }
     let mut w = node.walk();
     for c in node.children(&mut w) {
-        walk(c, source, file, is_test_file, scope, h, out);
+        walk(c, source, file, is_test_file, scope, h, out, tests);
     }
 }
 
@@ -390,7 +408,24 @@ fn skips_itself(body: Node<'_>, source: &str) -> bool {
     })
 }
 
-fn record(t: FoundTest<'_>, source: &str, file: &str, h: &FileHelpers, out: &mut FileAnalysis) {
+fn record<'t>(
+    t: FoundTest<'t>,
+    source: &str,
+    file: &str,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+    tests: &mut Vec<crate::dataflow::DfTest<'t>>,
+) {
+    if let (Some(body), TestKind::Normal | TestKind::Parameterised | TestKind::Focused) =
+        (t.body, t.kind)
+    {
+        tests.push(crate::dataflow::DfTest {
+            name: t.name.clone(),
+            node: t.node,
+            body,
+            checked_outside: t.hook_asserts,
+        });
+    }
     common::record_test(
         t,
         source,
@@ -502,6 +537,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let mut asserts = false;
         let mut callees = std::collections::BTreeSet::new();
+        let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(n) {
             if matches!(assertion_at(c, source), Assertion::Yes) {
                 asserts = true;
@@ -509,10 +545,14 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if let Some((f, None)) = call_parts(c, source) {
                 callees.insert(f.to_string());
             }
+            if let Some(w) = written_callee(c, source) {
+                sites.insert(w);
+            }
         }
         if asserts {
             h.asserting.insert(name);
         } else {
+            h.record_call_sites(&name, sites);
             h.record_calls(&name, callees);
         }
     }

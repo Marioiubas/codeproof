@@ -17,7 +17,18 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &file_helpers(root, source).with_package(package);
-    walk(root, source, file, is_test_file, Ctx::default(), h, out);
+    let mut tests = Vec::new();
+    walk(
+        root,
+        source,
+        file,
+        is_test_file,
+        Ctx::default(),
+        h,
+        out,
+        &mut tests,
+    );
+    crate::dataflow::analyze_kotlin_tests(root, source, file, h, &tests, out);
 }
 
 #[derive(Clone, Copy, Default)]
@@ -58,7 +69,7 @@ pub(crate) fn call_parts<'s>(
 }
 
 /// A call as written, for helper lookup (`check`, `this.check`).
-fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
+pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     let (name, recv) = call_parts(n, source)?;
     Some(match recv {
         Some(r) => format!("{}.{name}", crate::dataflow::helpers::as_written(r)),
@@ -66,7 +77,7 @@ fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     })
 }
 
-fn is_assertion_name(name: &str) -> bool {
+pub(crate) fn is_assertion_name(name: &str) -> bool {
     // `expect*`: Strikt (`expectThat`), Kotest, Android Lint
     // (`.expect(…)`, `.expectClean()`).
     name.starts_with("assert")
@@ -98,7 +109,7 @@ fn is_stdlib_check(name: &str) -> bool {
 
 /// A call whose chain contains a library assertion, or a Kotest infix
 /// matcher (`x shouldBe y`).
-fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
+pub(crate) fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
     match n.kind() {
         "infix_expression" => {
             let op = n.child(1).map(|o| node_text(o, source)).unwrap_or("");
@@ -299,14 +310,16 @@ fn kotest_container(call: Node<'_>, source: &str) -> Option<&'static str> {
     }
 }
 
-fn walk(
-    node: Node<'_>,
+#[allow(clippy::too_many_arguments)]
+fn walk<'t>(
+    node: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
     ctx: Ctx,
     h: &FileHelpers,
     out: &mut FileAnalysis,
+    tests: &mut Vec<crate::dataflow::DfTest<'t>>,
 ) {
     let mut ctx = ctx;
     match node.kind() {
@@ -346,7 +359,7 @@ fn walk(
                     extra_text: common::preceding_comments(node, source),
                     hook_asserts: false,
                 };
-                record(t, source, file, h, out);
+                record(t, source, file, h, out, tests);
                 return;
             }
             if let Some(c) = kotest_container(node, source) {
@@ -391,7 +404,7 @@ fn walk(
                     extra_text: extra,
                     hook_asserts: expects_throw,
                 };
-                record(t, source, file, h, out);
+                record(t, source, file, h, out, tests);
                 return;
             }
             if !is_test_file && !ctx.in_interface {
@@ -402,11 +415,28 @@ fn walk(
     }
     let mut w = node.walk();
     for c in node.children(&mut w) {
-        walk(c, source, file, is_test_file, ctx, h, out);
+        walk(c, source, file, is_test_file, ctx, h, out, tests);
     }
 }
 
-fn record(t: FoundTest<'_>, source: &str, file: &str, h: &FileHelpers, out: &mut FileAnalysis) {
+fn record<'t>(
+    t: FoundTest<'t>,
+    source: &str,
+    file: &str,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+    tests: &mut Vec<crate::dataflow::DfTest<'t>>,
+) {
+    if let (Some(body), TestKind::Normal | TestKind::Parameterised | TestKind::Focused) =
+        (t.body, t.kind)
+    {
+        tests.push(crate::dataflow::DfTest {
+            name: t.name.clone(),
+            node: t.node,
+            body,
+            checked_outside: t.hook_asserts,
+        });
+    }
     common::record_test(
         t,
         source,
@@ -526,9 +556,15 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             continue;
         }
         let name = fun_name(n, source);
+        if returns_nothing(n, source) {
+            h.no_return.insert(name.clone());
+        } else {
+            h.returns_value.insert(name.clone());
+        }
         let Some(body) = fun_body(n) else { continue };
         let mut asserts = false;
         let mut callees = std::collections::BTreeSet::new();
+        let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(body) {
             if matches!(assertion_at(c, source), Assertion::Yes) {
                 asserts = true;
@@ -536,12 +572,36 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if let Some((f, _)) = call_parts(c, source) {
                 callees.insert(f.to_string());
             }
+            if let Some(w) = written_callee(c, source) {
+                sites.insert(w);
+            }
         }
         if asserts {
             h.asserting.insert(name);
         } else {
+            h.record_call_sites(&name, sites);
             h.record_calls(&name, callees);
         }
     }
     h
+}
+
+/// A function declared with no return value: a block body with no return
+/// type, or `: Unit`. An expression body (`fun f() = x`) returns `x`.
+pub(crate) fn returns_nothing(fun: Node<'_>, source: &str) -> bool {
+    let mut w = fun.walk();
+    let kids: Vec<Node<'_>> = fun.children(&mut w).collect();
+    let ty = kids
+        .iter()
+        .skip_while(|c| c.kind() != "function_value_parameters")
+        .skip(1)
+        .take_while(|c| c.kind() != "function_body")
+        .skip_while(|c| c.kind() != ":")
+        .nth(1);
+    match ty {
+        Some(t) => node_text(*t, source).trim() == "Unit",
+        None => {
+            fun_body(fun).is_some_and(|b| b.named_child(0).is_some_and(|c| c.kind() == "block"))
+        }
+    }
 }

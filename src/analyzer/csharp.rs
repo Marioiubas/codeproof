@@ -17,6 +17,7 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &file_helpers(root, source).with_package(package);
+    let mut tests = Vec::new();
     for n in common::descendants(root) {
         if n.kind() != "method_declaration" {
             continue;
@@ -43,6 +44,16 @@ pub fn analyze(
                 extra_text: extra,
                 hook_asserts: expects_throw,
             };
+            if let (Some(body), TestKind::Normal | TestKind::Parameterised | TestKind::Focused) =
+                (t.body, t.kind)
+            {
+                tests.push(crate::dataflow::DfTest {
+                    name: t.name.clone(),
+                    node: n,
+                    body,
+                    checked_outside: t.hook_asserts,
+                });
+            }
             common::record_test(
                 t,
                 source,
@@ -57,6 +68,9 @@ pub fn analyze(
             production_method(n, &name, source, file, out);
         }
     }
+    // `descendants` lists nodes last-first; analyse in source order.
+    tests.sort_by_key(|t| t.node.start_byte());
+    crate::dataflow::analyze_csharp_tests(root, source, file, h, &tests, out);
 }
 
 fn in_interface(n: Node<'_>) -> bool {
@@ -148,7 +162,7 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
 /// `Assert.Equal`, `Assert.That`, `x.Should().Be(…)` (FluentAssertions),
 /// `x.ShouldBe(…)` (Shouldly), `mock.Verify(…)` (Moq),
 /// `sub.Received().Send(…)` (NSubstitute), `Verify(result)` (snapshots).
-fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
+pub(crate) fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
     if n.kind() != "invocation_expression" {
         return Assertion::No;
     }
@@ -226,7 +240,7 @@ fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
     Assertion::No
 }
 
-fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
+pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     if n.kind() != "invocation_expression" {
         return None;
     }
@@ -367,20 +381,32 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             continue;
         }
         let name = method_name(n, source);
+        let returns = n
+            .child_by_field_name("returns")
+            .map(|r| node_text(r, source).trim())
+            .unwrap_or("");
+        if matches!(returns, "void" | "Task" | "ValueTask") {
+            h.no_return.insert(name.clone());
+        } else {
+            h.returns_value.insert(name.clone());
+        }
         let Some(body) = method_body(n) else { continue };
         let mut asserts = false;
         let mut callees = std::collections::BTreeSet::new();
+        let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(body) {
             if matches!(assertion_at(c, source), Assertion::Yes) {
                 asserts = true;
             }
             if let Some(w) = written_callee(c, source) {
                 callees.insert(w.rsplit('.').next().unwrap_or(&w).to_string());
+                sites.insert(w);
             }
         }
         if asserts {
             h.asserting.insert(name);
         } else {
+            h.record_call_sites(&name, sites);
             h.record_calls(&name, callees);
         }
     }
