@@ -28,6 +28,16 @@ pub fn analyze_kotlin_tests(
     let cx = Kt::new(root, source, h);
     for t in tests {
         let mut st = St::default();
+        let in_test =
+            |pos: usize, body: &Node<'_>| (body.start_byte()..body.end_byte()).contains(&pos);
+        st.stubbed = cx
+            .stubs
+            .iter()
+            .filter(|(_, pos)| {
+                in_test(*pos, &t.body) || !tests.iter().any(|o| in_test(*pos, &o.body))
+            })
+            .map(|(m, _)| m.clone())
+            .collect();
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
@@ -54,7 +64,7 @@ struct Kt<'a> {
     production: BTreeSet<String>,
     /// Mocks given behaviour (`every { m.f() } returns x`,
     /// `whenever(m.f()).thenReturn(x)`) anywhere in the file.
-    stubbed: BTreeSet<String>,
+    stubs: Vec<(String, usize)>,
 }
 
 #[derive(Default)]
@@ -65,6 +75,9 @@ struct St<'a> {
     /// Locals mutated or handed to other code: a constant they were
     /// initialised with may no longer be their value.
     escaped: BTreeSet<String>,
+    /// Mocks given behaviour where this test runs: in its own body, or
+    /// outside every test (set-up methods, property initialisers).
+    stubbed: BTreeSet<String>,
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
     flow: Flow<'a>,
@@ -552,7 +565,7 @@ impl<'a> Kt<'a> {
     fn new(root: Node<'_>, source: &'a str, h: &'a helpers::FileHelpers) -> Self {
         let mut declared = BTreeSet::new();
         let mut production = BTreeSet::new();
-        let mut stubbed = BTreeSet::new();
+        let mut stubs = Vec::new();
         let all = crate::analyzer::common::descendants(root);
         for n in &all {
             match n.kind() {
@@ -607,7 +620,9 @@ impl<'a> Kt<'a> {
                     {
                         production.insert(name.to_string());
                     }
-                    collect_stubbed(*n, source, &mut stubbed);
+                    let mut names = BTreeSet::new();
+                    collect_stubbed(*n, source, &mut names);
+                    stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
                 }
                 _ => {}
             }
@@ -621,7 +636,7 @@ impl<'a> Kt<'a> {
             h,
             declared,
             production,
-            stubbed,
+            stubs,
         }
     }
 
@@ -1253,7 +1268,7 @@ impl<'a> Kt<'a> {
             && let Some(root) = root_ident(recv_node, source)
             && st.mocks.contains(&root)
         {
-            return if self.stubbed.contains(&root) {
+            return if st.stubbed.contains(&root) {
                 ValueOrigin::MockedProduction
             } else {
                 ValueOrigin::Unknown

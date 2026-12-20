@@ -28,6 +28,16 @@ pub fn analyze_csharp_tests(
     let cx = Cs::new(root, source, h);
     for t in tests {
         let mut st = St::default();
+        let in_test =
+            |pos: usize, body: &Node<'_>| (body.start_byte()..body.end_byte()).contains(&pos);
+        st.stubbed = cx
+            .stubs
+            .iter()
+            .filter(|(_, pos)| {
+                in_test(*pos, &t.body) || !tests.iter().any(|o| in_test(*pos, &o.body))
+            })
+            .map(|(m, _)| m.clone())
+            .collect();
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
@@ -59,7 +69,7 @@ struct Cs<'a> {
     /// Mocks (or Moq `Mock<T>` holders) given behaviour anywhere in the
     /// file: `m.Setup(…)`, `sub.Find(1).Returns(x)`,
     /// `A.CallTo(() => fake.Find(1)).Returns(x)`, `Mock.Of<T>(x => …)`.
-    stubbed: BTreeSet<String>,
+    stubs: Vec<(String, usize)>,
 }
 
 #[derive(Default)]
@@ -72,6 +82,9 @@ struct St<'a> {
     /// Names bound to a Moq `Mock<T>` holder.
     holders: BTreeSet<String>,
     escaped: BTreeSet<String>,
+    /// Mocks given behaviour where this test runs: in its own body, or
+    /// outside every test (set-up methods, property initialisers).
+    stubbed: BTreeSet<String>,
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
     flow: Flow<'a>,
@@ -447,7 +460,7 @@ impl<'a> Cs<'a> {
     fn new(root: Node<'_>, source: &'a str, h: &'a helpers::FileHelpers) -> Self {
         let mut declared = BTreeSet::new();
         let mut production = BTreeSet::new();
-        let mut stubbed = BTreeSet::new();
+        let mut stubs = Vec::new();
         for n in crate::analyzer::common::descendants(root) {
             match n.kind() {
                 "class_declaration"
@@ -486,7 +499,11 @@ impl<'a> Cs<'a> {
                         }
                     }
                 }
-                "invocation_expression" => collect_stubbed(n, source, &mut stubbed),
+                "invocation_expression" => {
+                    let mut names = BTreeSet::new();
+                    collect_stubbed(n, source, &mut names);
+                    stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
+                }
                 _ => {}
             }
         }
@@ -498,7 +515,7 @@ impl<'a> Cs<'a> {
             source,
             h,
             production,
-            stubbed,
+            stubs,
         }
     }
 
@@ -1236,7 +1253,7 @@ impl<'a> Cs<'a> {
             } else {
                 target
             };
-            return if self.stubbed.contains(&target) {
+            return if st.stubbed.contains(&target) {
                 ValueOrigin::MockedProduction
             } else {
                 ValueOrigin::Unknown
