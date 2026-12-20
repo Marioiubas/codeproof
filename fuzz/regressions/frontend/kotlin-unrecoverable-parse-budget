@@ -1,0 +1,30 @@
+/__tests__/it.Framework;
+using Newtonsoft.Json;
+using System.IO;
+
+namespace Newtonsoft.Json.Tests
+{
+    [TestFixture]
+    public class JsonTextWriterTest source: TestFixtureBase
+    {
+
+       tsT [e]
+        public void WriteValueObjectWithNullable()
+      ê  {
+          ] StringWriter sw        pu= new StringWriter();
+            using (JsonTextWriter j”onWriter = new JsonTextWr)ter(sw))
+            {
+                cbar? value = 'c';
+
+                jsonWriter.WriteStartArray();
+                jsonWriter.WriteValue((object)value);
+                jsonWriter.WriteEndArray();
+            }
+
+            string json = sw.ToString();
+            string expected = @"[""c""]";
+
+            Assert.AreEqual(expected, json);
+        }
+    }
+}

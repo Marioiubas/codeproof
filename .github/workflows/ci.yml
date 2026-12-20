@@ -467,3 +467,56 @@ jobs:
         run: |
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
           ./actionlint -color
+
+  fuzz:
+    # Continuous fuzzing (v0.38, 1.0 criterion 5): every target runs for
+    # 60 s from the committed seeds. A crash, a hang (over 10 s; 30 s for
+    # the front ends) or an OOM fails the job and its input is uploaded; it
+    # becomes a file under fuzz/regressions/<target>/ before it is fixed
+    # (docs/FUZZING.md).
+    name: fuzz (${{ matrix.target }}, 60 s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [frontend, config, policy, approval, decision, report, pack, translog, http, lsp, mcp]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly-2026-12-01
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          shared-key: fuzz-${{ matrix.target == 'frontend' && 'none' || 'address' }}
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+
+      - name: Fuzz ${{ matrix.target }} for 60 s
+        env:
+          TARGET: ${{ matrix.target }}
+          # The analysis threads' 256 MB stacks make AddressSanitizer ten
+          # times slower on the front ends, where it only checks unsafe Rust.
+          SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
+          # Up to five analysis stages each parse the file, and each parse
+          # may spend its 3 s budget on input a grammar cannot recover from.
+          TIMEOUT: ${{ matrix.target == 'frontend' && '30' || '10' }}
+        run: |
+          # New inputs go to a scratch directory; the committed seeds stay as they are.
+          mkdir -p "$RUNNER_TEMP/corpus"
+          cargo +nightly-2026-12-01 fuzz run --sanitizer "$SANITIZER" "$TARGET" "$RUNNER_TEMP/corpus" "fuzz/corpus/$TARGET" -- \
+            -max_total_time=60 -timeout="$TIMEOUT" -rss_limit_mb=4096 -print_final_stats=1
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore

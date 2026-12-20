@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"nope"}}
+{"jsonrpc":"2.0","id":null,"method":"x"}

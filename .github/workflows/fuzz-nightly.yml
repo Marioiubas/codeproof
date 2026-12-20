@@ -1,0 +1,95 @@
+name: Nightly fuzz
+
+# Continuous fuzzing (v0.38, 1.0 criterion 5): every target runs for 30
+# minutes (the language front ends for 90), starting from the committed
+# seeds plus the corpus the previous nights grew, which is minimised and
+# cached again afterwards. A crash, a hang (over 10 s; 30 s for the front
+# ends) or an OOM fails the job and its input is uploaded; it becomes a
+# file under fuzz/regressions/<target>/ before it is fixed
+# (docs/FUZZING.md). The 30-day clock of the 1.0 criteria counts
+# consecutive green nights from the 0.38.0 release.
+
+on:
+  schedule:
+    - cron: "41 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NIGHTLY: nightly-2026-12-01
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [config, policy, approval, decision, report, pack, translog, http, lsp, mcp]
+        seconds: [1800]
+        include:
+          - target: frontend
+            seconds: 5400
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly-2026-12-01
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          shared-key: fuzz-${{ matrix.target == 'frontend' && 'none' || 'address' }}
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+
+      - name: Restore the grown corpus
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: fuzz/corpus-nightly/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz ${{ matrix.target }} for ${{ matrix.seconds }} s
+        env:
+          TARGET: ${{ matrix.target }}
+          SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
+          # Up to five analysis stages each parse the file, and each parse
+          # may spend its 3 s budget on input a grammar cannot recover from.
+          TIMEOUT: ${{ matrix.target == 'frontend' && '30' || '10' }}
+          SECONDS_BUDGET: ${{ matrix.seconds }}
+        run: |
+          mkdir -p "fuzz/corpus-nightly/$TARGET"
+          cargo "+$NIGHTLY" fuzz run --sanitizer "$SANITIZER" "$TARGET" "fuzz/corpus-nightly/$TARGET" "fuzz/corpus/$TARGET" -- \
+            -max_total_time="$SECONDS_BUDGET" -timeout="$TIMEOUT" -rss_limit_mb=4096 -print_final_stats=1
+
+      - name: Minimise the corpus
+        if: always()
+        env:
+          TARGET: ${{ matrix.target }}
+          SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
+          TIMEOUT: ${{ matrix.target == 'frontend' && '30' || '10' }}
+        run: |
+          cargo "+$NIGHTLY" fuzz cmin --sanitizer "$SANITIZER" "$TARGET" "fuzz/corpus-nightly/$TARGET" -- -timeout="$TIMEOUT" || true
+          echo "### $TARGET: $(find "fuzz/corpus-nightly/$TARGET" -type f | wc -l) corpus inputs" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the grown corpus
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: fuzz/corpus-nightly/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore

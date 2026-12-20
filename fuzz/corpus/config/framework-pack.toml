@@ -1,0 +1,18 @@
+[project]
+name = "fuzz"
+exclude = ["target/**", "vendor/**"]
+
+[thresholds]
+
+[[requirements]]
+id = "REQ-1"
+title = "Login"
+files = ["src/auth.py"]
+tests = ["tests/test_auth.py"]
+
+[[framework_pack]]
+name = "house"
+language = "python"
+assertions = ["verify_response"]
+skips = ["quarantine"]
+focus = ["only"]

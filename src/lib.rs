@@ -79,6 +79,8 @@ pub mod doctor;
 #[doc(hidden)]
 pub mod exec;
 #[doc(hidden)]
+pub mod fuzzing;
+#[doc(hidden)]
 pub mod git;
 #[doc(hidden)]
 pub mod git_diff;

@@ -1,0 +1,10 @@
+[policy]
+name = "compat"
+version = "1.0.0"
+
+[[rules]]
+id = "suite"
+checks = "tests.*"
+
+[protect]
+paths = ["golden/**"]

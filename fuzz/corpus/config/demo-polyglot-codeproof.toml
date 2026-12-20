@@ -1,0 +1,33 @@
+[project]
+name = "demo-polyglot"
+
+[thresholds]
+max_placeholders = 0
+max_skipped_tests = 0
+max_weak_tests = 0
+max_secrets = 0
+require_all_requirements = true
+
+[[requirements]]
+id = "POLY-01"
+title = "TypeScript billing validation"
+criticality = "critical"
+files = ["src/billing.ts"]
+tests = ["POLY-01"]
+min_assertions = 1
+
+[[requirements]]
+id = "POLY-02"
+title = "Go token verification"
+criticality = "high"
+files = ["src/auth.go"]
+tests = ["POLY-02"]
+min_assertions = 1
+
+[[requirements]]
+id = "POLY-03"
+title = "Java payment settlement"
+criticality = "critical"
+files = ["src/PaymentService.java"]
+tests = ["POLY-03"]
+min_assertions = 1

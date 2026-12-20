@@ -1,0 +1,6 @@
+Content-Length: 181
+
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///C:/src/a.py","languageId":"python","version":1,"text":"def test_x():\n    assert True\n"}}}Content-Type: application/vscode-jsonrpc; charset=utf-8
+Content-Length: 2
+
+[]

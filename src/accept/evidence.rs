@@ -575,7 +575,18 @@ pub fn load_report_checked(
 ) -> Result<(AcceptanceReport, EvidenceIntegrity)> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read report {}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_str(&raw)
+    report_from_str(&raw, path, evidence_key)
+}
+
+/// [`load_report_checked`] on text already read from `path` (which is
+/// only named in errors and in the report's sources).
+#[doc(hidden)]
+pub fn report_from_str(
+    raw: &str,
+    path: &Path,
+    evidence_key: Option<&Path>,
+) -> Result<(AcceptanceReport, EvidenceIntegrity)> {
+    let value: serde_json::Value = serde_json::from_str(raw)
         .with_context(|| format!("{} is not valid JSON", path.display()))?;
     // Digest of the canonical JSON (sorted keys, no whitespace), so the
     // same report re-indented or re-ordered is recognisably the same
