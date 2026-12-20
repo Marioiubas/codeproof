@@ -1103,6 +1103,13 @@
     "TestRunSummary": {
       "description": "Result of running the configured or auto-detected test suite.",
       "properties": {
+        "broker_evidence": {
+          "description": "`ExecutionMode::Brokered`: the Sandbox broker's `evidence_digest`\nfor this run, which its hash-chained audit also records. It binds the\noutcome to the executable, inputs, effective policy, end state and\noutputs; it is not a signature.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "command": {
           "type": "string"
         },

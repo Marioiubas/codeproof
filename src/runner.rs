@@ -18,6 +18,8 @@ pub struct CommandExecution {
     pub duration_ms: u64,
     pub stdout: String,
     pub stderr: String,
+    /// `ExecutionMode::Brokered`: the broker's evidence digest, if it gave one.
+    pub broker_evidence: Option<String>,
 }
 
 impl CommandExecution {
@@ -38,6 +40,7 @@ impl CommandExecution {
                 !self.output_truncated,
             ),
             refused_results: Vec::new(),
+            broker_evidence: self.broker_evidence,
         }
     }
 }
@@ -203,6 +206,7 @@ pub fn run_command_with_policy(
     let (stdout, out_trunc) = recv(out_rx);
     let (stderr, err_trunc) = recv(err_rx);
     let mut exit_code = if timed_out { -1 } else { exit_code };
+    let mut broker_evidence = None;
     if let Some((_io, res_path)) = &brokered {
         if timed_out {
             anyhow::bail!("ExecutionMode::Brokered: `broker exec` did not finish by its deadline");
@@ -214,6 +218,7 @@ pub fn run_command_with_policy(
         let outcome = crate::broker_exec::interpret_result(&result)?;
         timed_out = outcome.timed_out;
         exit_code = outcome.exit_code;
+        broker_evidence = outcome.evidence_digest;
     }
     let duration_ms = start.elapsed().as_millis() as u64;
     let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
@@ -227,6 +232,7 @@ pub fn run_command_with_policy(
         duration_ms,
         stdout,
         stderr,
+        broker_evidence,
     })
 }
 

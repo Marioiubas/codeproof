@@ -602,6 +602,12 @@ pub struct TestRunSummary {
     /// (written before the run, unreadable, unrecognised).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_results: Vec<String>,
+    /// `ExecutionMode::Brokered`: the Sandbox broker's `evidence_digest`
+    /// for this run, which its hash-chained audit also records. It binds the
+    /// outcome to the executable, inputs, effective policy, end state and
+    /// outputs; it is not a signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_evidence: Option<String>,
 }
 
 /// Individual test outcomes observed in test-runner output.

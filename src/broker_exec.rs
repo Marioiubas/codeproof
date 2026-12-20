@@ -153,31 +153,68 @@ pub struct Outcome {
     pub passed: bool,
     pub timed_out: bool,
     pub exit_code: i32,
+    /// The broker's `evidence_digest` (Sandbox ADR-060), binding this
+    /// outcome to the executable, inputs, effective policy, end state and
+    /// outputs, and also on the broker's hash-chained audit. Absent from
+    /// brokers that predate `exec_evidence/v1`.
+    pub evidence_digest: Option<String>,
 }
 
-/// Reads a `broker.exec/v1` result. `refused` and `error` (and anything
-/// unknown) are errors: nothing trustworthy ran.
+/// The `failure.reason` codes of a `failed` result that are verdicts about
+/// the command (Sandbox ADR-060 class `workload`). Any other reason on a
+/// `failed` result (for example `memory_limit`) means the command did not
+/// finish, so it is an error, never a failing test.
+const VERDICT_REASONS: [&str; 3] = ["nonzero_exit", "signalled", "output_invalid"];
+
+fn evidence_digest(result: &Value) -> Result<Option<String>> {
+    match result.get("evidence_digest") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(d))
+            if d.len() == 71
+                && d.starts_with("sha256:")
+                && d[7..]
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            Ok(Some(d.clone()))
+        }
+        Some(_) => bail!("ExecutionMode::Brokered: malformed `evidence_digest` in the result"),
+    }
+}
+
+/// Reads a `broker.exec/v1` result. `refused` (including
+/// `executable_missing`; the request's executable is `sh`) and `error` (and
+/// anything unknown) are errors: nothing trustworthy ran. A `failed` result
+/// is a failing test only for a [`VERDICT_REASONS`] reason.
 pub fn interpret_result(result: &Value) -> Result<Outcome> {
     if result["version"].as_str() != Some(CONTRACT) {
         bail!("ExecutionMode::Brokered: result is not {CONTRACT}");
     }
     let state = result["state"].as_str().unwrap_or_default();
     let code = result["exit_code"].as_i64().map(|c| c as i32);
+    let reason = result["failure"]["reason"].as_str().unwrap_or("none");
     match state {
         "succeeded" => Ok(Outcome {
             passed: true,
             timed_out: false,
             exit_code: 0,
+            evidence_digest: evidence_digest(result)?,
         }),
-        "failed" => Ok(Outcome {
+        "failed" if VERDICT_REASONS.contains(&reason) => Ok(Outcome {
             passed: false,
             timed_out: false,
             exit_code: code.unwrap_or(1),
+            evidence_digest: evidence_digest(result)?,
         }),
+        "failed" => bail!(
+            "ExecutionMode::Brokered: the command did not finish (reason `{reason}`): {}",
+            result["failure"]["message"].as_str().unwrap_or("")
+        ),
         "timed_out" | "expired" => Ok(Outcome {
             passed: false,
             timed_out: true,
             exit_code: -1,
+            evidence_digest: evidence_digest(result)?,
         }),
         _ => bail!(
             "ExecutionMode::Brokered: the broker did not run the command (state `{}`, reason `{}`): {}",

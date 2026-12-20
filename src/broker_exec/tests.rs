@@ -39,13 +39,28 @@ fn only_finished_runs_count_as_test_results() {
     let r =
         |state: &str, code: Value| json!({"version": CONTRACT, "state": state, "exit_code": code});
     assert!(interpret_result(&r("succeeded", json!(0))).unwrap().passed);
-    let failed = interpret_result(&r("failed", json!(3))).unwrap();
+    let mut f = r("failed", json!(3));
+    f["failure"] = json!({"reason": "nonzero_exit", "message": "exited 3"});
+    let failed = interpret_result(&f).unwrap();
     assert_eq!((failed.passed, failed.exit_code), (false, 3));
     assert!(
         interpret_result(&r("timed_out", Value::Null))
             .unwrap()
             .timed_out
     );
+    // Only a failure of the command itself is a failing test (Sandbox
+    // ADR-060): a session killed at its memory limit, a revoked one, or a
+    // `failed` without a reason did not finish.
+    for reason in [
+        json!("memory_limit"),
+        json!("revoked"),
+        json!("weird"),
+        Value::Null,
+    ] {
+        let mut f = r("failed", json!(137));
+        f["failure"] = json!({"reason": reason, "message": "m"});
+        assert!(interpret_result(&f).is_err(), "{reason}");
+    }
     for state in ["refused", "error", "cancelled", "", "weird"] {
         assert!(interpret_result(&r(state, Value::Null)).is_err(), "{state}");
     }
@@ -101,4 +116,29 @@ fn a_missing_broker_is_an_error_not_a_fallback() {
     };
     let err = probe(&cfg).unwrap_err().to_string();
     assert!(err.contains("refusing to fall back"), "{err}");
+}
+
+#[test]
+fn a_missing_command_is_an_error_and_evidence_is_carried() {
+    // A refusal (here, no executable at the request's argv[0]) is an
+    // error, never a failing test.
+    let refused = json!({"version": CONTRACT, "state": "refused",
+        "failure": {"reason": "executable_missing", "message": "\"nosuch\" is not an executable file"}});
+    let err = interpret_result(&refused).unwrap_err().to_string();
+    assert!(err.contains("executable_missing"), "{err}");
+    let d = format!("sha256:{}", "ab".repeat(32));
+    let ok =
+        json!({"version": CONTRACT, "state": "succeeded", "exit_code": 0, "evidence_digest": d});
+    assert_eq!(interpret_result(&ok).unwrap().evidence_digest, Some(d));
+    let older = json!({"version": CONTRACT, "state": "succeeded", "exit_code": 0});
+    assert_eq!(interpret_result(&older).unwrap().evidence_digest, None);
+    for bad in [
+        json!("sha256:short"),
+        json!(format!("sha256:{}", "AB".repeat(32))),
+        json!(7),
+    ] {
+        let mut r = ok.clone();
+        r["evidence_digest"] = bad.clone();
+        assert!(interpret_result(&r).is_err(), "{bad}");
+    }
 }
