@@ -950,3 +950,487 @@ file = "javascript/n07_cache_set_get.js"
 path = "test/ttl-cache.test.js"
 origin = "authored"
 note = "cache.set's return (the cache, for chaining) is ignored; the stored and expired values are asserted through get()."
+
+# ---------------------------------------------------------------- kotlin
+[[case]]
+id = "cp012-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_relaxed_child_mock_result_dropped.kt"
+path = "modules/mockk/src/commonTest/kotlin/io/mockk/restrict/RestrictMockkTest.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/commonTest/kotlin/io/mockk/restrict/RestrictMockkTest.kt#L1-L370"
+license = "Apache-2.0"
+note = "In mockk's own tests the production module is mockk. The File returned by the relaxed mock's file() (answered by mockk's relaxed-mock logic) is discarded inside assertDoesNotThrow and nothing else is asserted: the test only shows the call does not throw. Kept: package and used imports (L1-L2, L9, L11-L12, L14), class line (L20), the test (L340-L349) and the FileProvider fixture (L368-L370). Judgement call: the discarded value comes from a call on a mock, whose answer is the code under test here."
+
+[[case]]
+id = "cp012-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_parse_result_dropped_input_asserted.kt"
+path = "src/test/kotlin/com/acme/cron/CronParserTest.kt"
+origin = "authored"
+also = ["CP009"]
+note = "The parsed schedule is discarded; the assertion splits the test's own input string, so nothing parse produced is checked."
+
+[[case]]
+id = "cp012-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_assert_does_not_throw_value_dropped.kt"
+path = "src/test/kotlin/com/acme/config/ConfigLoaderTest.kt"
+origin = "authored"
+note = "assertDoesNotThrow returns the loaded Config from its block and that value is discarded; only the absence of an exception is checked."
+
+[[case]]
+id = "cp012-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_kotest_should_not_throw_tokens_dropped.kt"
+path = "src/test/kotlin/com/acme/text/TokenizerTest.kt"
+origin = "authored"
+note = "Kotest shouldNotThrowAny returns the token list, which is discarded; the test named for splitting never inspects the tokens."
+
+[[case]]
+id = "cp012-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_receipt_bound_never_read.kt"
+path = "src/test/kotlin/com/acme/checkout/CheckoutServiceTest.kt"
+origin = "authored"
+note = "The receipt returned by complete is bound to an unused local; the assertion re-checks the cart the test built."
+
+[[case]]
+id = "cp012-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_suspend_fetch_dropped_ctor_arg_asserted.kt"
+path = "src/test/kotlin/com/acme/rates/RatesClientTest.kt"
+origin = "authored"
+note = "The rates returned by the suspend fetchRates are discarded; the assertion re-reads the constructor argument."
+
+[[case]]
+id = "cp012-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_lazy_sequence_never_terminated.kt"
+path = "src/test/kotlin/com/acme/pricing/PricingEngineTest.kt"
+origin = "authored"
+also = ["CP009"]
+note = "The mapped Sequence is discarded without a terminal operation, so priceOf never runs; the assertion counts the test's own list."
+
+[[case]]
+id = "cp012-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_immutable_copy_discarded.kt"
+path = "src/test/kotlin/com/acme/discounts/DiscountCalculatorTest.kt"
+origin = "authored"
+note = "apply returns the discounted order (Order is immutable); it is discarded and the test asserts the original total is unchanged, which checks nothing about the discount."
+
+[[case]]
+id = "cp012-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_execute_inside_assert_fails_with.kt"
+path = "okhttp/src/jvmTest/kotlin/okhttp3/CallLimitsTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/548f1c61042f713667b2f420269ca00ff7a7b964/okhttp/src/jvmTest/kotlin/okhttp3/CallLimitsTest.kt#L16-L85"
+license = "Apache-2.0"
+note = "call.execute() is a statement inside assertFailsWith<IOException>: the call is expected to throw and the throw is the asserted outcome. Package, imports, class header and fields (L16-L52) and largeResponseHeader (L71-L85) kept; licence header and the other tests dropped; closing brace added."
+
+[[case]]
+id = "cp012-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_get_unknown_inside_assert_throws.kt"
+path = "okhttp/src/jvmTest/kotlin/okhttp3/ProtocolTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/548f1c61042f713667b2f420269ca00ff7a7b964/okhttp/src/jvmTest/kotlin/okhttp3/ProtocolTest.kt#L16-L41"
+license = "Apache-2.0"
+note = "Protocol.get(\"tcp\") is called only inside assertThrows(IOException); the thrown error is the asserted result. Header (L16-L25) and testGetUnknown (L38-L41) kept; closing brace added."
+
+[[case]]
+id = "cp012-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_void_remove_last_batch_does_not_throw.kt"
+path = "exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt#L1-L434"
+license = "Apache-2.0"
+also = ["CP015"]
+note = "addBatch() and removeLastBatch() return Unit in Exposed, so no return value is discarded. The only assertion is assertDoesNotThrow, a success-only check. Kept: package, used imports (L1-L2, L13, L26, L39-L40), class line (L52) and testRemoveOnlyBatch (L425-L434); closing brace added."
+
+[[case]]
+id = "cp012-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_response_dropped_recorded_request_asserted.kt"
+path = "okhttp/src/jvmTest/kotlin/okhttp3/InterceptorTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/548f1c61042f713667b2f420269ca00ff7a7b964/okhttp/src/jvmTest/kotlin/okhttp3/InterceptorTest.kt#L16-L300"
+license = "Apache-2.0"
+note = "The Response of execute() is discarded, but the behaviour under test is the request the network interceptor rewrote, which is asserted through server.takeRequest() (method and body). Kept: package and used imports (L16-L18, L21, L37-L38, L40-L42, L53-L55), class header and fields (L56-L65), the test (L267-L300); closing brace added."
+
+[[case]]
+id = "cp012-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_execute_expected_failure_logs_asserted.kt"
+path = "android-test/src/test/kotlin/okhttp/android/test/AndroidLoggingTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/548f1c61042f713667b2f420269ca00ff7a7b964/android-test/src/test/kotlin/okhttp/android/test/AndroidLoggingTest.kt#L17-L76"
+license = "Apache-2.0"
+also = ["CP005"]
+note = "execute() is expected to fail (the DNS throws) and is wrapped in try/catch; the derived state, the log lines written by HttpLoggingInterceptor, is asserted in detail. The catch holds only a comment, so CP005 applies by its wording. Package through the first test (L17-L76) kept; the second test dropped and a closing brace added."
+
+[[case]]
+id = "cp012-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_boolean_ignored_effect_asserted.kt"
+path = "src/test/kotlin/com/acme/cart/CartTest.kt"
+origin = "authored"
+note = "addItem's Boolean result is ignored, but its effect (quantity and total of the production Cart) is asserted."
+
+[[case]]
+id = "cp012-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_result_ignored_mail_verified.kt"
+path = "src/test/kotlin/com/acme/signup/SignupServiceTest.kt"
+origin = "authored"
+note = "register's result is ignored because the behaviour under test is the confirmation mail, checked with a MockK verify on the mailer collaborator."
+
+[[case]]
+id = "cp012-kotlin-n08"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n08_withdraw_inside_assert_fails_with.kt"
+path = "src/test/kotlin/com/acme/bank/AccountTest.kt"
+origin = "authored"
+note = "withdraw runs only inside assertFailsWith; the thrown error's shortfall and the unchanged balance are asserted."
+
+
+# ---------------------------------------------------------------- csharp
+[[case]]
+id = "cp012-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_humanize_result_dropped_record_exception.cs"
+path = "tests/Humanizer.Tests/CollectionHumanizeTests.cs"
+origin = "real"
+source = "https://github.com/Humanizr/Humanizer/blob/2af006adb52d9697a00e5efee4a9a29a3b558a84/tests/Humanizer.Tests/CollectionHumanizeTests.cs#L9-L138"
+license = "MIT"
+also = ["CP015"]
+note = "Each lambda passed to Record.Exception calls the production Humanize() and drops the string it returns; the only assertion is that no exception was recorded, so the formatting of null items is never checked. `using Humanizer;`/`using Xunit;` added (the file relies on global usings); class header and the two fields used (L9-L12, L15) and the three tests (L128-L138) kept; closing brace added. Assert.Null on the recorded exception is a success-only check."
+
+[[case]]
+id = "cp012-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_read_from_configuration_action_only.cs"
+path = "test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs#L1-L16"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "The LoggerConfiguration returned by ReadFrom.Configuration is dropped inside an Action that is simply invoked; the test asserts nothing and only shows the call does not throw. Lines L1-L16 verbatim, closing brace added."
+
+[[case]]
+id = "cp012-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_create_logger_discarded_with_underscore.cs"
+path = "test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs#L1-L111"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "The logger built by CreateLogger is explicitly discarded with `_ =` and the test has no assertion; it shows only that configuration does not throw. Usings and class header (L1-L8) and the test (L87-L111) kept; closing brace added."
+
+[[case]]
+id = "cp012-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_refund_dropped_status_asserted.cs"
+path = "tests/Acme.Refunds.Tests/RefundCalculatorTests.cs"
+origin = "authored"
+note = "CalculateRefund's refund amount is dropped; the assertions re-check the order's pre-existing status and id."
+
+[[case]]
+id = "cp012-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_formatted_local_never_read.cs"
+path = "tests/Acme.Invoices.Tests/InvoiceFormatterTests.cs"
+origin = "authored"
+note = "The formatted string is bound to an unused local; the assertion reads the invoice's own number, so the German date format is never checked."
+
+[[case]]
+id = "cp012-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_awaited_rates_dropped_ctor_arg_asserted.cs"
+path = "tests/Acme.Rates.Tests/RatesClientTests.cs"
+origin = "authored"
+note = "The awaited rates are discarded; the assertion re-reads the constructor argument."
+
+[[case]]
+id = "cp012-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_deferred_linq_select_discarded.cs"
+path = "tests/Acme.Pricing.Tests/PricingEngineTests.cs"
+origin = "authored"
+also = ["CP009"]
+note = "The deferred Select is discarded without enumeration, so PriceOf never runs; the assertion counts the test's own list."
+
+[[case]]
+id = "cp012-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_nunit_does_not_throw_parse_dropped.cs"
+path = "tests/Acme.Config.Tests/ConnectionStringParserTests.cs"
+origin = "authored"
+note = "The parsed connection settings are dropped inside Assert.DoesNotThrow; only the absence of an exception is checked."
+
+[[case]]
+id = "cp012-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_create_logger_inside_assert_throws.cs"
+path = "test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs#L1-L85"
+license = "Apache-2.0"
+note = "CreateLogger runs only inside Assert.Throws; the returned exception's message is asserted. Usings and class header (L1-L8) and the test (L52-L85) kept; closing brace added."
+
+[[case]]
+id = "cp012-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_void_dispose_inside_should_not_throw.cs"
+path = "test/Polly.Core.Tests/Utils/DisposeHelperTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.Core.Tests/Utils/DisposeHelperTests.cs#L1-L49"
+license = "BSD-3-Clause"
+also = ["CP015"]
+note = "TryDisposeSafeAsync returns a bare ValueTask, which is awaited, so no value is discarded; the behaviour under test is that a throwing DisposeAsync is swallowed. The only assertion is Should.NotThrowAsync, a success-only check. Header (L1-L7) and the test (L40-L49) kept; closing brace added."
+
+[[case]]
+id = "cp012-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_void_on_circuit_closed_received.cs"
+path = "test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.Core.Tests/CircuitBreaker/Controller/AdvancedCircuitBehaviorTests.cs#L1-L91"
+license = "BSD-3-Clause"
+note = "OnCircuitClosed returns void; its effect, a Reset() call on the health metrics collaborator, is asserted with Received(1). Usings, class header and field (L1-L9), the test (L58-L67) and the Create helper (L89-L91) kept; closing brace added."
+
+[[case]]
+id = "cp012-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_bool_ignored_total_asserted.cs"
+path = "tests/Acme.Cart.Tests/ShoppingCartTests.cs"
+origin = "authored"
+note = "AddItem's bool is ignored, but its effect on the production cart (quantity and total) is asserted."
+
+[[case]]
+id = "cp012-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_register_result_ignored_mail_verified.cs"
+path = "tests/Acme.Signup.Tests/SignupServiceTests.cs"
+origin = "authored"
+note = "Register's result is ignored because the behaviour under test is the confirmation mail, checked with Moq Verify on the mailer collaborator."
+
+[[case]]
+id = "cp012-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_withdraw_inside_assert_throws.cs"
+path = "tests/Acme.Banking.Tests/AccountTests.cs"
+origin = "authored"
+note = "Withdraw runs only inside Assert.Throws; the exception's shortfall and the unchanged balance are asserted."
+
+[[case]]
+id = "cp012-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_fluent_builder_returns_this_then_built.cs"
+path = "tests/Acme.People.Tests/PersonBuilderTests.cs"
+origin = "authored"
+note = "WithName/WithBirthYear return the builder for chaining and are used as statements to set state; Build()'s result is asserted field by field."
+
+[[case]]
+id = "cp012-csharp-n08"
+label = "negative"
+language = "csharp"
+file = "csharp/n08_awaited_task_without_value_then_count.cs"
+path = "tests/Acme.Orders.Tests/OrderRepositoryTests.cs"
+origin = "authored"
+note = "SaveAsync returns a Task with no value, which is awaited; its effect, the persisted order in the in-memory database, is asserted."
+
+
+# ---------------------------------------------------------------- ruby
+[[case]]
+id = "cp012-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_get_response_dropped_not_to_raise.rb"
+path = "spec/faraday/response/raise_error_spec.rb"
+origin = "real"
+source = "https://github.com/lostisland/faraday/blob/461fa17d51eb53a3a52a2deea57e423514798f68/spec/faraday/response/raise_error_spec.rb#L1-L27"
+license = "MIT"
+note = "The response of conn.get('ok') through the raise_error middleware is discarded inside expect { }.not_to raise_error; status and body are never checked. Lines L1-L27 verbatim, closing end added. Judgement call: not raising is the middleware's contract for a 200, but by the definition the returned response is discarded without asserting derived state."
+
+[[case]]
+id = "cp012-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_build_exclusive_url_dropped.rb"
+path = "spec/faraday/connection_spec.rb"
+origin = "real"
+source = "https://github.com/lostisland/faraday/blob/461fa17d51eb53a3a52a2deea57e423514798f68/spec/faraday/connection_spec.rb#L75-L441"
+license = "MIT"
+note = "The URI returned by build_exclusive_url is discarded inside not_to raise_error, so the custom parser's result is never inspected. Kept: describe and lets (L75-L78), the describe line (L242), and the context (L427-L441); with_default_uri_parser is a spec support helper not included."
+
+[[case]]
+id = "cp012-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_refund_dropped_status_asserted.rb"
+path = "spec/refunds/calculator_spec.rb"
+origin = "authored"
+note = "refund_for's refund amount is dropped; the expectations re-check the order's own status and id."
+
+[[case]]
+id = "cp012-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_formatted_local_never_read.rb"
+path = "test/invoices/formatter_test.rb"
+origin = "authored"
+note = "formatted is assigned and never read; the assertion checks the invoice's own number, so the German format is never checked."
+
+[[case]]
+id = "cp012-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_import_result_dropped_input_counted.rb"
+path = "spec/importers/customer_csv_spec.rb"
+origin = "authored"
+also = ["CP009"]
+note = "import's result (imported and rejected rows) is discarded; the expectation counts the lines of the test's own CSV."
+
+[[case]]
+id = "cp012-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_normalized_values_dropped_in_loop.rb"
+path = "spec/phones/normalizer_spec.rb"
+origin = "authored"
+also = ["CP009"]
+note = "normalize's results are discarded in the loop; the expectation counts the spec's own sample list."
+
+[[case]]
+id = "cp012-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_fetch_dropped_ctor_attr_asserted.rb"
+path = "spec/rates/client_spec.rb"
+origin = "authored"
+note = "fetch_rates' result is discarded; the expectation re-reads the constructor argument."
+
+[[case]]
+id = "cp012-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_minitest_frozen_copy_discarded.rb"
+path = "test/discounts/order_discount_test.rb"
+origin = "authored"
+note = "with_discount returns a new order (the original is frozen); the copy is discarded and the unchanged original total is asserted, which says nothing about the discount."
+
+[[case]]
+id = "cp012-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_get_dropped_last_response_asserted.rb"
+path = "test/filter_test.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/test/filter_test.rb#L1-L34"
+license = "MIT"
+note = "Rack::Test's get return value is discarded by design; the response is read through ok? and body (last_response), the derived state. Header (L1-L3) and the example (L24-L34) kept; closing end added."
+
+[[case]]
+id = "cp012-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_close_result_dropped_body_closed.rb"
+path = "test/spec_body_proxy.rb"
+origin = "real"
+source = "https://github.com/rack/rack/blob/9ea4721aa55ca62e02f2083ffa1e3a1a2cea730e/test/spec_body_proxy.rb#L1-L25"
+license = "MIT"
+note = "proxy.close's return value is not used; its effect, closing the wrapped StringIO, is asserted. Header (L1-L9) and the example (L20-L25) kept; closing end added."
+
+[[case]]
+id = "cp012-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_ask_result_dropped_prompt_expected.rb"
+path = "spec/shell/basic_spec.rb"
+origin = "real"
+source = "https://github.com/rails/thor/blob/e0c1effe644a13fea2c307d1b88935908cc5eb07/spec/shell/basic_spec.rb#L1-L58"
+license = "MIT"
+note = "shell.ask's answer is discarded because the behaviour under test is the padded prompt, which the message expectation on Thor::LineEditor.readline checks (.with(\"    Enter your name: \")). Header (L1-L7), describe line (L48) and the example (L54-L58) kept; closing ends added."
+
+[[case]]
+id = "cp012-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_uri_not_to_raise_then_value_asserted.rb"
+path = "spec/httparty/request_spec.rb"
+origin = "real"
+source = "https://github.com/jnunemaker/httparty/blob/179731c798c1d86e9f658f81bb7cd19539ef3ab5/spec/httparty/request_spec.rb#L1-L589"
+license = "MIT"
+note = "The first request.uri is discarded inside not_to raise_error, but the next line asserts the URI's value. Kept: header and before (L1-L6), the enclosing describe/context lines (L315, L557-L558) and the example (L581-L589); closing ends added."
+
+[[case]]
+id = "cp012-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_add_result_ignored_total_asserted.rb"
+path = "spec/shop/cart_spec.rb"
+origin = "authored"
+note = "add's boolean result is ignored, but its effect on the production cart (quantity and total) is asserted."
+
+[[case]]
+id = "cp012-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_register_result_ignored_mailer_spied.rb"
+path = "spec/signup/service_spec.rb"
+origin = "authored"
+note = "register's return value is ignored because the behaviour under test is the confirmation mail, asserted with have_received on an instance_spy mailer."
+
+[[case]]
+id = "cp012-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_withdraw_inside_raise_error.rb"
+path = "spec/bank/account_spec.rb"
+origin = "authored"
+note = "withdraw runs only inside expect { }.to raise_error with a message; the unchanged balance is asserted too."
+
+[[case]]
+id = "cp012-ruby-n08"
+label = "negative"
+language = "ruby"
+file = "ruby/n08_rack_test_post_dropped_record_counted.rb"
+path = "spec/shop/api_spec.rb"
+origin = "authored"
+note = "post's return value is discarded by Rack::Test convention; last_response.status and the persisted Order are asserted."

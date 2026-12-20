@@ -885,3 +885,503 @@ file = "javascript/n07_stream_chunks_collected.js"
 path = "test/split-lines.test.js"
 origin = "authored"
 note = "lines is collected from the production splitLines transform; the input chunks are literals."
+
+# ---------------------------------------------------------------- kotlin
+[[case]]
+id = "cp009-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_arithmetic_on_local_constants.kt"
+path = "src/test/kotlin/com/acme/billing/InvoiceCalculatorTest.kt"
+origin = "authored"
+note = "The InvoiceCalculator field is constructed but never called; gross is computed from test-local integers and compared with a literal."
+
+[[case]]
+id = "cp009-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_kotest_string_format_only.kt"
+path = "src/test/kotlin/com/acme/money/MoneyFormatterTest.kt"
+origin = "authored"
+note = "Kotest StringSpec: both tests assert strings built with String.format and concatenation in the test; the MoneyFormatter is never invoked."
+
+[[case]]
+id = "cp009-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_mockk_stub_read_back.kt"
+path = "src/test/kotlin/com/acme/users/UserServiceTest.kt"
+origin = "authored"
+note = "Reads back the value the test stubbed on a MockK mock of the repository; UserService (the class under test) is never called, so no production code sits between the stub and the assertion. The mocked repository is a dependency, not the module under test, so not CP013."
+
+[[case]]
+id = "cp009-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_test_local_helper_both_sides.kt"
+path = "src/test/kotlin/com/acme/orders/OrderTotalsTest.kt"
+origin = "authored"
+note = "Both sides are computed from a test-local data class by test-local code (a sumOf and a pure fixture helper); the imported OrderTotals is never called."
+
+[[case]]
+id = "cp009-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_csv_source_rounding_in_test.kt"
+path = "src/test/kotlin/com/acme/pricing/PriceRounderTest.kt"
+origin = "authored"
+note = "Rounding is re-implemented in the test with kotlin.math; input and expected both come from @CsvSource literals; PriceRounder is imported but unused."
+
+[[case]]
+id = "cp009-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_beforeeach_fields_compared.kt"
+path = "src/test/kotlin/com/acme/cart/CartTest.kt"
+origin = "authored"
+note = "Fields set to literals in @BeforeEach are added with BigDecimal.add and compared with a literal; the Cart built in setUp never takes part. Fixture-only flow across methods."
+
+[[case]]
+id = "cp009-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_json_object_built_in_test.kt"
+path = "src/test/kotlin/com/acme/users/json/UserJsonMapperTest.kt"
+origin = "authored"
+note = "The asserted JSON object is built in the test with the kotlinx library builder; the UserJsonMapper field is never called."
+
+[[case]]
+id = "cp009-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_run_test_async_literal.kt"
+path = "src/test/kotlin/com/acme/rates/RateServiceTest.kt"
+origin = "authored"
+note = "Coroutine variant: the awaited value is a literal returned by a test-local async block; RateService is constructed but never called."
+
+[[case]]
+id = "cp009-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_protocol_to_string.kt"
+path = "okhttp/src/jvmTest/kotlin/okhttp3/ProtocolTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/548f1c61042f713667b2f420269ca00ff7a7b964/okhttp/src/jvmTest/kotlin/okhttp3/ProtocolTest.kt#L16-L54"
+license = "Apache-2.0"
+note = "Actual side of every assertion is Protocol.toString() (production); the literals are only the expected side. Package, imports and class header (L16-L25) and testToString (L43-L54) kept; the licence header and the other two tests dropped."
+
+[[case]]
+id = "cp009-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_form_body_buffer_out_param.kt"
+path = "okhttp/src/jvmTest/kotlin/okhttp3/FormBodyTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/548f1c61042f713667b2f420269ca00ff7a7b964/okhttp/src/jvmTest/kotlin/okhttp3/FormBodyTest.kt#L16-L71"
+license = "Apache-2.0"
+note = "out is a local Buffer, but its content is written by the production FormBody.writeTo; expected is a local literal. Package/imports/class header (L16-L25) and addEncoded (L57-L71) kept, closing brace added; urlEncoding and later tests dropped."
+
+[[case]]
+id = "cp009-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_reflection_over_production_config.kt"
+path = "formats/json-tests/jvmTest/src/kotlinx/serialization/ImmutableConfigurationTest.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.serialization/blob/99172ab9ff063e16466226bbeb9a5d00703bbf41/formats/json-tests/jvmTest/src/kotlinx/serialization/ImmutableConfigurationTest.kt#L5-L25"
+license = "Apache-2.0"
+note = "The asserted set is computed by reflection over the production class JsonConfiguration; the exclusion list is local but only drives which members are removed. Licence comment (L1-L3) dropped. Judgement call: the production symbol is read reflectively, not called."
+
+[[case]]
+id = "cp009-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_generated_key_vs_select.kt"
+path = "exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt#L1-L444"
+license = "Apache-2.0"
+note = "Both sides come from production: the id returned by Exposed's insert ... get and the id read back with selectAll(). Kept: package (L1), the imports the test uses (L5, L23, L26, L32, L39), the class line (L52) and testGeneratedKey01 (L436-L444); closing brace added, everything else dropped."
+
+[[case]]
+id = "cp009-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_spy_call_original_flags.kt"
+path = "modules/mockk/src/commonTest/kotlin/io/mockk/it/SpyTest.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/commonTest/kotlin/io/mockk/it/SpyTest.kt#L1-L151"
+license = "Apache-2.0"
+note = "In mockk's own tests the production module is mockk. executed is a local array, but which flags flip is decided by mockk's spy routing callOriginal() into the fixture class. Kept: header and imports (L1-L12), simpleSuperCall (L21-L38), and the fixture classes (L119-L151)."
+
+[[case]]
+id = "cp009-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_companion_constants_expected_only.kt"
+path = "src/test/kotlin/com/acme/http/RetryPolicyTest.kt"
+origin = "authored"
+note = "Companion constants are only the expected side; actual values come from the production RetryPolicy.defaults()."
+
+[[case]]
+id = "cp009-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_mockk_slot_captures_production_email.kt"
+path = "src/test/kotlin/com/acme/signup/SignupServiceTest.kt"
+origin = "authored"
+note = "The asserted Email is captured from a MockK slot on the mailer dependency, but the object was built by the production SignupService.register."
+
+[[case]]
+id = "cp009-kotlin-n08"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n08_exception_from_assert_fails_with.kt"
+path = "src/test/kotlin/com/acme/money/MoneyTest.kt"
+origin = "authored"
+note = "error is the exception thrown by the production Money.of and returned by assertFailsWith; its message is production output."
+
+[[case]]
+id = "cp009-kotlin-n09"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n09_cache_control_builder_literals.kt"
+path = "okhttp/src/jvmTest/kotlin/okhttp3/CacheControlTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/548f1c61042f713667b2f420269ca00ff7a7b964/okhttp/src/jvmTest/kotlin/okhttp3/CacheControlTest.kt#L16-L77"
+license = "Apache-2.0"
+note = "The builder arguments and expected values are literals, but every actual value is read from the CacheControl built by the production builder (toString and flags). Package, imports and class line (L16-L25) and completeBuilder (L44-L77) kept; emptyBuilderIsEmpty dropped."
+
+
+# ---------------------------------------------------------------- csharp
+[[case]]
+id = "cp009-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_xunit_arithmetic_on_locals.cs"
+path = "tests/Acme.Billing.Tests/InvoiceCalculatorTests.cs"
+origin = "authored"
+note = "The InvoiceCalculator field is never called; gross is computed from test-local decimals and compared with a literal."
+
+[[case]]
+id = "cp009-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_nunit_testcase_rounding_in_test.cs"
+path = "tests/Acme.Pricing.Tests/PriceRounderTests.cs"
+origin = "authored"
+note = "Rounding is re-implemented in the test with Math.Round; input and expected both come from [TestCase] literals and PriceRounder is never used."
+
+[[case]]
+id = "cp009-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_moq_setup_read_back.cs"
+path = "tests/Acme.Users.Tests/UserServiceTests.cs"
+origin = "authored"
+note = "Reads back the value the test set up on a Moq mock of the repository; the UserService under test is constructed but never called. The mock is of a dependency, so not CP013."
+
+[[case]]
+id = "cp009-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_mstest_initialize_fields_compared.cs"
+path = "tests/Acme.Cart.Tests/CartTests.cs"
+origin = "authored"
+note = "Fields set to literals in [TestInitialize] are added and compared with a literal; the ShoppingCart never takes part."
+
+[[case]]
+id = "cp009-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_string_format_key_built_in_test.cs"
+path = "tests/Acme.Caching.Tests/CacheKeyBuilderTests.cs"
+origin = "authored"
+note = "The key is built with string.Format from a test constant and the [InlineData] id; the CacheKeyBuilder field is never called."
+
+[[case]]
+id = "cp009-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_nsubstitute_clock_read_back.cs"
+path = "tests/Acme.Scheduling.Tests/ReminderSchedulerTests.cs"
+origin = "authored"
+note = "Asserts the value the test configured on an NSubstitute IClock; the ReminderScheduler is constructed in the fixture but never called."
+
+[[case]]
+id = "cp009-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_fluent_assertions_on_array_literal.cs"
+path = "tests/Acme.Sorting.Tests/LeaderboardTests.cs"
+origin = "authored"
+note = "FluentAssertions checks an array literal written in the test; the Leaderboard field is never involved."
+
+[[case]]
+id = "cp009-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_action_result_constructed_in_test.cs"
+path = "tests/Acme.Orders.Api.Tests/OrdersControllerTests.cs"
+origin = "authored"
+note = "The asserted OkObjectResult is constructed in the test with the ASP.NET type; the OrdersController under test is never called."
+
+[[case]]
+id = "cp009-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_humanize_local_collection.cs"
+path = "tests/Humanizer.Tests/CollectionHumanizeTests.cs"
+origin = "real"
+source = "https://github.com/Humanizr/Humanizer/blob/2af006adb52d9697a00e5efee4a9a29a3b558a84/tests/Humanizer.Tests/CollectionHumanizeTests.cs#L1-L38"
+license = "MIT"
+note = "The collections are local literals, but the actual side is the production Humanize() extension. The file has no using lines (global usings); `using Humanizer;` and `using Xunit;` were added, SomeClass (L1-L7) dropped, class header, fields and the first two tests (L9-L38) kept, closing brace added."
+
+[[case]]
+id = "cp009-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_delegating_sink_captures_event.cs"
+path = "test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Settings.Configuration.Tests/LoggerConfigurationExtensionsTests.cs#L1-L50"
+license = "Apache-2.0"
+note = "evt is a local set by a test lambda, but it is assigned only when the production logging pipeline, configured by ReadFrom.ConfigurationSection, emits the event; the App property comes from that pipeline. Usings, namespace and class header (L1-L8) and the test (L18-L50) kept; closing brace added."
+
+[[case]]
+id = "cp009-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_string_writer_written_by_json_writer.cs"
+path = "Src/Newtonsoft.Json.Tests/JsonTextWriterTest.cs"
+origin = "real"
+source = "https://github.com/JamesNK/Newtonsoft.Json/blob/52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa/Src/Newtonsoft.Json.Tests/JsonTextWriterTest.cs#L43-L342"
+license = "MIT"
+note = "sw is a local StringWriter, but its content is written by the production JsonTextWriter; expected is a local constant. The file's #if framework switch was resolved to its NUnit branch (L43); `using Newtonsoft.Json;` and `using System.IO;` (L45-L46), namespace and class header (L54-L58) and WriteValueObjectWithNullable (L324-L342) kept; closing braces added."
+
+[[case]]
+id = "cp009-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_flag_set_by_substitute_callback.cs"
+path = "test/Polly.Core.Tests/Utils/DisposeHelperTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.Core.Tests/Utils/DisposeHelperTests.cs#L1-L38"
+license = "BSD-3-Clause"
+note = "disposed is a local flag flipped by an NSubstitute callback, but only if the production DisposeHelper.TryDisposeSafeAsync calls DisposeAsync; the flag observes production behaviour. Usings and class header (L1-L7) and the test (L24-L38) kept; closing brace added."
+
+[[case]]
+id = "cp009-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_hook_value_returned_through_validate.cs"
+path = "src/FluentValidation.Tests/OnFailureHookTester.cs"
+origin = "real"
+source = "https://github.com/FluentValidation/FluentValidation/blob/5903fa65863ec66dabf10646b9c09b33130a03e8/src/FluentValidation.Tests/OnFailureHookTester.cs#L19-L43"
+license = "Apache-2.0"
+note = "The asserted \"Foo\" is written by a test-defined hook, but it reaches the assertion through result.Errors returned by the production validator, which must create the failure and run the hook. Licence region (L1-L18) dropped. Judgement call: the literal originates in the test, the value is production output."
+
+[[case]]
+id = "cp009-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_const_expected_production_defaults.cs"
+path = "tests/Acme.Http.Tests/RetryPolicyTests.cs"
+origin = "authored"
+note = "Test constants are only the expected side; actual values come from the production RetryPolicy.Default."
+
+[[case]]
+id = "cp009-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_moq_callback_captures_production_mail.cs"
+path = "tests/Acme.Signup.Tests/SignupServiceTests.cs"
+origin = "authored"
+note = "sent is captured by a Moq Callback on the mailer dependency, but the MailMessage was built by the production SignupService.Register."
+
+[[case]]
+id = "cp009-csharp-n08"
+label = "negative"
+language = "csharp"
+file = "csharp/n08_out_parameter_from_try_parse.cs"
+path = "tests/Acme.Money.Tests/MoneyParsingTests.cs"
+origin = "authored"
+note = "money is an out parameter filled by the production Money.TryParse; its fields are production output."
+
+[[case]]
+id = "cp009-csharp-n09"
+label = "negative"
+language = "csharp"
+file = "csharp/n09_memory_stream_written_by_json_writer.cs"
+path = "Src/Newtonsoft.Json.Tests/JsonTextWriterTest.cs"
+origin = "real"
+source = "https://github.com/JamesNK/Newtonsoft.Json/blob/52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa/Src/Newtonsoft.Json.Tests/JsonTextWriterTest.cs#L36-L190"
+license = "MIT"
+note = "ms is a local MemoryStream, but the bytes in it are written by the production JsonTextWriter with its Indented formatting; the expected JSON is a literal. #if framework switch resolved to its NUnit branch; usings (L36, L43, L45-L46), namespace and class header (L54-L58) and NewLine (L166-L190) kept; closing braces added."
+
+
+# ---------------------------------------------------------------- ruby
+[[case]]
+id = "cp009-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_rspec_arithmetic_on_locals.rb"
+path = "spec/billing/invoice_spec.rb"
+origin = "authored"
+note = "The invoice subject is never referenced; gross is computed from test-local numbers and compared with a literal."
+
+[[case]]
+id = "cp009-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_minitest_format_only.rb"
+path = "test/money/formatter_test.rb"
+origin = "authored"
+note = "Minitest: both tests assert strings built with Kernel#format and concatenation in the test; Money::Formatter is constructed in setup but never called."
+
+[[case]]
+id = "cp009-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_instance_double_read_back.rb"
+path = "spec/users/user_service_spec.rb"
+origin = "authored"
+note = "Reads back the value stubbed on an instance_double of the repository; the UserService subject is never called. The double is of a dependency, so not CP013."
+
+[[case]]
+id = "cp009-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_let_fixtures_compared.rb"
+path = "spec/shop/cart_spec.rb"
+origin = "authored"
+note = "Two let fixtures holding literals are added and compared with a literal; the cart let is never evaluated."
+
+[[case]]
+id = "cp009-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_json_built_in_test.rb"
+path = "spec/users/serializer_spec.rb"
+origin = "authored"
+note = "The JSON is produced from a hash literal with the json library and parsed back in the test; Users::Serializer is never called."
+
+[[case]]
+id = "cp009-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_minitest_table_rounding_in_test.rb"
+path = "test/pricing/rounder_test.rb"
+origin = "authored"
+note = "Rounding is re-implemented in the test with Float#round over a literal table; Pricing::Rounder is required but never used."
+
+[[case]]
+id = "cp009-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_interpolated_key_built_in_test.rb"
+path = "test/cache/key_builder_test.rb"
+origin = "authored"
+note = "The key is built by string interpolation from a test constant and a local; the KeyBuilder created in setup is never called."
+
+[[case]]
+id = "cp009-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_double_clock_read_back.rb"
+path = "spec/scheduling/reminder_scheduler_spec.rb"
+origin = "authored"
+note = "Asserts the value configured on a plain double clock; the scheduler subject is never evaluated."
+
+[[case]]
+id = "cp009-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_mime_fallback_local_both_sides.rb"
+path = "test/spec_mime.rb"
+origin = "real"
+source = "https://github.com/rack/rack/blob/9ea4721aa55ca62e02f2083ffa1e3a1a2cea730e/test/spec_mime.rb#L1-L19"
+license = "MIT"
+note = "In the first test the same local (fallback) is both argument and expected value, but the actual side is the return of the production Rack::Mime.mime_type. Lines L1-L19 verbatim, closing end added; the other examples dropped."
+
+[[case]]
+id = "cp009-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_flags_flipped_by_production_callbacks.rb"
+path = "test/spec_body_proxy.rb"
+origin = "real"
+source = "https://github.com/rack/rack/blob/9ea4721aa55ca62e02f2083ffa1e3a1a2cea730e/test/spec_body_proxy.rb#L1-L39"
+license = "MIT"
+note = "called is a local flag set by a test block, but the block runs only when the production BodyProxy#each yields or #close invokes it. Header and first example (L1-L18) and 'call the passed block on close' (L33-L39) kept; closing end added."
+
+[[case]]
+id = "cp009-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_filter_counter_driven_by_app.rb"
+path = "test/filter_test.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/test/filter_test.rb#L1-L22"
+license = "MIT"
+note = "count is a local incremented by test blocks, but they are before filters that Sinatra runs while serving the request, in the order it defines; body also comes from the app. Lines L1-L22 verbatim, closing end added."
+
+[[case]]
+id = "cp009-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_padding_clamped_by_setter.rb"
+path = "spec/shell/basic_spec.rb"
+origin = "real"
+source = "https://github.com/rails/thor/blob/e0c1effe644a13fea2c307d1b88935908cc5eb07/spec/shell/basic_spec.rb#L1-L17"
+license = "MIT"
+note = "The literals written by the test go through Thor's padding= writer, which clamps -1 to 0; the asserted values are read back from production state. Lines L1-L17 verbatim, closing end added."
+
+[[case]]
+id = "cp009-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_utils_mixed_into_anonymous_class.rb"
+path = "test/spec_utils.rb"
+origin = "real"
+source = "https://github.com/rack/rack/blob/9ea4721aa55ca62e02f2083ffa1e3a1a2cea730e/test/spec_utils.rb#L1-L41"
+license = "MIT"
+note = "The instance is a test-local anonymous class, but its parse methods are the production Rack::Utils methods mixed in, and their output is asserted. Header (L1-L14) and the example (L31-L41) kept; the assertion helpers and other examples dropped, closing end added."
+
+[[case]]
+id = "cp009-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_constants_expected_production_defaults.rb"
+path = "spec/http/retry_policy_spec.rb"
+origin = "authored"
+note = "Spec constants are only the expected side; actual values come from the production Http::RetryPolicy.default."
+
+[[case]]
+id = "cp009-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_local_array_filled_by_event_bus.rb"
+path = "spec/events/bus_spec.rb"
+origin = "authored"
+note = "paid and shipped are local arrays appended by test blocks, but which block runs is decided by the production bus's topic routing."
+
+[[case]]
+id = "cp009-ruby-n08"
+label = "negative"
+language = "ruby"
+file = "ruby/n08_error_from_assert_raises.rb"
+path = "test/money/money_test.rb"
+origin = "authored"
+note = "error is the exception raised by the production Money::Money constructor and returned by assert_raises; its message is production output."
+
+[[case]]
+id = "cp009-ruby-n09"
+label = "negative"
+language = "ruby"
+file = "ruby/n09_build_exclusive_url_subject.rb"
+path = "spec/faraday/connection_spec.rb"
+origin = "real"
+source = "https://github.com/lostisland/faraday/blob/461fa17d51eb53a3a52a2deea57e423514798f68/spec/faraday/connection_spec.rb#L75-L255"
+license = "MIT"
+note = "The subject is the URI returned by the production build_exclusive_url after the test sets host and path prefix; the literals are only inputs and expected values. Describe and lets (L75-L78) and the first two examples of the 'with relative path' context (L242-L255) kept; closing ends added."
