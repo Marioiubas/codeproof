@@ -670,6 +670,9 @@ pub struct GoTestNames {
     /// Methods and functions the package's test files define: `s.Load()`
     /// on a suite calls one of these, not a testify assertion.
     pub defined: std::collections::BTreeSet<String>,
+    /// The local name of testify's `suite` package in this file (`suite`,
+    /// or its alias), if the file imports it.
+    pub suite_pkg: Option<String>,
 }
 
 /// The methods of testify's `suite.Suite` that do not assert.
@@ -857,11 +860,16 @@ impl GoTestNames {
             let mut w = n.walk();
             stack.extend(n.children(&mut w));
         }
+        let mut root = func;
+        while let Some(p) = root.parent() {
+            root = p;
+        }
         Self {
             t: go_testing_names(func, source),
             asserters,
             suites: Vec::new(),
             defined: Default::default(),
+            suite_pkg: go_testify_suite_alias(root, source),
         }
     }
 
@@ -914,7 +922,8 @@ impl GoTestNames {
     /// whose methods assert.
     pub fn is_suite_run(&self, callee: &str, first_arg: Option<&str>) -> bool {
         let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
-        compact == "suite.Run" && first_arg.is_some_and(|a| self.is_t(a.trim()))
+        let pkg = self.suite_pkg.as_deref().unwrap_or("suite");
+        compact.strip_suffix(".Run") == Some(pkg) && first_arg.is_some_and(|a| self.is_t(a.trim()))
     }
 
     /// A testify assertion: `assert.Equal(t, …)`, or a method on an object

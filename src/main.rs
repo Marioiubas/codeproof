@@ -1420,13 +1420,17 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             ..
         } => {
             let suite: BenchSuite = suite.into();
-            // Only the accuracy markdown is free of timings; any other
-            // output differs on every run, so a check of it could never pass.
-            let documented = matches!(suite, BenchSuite::Accuracy | BenchSuite::Heldout)
+            // Only the accuracy and held-out markdown is free of timings;
+            // any other output, including the held-out suite over a JSON
+            // corpus file, differs on every run, so a check of it could never
+            // pass.
+            let heldout_dir = corpus.as_deref().is_none_or(|p| p.is_dir());
+            let documented = (suite == BenchSuite::Accuracy
+                || (suite == BenchSuite::Heldout && heldout_dir))
                 && matches!(format, TextFormat::Markdown);
             if check && !documented {
                 eprintln!(
-                    "error: --check compares a generated document; use it with --suite accuracy or heldout and --format markdown"
+                    "error: --check compares a generated document; use it with --suite accuracy, or heldout over a corpus directory, and --format markdown"
                 );
                 return Ok(ExitCode::from(2));
             }

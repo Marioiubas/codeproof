@@ -416,3 +416,75 @@ fn the_committed_heldout_corpus_is_external_and_its_document_current() {
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("no cases"), "{err}");
 }
+
+// @req(CP-65)
+#[test]
+fn an_adjudicator_who_labelled_the_case_is_refused() {
+    // Review fix: a labeller settling their own disagreement is not a third
+    // person, whatever the case of the handle.
+    for who in ["alice", "BOB"] {
+        let err = heldout_err(&case(
+            "h",
+            "positive",
+            true,
+            SPLIT,
+            &format!("adjudicated_by = \"{who}\""),
+        ));
+        assert!(err.contains("labelled this case"), "{who}: {err}");
+    }
+    // Control: a third non-author still settles it.
+    let ok = heldout(
+        Some(AUTHORS),
+        &case("h", "positive", true, SPLIT, "adjudicated_by = \"carol\""),
+    );
+    assert_eq!(cases::load_heldout(ok.path()).unwrap().len(), 1);
+}
+
+// @req(CP-65)
+#[test]
+fn a_kappa_of_exactly_the_threshold_is_not_below_it() {
+    // Review fix: 18 pairs, 2 both-positive, 2 split each way, 14
+    // both-negative. By hand: po = 16/18, pe = 13/18, kappa = 3/5 exactly;
+    // the old floating-point formula gave 0.5999999999999996.
+    let mut pairs = vec![(true, true); 2];
+    pairs.push((true, false));
+    pairs.push((false, true));
+    pairs.extend(vec![(false, false); 14]);
+    let k = cohens_kappa(&pairs).unwrap();
+    assert_eq!(k, 0.6);
+    assert!(k >= bench::MIN_HELDOUT_KAPPA);
+    // Controls: just under the threshold is under it, and agreement on a
+    // single class is undefined.
+    let mut lower = pairs.clone();
+    lower[0] = (true, false);
+    assert!(cohens_kappa(&lower).unwrap() < bench::MIN_HELDOUT_KAPPA);
+    assert_eq!(cohens_kappa(&[(false, false); 5]), None);
+    assert_eq!(cohens_kappa(&[(true, false), (false, true)]), Some(-1.0));
+}
+
+// @req(CP-65)
+#[test]
+fn check_is_refused_for_the_heldout_suite_over_a_json_corpus() {
+    // Review fix: the JSON corpus form renders timings, so `--check` could
+    // never pass; it is refused like any other undocumented output.
+    let t = tempfile::tempdir().unwrap();
+    let json = t.path().join("ext.json");
+    write(&json, "[]");
+    let (code, _, err) = run(
+        &repo(),
+        &[
+            "bench",
+            "--suite",
+            "heldout",
+            "--corpus",
+            json.to_str().unwrap(),
+            "--format",
+            "markdown",
+            "--output",
+            t.path().join("ext.md").to_str().unwrap(),
+            "--check",
+        ],
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("heldout over a corpus directory"), "{err}");
+}

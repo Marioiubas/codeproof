@@ -756,3 +756,94 @@ fn summaries_propagate_within_the_depth_bound_and_recursion_stays_unknown() {
     assert!(h.always_raises("self.f0"));
     assert!(!h.always_raises("lib.f0"));
 }
+
+// @req(CP-65)
+#[test]
+fn an_aliased_testify_suite_run_hands_the_test_to_the_suite() {
+    // Review fix: `tsuite.Run` under an aliased import is `suite.Run`.
+    let src = r#"package m
+
+import (
+	"testing"
+
+	tsuite "github.com/stretchr/testify/suite"
+)
+
+type AliasSuite struct{ tsuite.Suite }
+
+func (s *AliasSuite) TestAdd() { s.Equal(3, Add(1, 2)) }
+
+func TestAliasSuite(t *testing.T) { tsuite.Run(t, new(AliasSuite)) }
+
+func TestNotASuite(t *testing.T) { other.Run(t, new(AliasSuite)) }
+"#;
+    let a = analyze("alias_test.go", Language::Go, src);
+    let on = |kind: FindingKind, test: &str| {
+        a.findings
+            .iter()
+            .any(|f| f.kind == kind && f.symbol == test)
+    };
+    assert!(
+        !on(FindingKind::AssertionlessTest, "TestAliasSuite"),
+        "{:?}",
+        a.findings
+    );
+    assert!(
+        !on(FindingKind::IgnoredProductionReturn, "TestAliasSuite"),
+        "{:?}",
+        a.findings
+    );
+    // Control: another package's `Run` does not run the suite.
+    assert!(
+        on(FindingKind::AssertionlessTest, "TestNotASuite"),
+        "{:?}",
+        a.findings
+    );
+}
+
+// @req(CP-65)
+#[test]
+fn a_helper_that_raises_only_after_an_early_return_does_not_always_raise() {
+    // Review fix: the raise depends on what production code returned, so
+    // the expected exception is connected to production (no CP009).
+    let src = r#"
+import pytest
+from app.config import load
+
+def load_or_fail(path):
+    cfg = load(path)
+    if cfg["valid"]:
+        return cfg
+    raise ValueError("invalid config")
+
+def always_fail(path):
+    cfg = {"path": path}
+    raise ValueError("no")
+
+def test_rejects_yaml():
+    with pytest.raises(ValueError):
+        load_or_fail("settings.yaml")
+
+def test_only_the_helper_raises():
+    with pytest.raises(ValueError):
+        always_fail("x")
+"#;
+    let a = analyze("tests/test_config.py", Language::Python, src);
+    let disconnected: Vec<_> = a
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::DisconnectedAssertion)
+        .map(|f| f.symbol.clone())
+        .collect();
+    assert!(
+        !disconnected.iter().any(|t| t == "test_rejects_yaml"),
+        "{disconnected:?}"
+    );
+    // Control: a helper that raises after straight-line code still does.
+    assert!(
+        disconnected
+            .iter()
+            .any(|t| t == "test_only_the_helper_raises"),
+        "{disconnected:?}"
+    );
+}

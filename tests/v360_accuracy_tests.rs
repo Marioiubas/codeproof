@@ -927,7 +927,7 @@ fn check_is_only_for_the_accuracy_markdown_and_reports_a_missing_file() {
     );
     assert_eq!(code, Some(2), "{err}");
     assert!(
-        err.contains("--suite accuracy or heldout and --format markdown"),
+        err.contains("--suite accuracy, or heldout over a corpus directory, and --format markdown"),
         "{err}"
     );
     let c = corpus(

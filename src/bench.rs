@@ -191,16 +191,20 @@ pub fn cohens_kappa(pairs: &[(bool, bool)]) -> Option<f64> {
     if pairs.is_empty() {
         return None;
     }
-    let n = pairs.len() as f64;
-    let agree = pairs.iter().filter(|(a, b)| a == b).count() as f64;
-    let a1 = pairs.iter().filter(|(a, _)| *a).count() as f64 / n;
-    let b1 = pairs.iter().filter(|(_, b)| *b).count() as f64 / n;
-    let po = agree / n;
-    let pe = a1 * b1 + (1.0 - a1) * (1.0 - b1);
-    if (1.0 - pe).abs() < 1e-12 {
+    // From integer counts: κ = (n·agree − Σ) / (n² − Σ), Σ = a·b + (n−a)(n−b).
+    // One division of exact integers rounds once, to the double nearest
+    // the true ratio, so a kappa of exactly 3/5 equals the literal 0.6.
+    let n = pairs.len() as u128;
+    let agree = pairs.iter().filter(|(a, b)| a == b).count() as u128;
+    let a = pairs.iter().filter(|(a, _)| *a).count() as u128;
+    let b = pairs.iter().filter(|(_, b)| *b).count() as u128;
+    let chance = a * b + (n - a) * (n - b);
+    let denominator = n * n - chance;
+    if denominator == 0 {
         return None;
     }
-    Some((po - pe) / (1.0 - pe))
+    let numerator = (n * agree) as i128 - chance as i128;
+    Some(numerator as f64 / denominator as f64)
 }
 
 /// The accuracy suite's minimum positives and negatives per rule, and cases

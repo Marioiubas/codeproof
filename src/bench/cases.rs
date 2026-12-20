@@ -422,10 +422,15 @@ fn independent_labels(
         }
     } else {
         match e.adjudicated_by.as_deref() {
-            Some(a) if handle_ok(a) && !is_author(a) => {}
             Some(a) if is_author(a) => {
                 bail!("{at}: adjudicator `{a}` is a CodeProof author")
             }
+            Some(a) if e.labels.iter().any(|l| l.by.eq_ignore_ascii_case(a)) => {
+                bail!(
+                    "{at}: adjudicator `{a}` labelled this case; a third person settles a disagreement"
+                )
+            }
+            Some(a) if handle_ok(a) && !is_author(a) => {}
             _ => bail!(
                 "{at}: the labellers disagree; name who settled it in `adjudicated_by` (not an author)"
             ),

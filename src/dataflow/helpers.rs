@@ -846,7 +846,12 @@ fn unconditional_effects(
     for stmt in body.named_children(&mut w) {
         if raises(stmt) {
             raised = true;
-            continue;
+            break;
+        }
+        // A statement that can return or leave the body early (`if c:
+        // return x`) makes everything after it conditional.
+        if may_leave_early(stmt) {
+            break;
         }
         if stmt.kind() != "expression_statement" {
             continue;
@@ -875,6 +880,37 @@ fn unconditional_effects(
         }
     }
     (raised, calls)
+}
+
+/// Whether `n` contains a statement that leaves the enclosing body before
+/// its end (`return`, `yield`, `break`, `continue`), not counting nested
+/// functions, lambdas and classes, whose statements leave only themselves.
+fn may_leave_early(n: Node<'_>) -> bool {
+    let mut stack = vec![n];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "return_statement" | "yield" | "yield_expression" | "yield_statement"
+            | "break_statement" | "continue_statement" | "goto_statement" => return true,
+            "function_definition"
+            | "lambda"
+            | "class_definition"
+            | "function_declaration"
+            | "function_expression"
+            | "arrow_function"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "class_declaration"
+            | "class"
+            | "lambda_expression"
+            | "method_declaration"
+            | "class_body" => continue,
+            _ => {}
+        }
+        let mut w = n.walk();
+        stack.extend(n.named_children(&mut w));
+    }
+    false
 }
 
 /// Records `name`'s unconditional effects: always raising, or the helpers
