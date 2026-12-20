@@ -407,9 +407,17 @@ pub(super) fn analyze_python_block<'a>(
             "with_statement" => {
                 let txt = node_text(stmt, source);
                 if txt.contains("pytest.raises") || txt.contains("assertRaises") {
+                    // A body that only calls test helpers that always
+                    // raise expects an exception production code never
+                    // gets to raise.
+                    let origin = if py_body_only_raises_locally(stmt, source, imports) {
+                        ValueOrigin::LocalPure
+                    } else {
+                        ValueOrigin::ProductionDerived
+                    };
                     state.assertions.push(AssertionRecord {
                         node: stmt,
-                        origin: ValueOrigin::ProductionDerived,
+                        origin,
                         text: txt,
                     });
                 } else {
@@ -530,6 +538,15 @@ pub(super) fn eval_py_expr(
             {
                 return ValueOrigin::ProductionDerived;
             }
+            // `builder.with_x(1)` on a test helper that returns `self`: the
+            // value is the receiver's.
+            if let Some(h) = imports.helpers.as_ref()
+                && func.kind() == "attribute"
+                && h.returns_its_receiver(leaf)
+                && let Some(recv) = func.child_by_field_name("object")
+            {
+                return eval_py_expr(recv, source, imports, state);
+            }
             ValueOrigin::Unknown
         }
         _ => ValueOrigin::Unknown,
@@ -565,6 +582,17 @@ pub(super) fn py_ignored_prod_call(
     if matches!(fn_txt, "print" | "setattr") || fn_txt.starts_with("monkeypatch.") {
         return None;
     }
+    // A test helper imported from a test module that returns nothing (or
+    // only `self`): there is no return value to discard.
+    if let Some(module) = imports.symbols.get(fn_txt)
+        && is_python_test_module(module)
+        && imports
+            .helpers
+            .as_ref()
+            .is_some_and(|h| h.returns_nothing(fn_txt))
+    {
+        return None;
+    }
     if imports.symbols.contains_key(fn_txt)
         || fn_txt
             .split('.')
@@ -574,6 +602,48 @@ pub(super) fn py_ignored_prod_call(
         return Some(fn_txt.to_string());
     }
     None
+}
+
+/// True when every statement of a `with pytest.raises(...)` body calls a
+/// test helper that always raises (see
+/// [`helpers::FileHelpers::always_raises`]), and there is at least one.
+fn py_body_only_raises_locally(with: Node<'_>, source: &str, imports: &PyImportTable) -> bool {
+    let (Some(h), Some(body)) = (imports.helpers.as_ref(), with.child_by_field_name("body")) else {
+        return false;
+    };
+    let mut w = body.walk();
+    let stmts: Vec<Node<'_>> = body
+        .named_children(&mut w)
+        .filter(|s| s.kind() != "comment")
+        .collect();
+    !stmts.is_empty()
+        && stmts.iter().all(|s| {
+            s.kind() == "expression_statement"
+                && s.named_child(0).is_some_and(|e| {
+                    e.kind() == "call"
+                        && e.child_by_field_name("function").is_some_and(|f| {
+                            let callee = node_text(f, source).trim();
+                            // Defined in this test tree, not imported
+                            // from production code.
+                            h.always_raises(callee)
+                                && imports
+                                    .symbols
+                                    .get(callee)
+                                    .is_none_or(|m| is_python_test_module(m))
+                        })
+                })
+        })
+}
+
+/// A module of the test tree: relative (`.helpers`), or with a `test`,
+/// `tests` or `conftest` segment, or one named `test_*`/`*_test`.
+fn is_python_test_module(module: &str) -> bool {
+    module.starts_with('.')
+        || module.split('.').any(|seg| {
+            matches!(seg, "test" | "tests" | "testing" | "conftest")
+                || seg.starts_with("test_")
+                || seg.ends_with("_test")
+        })
 }
 
 pub(super) fn extract_python_patched_targets(text: &str, out: &mut BTreeSet<String>) {

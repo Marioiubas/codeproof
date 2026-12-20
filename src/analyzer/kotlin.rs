@@ -206,13 +206,10 @@ fn junit_test(fun: Node<'_>, source: &str) -> Option<(TestKind, String)> {
     let kind = anns
         .iter()
         .find_map(|a| super::decl::java_test_annotation(a))?;
-    if let Some(skip) = anns.iter().find(|a| {
-        let name = a.trim_start_matches('@').split('(').next().unwrap_or("");
-        matches!(
-            name.rsplit('.').next().unwrap_or(name),
-            "Disabled" | "Ignore"
-        )
-    }) {
+    if let Some(skip) = anns
+        .iter()
+        .find(|a| super::decl::annotation_skips("kotlin", a))
+    {
         return Some((TestKind::Skipped, skip.clone()));
     }
     let via = anns.first().cloned().unwrap_or_default();

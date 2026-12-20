@@ -11,6 +11,9 @@ struct Ctx {
     helpers: FileHelpers,
     /// Declaration roots the file binds itself: calls to them are not tests.
     shadowed: BTreeSet<String>,
+    /// Names destructured from an assertion module (`const { equal } =
+    /// require('node:assert')`), with what each stands for.
+    aliases: std::collections::BTreeMap<String, String>,
 }
 
 pub fn analyze(
@@ -23,7 +26,12 @@ pub fn analyze(
 ) {
     let helpers = crate::dataflow::helpers::js_file_helpers(root, source).with_package(package);
     let shadowed = js_shadowed_roots(root, source);
-    let ctx = Ctx { helpers, shadowed };
+    let aliases = crate::dataflow::helpers::js_assertion_aliases(root, source);
+    let ctx = Ctx {
+        helpers,
+        shadowed,
+        aliases,
+    };
     let first = out.tests.len();
     let mut state = Focus::default();
     walk(
@@ -457,7 +465,13 @@ fn count_js_assertions(
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
     {
-        let fn_text = node_text(func, source).trim();
+        let raw_fn_text = node_text(func, source).trim();
+        // `equal(a, b)` destructured from `node:assert` reads as
+        // `assert.equal(a, b)`.
+        let fn_text_owned = crate::dataflow::helpers::js_dealias(&ctx.aliases, raw_fn_text);
+        let fn_text: &str = &fn_text_owned;
+        let full_owned =
+            crate::dataflow::helpers::js_dealias(&ctx.aliases, node_text(node, source));
         let is_expect_chain = fn_text.starts_with("expect(");
         let is_builder_expect = fn_text
             .strip_suffix(".expect")
@@ -466,11 +480,11 @@ fn count_js_assertions(
         // a plain or `this.`-qualified name, or a module-qualified one
         // (`utils.shouldHaveBody`): a method of some other object is not.
         let is_helper_call = matches!(func.kind(), "identifier" | "member_expression")
-            && ctx.helpers.is_asserting_call(fn_text);
+            && ctx.helpers.is_asserting_call(raw_fn_text);
         let is_assert_call = js_callee_asserts(fn_text) || is_builder_expect || is_helper_call;
 
         if is_expect_chain {
-            let full = node_text(node, source);
+            let full: &str = &full_owned;
             if settles_later(fn_text) && !is_awaited_or_returned(node, callback) {
                 // Jest/Vitest check `.resolves`/`.rejects` only when the
                 // test waits for them; otherwise the test ends first.
@@ -495,7 +509,10 @@ fn count_js_assertions(
                     file,
                     node,
                     test_name,
-                    format!("Tautological assertion `{full}` in `{test_name}`"),
+                    format!(
+                        "Tautological assertion `{}` in `{test_name}`",
+                        node_text(node, source)
+                    ),
                     source,
                 ));
             } else {
@@ -503,7 +520,7 @@ fn count_js_assertions(
             }
             return count;
         } else if is_assert_call {
-            let full = node_text(node, source);
+            let full: &str = &full_owned;
             if asserts_literal_true(node, fn_text)
                 || (!is_helper_call && assertion::is_tautological(Family::JavaScript, full))
             {
@@ -513,7 +530,10 @@ fn count_js_assertions(
                     file,
                     node,
                     test_name,
-                    format!("Tautological assertion `{full}` in `{test_name}`"),
+                    format!(
+                        "Tautological assertion `{}` in `{test_name}`",
+                        node_text(node, source)
+                    ),
                     source,
                 ));
             } else {
@@ -531,7 +551,9 @@ fn count_js_assertions(
     {
         let text = node_text(expr, source).trim();
         let last = text.rsplit('.').next().unwrap_or("");
-        if text.starts_with("expect(")
+        // `expect(x).to.be.true`, or should-style `x.should.be.true`.
+        let should = crate::dataflow::assertion::js_should_split(text).is_some();
+        if (text.starts_with("expect(") || should)
             && matches!(
                 last,
                 "true" | "false" | "ok" | "null" | "undefined" | "exist" | "empty" | "NaN"

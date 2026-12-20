@@ -1,0 +1,5 @@
+# JUnit 4 and 5: `@Ignore` and `@Disabled` always skip. `@DisabledOnOs` and
+# the like are conditions; TestNG's `@Test(enabled = false)` is read in code.
+name = "junit"
+language = "java"
+skips = ["Disabled", "Ignore"]

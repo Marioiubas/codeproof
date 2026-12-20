@@ -1,0 +1,5 @@
+# Rust's built-in test harness: `#[ignore]`, `#[ignore = "…"]`, and the same
+# inside `#[cfg_attr(…, ignore)]`.
+name = "libtest"
+language = "rust"
+skips = ["ignore"]

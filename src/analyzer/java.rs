@@ -47,14 +47,7 @@ fn walk(
                 || annotations.iter().any(|a| {
                     // `@Disabled` and `@Ignore` always skip; `@DisabledOnOs`,
                     // `@DisabledIf...` and the like are conditions.
-                    let name = a.split('(').next().unwrap_or(a).trim();
-                    matches!(
-                        name.rsplit('.').next().unwrap_or(name),
-                        "Disabled" | "@Disabled" | "Ignore" | "@Ignore"
-                    ) || matches!(
-                        name,
-                        "@org.junit.Ignore" | "@org.junit.jupiter.api.Disabled"
-                    )
+                    super::decl::annotation_skips("java", a)
                 });
 
             if is_test_method {

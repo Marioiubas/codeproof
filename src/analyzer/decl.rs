@@ -88,25 +88,36 @@ pub fn js_declaration<'a>(
     if shadowed(root) {
         return None;
     }
-    if !DECLARATION_ROOTS.contains(&root.as_str()) || bound_locally(call, root, source) {
+    // Skipping and focusing roots (`xit`, `fdescribe`) come from the
+    // framework packs (see [`crate::packs`]).
+    let root_skips = crate::packs::is_skip("javascript", root);
+    let root_focus = !root_skips && crate::packs::is_focus("javascript", root);
+    let base = DECLARATION_ROOTS.contains(&root.as_str());
+    if !(base || root_skips || root_focus) || bound_locally(call, root, source) {
         return None;
     }
     // Prefixed roots (`fit`, `xit`) are also common function names
     // (`fit(data)`), so they declare a test only with a function body.
-    let (mut suite, mut skip, mut focus, prefixed) = match root.as_str() {
-        "test" | "it" | "specify" => (false, false, false, false),
-        "xit" | "xtest" | "xspecify" => (false, true, false, true),
-        "fit" => (false, false, true, true),
-        "describe" | "context" | "suite" => (true, false, false, false),
-        "xdescribe" | "xcontext" => (true, true, false, true),
-        "fdescribe" | "fcontext" => (true, false, true, true),
-        _ => return None,
+    let (mut suite, mut skip, mut focus, prefixed) = if base {
+        (
+            matches!(root.as_str(), "describe" | "context" | "suite"),
+            false,
+            false,
+            false,
+        )
+    } else {
+        let lower = root.to_ascii_lowercase();
+        let suite = ["describe", "context", "suite"]
+            .iter()
+            .any(|s| lower.ends_with(s));
+        (suite, root_skips, root_focus, true)
     };
     let mut todo = false;
     for (i, m) in modifiers.iter().enumerate() {
+        let dotted = format!(".{m}");
         match m.as_str() {
-            "only" => focus = true,
-            "skip" | "fixme" => skip = true,
+            _ if crate::packs::is_skip("javascript", &dotted) => skip = true,
+            _ if crate::packs::is_focus("javascript", &dotted) => focus = true,
             "todo" => todo = true,
             // Playwright's `test.describe(...)` and its modes.
             "describe" if i == 0 && root == "test" => suite = true,
@@ -225,23 +236,9 @@ fn js_name_text(node: Node<'_>, source: &str) -> String {
     out
 }
 
-/// The names a JS/TS test or suite declaration starts with.
-const DECLARATION_ROOTS: &[&str] = &[
-    "test",
-    "it",
-    "specify",
-    "xit",
-    "xtest",
-    "xspecify",
-    "fit",
-    "describe",
-    "context",
-    "suite",
-    "xdescribe",
-    "xcontext",
-    "fdescribe",
-    "fcontext",
-];
+/// The names a plain JS/TS test or suite declaration starts with; the
+/// skipping and focusing ones (`xit`, `fdescribe`) are in the packs.
+const DECLARATION_ROOTS: &[&str] = &["test", "it", "specify", "describe", "context", "suite"];
 
 /// True when a function enclosing `call` binds `name` itself, as a
 /// parameter or a declaration in one of its blocks
@@ -305,11 +302,13 @@ fn bound_locally(call: Node<'_>, name: &str, source: &str) -> bool {
 /// module (`import { fit } from './model'`). Calls to those are ordinary
 /// calls. A binding inside a function body shadows nothing outside it.
 pub fn js_shadowed_roots(root: Node<'_>, source: &str) -> std::collections::BTreeSet<String> {
-    const ROOTS: &[&str] = DECLARATION_ROOTS;
     let mut out = std::collections::BTreeSet::new();
     let mut add = |n: Node<'_>| {
         let name = node_text(n, source).trim();
-        if ROOTS.contains(&name) {
+        if DECLARATION_ROOTS.contains(&name)
+            || crate::packs::is_skip("javascript", name)
+            || crate::packs::is_focus("javascript", name)
+        {
             out.insert(name.to_string());
         }
     };
@@ -406,7 +405,16 @@ pub fn rust_test_attribute(attr: &str) -> Option<TestKind> {
 /// True for `#[ignore]`, `#[ignore = "…"]` and `#[cfg_attr(cond, ignore)]`.
 pub fn rust_ignore_attribute(attr: &str) -> bool {
     let compact: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact == "#[ignore]" || compact.starts_with("#[ignore=") {
+    // `ignore` or `ignore = "…"`, by the names of the packs.
+    let skips = |a: &str| {
+        let name = a.split('=').next().unwrap_or(a);
+        !name.contains(['(', '[', ',']) && crate::packs::is_skip("rust", name)
+    };
+    if compact
+        .strip_prefix("#[")
+        .and_then(|a| a.strip_suffix(']'))
+        .is_some_and(skips)
+    {
         return true;
     }
     let Some(args) = compact
@@ -431,10 +439,16 @@ pub fn rust_ignore_attribute(attr: &str) -> bool {
         }
     }
     parts.push(&args[start..]);
-    parts
-        .iter()
-        .skip(1)
-        .any(|p| *p == "ignore" || p.starts_with("ignore="))
+    parts.iter().skip(1).any(|p| skips(p))
+}
+
+/// True when a framework pack names the annotation `a` (`@Disabled`,
+/// `@org.junit.Ignore("why")`) as a skip, by its simple or qualified name.
+pub fn annotation_skips(family: &str, a: &str) -> bool {
+    let name = a.trim().trim_start_matches('@');
+    let name = name.split('(').next().unwrap_or(name).trim();
+    crate::packs::is_skip(family, name)
+        || crate::packs::is_skip(family, name.rsplit('.').next().unwrap_or(name))
 }
 
 /// The kind of test a Java annotation declares, if any, by its simple name
@@ -649,6 +663,144 @@ pub fn rust_token_assertions(body: Node<'_>, source: &str) -> usize {
 pub struct GoTestNames {
     pub t: Vec<String>,
     pub asserters: Vec<String>,
+    /// The receiver of a testify suite method (`s` in `func (s *MySuite)
+    /// TestX()`), whose `s.Equal(...)`, `s.Require().NoError(...)` and
+    /// `s.Assert().True(...)` assert.
+    pub suites: Vec<String>,
+    /// Methods and functions the package's test files define: `s.Load()`
+    /// on a suite calls one of these, not a testify assertion.
+    pub defined: std::collections::BTreeSet<String>,
+}
+
+/// The methods of testify's `suite.Suite` that do not assert.
+const SUITE_NON_ASSERTIONS: &[&str] = &[
+    "T",
+    "SetT",
+    "SetS",
+    "Run",
+    "Require",
+    "Assert",
+    "Suite",
+    "SetupSuite",
+    "SetupTest",
+    "SetupSubTest",
+    "TearDownSuite",
+    "TearDownTest",
+    "TearDownSubTest",
+    "BeforeTest",
+    "AfterTest",
+    "HandleStats",
+];
+
+/// The local name a Go file gives testify's `suite` package, if it
+/// imports it (`suite`, or the alias).
+pub fn go_testify_suite_alias(root: Node<'_>, source: &str) -> Option<String> {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "import_spec"
+            && let Some(path) = n.child_by_field_name("path")
+            && node_text(path, source).trim().trim_matches(['"', '`'])
+                == "github.com/stretchr/testify/suite"
+        {
+            return Some(
+                n.child_by_field_name("name")
+                    .map(|a| node_text(a, source).trim().to_string())
+                    .filter(|a| !a.is_empty() && a != "_" && a != ".")
+                    .unwrap_or_else(|| "suite".to_string()),
+            );
+        }
+        // Imports come before any declaration.
+        if matches!(
+            n.kind(),
+            "function_declaration" | "method_declaration" | "type_declaration"
+        ) {
+            continue;
+        }
+        let mut w = n.walk();
+        stack.extend(n.named_children(&mut w));
+    }
+    None
+}
+
+/// The struct types a Go file declares that embed testify's
+/// `suite.Suite` (through the name the file imports the package under):
+/// their `Test*` methods are tests that `suite.Run` runs.
+pub fn go_suite_types(root: Node<'_>, source: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(alias) = go_testify_suite_alias(root, source) else {
+        return out;
+    };
+    let embedded = format!("{alias}.Suite");
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "type_spec"
+            && let (Some(name), Some(ty)) =
+                (n.child_by_field_name("name"), n.child_by_field_name("type"))
+            && ty.kind() == "struct_type"
+        {
+            let mut fields = vec![ty];
+            let mut embeds = false;
+            while let Some(f) = fields.pop() {
+                if f.kind() == "field_declaration" {
+                    // An embedded field has a type and no name.
+                    if f.child_by_field_name("name").is_none()
+                        && f.child_by_field_name("type").is_some_and(|t| {
+                            let t: String = node_text(t, source)
+                                .chars()
+                                .filter(|c| !c.is_whitespace())
+                                .collect();
+                            t.trim_start_matches('*') == embedded
+                        })
+                    {
+                        embeds = true;
+                    }
+                    continue;
+                }
+                let mut w = f.walk();
+                fields.extend(f.named_children(&mut w));
+            }
+            if embeds {
+                out.insert(node_text(name, source).trim().to_string());
+            }
+        }
+        let mut w = n.walk();
+        stack.extend(n.named_children(&mut w));
+    }
+    out
+}
+
+/// For a testify suite test, `func (s *MySuite) TestX()` on one of
+/// `suites`: the receiver's name.
+pub fn go_suite_test_receiver(
+    func: Node<'_>,
+    source: &str,
+    suites: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    if func.kind() != "method_declaration" || suites.is_empty() {
+        return None;
+    }
+    let name = node_text(func.child_by_field_name("name")?, source).trim();
+    if !name.starts_with("Test") {
+        return None;
+    }
+    // `suite.Run` calls test methods with no arguments.
+    let params = func.child_by_field_name("parameters")?;
+    if params.named_child_count() != 0 {
+        return None;
+    }
+    let receiver = func.child_by_field_name("receiver")?;
+    let decl = receiver.named_child(0)?;
+    let ty: String = node_text(decl.child_by_field_name("type")?, source)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if !suites.contains(ty.trim_start_matches('*')) {
+        return None;
+    }
+    let recv = node_text(decl.child_by_field_name("name")?, source)
+        .trim()
+        .to_string();
+    (!recv.is_empty() && recv != "_").then_some(recv)
 }
 
 /// `require.New(t).Equal(...)`: what follows the constructor call, or
@@ -708,20 +860,70 @@ impl GoTestNames {
         Self {
             t: go_testing_names(func, source),
             asserters,
+            suites: Vec::new(),
+            defined: Default::default(),
         }
     }
 
-    /// `t.Error(...)`, `t.Fatalf(...)` and the like, on a testing name.
+    /// The names of a testify suite test whose receiver is `receiver`;
+    /// `defined` holds the methods the package's test files define.
+    pub fn of_suite(
+        func: Node<'_>,
+        source: &str,
+        receiver: String,
+        defined: std::collections::BTreeSet<String>,
+    ) -> Self {
+        let mut names = Self::of(func, source);
+        names.suites.push(receiver);
+        names.defined = defined;
+        names
+    }
+
+    /// `t.Error(...)`, `t.Fatalf(...)` and the like, on a testing name or
+    /// a suite's `s.T()`.
     pub fn is_failure_call(&self, callee: &str) -> bool {
-        callee.split_once('.').is_some_and(|(recv, method)| {
-            self.t.iter().any(|t| t == recv) && GO_FAILURES.contains(&method)
+        callee.rsplit_once('.').is_some_and(|(recv, method)| {
+            GO_FAILURES.contains(&method)
+                && (self.t.iter().any(|t| t == recv)
+                    || recv
+                        .strip_suffix(".T()")
+                        .is_some_and(|s| self.suites.iter().any(|x| x == s)))
         })
+    }
+
+    /// The testify method a suite assertion calls (`Equal` for
+    /// `s.Equal`, `s.Require().Equal` or `s.Assert().Equal`), or `None`.
+    fn suite_assert_method<'c>(&self, compact: &'c str) -> Option<&'c str> {
+        let (recv, rest) = compact.split_once('.')?;
+        if !self.suites.iter().any(|s| s == recv) {
+            return None;
+        }
+        let method = rest
+            .strip_prefix("Require().")
+            .or_else(|| rest.strip_prefix("Assert()."))
+            .unwrap_or(rest);
+        let testify = !method.is_empty()
+            && !method.contains(['.', '('])
+            && method.starts_with(|c: char| c.is_ascii_uppercase())
+            && !SUITE_NON_ASSERTIONS.contains(&method)
+            && !self.defined.contains(method);
+        testify.then_some(method)
+    }
+
+    /// `suite.Run(t, new(MySuite))`: hands the test to a testify suite,
+    /// whose methods assert.
+    pub fn is_suite_run(&self, callee: &str, first_arg: Option<&str>) -> bool {
+        let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+        compact == "suite.Run" && first_arg.is_some_and(|a| self.is_t(a.trim()))
     }
 
     /// A testify assertion: `assert.Equal(t, …)`, or a method on an object
     /// from `assert.New(t)`. The constructors themselves assert nothing.
     pub fn is_assert_call(&self, callee: &str) -> bool {
         let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+        if self.suite_assert_method(&compact).is_some() {
+            return true;
+        }
         if let Some(method) = chained_assert_method(&compact) {
             return !method.contains('.');
         }
@@ -745,6 +947,18 @@ impl GoTestNames {
         let compact: String = call_text.chars().filter(|c| !c.is_whitespace()).collect();
         if let Some(rest) = chained_assert_method(&compact) {
             return format!("assert.{}", rest.replacen('(', "(_,", 1));
+        }
+        // `s.Equal(a, b)`, `s.Require().Equal(a, b)`: no leading `t`.
+        let skip = self
+            .suites
+            .iter()
+            .flat_map(|s| [format!("{s}.Require()."), format!("{s}.Assert().")])
+            .find(|p| compact.starts_with(p.as_str()))
+            .map_or(0, |p| p.len());
+        if let Some(open) = compact[skip..].find('(').map(|i| i + skip)
+            && let Some(method) = self.suite_assert_method(&compact[..open])
+        {
+            return format!("assert.{method}(_,{}", &compact[open + 1..]);
         }
         if let Some((recv, rest)) = compact.split_once('.')
             && self.asserters.iter().any(|a| a == recv)

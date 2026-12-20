@@ -31,14 +31,29 @@ pub(super) fn visit_go_tests(
             .child_by_field_name("name")
             .map(|n| node_text(n, source).trim())
             .unwrap_or("");
-        let is_go_test = (file.ends_with("_test.go") || Language::is_test_file(Path::new(file)))
+        let in_test_file = file.ends_with("_test.go") || Language::is_test_file(Path::new(file));
+        let suite_receiver = in_test_file
+            .then(|| {
+                crate::analyzer::decl::go_suite_test_receiver(node, source, &helpers.go_suites)
+            })
+            .flatten();
+        let is_go_test = in_test_file
             && fn_name.starts_with("Test")
-            && node
-                .child_by_field_name("parameters")
-                .is_some_and(|p| node_text(p, source).contains("testing.T"));
+            && (suite_receiver.is_some()
+                || node
+                    .child_by_field_name("parameters")
+                    .is_some_and(|p| node_text(p, source).contains("testing.T")));
 
         if is_go_test && let Some(body) = node.child_by_field_name("body") {
-            let names = crate::analyzer::decl::GoTestNames::of(node, source);
+            let names = match suite_receiver {
+                Some(r) => crate::analyzer::decl::GoTestNames::of_suite(
+                    node,
+                    source,
+                    r,
+                    helpers.go_suite_methods(),
+                ),
+                None => crate::analyzer::decl::GoTestNames::of(node, source),
+            };
             analyze_go_test_body(body, source, file, fn_name, helpers, names, out);
             return;
         }
@@ -324,10 +339,13 @@ pub(super) fn record_go_helper_assertion<'a>(
     let Some(func) = call.child_by_field_name("function") else {
         return false;
     };
-    if !state
-        .helpers
-        .is_asserting_call(node_text(func, source).trim())
-    {
+    let callee = node_text(func, source).trim();
+    // `suite.Run(t, new(MySuite))` hands the test to the suite's methods.
+    let first_arg = call
+        .child_by_field_name("arguments")
+        .and_then(|a| a.named_child(0))
+        .map(|a| node_text(a, source));
+    if !state.helpers.is_asserting_call(callee) && !state.names.is_suite_run(callee, first_arg) {
         return false;
     }
     let mut ids = Vec::new();

@@ -1,0 +1,5 @@
+# JUnit on Kotlin: `@Disabled` and `@Ignore` skip. Kotest's `x`/`f` prefixes
+# and `!`/`f:` name prefixes are read in code.
+name = "junit-kotlin"
+language = "kotlin"
+skips = ["Disabled", "Ignore"]
