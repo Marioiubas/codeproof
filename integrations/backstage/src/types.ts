@@ -13,8 +13,9 @@ export interface FleetPoint {
   passed: number;
   pass_rate: number | null;
   integrity: 'signed' | 'sealed' | 'unverified' | 'broken';
-  digest: string;
-  anchor: Anchor;
+  /** Absent in reports from CodeProof before 0.34. */
+  digest?: string;
+  anchor?: Anchor;
   log_seq?: number;
 }
 
@@ -27,8 +28,8 @@ export interface FleetRepository {
   history: FleetPoint[];
   skipped: string[];
   /** What decided `latest`: only `log` and `signed` are anchored. */
-  latest_basis: Anchor;
-  unanchored: number;
+  latest_basis?: Anchor;
+  unanchored?: number;
 }
 
 export interface FleetReport {

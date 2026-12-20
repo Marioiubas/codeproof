@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "0.34.0"
+version = "0.35.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -48,6 +48,7 @@ tree-sitter-c-sharp = { version = "0.24", optional = true }
 tree-sitter-ruby = { version = "0.23", optional = true }
 wait-timeout = "0.2"
 serde_ignored = "0.1"
+schemars = { version = "1.2", features = ["jiff02"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -68,3 +69,6 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
+
+[dev-dependencies]
+jsonschema = { version = "0.66", default-features = false }

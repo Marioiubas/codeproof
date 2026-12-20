@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "codeproof-fleet/1";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Point {
     pub generated_at: String,
     pub file: String,
@@ -81,7 +81,7 @@ impl FleetOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RepoSummary {
     pub name: String,
     pub directory: String,
@@ -101,7 +101,7 @@ pub struct RepoSummary {
     pub unanchored: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FleetReport {
     pub schema: String,
     pub generated_at: String,

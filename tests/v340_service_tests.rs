@@ -129,7 +129,10 @@ fn metric(m: &str, name: &str) -> Option<f64> {
 // @req(CP-62)
 #[test]
 fn an_analysis_past_its_deadline_is_inconclusive_and_the_worker_is_reclaimed() {
-    let dir = small_project();
+    // Large enough that no machine scans it within the 1 ms deadline: a
+    // one-file project could finish in time on a fast, idle runner and
+    // rightly get its 200.
+    let dir = large_project(40);
     let cfg = HttpConfig {
         tenants: vec![tenant("a", TA, 4)],
         limits: Limits {

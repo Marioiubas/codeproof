@@ -1,0 +1,673 @@
+//! The rule registry: the one table every rule's metadata comes from.
+//!
+//! README's rule table, `docs/RULES.md`, `codeproof explain`, `codeproof
+//! rules` and the SARIF `tool.driver.rules` are all generated from [`RULES`].
+//! [`FindingKind`]'s label, id, slug, severity, remediation and examples read
+//! it too, so a rule is described in exactly one place. `codeproof rules
+//! --sync-docs . --check` (run by the test suite) fails when the generated
+//! sections of README.md or docs/RULES.md were edited by hand.
+
+use crate::model::{FindingKind, Severity};
+use serde::Serialize;
+
+/// How severe a rule's findings are by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleSeverity {
+    Critical,
+    High,
+    Medium,
+    /// A mutation-testing result (CP101), not a static finding.
+    Warning,
+    /// A file that could not be analysed at all (CP100).
+    Error,
+}
+
+impl RuleSeverity {
+    /// The label used in tables and `explain`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Critical => "Critical",
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Warning => "Warning",
+            Self::Error => "Error",
+        }
+    }
+
+    /// The SARIF `level` of a result of this rule.
+    pub fn sarif_level(self) -> &'static str {
+        match self {
+            Self::Critical | Self::High | Self::Error => "error",
+            Self::Medium | Self::Warning => "warning",
+        }
+    }
+
+    fn finding(self) -> Option<Severity> {
+        match self {
+            Self::Critical => Some(Severity::Critical),
+            Self::High => Some(Severity::High),
+            Self::Medium => Some(Severity::Medium),
+            Self::Warning | Self::Error => None,
+        }
+    }
+}
+
+/// Where a rule's evidence comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind {
+    /// The syntax tree of one file.
+    Ast,
+    /// Known credential formats in source text.
+    Secret,
+    /// Assertion data flow within a test (and TS/JS helper summaries).
+    DataFlow,
+    /// Runtime coverage of the test run.
+    Runtime,
+    /// A git diff together with runtime coverage.
+    DiffCoverage,
+    /// Mutation testing.
+    Mutation,
+    /// Whether the analysis could run at all.
+    Analysis,
+}
+
+impl EvidenceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ast => "AST",
+            Self::Secret => "Secret",
+            Self::DataFlow => "Data-Flow",
+            Self::Runtime => "Runtime",
+            Self::DiffCoverage => "Diff / Coverage",
+            Self::Mutation => "Mutation",
+            Self::Analysis => "Analysis",
+        }
+    }
+}
+
+/// Every language the analyzers read (with the optional ones built in).
+pub const ALL_LANGUAGES: &[&str] = &[
+    "Rust",
+    "TypeScript",
+    "JavaScript",
+    "Python",
+    "Go",
+    "Java",
+    "Kotlin",
+    "C#",
+    "Ruby",
+];
+const DATAFLOW_LANGUAGES: &[&str] = &["TypeScript", "JavaScript", "Rust", "Python", "Go", "Java"];
+/// Rules whose evidence is a coverage report or a diff apply to any language
+/// that report covers; an empty list means that.
+const ANY_REPORTED: &[&str] = &[];
+
+/// One rule's metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct Rule {
+    /// `CP001`..
+    pub id: &'static str,
+    /// The snake_case name used by `codeproof:ignore[...]` and in JSON.
+    pub slug: &'static str,
+    /// The human name.
+    pub name: &'static str,
+    #[serde(skip)]
+    pub kind: Option<FindingKind>,
+    pub severity: RuleSeverity,
+    pub evidence: EvidenceKind,
+    /// Languages the rule is implemented for; empty for rules that read a
+    /// coverage report or diff and so apply to whatever the report covers.
+    pub languages: &'static [&'static str],
+    /// One line: what the rule detects (the README table column).
+    pub detects: &'static str,
+    /// Why a finding matters.
+    pub rationale: &'static str,
+    /// How to fix a finding.
+    pub remediation: &'static str,
+    pub example_bad: &'static str,
+    pub example_good: &'static str,
+    /// Known false positives and limits, so a reader can judge a finding.
+    pub false_positives: &'static str,
+}
+
+impl Rule {
+    /// The language list as text.
+    pub fn languages_text(&self) -> String {
+        if self.languages.is_empty() {
+            "any language the coverage report or diff covers".into()
+        } else if self.languages == ALL_LANGUAGES {
+            "all".into()
+        } else {
+            self.languages.join(", ")
+        }
+    }
+
+    /// Whether `codeproof:ignore[...]` can suppress the rule: only
+    /// findings from per-file analysis pass through inline suppression. The
+    /// runtime findings (CP010, CP011, CP014) come from the verifier, and
+    /// CP100/CP101 from the pipeline, so a comment cannot hide them.
+    pub fn suppressible(&self) -> bool {
+        self.kind.is_some() && !matches!(self.id, "CP010" | "CP011" | "CP014")
+    }
+}
+
+/// The registry, in rule-id order. [`FindingKind::all`] is the first
+/// seventeen entries, in the same order.
+pub static RULES: &[Rule] = &[
+    Rule {
+        id: "CP001",
+        slug: "placeholder_impl",
+        name: "Placeholder Implementation",
+        kind: Some(FindingKind::PlaceholderImpl),
+        severity: RuleSeverity::Critical,
+        evidence: EvidenceKind::Ast,
+        languages: ALL_LANGUAGES,
+        detects: "`todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies",
+        rationale: "A production function that is a stub can make a requirement look implemented while it does nothing.",
+        remediation: "Replace placeholder stubs or empty bodies with full production logic.",
+        example_bad: "fn charge(cents: u64) -> bool {\n    todo!(\"implement billing\")\n}",
+        example_good: "fn charge(cents: u64) -> bool {\n    cents > 0 && submit_payment(cents).is_ok()\n}",
+        false_positives: "A TypeScript constructor whose empty body only declares parameter properties is not flagged. An empty body that is deliberate (a no-op hook) is flagged; suppress it with `codeproof:ignore[placeholder_impl]`.",
+    },
+    Rule {
+        id: "CP002",
+        slug: "skipped_test",
+        name: "Skipped Test",
+        kind: Some(FindingKind::SkippedTest),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::Ast,
+        languages: ALL_LANGUAGES,
+        detects: "`#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`",
+        rationale: "A skipped test is evidence of nothing, but it still looks like coverage of its requirement.",
+        remediation: "Re-enable the skipped test and fix the underlying flakiness or assertion.",
+        example_bad: "#[test]\n#[ignore]\nfn test_tenant_isolation() { ... }",
+        example_good: "#[test]\nfn test_tenant_isolation() {\n    assert!(!can_read(\"tenant-a\", \"tenant-b\"));\n}",
+        false_positives: "Skips that depend on the platform at run time (for example `pytest.mark.skipif`) are flagged even when the test runs on the CI platform.",
+    },
+    Rule {
+        id: "CP003",
+        slug: "assertionless_test",
+        name: "Assertionless Test",
+        kind: Some(FindingKind::AssertionlessTest),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::Ast,
+        languages: ALL_LANGUAGES,
+        detects: "Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …)",
+        rationale: "A test without an assertion passes whatever the code does.",
+        remediation: "Add meaningful behavioral assertions verifying observable outputs or errors.",
+        example_bad: "#[test]\nfn test_smoke() {\n    let _ = compute(42);\n}",
+        example_good: "#[test]\nfn test_smoke() {\n    assert_eq!(compute(42), 84);\n}",
+        false_positives: "Assertions inside a project's own helper are counted only when the helper is recognised (TS/JS helpers are followed across files); other custom assertion helpers can make a test look assertionless.",
+    },
+    Rule {
+        id: "CP004",
+        slug: "tautological_assertion",
+        name: "Tautological Assertion",
+        kind: Some(FindingKind::TautologicalAssertion),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::Ast,
+        languages: ALL_LANGUAGES,
+        detects: "Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals(\"msg\", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal",
+        rationale: "An assertion that cannot fail checks nothing about the code under test.",
+        remediation: "Replace tautological assertions with assertions comparing computed outputs to expected values.",
+        example_bad: "#[test]\nfn test_valid() {\n    assert!(true);\n}",
+        example_good: "#[test]\nfn test_valid() {\n    assert!(!is_session_valid(200, 100));\n}",
+        false_positives: "Comparing an expression with itself is flagged even when the expression has side effects (for example two calls of a random generator).",
+    },
+    Rule {
+        id: "CP005",
+        slug: "swallowed_error",
+        name: "Swallowed Error",
+        kind: Some(FindingKind::SwallowedError),
+        severity: RuleSeverity::Medium,
+        evidence: EvidenceKind::Ast,
+        languages: ALL_LANGUAGES,
+        detects: "Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}`",
+        rationale: "An error that is caught and dropped turns a failure into silent success.",
+        remediation: "Propagate, return, or handle the error instead of silently discarding it.",
+        example_bad: "match save_order() {\n    Ok(_) => {}\n    Err(_) => {}\n}",
+        example_good: "save_order().map_err(|e| log_and_propagate(e))?;",
+        false_positives: "A handler that is empty on purpose (best-effort cleanup) is flagged; suppress it with `codeproof:ignore[swallowed_error]` and say why.",
+    },
+    Rule {
+        id: "CP006",
+        slug: "mocked_production",
+        name: "Mocked Production Logic",
+        kind: Some(FindingKind::MockedProduction),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::Ast,
+        languages: ALL_LANGUAGES,
+        detects: "Production symbols prefixed with `mock`/`fake`/`stub` outside test paths",
+        rationale: "Mock or fake logic in production code can stand in for the real behaviour a requirement needs.",
+        remediation: "Remove mock/fake/stub helper logic from production source modules.",
+        example_bad: "pub fn stub_payment_gateway() -> bool { true }",
+        example_good: "pub fn charge_gateway(client: &impl Gateway) -> Result<(), Error> { client.charge() }",
+        false_positives: "The rule reads names only: a production test-support module outside a test path, or a domain word starting with `fake`, is flagged.",
+    },
+    Rule {
+        id: "CP007",
+        slug: "hardcoded_secret",
+        name: "Hardcoded Secret",
+        kind: Some(FindingKind::HardcodedSecret),
+        severity: RuleSeverity::Critical,
+        evidence: EvidenceKind::Secret,
+        languages: ALL_LANGUAGES,
+        detects: "Embedded private keys, cloud keys, and token literals in production files",
+        rationale: "A credential in source is readable by everyone with the repository, and outlives its rotation in history.",
+        remediation: "Remove the embedded credential and load it from environment variables or a secret manager.",
+        example_bad: "const KEY: &str = \"sk_...redacted...\";",
+        example_good: "let key = std::env::var(\"API_KEY\")?;",
+        false_positives: "Only known formats are matched (PEM private keys and `sk-`, `ghp_` and `AKIA` tokens); other secrets are missed. Lines starting with `//` or `#` are skipped. A documented example key in production code is flagged.",
+    },
+    Rule {
+        id: "CP008",
+        slug: "excessive_mocking",
+        name: "Excessive Mocking",
+        kind: Some(FindingKind::ExcessiveMocking),
+        severity: RuleSeverity::Medium,
+        evidence: EvidenceKind::Ast,
+        languages: &["TypeScript", "JavaScript", "Python"],
+        detects: "Heavy mock setup within a single test case",
+        rationale: "A test that mocks most collaborators checks the mocks' wiring more than the code's behaviour.",
+        remediation: "Reduce mock stubbing and assert real behavior with fewer mocked collaborators.",
+        example_bad: "test(\"flow\", () => {\n  jest.mock(\"./db\");\n  jest.fn().mockReturnValue(true);\n});",
+        example_good: "test(\"flow\", () => {\n  const out = runFlow(inMemoryRepo());\n  expect(out.status).toBe(\"paid\");\n});",
+        false_positives: "The rule counts mock calls; it cannot tell an expensive external boundary (which should be mocked) from a collaborator that should be real.",
+    },
+    Rule {
+        id: "CP009",
+        slug: "disconnected_assertion",
+        name: "Disconnected Assertion",
+        kind: Some(FindingKind::DisconnectedAssertion),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::DataFlow,
+        languages: DATAFLOW_LANGUAGES,
+        detects: "Assertions depending solely on local constants, literals, or pure fixture helpers",
+        rationale: "An assertion whose value never came from production code passes whatever that code does.",
+        remediation: "Assert values derived from calling production symbols rather than pure local constants or literals.",
+        example_bad: "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  const x = 2 + 2;\n  expect(x).toBe(4);\n});",
+        example_good: "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  const res = verifyToken(expiredToken);\n  expect(res.valid).toBe(false);\n});",
+        false_positives: "The data flow is intraprocedural (plus TS/JS helper summaries): a value produced by production code through a path the analysis does not follow can look disconnected.",
+    },
+    Rule {
+        id: "CP010",
+        slug: "requirement_code_never_executed",
+        name: "Requirement Code Never Executed",
+        kind: Some(FindingKind::RequirementCodeNeverExecuted),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::Runtime,
+        languages: ANY_REPORTED,
+        detects: "Requirement-mapped production file with 0 executed lines in runtime coverage",
+        rationale: "Tests that never run the code mapped to a requirement are not evidence for it.",
+        remediation: "Ensure requirement-mapped tests execute the mapped production source files at runtime.",
+        example_bad: "/* Mapped file src/expiry.ts has 0 executed lines in runtime coverage */",
+        example_good: "/* Run runtime coverage tests that exercise every mapped requirement file */",
+        false_positives: "Needs a coverage report; a report that does not include the file (wrong source root) reads as never executed.",
+    },
+    Rule {
+        id: "CP011",
+        slug: "critical_branch_not_exercised",
+        name: "Critical Branch Not Exercised",
+        kind: Some(FindingKind::CriticalBranchNotExercised),
+        severity: RuleSeverity::Medium,
+        evidence: EvidenceKind::Runtime,
+        languages: ANY_REPORTED,
+        detects: "Requirement branch coverage below `[requirements.evidence].min_branch_coverage`",
+        rationale: "Untested branches of requirement code are where its error and boundary behaviour lives.",
+        remediation: "Add test cases exercising uncovered conditional branches in requirement-mapped files.",
+        example_bad: "/* Mapped file src/auth.ts has branch coverage below threshold */",
+        example_good: "/* Add positive and negative branch tests exercising error and boundary paths */",
+        false_positives: "Branch counts come from the coverage tool; defensive branches that cannot be reached count against the threshold.",
+    },
+    Rule {
+        id: "CP012",
+        slug: "ignored_production_return",
+        name: "Ignored Production Return",
+        kind: Some(FindingKind::IgnoredProductionReturn),
+        severity: RuleSeverity::Medium,
+        evidence: EvidenceKind::DataFlow,
+        languages: DATAFLOW_LANGUAGES,
+        detects: "Production call whose return value is discarded without asserting derived state",
+        rationale: "Calling production code and ignoring what it returns only shows that it did not crash.",
+        remediation: "Bind the production call result and assert on its returned value or thrown error.",
+        example_bad: "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  verifyToken(expiredToken);\n  expect(1 + 1).toBe(2);\n});",
+        example_good: "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  const res = verifyToken(expiredToken);\n  expect(res.error).toBe(\"TOKEN_EXPIRED\");\n});",
+        false_positives: "A call made for its side effect, whose effect is then asserted through another value the analysis does not connect, can be flagged.",
+    },
+    Rule {
+        id: "CP013",
+        slug: "critical_behavior_hidden_behind_mocks",
+        name: "Critical Behavior Hidden Behind Mocks",
+        kind: Some(FindingKind::CriticalBehaviorHiddenBehindMocks),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::DataFlow,
+        languages: &["TypeScript", "JavaScript", "Python"],
+        detects: "Test mocks/patches the module under test and asserts only mocked results",
+        rationale: "Asserting the return value of a mock of the module under test checks the mock, not the module.",
+        remediation: "Test real production logic or an isolated in-memory boundary rather than asserting mocked return values of the module under test.",
+        example_bad: "import { chargeCard } from \"./billing\";\nvi.mock(\"./billing\");\ntest(\"charges\", () => {\n  expect(chargeCard(100)).toBe(true);\n});",
+        example_good: "import { chargeCard } from \"./billing\";\ntest(\"charges\", () => {\n  const res = chargeCard(100, fakeGateway);\n  expect(res.settled).toBe(true);\n});",
+        false_positives: "Partial mocks that keep the asserted function real can be flagged when the mock target names the whole module.",
+    },
+    Rule {
+        id: "CP014",
+        slug: "stale_requirement_evidence",
+        name: "Stale Requirement Evidence",
+        kind: Some(FindingKind::StaleRequirementEvidence),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::DiffCoverage,
+        languages: ANY_REPORTED,
+        detects: "Mapped production file changed under `--diff` without passing tests or covered lines",
+        rationale: "Evidence gathered before a change says nothing about the changed lines.",
+        remediation: "Re-run tests and runtime coverage covering the changed production files/lines mapped to this requirement.",
+        example_bad: "/* Production file src/auth.ts changed relative to HEAD while runtime tests were skipped or changed lines had 0 coverage */",
+        example_good: "/* Run `codeproof verify --diff HEAD --collect-coverage` and ensure changed lines are executed by passing tests */",
+        false_positives: "Changed lines that are comments or formatting count as changed; with zero coverage hits on them the requirement is flagged.",
+    },
+    Rule {
+        id: "CP015",
+        slug: "weak_oracle",
+        name: "Weak Oracle",
+        kind: Some(FindingKind::WeakOracle),
+        severity: RuleSeverity::Medium,
+        evidence: EvidenceKind::Ast,
+        languages: &[
+            "TypeScript",
+            "JavaScript",
+            "Rust",
+            "Python",
+            "Go",
+            "Java",
+            "Kotlin",
+        ],
+        detects: "Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`)",
+        rationale: "Checking only that a value exists or that a call succeeded passes for almost any wrong value.",
+        remediation: "Assert on the value itself (equality, error kind, state change), not only that it exists or succeeded.",
+        example_bad: "#[test]\nfn parses_token() {\n    assert!(parse(\"a.b.c\").is_ok());\n}",
+        example_good: "#[test]\nfn parses_token() {\n    assert_eq!(parse(\"a.b.c\").unwrap().subject, \"b\");\n}",
+        false_positives: "Type checks (`toBeInstanceOf`, `isinstance`) are deliberately not weak. A test whose point is only that a call succeeds (a smoke test) is flagged.",
+    },
+    Rule {
+        id: "CP016",
+        slug: "focused_test",
+        name: "Focused Test",
+        kind: Some(FindingKind::FocusedTest),
+        severity: RuleSeverity::High,
+        evidence: EvidenceKind::Ast,
+        languages: &["TypeScript", "JavaScript", "Kotlin", "Ruby"],
+        detects: "`.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped",
+        rationale: "A focused test silently stops every other test in its file from running.",
+        remediation: "Remove `.only`/`fit`/`fdescribe` so every test in the file runs again.",
+        example_bad: "it.only(\"charges the card\", () => {\n  expect(charge(100).ok).toBe(true);\n});\nit(\"refunds\", () => { /* never runs */ });",
+        example_good: "it(\"charges the card\", () => {\n  expect(charge(100).ok).toBe(true);\n});\nit(\"refunds\", () => { /* runs */ });",
+        false_positives: "Focus that a runner ignores (for example `--forbid-only` in CI fails the run instead) is still flagged.",
+    },
+    Rule {
+        id: "CP017",
+        slug: "unawaited_assertion",
+        name: "Unawaited Assertion",
+        kind: Some(FindingKind::UnawaitedAssertion),
+        severity: RuleSeverity::Medium,
+        evidence: EvidenceKind::Ast,
+        languages: &["TypeScript", "JavaScript"],
+        detects: "`expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked",
+        rationale: "An assertion on a promise that is not awaited runs after the test has already passed.",
+        remediation: "`await` or `return` the `.resolves`/`.rejects` assertion so the test waits for it.",
+        example_bad: "it(\"loads\", () => {\n  expect(load(\"a\")).resolves.toEqual({ id: \"a\" });\n});",
+        example_good: "it(\"loads\", async () => {\n  await expect(load(\"a\")).resolves.toEqual({ id: \"a\" });\n});",
+        false_positives: "A promise assertion collected into an array and awaited later with `Promise.all` is flagged.",
+    },
+    Rule {
+        id: "CP100",
+        slug: "unanalysed_file",
+        name: "Unanalysed File",
+        kind: None,
+        severity: RuleSeverity::Error,
+        evidence: EvidenceKind::Analysis,
+        languages: ALL_LANGUAGES,
+        detects: "File whose syntax tree is too deep to walk safely, so its findings are unknown",
+        rationale: "A file that could not be analysed is never reported as clean.",
+        remediation: "Split or simplify the file so it can be analysed.",
+        example_bad: "/* A generated file nesting expressions thousands of levels deep */",
+        example_good: "/* The same data as a flat table, or the file excluded from analysis */",
+        false_positives: "None: the rule reports that the analysis did not run, not a defect.",
+    },
+    Rule {
+        id: "CP101",
+        slug: "surviving_mutant",
+        name: "Surviving Mutant",
+        kind: None,
+        severity: RuleSeverity::Warning,
+        evidence: EvidenceKind::Mutation,
+        languages: ALL_LANGUAGES,
+        detects: "AST-guided mutant not killed by the test suite",
+        rationale: "An AST-guided mutation in production code was not killed by any test, so no test checks that condition or value.",
+        remediation: "Add a boundary or behavioral test asserting the exact condition or branch.",
+        example_bad: "/* `password.len() >= 8` mutated to `password.len() > 8` survives if no test passes an 8-char password. */",
+        example_good: "#[test]\nfn accepts_eight_characters() {\n    assert!(valid_password(\"12345678\"));\n}",
+        false_positives: "Equivalent mutants (a change with no observable effect) survive every test; they are reported like any other survivor.",
+    },
+];
+
+/// The registry entry of a finding kind.
+pub fn for_kind(kind: FindingKind) -> &'static Rule {
+    RULES
+        .iter()
+        .find(|r| r.kind == Some(kind))
+        .expect("every FindingKind has a registry entry")
+}
+
+/// Looks a rule up by id (`CP001`, case-insensitive) or slug.
+pub fn lookup(key: &str) -> Option<&'static Rule> {
+    let key = key.trim();
+    RULES
+        .iter()
+        .find(|r| r.id.eq_ignore_ascii_case(key) || r.slug.eq_ignore_ascii_case(key))
+}
+
+/// The id range for messages (`CP001`..`CP017`, `CP100`, `CP101`).
+pub fn id_summary() -> String {
+    let finding: Vec<&str> = RULES
+        .iter()
+        .filter(|r| r.kind.is_some())
+        .map(|r| r.id)
+        .collect();
+    let others: Vec<String> = RULES
+        .iter()
+        .filter(|r| r.kind.is_none())
+        .map(|r| format!("`{}`", r.id))
+        .collect();
+    format!(
+        "`{}`..`{}`, {}",
+        finding.first().copied().unwrap_or_default(),
+        finding.last().copied().unwrap_or_default(),
+        others.join(", ")
+    )
+}
+
+impl FindingKind {
+    /// This kind's registry entry.
+    pub fn rule(&self) -> &'static Rule {
+        for_kind(*self)
+    }
+}
+
+pub(crate) fn default_severity(kind: FindingKind) -> Severity {
+    kind.rule()
+        .severity
+        .finding()
+        .expect("finding rules have a finding severity")
+}
+
+/// The SARIF `tool.driver.rules` array: one entry per registry rule.
+pub fn sarif_rules() -> Vec<serde_json::Value> {
+    RULES
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "name": r.slug,
+                "shortDescription": { "text": r.name },
+                "fullDescription": { "text": format!("{} {}", r.detects, r.rationale) },
+                "help": { "text": r.remediation },
+                "defaultConfiguration": { "level": r.severity.sarif_level() },
+                "properties": {
+                    "slug": r.slug,
+                    "evidence": r.evidence.label(),
+                    "tags": [r.evidence.label()],
+                },
+            })
+        })
+        .collect()
+}
+
+fn md_cell(s: &str) -> String {
+    s.replace('|', "\\|").replace('\n', " ")
+}
+
+/// The README rule table (generated between the `rules` markers).
+pub fn render_readme_table() -> String {
+    let mut out = String::from(
+        "| Rule | Slug | Severity | Category | What It Detects |\n|---|---|---|---|---|\n",
+    );
+    for r in RULES {
+        out.push_str(&format!(
+            "| `{}` | `{}` | {} | {} | {} |\n",
+            r.id,
+            r.slug,
+            r.severity.label(),
+            r.evidence.label(),
+            md_cell(r.detects)
+        ));
+    }
+    out
+}
+
+/// The whole of `docs/RULES.md`.
+pub fn render_rules_md() -> String {
+    let mut out = String::from(
+        "# CodeProof rules\n\n<!-- Generated by `codeproof rules --sync-docs .` from src/rules.rs. Do not edit by hand: the test suite fails when this file and the registry differ. -->\n\n",
+    );
+    out.push_str(&render_readme_table());
+    for r in RULES {
+        out.push_str(&format!("\n## {} {}\n\n", r.id, r.name));
+        out.push_str(&format!(
+            "- **Slug:** `{}`\n- **Severity:** {}\n- **Evidence:** {}\n- **Languages:** {}\n",
+            r.slug,
+            r.severity.label(),
+            r.evidence.label(),
+            r.languages_text()
+        ));
+        if r.suppressible() {
+            out.push_str(&format!(
+                "- **Suppress:** `codeproof:ignore[{}]` on the line or the line above\n",
+                r.slug
+            ));
+        }
+        out.push_str(&format!(
+            "\n**Detects.** {}\n\n**Why it matters.** {}\n\n**Fix.** {}\n\n**False positives and limits.** {}\n",
+            r.detects, r.rationale, r.remediation, r.false_positives
+        ));
+        out.push_str(&format!(
+            "\nBad:\n\n```text\n{}\n```\n\nGood:\n\n```text\n{}\n```\n",
+            r.example_bad, r.example_good
+        ));
+    }
+    out
+}
+
+const README_BEGIN: &str = "<!-- BEGIN GENERATED: rules (codeproof rules --sync-docs .) -->\n";
+const README_END: &str = "<!-- END GENERATED: rules -->";
+
+/// README.md with its generated rule table replaced by the registry's.
+pub fn sync_readme(readme: &str) -> anyhow::Result<String> {
+    // A README with Windows line endings is synced in LF and written back
+    // with CRLF, so the check does not depend on the checkout's settings.
+    if readme.contains("\r\n") {
+        let synced = sync_readme(&readme.replace("\r\n", "\n"))?;
+        return Ok(synced.replace('\n', "\r\n"));
+    }
+    let begin_marker = README_BEGIN.trim_end();
+    if readme.matches(begin_marker).count() > 1 {
+        anyhow::bail!(
+            "README.md has more than one `{begin_marker}` marker; keep one generated rule table"
+        );
+    }
+    let start = readme
+        .find(README_BEGIN)
+        .ok_or_else(|| anyhow::anyhow!("README.md has no `{}` marker", README_BEGIN.trim_end()))?;
+    let body_start = start + README_BEGIN.len();
+    let end_rel = readme[body_start..]
+        .find(README_END)
+        .ok_or_else(|| anyhow::anyhow!("README.md has no `{README_END}` marker"))?;
+    let mut out = String::with_capacity(readme.len());
+    out.push_str(&readme[..body_start]);
+    out.push_str(&render_readme_table());
+    out.push_str(&readme[body_start + end_rel..]);
+    Ok(out)
+}
+
+/// The generated documentation files under `root`: (path, expected content).
+pub fn generated_docs(root: &std::path::Path) -> anyhow::Result<Vec<(std::path::PathBuf, String)>> {
+    let readme_path = root.join("README.md");
+    let readme = std::fs::read_to_string(&readme_path)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", readme_path.display()))?;
+    Ok(vec![
+        (readme_path, sync_readme(&readme)?),
+        (root.join("docs").join("RULES.md"), render_rules_md()),
+    ])
+}
+
+/// Writes the generated docs, or with `check` reports the ones that differ
+/// from the registry without writing. Returns the paths that differed.
+pub fn sync_docs(root: &std::path::Path, check: bool) -> anyhow::Result<Vec<std::path::PathBuf>> {
+    let mut stale = Vec::new();
+    for (path, want) in generated_docs(root)? {
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        if have != want {
+            if !check {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&path, &want)?;
+            }
+            stale.push(path);
+        }
+    }
+    Ok(stale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_finding_kind_has_one_entry_in_order() {
+        let kinds: Vec<FindingKind> = RULES.iter().filter_map(|r| r.kind).collect();
+        assert_eq!(kinds, FindingKind::all());
+        let mut ids: Vec<&str> = RULES.iter().map(|r| r.id).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "rule ids are unique");
+        assert_eq!(
+            RULES.iter().map(|r| r.id).collect::<Vec<_>>(),
+            ids,
+            "in id order"
+        );
+        let mut slugs: Vec<&str> = RULES.iter().map(|r| r.slug).collect();
+        slugs.sort();
+        slugs.dedup();
+        assert_eq!(slugs.len(), n, "slugs are unique");
+    }
+
+    #[test]
+    fn lookup_by_id_and_slug() {
+        assert_eq!(lookup("cp016").unwrap().slug, "focused_test");
+        assert_eq!(lookup("weak_oracle").unwrap().id, "CP015");
+        assert!(lookup("CP999").is_none());
+        assert_eq!(id_summary(), "`CP001`..`CP017`, `CP100`, `CP101`");
+    }
+}

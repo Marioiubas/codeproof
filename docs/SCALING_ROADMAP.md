@@ -708,6 +708,18 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 **Risks**
 - Schemas freeze mistakes. Mitigation: this release is the last chance to change them. The adversarial pass reviews the schemas themselves, not only the code.
 
+**Status: shipped.** Deviations:
+- Version fields keep their frozen names instead of all becoming `schema_version`: `schema` (pack bundle, log entry, checkpoint, fleet report), `version` (approval) and `detail.spec` (envelope). Renaming them would break every existing reader. Each schema names its field in `x-codeproof-version-field`, and `codeproof schema --list` lists them. Policies and pack manifests, which had no version, gain an optional `schema_version`.
+- v1alpha1 is deprecated rather than removed: under the new DEPRECATION.md it must warn for two minor releases, so it may go in 0.37. v1beta1 is deprecated with it.
+- "Every artifact the test suite writes" is tested as one pipeline in a temporary directory that writes an artifact of every kind with this build, the way a user would, and validates each. The rest of the suite's outputs are not all schema-checked.
+- The 0.23–0.31 fixtures have no transparency-log or fleet artifacts: those commands arrived in 0.32. Fixtures were written by releases 0.23, 0.27, 0.31, 0.32, 0.33, 0.34 and 0.35, built from their merge commits; 0.24–0.26 and 0.28–0.30 wrote no new artifact formats.
+- Exit codes: every command has a documented row and is tested to exit 2 on a bad argument. 28 of the 38 commands have scenarios in the new test, each checked against its row; ten commands have none here (`mutate`, `check-proof`, `watch`, `bench`, `impact`, `remote`, `monitor`, `infra`, `import`, `remediation`), nor do `eval`'s verdict codes; the release tests that introduced them cover their codes.
+- Schemas exist for the eleven artifacts listed; the workspace report (`verify` at a workspace root), attestations, the pack index and lock, the golden lock and `scan`/`mutate --format json` have none yet, and DEPRECATION.md says so.
+- Readers refuse any format version newer than they write, not only a new major: digests are recomputed from known fields, so an "additive" field would make an intact record look tampered. DEPRECATION.md therefore versions every format change.
+- CI's semver baseline is the latest tag, which is v0.32.0 today because 0.33 and 0.34 were not tagged; until v0.35.0 is tagged the job compares across three minor versions and cannot fail.
+- The debug pass confirmed 13 findings, all fixed or documented before release (see the 0.35.0 changelog). Most serious: a log holding a newer-format decision was read with the decision skipped, dropping the layer-rollback floor it carried.
+- The API audit hid three internal modules (`index`, `signer`, `workspace`) with `#[doc(hidden)]` rather than making them `pub(crate)`: the binary and tests use them, and removing them would be a breaking change under semver. CI's semver job now compares with the latest release tag.
+
 ---
 
 ### v0.36.0: Accuracy I — every rule measured

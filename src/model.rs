@@ -3,7 +3,19 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Severity of an integrity or test-quality finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Critical,
@@ -25,7 +37,18 @@ impl Severity {
 
 /// Detector confidence for static, data-flow, or runtime findings.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    Default,
+    schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
@@ -46,7 +69,7 @@ impl Confidence {
 }
 
 /// Classification of static, data-flow, or behavioral integrity issues.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
     PlaceholderImpl,
@@ -69,126 +92,23 @@ pub enum FindingKind {
 }
 
 impl FindingKind {
+    // Every description below comes from the rule registry
+    // (`crate::rules::RULES`); edit a rule there, not here.
+
     pub fn label(&self) -> &'static str {
-        match self {
-            Self::PlaceholderImpl => "Placeholder Implementation",
-            Self::SkippedTest => "Skipped Test",
-            Self::AssertionlessTest => "Assertionless Test",
-            Self::TautologicalAssertion => "Tautological Assertion",
-            Self::SwallowedError => "Swallowed Error",
-            Self::MockedProduction => "Mocked Production Logic",
-            Self::HardcodedSecret => "Hardcoded Secret",
-            Self::ExcessiveMocking => "Excessive Mocking",
-            Self::DisconnectedAssertion => "Disconnected Assertion",
-            Self::RequirementCodeNeverExecuted => "Requirement Code Never Executed",
-            Self::CriticalBranchNotExercised => "Critical Branch Not Exercised",
-            Self::IgnoredProductionReturn => "Ignored Production Return",
-            Self::CriticalBehaviorHiddenBehindMocks => "Critical Behavior Hidden Behind Mocks",
-            Self::StaleRequirementEvidence => "Stale Requirement Evidence",
-            Self::WeakOracle => "Weak Oracle",
-            Self::FocusedTest => "Focused Test",
-            Self::UnawaitedAssertion => "Unawaited Assertion",
-        }
+        self.rule().name
     }
 
     pub fn rule_id(&self) -> &'static str {
-        match self {
-            Self::PlaceholderImpl => "CP001",
-            Self::SkippedTest => "CP002",
-            Self::AssertionlessTest => "CP003",
-            Self::TautologicalAssertion => "CP004",
-            Self::SwallowedError => "CP005",
-            Self::MockedProduction => "CP006",
-            Self::HardcodedSecret => "CP007",
-            Self::ExcessiveMocking => "CP008",
-            Self::DisconnectedAssertion => "CP009",
-            Self::RequirementCodeNeverExecuted => "CP010",
-            Self::CriticalBranchNotExercised => "CP011",
-            Self::IgnoredProductionReturn => "CP012",
-            Self::CriticalBehaviorHiddenBehindMocks => "CP013",
-            Self::StaleRequirementEvidence => "CP014",
-            Self::WeakOracle => "CP015",
-            Self::FocusedTest => "CP016",
-            Self::UnawaitedAssertion => "CP017",
-        }
+        self.rule().id
     }
 
     pub fn slug(&self) -> &'static str {
-        match self {
-            Self::PlaceholderImpl => "placeholder_impl",
-            Self::SkippedTest => "skipped_test",
-            Self::AssertionlessTest => "assertionless_test",
-            Self::TautologicalAssertion => "tautological_assertion",
-            Self::SwallowedError => "swallowed_error",
-            Self::MockedProduction => "mocked_production",
-            Self::HardcodedSecret => "hardcoded_secret",
-            Self::ExcessiveMocking => "excessive_mocking",
-            Self::DisconnectedAssertion => "disconnected_assertion",
-            Self::RequirementCodeNeverExecuted => "requirement_code_never_executed",
-            Self::CriticalBranchNotExercised => "critical_branch_not_exercised",
-            Self::IgnoredProductionReturn => "ignored_production_return",
-            Self::CriticalBehaviorHiddenBehindMocks => "critical_behavior_hidden_behind_mocks",
-            Self::StaleRequirementEvidence => "stale_requirement_evidence",
-            Self::WeakOracle => "weak_oracle",
-            Self::FocusedTest => "focused_test",
-            Self::UnawaitedAssertion => "unawaited_assertion",
-        }
+        self.rule().slug
     }
 
     pub fn remediation(&self) -> &'static str {
-        match self {
-            Self::PlaceholderImpl => {
-                "Replace placeholder stubs or empty bodies with full production logic."
-            }
-            Self::SkippedTest => {
-                "Re-enable the skipped test and fix the underlying flakiness or assertion."
-            }
-            Self::AssertionlessTest => {
-                "Add meaningful behavioral assertions verifying observable outputs or errors."
-            }
-            Self::TautologicalAssertion => {
-                "Replace tautological assertions with assertions comparing computed outputs to expected values."
-            }
-            Self::SwallowedError => {
-                "Propagate, return, or handle the error instead of silently discarding it."
-            }
-            Self::MockedProduction => {
-                "Remove mock/fake/stub helper logic from production source modules."
-            }
-            Self::HardcodedSecret => {
-                "Remove the embedded credential and load it from environment variables or a secret manager."
-            }
-            Self::ExcessiveMocking => {
-                "Reduce mock stubbing and assert real behavior with fewer mocked collaborators."
-            }
-            Self::DisconnectedAssertion => {
-                "Assert values derived from calling production symbols rather than pure local constants or literals."
-            }
-            Self::RequirementCodeNeverExecuted => {
-                "Ensure requirement-mapped tests execute the mapped production source files at runtime."
-            }
-            Self::CriticalBranchNotExercised => {
-                "Add test cases exercising uncovered conditional branches in requirement-mapped files."
-            }
-            Self::IgnoredProductionReturn => {
-                "Bind the production call result and assert on its returned value or thrown error."
-            }
-            Self::CriticalBehaviorHiddenBehindMocks => {
-                "Test real production logic or an isolated in-memory boundary rather than asserting mocked return values of the module under test."
-            }
-            Self::StaleRequirementEvidence => {
-                "Re-run tests and runtime coverage covering the changed production files/lines mapped to this requirement."
-            }
-            Self::WeakOracle => {
-                "Assert on the value itself (equality, error kind, state change), not only that it exists or succeeded."
-            }
-            Self::FocusedTest => {
-                "Remove `.only`/`fit`/`fdescribe` so every test in the file runs again."
-            }
-            Self::UnawaitedAssertion => {
-                "`await` or `return` the `.resolves`/`.rejects` assertion so the test waits for it."
-            }
-        }
+        self.rule().remediation
     }
 
     pub fn all() -> &'static [FindingKind] {
@@ -214,125 +134,20 @@ impl FindingKind {
     }
 
     pub fn default_severity(&self) -> Severity {
-        match self {
-            Self::PlaceholderImpl | Self::HardcodedSecret => Severity::Critical,
-            Self::SkippedTest
-            | Self::AssertionlessTest
-            | Self::TautologicalAssertion
-            | Self::MockedProduction
-            | Self::DisconnectedAssertion
-            | Self::RequirementCodeNeverExecuted
-            | Self::CriticalBehaviorHiddenBehindMocks
-            | Self::StaleRequirementEvidence
-            | Self::FocusedTest => Severity::High,
-            Self::SwallowedError
-            | Self::ExcessiveMocking
-            | Self::CriticalBranchNotExercised
-            | Self::IgnoredProductionReturn
-            | Self::WeakOracle
-            | Self::UnawaitedAssertion => Severity::Medium,
-        }
+        crate::rules::default_severity(*self)
     }
 
     pub fn example_bad(&self) -> &'static str {
-        match self {
-            Self::PlaceholderImpl => {
-                "fn charge(cents: u64) -> bool {\n    todo!(\"implement billing\")\n}"
-            }
-            Self::SkippedTest => "#[test]\n#[ignore]\nfn test_tenant_isolation() { ... }",
-            Self::AssertionlessTest => "#[test]\nfn test_smoke() {\n    let _ = compute(42);\n}",
-            Self::TautologicalAssertion => "#[test]\nfn test_valid() {\n    assert!(true);\n}",
-            Self::SwallowedError => "match save_order() {\n    Ok(_) => {}\n    Err(_) => {}\n}",
-            Self::MockedProduction => "pub fn stub_payment_gateway() -> bool { true }",
-            Self::HardcodedSecret => "const KEY: &str = \"sk_...redacted...\";",
-            Self::ExcessiveMocking => {
-                "test(\"flow\", () => {\n  jest.mock(\"./db\");\n  jest.fn().mockReturnValue(true);\n});"
-            }
-            Self::DisconnectedAssertion => {
-                "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  const x = 2 + 2;\n  expect(x).toBe(4);\n});"
-            }
-            Self::RequirementCodeNeverExecuted => {
-                "/* Mapped file src/expiry.ts has 0 executed lines in runtime coverage */"
-            }
-            Self::CriticalBranchNotExercised => {
-                "/* Mapped file src/auth.ts has branch coverage below threshold */"
-            }
-            Self::IgnoredProductionReturn => {
-                "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  verifyToken(expiredToken);\n  expect(1 + 1).toBe(2);\n});"
-            }
-            Self::CriticalBehaviorHiddenBehindMocks => {
-                "import { chargeCard } from \"./billing\";\nvi.mock(\"./billing\");\ntest(\"charges\", () => {\n  expect(chargeCard(100)).toBe(true);\n});"
-            }
-            Self::StaleRequirementEvidence => {
-                "/* Production file src/auth.ts changed relative to HEAD while runtime tests were skipped or changed lines had 0 coverage */"
-            }
-            Self::WeakOracle => {
-                "#[test]\nfn parses_token() {\n    assert!(parse(\"a.b.c\").is_ok());\n}"
-            }
-            Self::FocusedTest => {
-                "it.only(\"charges the card\", () => {\n  expect(charge(100).ok).toBe(true);\n});\nit(\"refunds\", () => { /* never runs */ });"
-            }
-            Self::UnawaitedAssertion => {
-                "it(\"loads\", () => {\n  expect(load(\"a\")).resolves.toEqual({ id: \"a\" });\n});"
-            }
-        }
+        self.rule().example_bad
     }
 
     pub fn example_good(&self) -> &'static str {
-        match self {
-            Self::PlaceholderImpl => {
-                "fn charge(cents: u64) -> bool {\n    cents > 0 && submit_payment(cents).is_ok()\n}"
-            }
-            Self::SkippedTest => {
-                "#[test]\nfn test_tenant_isolation() {\n    assert!(!can_read(\"tenant-a\", \"tenant-b\"));\n}"
-            }
-            Self::AssertionlessTest => {
-                "#[test]\nfn test_smoke() {\n    assert_eq!(compute(42), 84);\n}"
-            }
-            Self::TautologicalAssertion => {
-                "#[test]\nfn test_valid() {\n    assert!(!is_session_valid(200, 100));\n}"
-            }
-            Self::SwallowedError => "save_order().map_err(|e| log_and_propagate(e))?;",
-            Self::MockedProduction => {
-                "pub fn charge_gateway(client: &impl Gateway) -> Result<(), Error> { client.charge() }"
-            }
-            Self::HardcodedSecret => "let key = std::env::var(\"API_KEY\")?;",
-            Self::ExcessiveMocking => {
-                "test(\"flow\", () => {\n  const out = runFlow(inMemoryRepo());\n  expect(out.status).toBe(\"paid\");\n});"
-            }
-            Self::DisconnectedAssertion => {
-                "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  const res = verifyToken(expiredToken);\n  expect(res.valid).toBe(false);\n});"
-            }
-            Self::RequirementCodeNeverExecuted => {
-                "/* Run runtime coverage tests that exercise every mapped requirement file */"
-            }
-            Self::CriticalBranchNotExercised => {
-                "/* Add positive and negative branch tests exercising error and boundary paths */"
-            }
-            Self::IgnoredProductionReturn => {
-                "import { verifyToken } from \"./auth\";\ntest(\"rejects expired\", () => {\n  const res = verifyToken(expiredToken);\n  expect(res.error).toBe(\"TOKEN_EXPIRED\");\n});"
-            }
-            Self::CriticalBehaviorHiddenBehindMocks => {
-                "import { chargeCard } from \"./billing\";\ntest(\"charges\", () => {\n  const res = chargeCard(100, fakeGateway);\n  expect(res.settled).toBe(true);\n});"
-            }
-            Self::StaleRequirementEvidence => {
-                "/* Run `codeproof verify --diff HEAD --collect-coverage` and ensure changed lines are executed by passing tests */"
-            }
-            Self::WeakOracle => {
-                "#[test]\nfn parses_token() {\n    assert_eq!(parse(\"a.b.c\").unwrap().subject, \"b\");\n}"
-            }
-            Self::FocusedTest => {
-                "it(\"charges the card\", () => {\n  expect(charge(100).ok).toBe(true);\n});\nit(\"refunds\", () => { /* runs */ });"
-            }
-            Self::UnawaitedAssertion => {
-                "it(\"loads\", async () => {\n  await expect(load(\"a\")).resolves.toEqual({ id: \"a\" });\n});"
-            }
-        }
+        self.rule().example_good
     }
 }
 
 /// A concrete integrity or test-quality issue anchored to an exact AST, data-flow, or runtime span.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Finding {
     pub kind: FindingKind,
     pub severity: Severity,
@@ -398,7 +213,7 @@ pub struct FileAnalysis {
 }
 
 /// A single AST-derived code mutation candidate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Mutant {
     pub id: String,
     pub file: String,
@@ -413,7 +228,7 @@ pub struct Mutant {
 }
 
 /// Execution outcome of testing a single mutant in an isolated workspace copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MutantStatus {
     Killed,
@@ -441,7 +256,7 @@ impl MutantStatus {
 }
 
 /// Result of running the test suite against one mutant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MutantResult {
     pub mutant: Mutant,
     pub status: MutantStatus,
@@ -449,7 +264,7 @@ pub struct MutantResult {
 }
 
 /// Aggregated mutation testing metrics separating conclusive outcomes from inconclusive ones.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MutationSummary {
     pub eligible_candidates: usize,
     pub selected_candidates: usize,
@@ -476,7 +291,19 @@ pub struct MutationSummary {
 }
 
 /// Business/engineering criticality of a tracked requirement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    Default,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Criticality {
     Critical,
@@ -487,7 +314,7 @@ pub enum Criticality {
 }
 
 /// Explicit 6-state evidence status distinguishing failure from missing/inconclusive evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceStatus {
     Verified,
@@ -513,6 +340,10 @@ impl EvidenceStatus {
     }
 }
 
+/// The legacy evidence-level alias `proven`, read as `confirmed` (see
+/// [`EvidenceLevel`]); the schemas list it so they accept what serde does.
+pub(crate) const LEGACY_LEVEL_ALIAS: &str = "proven";
+
 /// How strong the evidence behind a requirement is, weakest to strongest.
 ///
 /// * `traced`: mapped tests exist and the suite passed, but individual tests
@@ -527,7 +358,18 @@ impl EvidenceStatus {
 /// verification adapters. `proven` in old configs and reports is read as
 /// `confirmed`.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    Default,
+    schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum EvidenceLevel {
@@ -551,7 +393,7 @@ impl EvidenceLevel {
 }
 
 /// Observed runtime test-execution state for a verification run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeEvidenceStatus {
     Passed,
@@ -574,7 +416,9 @@ impl RuntimeEvidenceStatus {
 }
 
 /// Whether runtime coverage attribution is file-level aggregate only or per-test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverageAttribution {
     #[default]
@@ -592,7 +436,7 @@ impl CoverageAttribution {
 }
 
 /// Per-file runtime line & branch coverage parsed from LCOV or Istanbul JSON.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FileCoverage {
     pub file: String,
     pub lines_instrumented: usize,
@@ -608,7 +452,7 @@ pub struct FileCoverage {
 }
 
 /// Aggregate runtime coverage evidence loaded for a verification run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeEvidenceSummary {
     pub source_format: String,
     pub report_path: String,
@@ -626,7 +470,7 @@ pub struct RuntimeEvidenceSummary {
 }
 
 /// One edge between a requirement/test and a production source file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExecutionEdge {
     pub requirement_id: String,
     pub test_name: String,
@@ -638,7 +482,7 @@ pub struct ExecutionEdge {
 }
 
 /// Test-to-code dependency graph separating runtime evidence from static attribution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ExecutionGraph {
     pub attribution: CoverageAttribution,
     pub edges: Vec<ExecutionEdge>,
@@ -647,7 +491,7 @@ pub struct ExecutionGraph {
 }
 
 /// Requirement-scoped mutation evidence metrics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RequirementMutationEvidence {
     pub candidates: usize,
     pub tested: usize,
@@ -661,7 +505,7 @@ pub struct RequirementMutationEvidence {
 }
 
 /// Requirement-scoped runtime line and branch coverage metrics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RequirementCoverageEvidence {
     pub attribution: CoverageAttribution,
     pub matched_files: usize,
@@ -678,7 +522,7 @@ pub struct RequirementCoverageEvidence {
 }
 
 /// Execution outcome for a configured behavioral contract check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ContractOutcome {
     Passed,
@@ -699,7 +543,7 @@ impl ContractOutcome {
 }
 
 /// Result of running a behavioral contract check against a running service or adapter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ContractResult {
     pub name: String,
     pub requirement_id: String,
@@ -711,7 +555,7 @@ pub struct ContractResult {
 }
 
 /// Traceability and evidence breakdown for one configured requirement.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RequirementResult {
     pub id: String,
     pub title: String,
@@ -737,7 +581,7 @@ pub struct RequirementResult {
 }
 
 /// Result of running the configured or auto-detected test suite.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TestRunSummary {
     pub command: String,
     pub passed: bool,
@@ -761,7 +605,7 @@ pub struct TestRunSummary {
 }
 
 /// Individual test outcomes observed in test-runner output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ObservedTests {
     /// Recognised output formats, e.g. `libtest`, `pytest`, `tap`.
     pub formats: Vec<String>,
@@ -778,7 +622,9 @@ pub struct ObservedTests {
 }
 
 /// One test result with the source file it reports.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub struct LocatedResult {
     pub name: String,
     pub file: String,
@@ -787,7 +633,7 @@ pub struct LocatedResult {
 }
 
 /// Explicit policy verdict distinguishing observed failure from inconclusive/missing evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     Pass,
@@ -806,7 +652,9 @@ impl Verdict {
 }
 
 /// Execution mode governing whether repository commands may run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
     StaticOnly,
@@ -826,7 +674,7 @@ impl ExecutionMode {
 }
 
 /// Host toolchain & execution environment fingerprint recorded in the artifact manifest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EnvironmentManifest {
     pub os: String,
     pub arch: String,
@@ -841,7 +689,7 @@ pub struct EnvironmentManifest {
 }
 
 /// Reproducible evidence manifest describing inputs, dependencies, and integrity metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ArtifactManifest {
     pub source_tree_hash: String,
     pub config_digest: String,
@@ -871,7 +719,7 @@ pub struct RemediationItem {
 }
 
 /// Cyclomatic complexity for a single production function.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FunctionComplexity {
     pub file: String,
     pub name: String,
@@ -880,7 +728,7 @@ pub struct FunctionComplexity {
 }
 
 /// Code complexity and test assertion-density metrics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct QualityMetrics {
     pub avg_assertions_per_test: f64,
     pub max_function_complexity: usize,
@@ -900,7 +748,7 @@ pub struct DiscoveredRequirement {
 }
 
 /// Detached Ed25519 signature attesting the canonical report integrity digest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ArtifactSignature {
     pub algorithm: String,
     pub key_id: String,
@@ -913,8 +761,11 @@ pub struct ArtifactSignature {
 pub const REPORT_SCHEMA_VERSION: &str = "0.8.0";
 
 /// Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct VerificationReport {
+    /// Refused on read when it names a schema this release does not read.
+    #[serde(deserialize_with = "crate::schemas::de_report_version")]
+    #[schemars(with = "String")]
     pub schema_version: String,
     pub tool_version: String,
     pub generated_at: Timestamp,

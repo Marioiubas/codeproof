@@ -19,7 +19,19 @@ use std::path::Path;
 pub const ACCEPTANCE_SCHEMA_VERSION: &str = "1.0.0";
 
 /// What kind of evidence a check is. See `ROADMAP.md` §1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum EvidenceKind {
     /// A pattern is present or absent in code or configuration as written.
@@ -48,7 +60,7 @@ impl EvidenceKind {
 }
 
 /// What is being accepted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SubjectKind {
     Software,
@@ -70,7 +82,7 @@ impl SubjectKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Subject {
     pub kind: SubjectKind,
     pub name: String,
@@ -84,7 +96,7 @@ pub struct Subject {
 
 /// Outcome of one check. `Info` records measurements without a verdict of
 /// its own; policies may still set thresholds on its measurements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckVerdict {
     Pass,
@@ -106,7 +118,7 @@ impl CheckVerdict {
 
 /// A sampled estimate. Required for statistical evidence: without `n`,
 /// trials, method and interval the estimate cannot support a decision.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Estimate {
     pub metric: String,
     pub value: f64,
@@ -153,7 +165,7 @@ impl Estimate {
 }
 
 /// One piece of acceptance evidence.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Check {
     /// Stable dotted identifier, e.g. `requirement.CP-1`, `model.accuracy`.
     pub id: String,
@@ -206,7 +218,7 @@ impl Check {
 }
 
 /// Where a report's checks came from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SourceRef {
     pub kind: String,
     pub path: String,
@@ -214,8 +226,11 @@ pub struct SourceRef {
 }
 
 /// Unified acceptance report, schema 1.0.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AcceptanceReport {
+    /// Refused on read when it names a schema this release does not read.
+    #[serde(deserialize_with = "crate::schemas::de_acceptance_version")]
+    #[schemars(with = "String")]
     pub schema_version: String,
     pub tool_version: String,
     pub generated_at: Timestamp,
@@ -234,14 +249,14 @@ pub struct AcceptanceReport {
 
 /// Seal of an acceptance report: `digest` covers the report with `seal`
 /// removed; `signature` signs the digest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ReportSeal {
     pub digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<SealSignature>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SealSignature {
     pub algorithm: String,
     pub key_id: String,
@@ -249,7 +264,7 @@ pub struct SealSignature {
 }
 
 /// How far an evidence report can be shown to be the one its producer wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Integrity {
     /// The seal holds and its signature verifies against the evidence key.
@@ -274,7 +289,7 @@ impl Integrity {
 }
 
 /// Integrity of one evidence file, as recorded in a gate decision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EvidenceIntegrity {
     pub path: String,
     pub digest: String,

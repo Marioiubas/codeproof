@@ -63,12 +63,13 @@ pub struct IntelosArgs {
     /// Public key the decision signature must verify against
     #[arg(long, requires = "decision")]
     pub verify_key: Option<PathBuf>,
-    /// Detail version: v1alpha1 (default) or v1beta1 (evidence kind, claim,
-    /// interval method, n, adjusted level, vacuity and integrity per check)
-    #[arg(long, default_value = "v1alpha1")]
+    /// Detail version: v1 (default: evidence kind, claim, interval method,
+    /// n, adjusted level, vacuity and integrity per check), or the
+    /// deprecated v1beta1 (the same under its preview name) and v1alpha1
+    #[arg(long, default_value = "v1")]
     pub detail: String,
-    /// Public key a sealed report's signature is checked against (v1beta1
-    /// integrity)
+    /// Public key a sealed report's signature is checked against (the
+    /// detail's `integrity`)
     #[arg(long, requires = "from")]
     pub evidence_key: Option<PathBuf>,
     /// Write the envelope here instead of stdout
@@ -731,14 +732,14 @@ pub fn run_export(t: ExportTarget) -> Result<ExitCode> {
         task: a.task,
         repo: a.repo,
         bind_files: a.bind,
-        v1beta1: a.detail == "v1beta1",
+        detail: intelos::DetailVersion::parse(&a.detail)?,
         integrity: None,
     };
-    if !matches!(a.detail.as_str(), "v1alpha1" | "v1beta1") {
-        anyhow::bail!("--detail must be v1alpha1 or v1beta1, not {:?}", a.detail);
+    if let Some(warning) = opts.detail.deprecation() {
+        eprintln!("warning: {warning}");
     }
     let env = match (&a.from, &a.decision) {
-        (Some(from), _) if opts.v1beta1 => {
+        (Some(from), _) if opts.detail.per_check_evidence() => {
             let (report, integrity) =
                 codeproof::accept::evidence::load_report_checked(from, a.evidence_key.as_deref())?;
             opts.integrity = Some(integrity.integrity);

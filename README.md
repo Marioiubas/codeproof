@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.34.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.35.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.34.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.35.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.34.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.35.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.34.0`)
+## Core Capabilities (`v0.35.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, Java, Kotlin (JUnit 5, Kotest, MockK), C# (xUnit, NUnit, MSTest, FluentAssertions, Shouldly, Moq, NSubstitute) and Ruby (RSpec, Minitest) (`codeproof:ignore` supported). Kotlin, C# and Ruby are cargo features (`lang-kotlin`, `lang-csharp`, `lang-ruby`), on by default; `--no-default-features` builds a binary about 44% smaller without them.
@@ -133,6 +133,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - Organisation-wide service (0.32): `codeproof api --listen … --tenants tenants.toml` serves many teams from a fixed worker pool behind a bounded queue, with per-tenant tokens, request rates and in-flight caps, per-address connection caps, `/healthz`, `/readyz` and Prometheus `/metrics`. `gate --base-policy org.toml --layer-key org.pub.pem` applies signed org and team policy layers that may only tighten, and records them in the decision. `gate --log audit.jsonl` appends each decision to a hash-chained transparency log (`audit verify-log`, signed `audit checkpoint`, `audit export --format siem`). `--revoked` refuses revoked keys. `fleet report --repos repos.txt` summarises many repositories. `scan --format github|gitlab` writes PR annotations or a GitLab Code Quality report; `codeproof lsp` serves diagnostics to editors; there are GitLab, Buildkite and pre-commit integrations. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
   - Keys and trust anchors (0.33): `--sign-key` also takes `command:<program>` (cloud KMS CLIs) and `pkcs11:<uri>` (HSMs). `--keyring keys.toml` gives each key roles and a validity window. Revocations are log entries, so earlier signatures keep their standing. Policy layers carry a `serial` and an older one is refused once a newer one is logged; `--layer-key-for NAME=PATH` binds a key to each layer. `audit cosign` and `verify-log --witnesses N` add checkpoint witnesses.
   - Service hardening (0.34): the HTTP server schedules tenants fairly by weight, answers an analysis past `--analysis-timeout` with 504 INCONCLUSIVE, accepts OIDC JWTs checked against a pinned JWKS (`--oidc-issuer/--oidc-audience/--oidc-jwks`), and writes OpenTelemetry spans (`--otel-file`; the gate records the trace id in its decision). `fleet report --log|--evidence-key` orders reports by log position or signed time, never by a self-reported time. A Backstage plugin reads the fleet report. The language server survives malformed frames and debounces edits.
+  - Frozen contracts (0.35): one rule registry (`src/rules.rs`) generates the rule table below, `explain`, [docs/RULES.md](docs/RULES.md) and SARIF rule metadata; `codeproof rules --sync-docs . --check` fails on drift. `codeproof schema` prints the JSON Schema of every artifact (committed under [`schemas/`](schemas/)). Artifacts from every release since 0.23 load, or are refused with a message naming their version. The Intelligence OS envelope defaults to detail v1. Exit codes are a tested contract ([docs/EXIT_CODES.md](docs/EXIT_CODES.md)), and [DEPRECATION.md](DEPRECATION.md) says how anything may change.
   - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
   - `eval judge --judge judge.jsonl --human human.jsonl --min-agreement 0.6 --queue review.jsonl` calibrates an LLM judge against human labels (Cohen's κ, rubric and prompt digests recorded). A judge also needs 30 calibration items (`--min-calibration-n`) in which the reviewers used both labels. Repeated labels from one reviewer count once, and the pass rate is reported with a Wilson interval. A judge below the threshold is inconclusive and its items go to the review queue, together with every item where the judge and the reviewers, or the reviewers themselves, disagree.
 
@@ -162,8 +163,9 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ## Rules Reference
 
+<!-- BEGIN GENERATED: rules (codeproof rules --sync-docs .) -->
 | Rule | Slug | Severity | Category | What It Detects |
-| --- | --- | --- | --- | --- |
+|---|---|---|---|---|
 | `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies |
 | `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)` |
 | `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …) |
@@ -181,9 +183,11 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | `CP015` | `weak_oracle` | Medium | AST | Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`) |
 | `CP016` | `focused_test` | High | AST | `.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped |
 | `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked |
+| `CP100` | `unanalysed_file` | Error | Analysis | File whose syntax tree is too deep to walk safely, so its findings are unknown |
 | `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
+<!-- END GENERATED: rules -->
 
-Run `codeproof explain <RULE|all>` for remediation guidance and examples.
+Run `codeproof explain <RULE|all>` for remediation guidance and examples; [docs/RULES.md](docs/RULES.md) lists every rule's languages and known false positives. This table, `explain`, docs/RULES.md and the SARIF rule metadata are all generated from one registry (`src/rules.rs`).
 
 ---
 
@@ -248,7 +252,7 @@ members = ["services/api", "libs/core"]
 | `2` | Usage or runtime error (for example a project path that does not exist) |
 | `3` | **INCONCLUSIVE**: evidence is missing (no tests, tests not run, mapped tests never observed running, mutation skipped where required) |
 
-Treat `3` as a failure in CI unless you deliberately accept partial evidence. `scan` exits `1` when it finds a finding at or above `--fail-on` (default `high`; `critical`, `medium`, `low` or `none`), `3` when a file could not be analysed (for example nested too deeply) and nothing blocks, and `0` otherwise; `check-proof` exits `1` when the digest, freshness, signature or required verdict check fails.
+Treat `3` as a failure in CI unless you deliberately accept partial evidence. Every command follows the same convention; [docs/EXIT_CODES.md](docs/EXIT_CODES.md) lists each command's codes, and the test suite checks them. `scan` exits `1` when it finds a finding at or above `--fail-on` (default `high`; `critical`, `medium`, `low` or `none`), `3` when a file could not be analysed (for example nested too deeply) and nothing blocks, and `0` otherwise; `check-proof` exits `1` when the digest, freshness, signature or required verdict check fails.
 
 ### Per-test evidence
 
@@ -295,7 +299,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.34.0
+- uses: Marioiubas/codeproof@v0.35.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

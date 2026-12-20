@@ -212,7 +212,7 @@ pub fn merge_all(layers: &[Policy]) -> Result<Policy> {
 }
 
 /// One base layer as a decision records it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct LayerRef {
     pub name: String,
     pub path: String,

@@ -1,6 +1,4 @@
-use crate::model::{
-    Finding, FindingKind, MutantStatus, MutationSummary, Severity, VerificationReport,
-};
+use crate::model::{Finding, MutantStatus, MutationSummary, Severity, VerificationReport};
 use anyhow::Result;
 use serde_json::{Value, json};
 
@@ -95,44 +93,7 @@ pub fn render_sarif_scan(
     prefix: &str,
     unanalyzed: &[(String, String)],
 ) -> Result<String> {
-    let rules = vec![
-        rule_def(FindingKind::PlaceholderImpl),
-        rule_def(FindingKind::SkippedTest),
-        rule_def(FindingKind::AssertionlessTest),
-        rule_def(FindingKind::TautologicalAssertion),
-        rule_def(FindingKind::SwallowedError),
-        rule_def(FindingKind::MockedProduction),
-        rule_def(FindingKind::HardcodedSecret),
-        rule_def(FindingKind::ExcessiveMocking),
-        rule_def(FindingKind::DisconnectedAssertion),
-        rule_def(FindingKind::RequirementCodeNeverExecuted),
-        rule_def(FindingKind::CriticalBranchNotExercised),
-        rule_def(FindingKind::IgnoredProductionReturn),
-        rule_def(FindingKind::CriticalBehaviorHiddenBehindMocks),
-        rule_def(FindingKind::StaleRequirementEvidence),
-        rule_def(FindingKind::WeakOracle),
-        json!({
-            "id": "CP100",
-            "name": "UnanalysedFile",
-            "shortDescription": { "text": "File could not be analysed" },
-            "help": {
-                "text": "The file's syntax tree is too deep to walk safely; its findings are unknown. Split or simplify it."
-            },
-            "defaultConfiguration": { "level": "error" }
-        }),
-        json!({
-            "id": "CP101",
-            "name": "SurvivingMutant",
-            "shortDescription": { "text": "Surviving code mutant indicates missing test assertion" },
-            "fullDescription": {
-                "text": "An AST-guided mutation in production code was not detected by the test suite."
-            },
-            "help": {
-                "text": "Add a unit or boundary test that fails when this operator or literal is mutated."
-            },
-            "defaultConfiguration": { "level": "warning" }
-        }),
-    ];
+    let rules = crate::rules::sarif_rules();
 
     let mut results: Vec<Value> = Vec::new();
     for f in findings {
@@ -197,13 +158,4 @@ pub fn render_sarif_scan(
     });
 
     Ok(serde_json::to_string_pretty(&sarif)?)
-}
-
-fn rule_def(kind: FindingKind) -> Value {
-    json!({
-        "id": kind.rule_id(),
-        "name": kind.slug(),
-        "shortDescription": { "text": kind.label() },
-        "help": { "text": kind.remediation() }
-    })
 }

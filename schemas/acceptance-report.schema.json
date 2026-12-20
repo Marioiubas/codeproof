@@ -1,0 +1,327 @@
+{
+  "$defs": {
+    "Check": {
+      "description": "One piece of acceptance evidence.",
+      "properties": {
+        "attributes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "estimate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "description": "References to where the evidence came from (files, trace ids, URLs).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Stable dotted identifier, e.g. `requirement.CP-1`, `model.accuracy`.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/EvidenceKind"
+        },
+        "measurements": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/CheckVerdict"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "CheckVerdict": {
+      "description": "Outcome of one check. `Info` records measurements without a verdict of\nits own; policies may still set thresholds on its measurements.",
+      "enum": [
+        "pass",
+        "fail",
+        "inconclusive",
+        "info"
+      ],
+      "type": "string"
+    },
+    "Estimate": {
+      "description": "A sampled estimate. Required for statistical evidence: without `n`,\ntrials, method and interval the estimate cannot support a decision.",
+      "properties": {
+        "confidence": {
+          "description": "Two-sided confidence level of `[lower, upper]`, e.g. 0.95.",
+          "format": "double",
+          "type": "number"
+        },
+        "dataset_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lower": {
+          "format": "double",
+          "type": "number"
+        },
+        "method": {
+          "description": "Interval method, e.g. `wilson`, `bootstrap-percentile`.",
+          "type": "string"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "n": {
+          "description": "Number of independent items scored.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trials": {
+          "description": "Number of repeated trials per item (1 for a single run).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upper": {
+          "format": "double",
+          "type": "number"
+        },
+        "value": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric",
+        "value",
+        "lower",
+        "upper",
+        "confidence",
+        "n",
+        "trials",
+        "method"
+      ],
+      "type": "object"
+    },
+    "EvidenceKind": {
+      "description": "What kind of evidence a check is. See `ROADMAP.md` §1.",
+      "oneOf": [
+        {
+          "const": "static",
+          "description": "A pattern is present or absent in code or configuration as written.",
+          "type": "string"
+        },
+        {
+          "const": "observed",
+          "description": "These specific executions behaved this way.",
+          "type": "string"
+        },
+        {
+          "const": "statistical",
+          "description": "An estimate over samples, with a confidence interval.",
+          "type": "string"
+        },
+        {
+          "const": "judgment",
+          "description": "An assessment by human reviewers or a calibrated judge.",
+          "type": "string"
+        },
+        {
+          "const": "formal",
+          "description": "A property holds for all inputs within a stated model. Only formal\nverification adapters produce it.",
+          "type": "string"
+        }
+      ]
+    },
+    "ReportSeal": {
+      "description": "Seal of an acceptance report: `digest` covers the report with `seal`\nremoved; `signature` signs the digest.",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SealSignature"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "digest"
+      ],
+      "type": "object"
+    },
+    "SealSignature": {
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "signature_hex": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "algorithm",
+        "key_id",
+        "signature_hex"
+      ],
+      "type": "object"
+    },
+    "SourceRef": {
+      "description": "Where a report's checks came from.",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "Subject": {
+      "properties": {
+        "digest": {
+          "description": "Content digest of the thing evaluated (source tree, model weights,\nagent build, dataset manifest), e.g. `sha256:…`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SubjectKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SubjectKind": {
+      "description": "What is being accepted.",
+      "enum": [
+        "software",
+        "model",
+        "agent",
+        "dataset",
+        "infrastructure"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/acceptance-report.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Unified acceptance report, schema 1.0.",
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "type": "array"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "description": "Refused on read when it names a schema this release does not read.",
+      "pattern": "^\\s*1(\\.[0-9]+){0,2}([-+].*)?\\s*$",
+      "type": "string"
+    },
+    "seal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReportSeal"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Digest of the report as written, and optionally a signature over it\n(`codeproof accept seal`). Reports without one are unverified."
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceRef"
+      },
+      "type": "array"
+    },
+    "subject": {
+      "$ref": "#/$defs/Subject"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "verdict": {
+      "$ref": "#/$defs/CheckVerdict"
+    }
+  },
+  "required": [
+    "schema_version",
+    "tool_version",
+    "generated_at",
+    "subject",
+    "verdict",
+    "checks"
+  ],
+  "title": "AcceptanceReport",
+  "type": "object",
+  "x-codeproof-version": "1.0.0",
+  "x-codeproof-version-field": "schema_version"
+}

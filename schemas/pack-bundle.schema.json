@@ -1,0 +1,164 @@
+{
+  "$defs": {
+    "Manifest": {
+      "additionalProperties": false,
+      "properties": {
+        "pack": {
+          "$ref": "#/$defs/PackMeta"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance",
+          "default": {}
+        }
+      },
+      "required": [
+        "pack"
+      ],
+      "type": "object"
+    },
+    "PackFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "size",
+        "text"
+      ],
+      "type": "object"
+    },
+    "PackMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "authors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "homepage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kinds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "licence": {
+          "description": "SPDX licence expression, e.g. `CC-BY-4.0` or `Apache-2.0`.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "schema_version": {
+          "description": "The manifest format's version (0.35). Absent means 1; any other\nmajor version is refused by name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "kinds",
+        "licence"
+      ],
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "properties": {
+        "collected": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exclusions": {
+          "description": "Corpora the content must not appear in (training data, prompts).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "method": {
+          "description": "How it was collected or labelled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Where the content came from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/pack-bundle.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "content_digest": {
+      "description": "`sha256:` over `<sha256>  <path>` lines, sorted by path.",
+      "type": "string"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/PackFile"
+      },
+      "type": "array"
+    },
+    "manifest": {
+      "$ref": "#/$defs/Manifest"
+    },
+    "schema": {
+      "const": "codeproof-pack/1",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "manifest",
+    "content_digest",
+    "files"
+  ],
+  "title": "Bundle",
+  "type": "object",
+  "x-codeproof-version": "codeproof-pack/1",
+  "x-codeproof-version-field": "schema"
+}

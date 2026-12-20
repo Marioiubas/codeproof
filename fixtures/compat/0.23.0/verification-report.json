@@ -1,0 +1,320 @@
+{
+  "schema_version": "0.8.0",
+  "tool_version": "0.23.0",
+  "generated_at": "2026-12-20T03:36:44.73356073Z",
+  "project_name": "demo-auth",
+  "root_path": "/tmp/tmp.ySsrPmaJAt/repo",
+  "git_commit": "8d34ed4f160b5a7de218db6e6eeb101d6364fe26",
+  "diff_base": null,
+  "source_tree_hash": "1ff285423ae0176780d5f58976c3e5636eb4bed053d7c8deb85137b28bdf61a8",
+  "proof_hash": "d38ba55acfaf07e0e6d115181d27e9589a73487328364247b3b500a13bda6c17",
+  "signature": null,
+  "verdict": "fail",
+  "trust_score": 5,
+  "files_scanned": 6,
+  "test_cases_found": 5,
+  "suppressed_findings": 0,
+  "manifest": {
+    "source_tree_hash": "1ff285423ae0176780d5f58976c3e5636eb4bed053d7c8deb85137b28bdf61a8",
+    "config_digest": "552478289e0048a809ee2fc9be71d05f2be01d43de82d19f7ec54f76e5fdc931",
+    "dependency_digest": "c749200f1391fdff065bb5a3f890b8229ea11a5f27af017960d3b7b1f9ee1da6",
+    "git_commit": "8d34ed4f160b5a7de218db6e6eeb101d6364fe26",
+    "git_dirty": true,
+    "input_tree_digest": "415797d94f70bd63d366d470fc9cd640e5ce90e909dc485262db102b853b0671",
+    "authenticity": "unsigned_sha256_integrity_only",
+    "environment": {
+      "os": "linux",
+      "arch": "x86_64",
+      "tool_version": "0.23.0",
+      "rustc_version": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+      "execution_mode": "trusted_local",
+      "fingerprint": "44e934e19bf22702f82c0be0d8a2b377512422f04ee1346bb1489d177743d805"
+    }
+  },
+  "test_run": {
+    "command": "cargo test",
+    "passed": true,
+    "exit_code": 0,
+    "duration_ms": 382,
+    "timed_out": false,
+    "zero_tests_detected": false,
+    "output_truncated": false,
+    "stdout_tail": "running 5 tests\ntest auth::tests::test_user_registration_normalizes_and_validates ... ok\ntest booking::tests::test_concurrent_booking_placeholder ... ok\ntest password::tests::test_password_validation ... ok\ntest tenant::tests::test_cross_tenant_isolation ... ignored, flaky in CI\ntest session::tests::test_expired_session_rejected ... ok\n\ntest result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    "stderr_tail": "Compiling demo-auth v0.1.0 (/tmp/tmp.ySsrPmaJAt/repo)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s\n     Running unittests src/lib.rs (target/debug/deps/demo_auth-373b09340edfe501)\n   Doc-tests demo_auth",
+    "observed_tests": {
+      "formats": [
+        "libtest"
+      ],
+      "complete": true,
+      "passed": [
+        "auth::tests::test_user_registration_normalizes_and_validates",
+        "booking::tests::test_concurrent_booking_placeholder",
+        "password::tests::test_password_validation",
+        "session::tests::test_expired_session_rejected"
+      ],
+      "failed": [],
+      "ignored": [
+        "tenant::tests::test_cross_tenant_isolation"
+      ]
+    }
+  },
+  "findings": [
+    {
+      "kind": "placeholder_impl",
+      "severity": "critical",
+      "confidence": "high",
+      "file": "src/booking.rs",
+      "line": 3,
+      "column": 5,
+      "symbol": "reserve_slot",
+      "message": "Placeholder macro `todo!` found in `reserve_slot`",
+      "snippet": "todo!(\"prevent double booking under concurrency\")"
+    },
+    {
+      "kind": "assertionless_test",
+      "severity": "high",
+      "confidence": "high",
+      "file": "src/booking.rs",
+      "line": 10,
+      "column": 5,
+      "symbol": "test_concurrent_booking_placeholder",
+      "message": "Test `test_concurrent_booking_placeholder` executes without any non-tautological assertions",
+      "snippet": "fn test_concurrent_booking_placeholder() {"
+    },
+    {
+      "kind": "tautological_assertion",
+      "severity": "high",
+      "confidence": "high",
+      "file": "src/booking.rs",
+      "line": 12,
+      "column": 9,
+      "symbol": "test_concurrent_booking_placeholder",
+      "message": "Tautological assertion in test `test_concurrent_booking_placeholder` always passes",
+      "snippet": "assert_eq!(2, 2)"
+    },
+    {
+      "kind": "assertionless_test",
+      "severity": "high",
+      "confidence": "high",
+      "file": "src/session.rs",
+      "line": 9,
+      "column": 5,
+      "symbol": "test_expired_session_rejected",
+      "message": "Test `test_expired_session_rejected` executes without any non-tautological assertions",
+      "snippet": "fn test_expired_session_rejected() {"
+    },
+    {
+      "kind": "tautological_assertion",
+      "severity": "high",
+      "confidence": "high",
+      "file": "src/session.rs",
+      "line": 11,
+      "column": 9,
+      "symbol": "test_expired_session_rejected",
+      "message": "Tautological assertion in test `test_expired_session_rejected` always passes",
+      "snippet": "assert!(true)"
+    },
+    {
+      "kind": "skipped_test",
+      "severity": "high",
+      "confidence": "high",
+      "file": "src/tenant.rs",
+      "line": 12,
+      "column": 5,
+      "symbol": "test_cross_tenant_isolation",
+      "message": "Test `test_cross_tenant_isolation` is marked #[ignore] and skipped during normal runs",
+      "snippet": "fn test_cross_tenant_isolation() {"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "AUTH-01",
+      "title": "User registration",
+      "criticality": "critical",
+      "status": "verified",
+      "evidence_level": "tested",
+      "runtime_evidence": "passed",
+      "matched_tests": [
+        "test_user_registration_normalizes_and_validates"
+      ],
+      "total_assertions": 4,
+      "surviving_mutants": 0,
+      "related_findings": 0,
+      "reasons": [],
+      "limitations": [
+        "Traceability links tests via @req tags and pattern matching; it does not prove semantic coverage without runtime instrumentation."
+      ],
+      "mutation_evidence": null,
+      "coverage_evidence": null,
+      "contract_results": []
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Password validation",
+      "criticality": "high",
+      "status": "verified",
+      "evidence_level": "tested",
+      "runtime_evidence": "passed",
+      "matched_tests": [
+        "test_password_validation"
+      ],
+      "total_assertions": 3,
+      "surviving_mutants": 0,
+      "related_findings": 0,
+      "reasons": [],
+      "limitations": [
+        "Traceability links tests via @req tags and pattern matching; it does not prove semantic coverage without runtime instrumentation."
+      ],
+      "mutation_evidence": null,
+      "coverage_evidence": null,
+      "contract_results": []
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Expired session rejection",
+      "criticality": "critical",
+      "status": "failed",
+      "evidence_level": "none",
+      "runtime_evidence": "passed",
+      "matched_tests": [
+        "test_expired_session_rejected"
+      ],
+      "total_assertions": 0,
+      "surviving_mutants": 0,
+      "related_findings": 2,
+      "reasons": [
+        "Only 0 non-tautological assertion(s) found (required >= 1)"
+      ],
+      "limitations": [
+        "Traceability links tests via @req tags and pattern matching; it does not prove semantic coverage without runtime instrumentation."
+      ],
+      "mutation_evidence": null,
+      "coverage_evidence": null,
+      "contract_results": []
+    },
+    {
+      "id": "AUTH-04",
+      "title": "Cross-tenant data isolation",
+      "criticality": "critical",
+      "status": "failed",
+      "evidence_level": "none",
+      "runtime_evidence": "passed",
+      "matched_tests": [
+        "test_cross_tenant_isolation"
+      ],
+      "total_assertions": 0,
+      "surviving_mutants": 0,
+      "related_findings": 1,
+      "reasons": [
+        "All mapped tests are skipped"
+      ],
+      "limitations": [
+        "Traceability links tests via @req tags and pattern matching; it does not prove semantic coverage without runtime instrumentation."
+      ],
+      "mutation_evidence": null,
+      "coverage_evidence": null,
+      "contract_results": []
+    },
+    {
+      "id": "BOOK-01",
+      "title": "Concurrent booking prevention",
+      "criticality": "high",
+      "status": "failed",
+      "evidence_level": "none",
+      "runtime_evidence": "passed",
+      "matched_tests": [
+        "test_concurrent_booking_placeholder"
+      ],
+      "total_assertions": 0,
+      "surviving_mutants": 0,
+      "related_findings": 3,
+      "reasons": [
+        "Mapped source files contain blocker integrity findings"
+      ],
+      "limitations": [
+        "Traceability links tests via @req tags and pattern matching; it does not prove semantic coverage without runtime instrumentation."
+      ],
+      "mutation_evidence": null,
+      "coverage_evidence": null,
+      "contract_results": []
+    }
+  ],
+  "mutation": null,
+  "quality_metrics": {
+    "avg_assertions_per_test": 1.75,
+    "max_function_complexity": 4,
+    "avg_function_complexity": 1.8,
+    "high_complexity_functions": []
+  },
+  "runtime_evidence": null,
+  "execution_graph": {
+    "attribution": "aggregate_only",
+    "edges": [
+      {
+        "requirement_id": "AUTH-01",
+        "test_name": "test_user_registration_normalizes_and_validates",
+        "test_file": "src/auth.rs",
+        "target_file": "src/auth.rs",
+        "edge_kind": "static_mapping",
+        "attribution": "aggregate_only",
+        "lines_executed": null
+      },
+      {
+        "requirement_id": "AUTH-02",
+        "test_name": "test_password_validation",
+        "test_file": "src/password.rs",
+        "target_file": "src/password.rs",
+        "edge_kind": "static_mapping",
+        "attribution": "aggregate_only",
+        "lines_executed": null
+      },
+      {
+        "requirement_id": "AUTH-03",
+        "test_name": "test_expired_session_rejected",
+        "test_file": "src/session.rs",
+        "target_file": "src/session.rs",
+        "edge_kind": "static_mapping",
+        "attribution": "aggregate_only",
+        "lines_executed": null
+      },
+      {
+        "requirement_id": "AUTH-04",
+        "test_name": "test_cross_tenant_isolation",
+        "test_file": "src/tenant.rs",
+        "target_file": "src/tenant.rs",
+        "edge_kind": "static_mapping",
+        "attribution": "aggregate_only",
+        "lines_executed": null
+      },
+      {
+        "requirement_id": "BOOK-01",
+        "test_name": "test_concurrent_booking_placeholder",
+        "test_file": "src/booking.rs",
+        "target_file": "src/booking.rs",
+        "edge_kind": "static_mapping",
+        "attribution": "aggregate_only",
+        "lines_executed": null
+      }
+    ],
+    "limitations": [
+      "No runtime coverage report supplied; graph reflects static requirement-to-file traceability only."
+    ]
+  },
+  "contract_results": [],
+  "threshold_failures": [
+    "Found 1 placeholder/mocked implementation(s) (max allowed: 0)",
+    "Found 1 skipped test(s) (max allowed: 0)",
+    "Found 4 weak/disconnected test finding(s) (max allowed: 0)",
+    "Requirement AUTH-03 (Expired session rejection) is Failed",
+    "Requirement AUTH-04 (Cross-tenant data isolation) is Failed",
+    "Requirement BOOK-01 (Concurrent booking prevention) is Failed"
+  ],
+  "inconclusive_gates": [
+    "Configured min_mutation_score (80.0%) could not be verified because mutation testing was not executed"
+  ],
+  "limitations": [
+    "Integrity digest (`proof_hash`) uses `unsigned_sha256_integrity_only`; it detects accidental edits but is not a cryptographic signature.",
+    "Heuristic trust_score (0-100) is a weighted summary indicator, not a calibrated probability of software correctness.",
+    "AST-guided mutation testing cannot automatically distinguish semantically equivalent mutants from real test blind spots."
+  ]
+}

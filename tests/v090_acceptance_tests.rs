@@ -504,7 +504,7 @@ fn acceptance_report_exports_one_rolled_up_envelope() {
     assert_eq!(env.kind, "verification");
     assert_eq!(env.status, "fail");
     assert_eq!(env.detail["checks"].as_array().unwrap().len(), 2);
-    assert_eq!(env.detail["spec"], intelos::DETAIL_SPEC);
+    assert_eq!(env.detail["spec"], intelos::DETAIL_SPEC_V1);
     // Without --repo the record cannot go stale on code changes; it says so.
     assert!(
         env.detail["limitations"]

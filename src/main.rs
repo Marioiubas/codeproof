@@ -134,6 +134,13 @@ enum BasicFormat {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum RulesFormat {
+    Terminal,
+    Json,
+    Markdown,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum DiscoverFormat {
     Terminal,
     Toml,
@@ -429,10 +436,36 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         max_cycles: usize,
     },
-    /// Explain a CodeProof rule (`CP001`..`CP017`, `CP101`, or `all`)
+    /// Explain a CodeProof rule (`CP001`..`CP017`, `CP100`, `CP101`, or `all`)
     Explain {
         /// Rule ID, slug, or `all`
         rule: String,
+    },
+    /// Print the JSON Schema of an artifact, list them, or write them all
+    Schema {
+        /// Artifact name (see `--list`)
+        name: Option<String>,
+        /// List the artifacts, their version fields and current versions
+        #[arg(long, conflicts_with_all = ["name", "write"])]
+        list: bool,
+        /// Write every schema into DIR as `<name>.schema.json`
+        #[arg(long, value_name = "DIR", conflicts_with = "name")]
+        write: Option<PathBuf>,
+        /// With `--write`: write nothing, and exit 1 if a schema file differs or is missing
+        #[arg(long, requires = "write")]
+        check: bool,
+    },
+    /// List the rule registry, or regenerate the documentation made from it
+    Rules {
+        /// Output format (`terminal`, `json`, or `markdown`)
+        #[arg(long, value_enum, default_value_t = RulesFormat::Terminal)]
+        format: RulesFormat,
+        /// Regenerate README.md's rule table and docs/RULES.md in DIR from the registry
+        #[arg(long, value_name = "DIR")]
+        sync_docs: Option<PathBuf>,
+        /// With `--sync-docs`: write nothing, and exit 1 if a generated file differs
+        #[arg(long, requires = "sync_docs")]
+        check: bool,
     },
     /// Diagnose local toolchain, git, config, and grammar readiness
     Doctor {
@@ -600,7 +633,16 @@ fn main() -> ExitCode {
         .stack_size(codeproof::analyzer::ANALYSIS_STACK)
         .spawn(run)
         .map_err(anyhow::Error::from)
-        .and_then(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+        .and_then(|h| {
+            // A panic has already printed its message; it is an internal
+            // error and exits 2 like any other (docs/EXIT_CODES.md), not
+            // with the runtime's 101.
+            h.join().unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "internal error (the panic above); please report it"
+                ))
+            })
+        });
     match outcome {
         Ok(code) => code,
         Err(err) => {
@@ -1271,6 +1313,17 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             print!("{}", term::paint(&render_rule_explanation(&rule)?));
             Ok(ExitCode::SUCCESS)
         }
+        Commands::Rules {
+            format,
+            sync_docs,
+            check,
+        } => run_rules(format, sync_docs.as_deref(), check),
+        Commands::Schema {
+            name,
+            list,
+            write,
+            check,
+        } => run_schema(name.as_deref(), list, write.as_deref(), check),
         Commands::Index { path, format, jobs } => {
             let root = codeproof::verifier::resolve_project_root(&path)?;
             let (config, _) = codeproof::config::CodeProofConfig::load(&root, None)?;
@@ -1402,4 +1455,89 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn run_rules(format: RulesFormat, sync_docs: Option<&Path>, check: bool) -> Result<ExitCode> {
+    use codeproof::rules;
+    if let Some(root) = sync_docs {
+        let stale = rules::sync_docs(root, check)?;
+        if stale.is_empty() {
+            println!("Rule documentation matches the registry.");
+            return Ok(ExitCode::SUCCESS);
+        }
+        let names: Vec<String> = stale.iter().map(|p| p.display().to_string()).collect();
+        if check {
+            eprintln!(
+                "Generated from the rule registry but edited or out of date: {}. Run `codeproof rules --sync-docs {}` and edit src/rules.rs, not the generated text.",
+                names.join(", "),
+                root.display()
+            );
+            return Ok(ExitCode::from(1));
+        }
+        println!("Regenerated: {}", names.join(", "));
+        return Ok(ExitCode::SUCCESS);
+    }
+    match format {
+        RulesFormat::Json => println!("{}", serde_json::to_string_pretty(rules::RULES)?),
+        RulesFormat::Markdown => print!("{}", rules::render_readme_table()),
+        RulesFormat::Terminal => {
+            for r in rules::RULES {
+                println!(
+                    "{:<6} {:<38} {:<9} {:<16} {}",
+                    r.id,
+                    r.slug,
+                    r.severity.label(),
+                    r.evidence.label(),
+                    r.name
+                );
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_schema(
+    name: Option<&str>,
+    list: bool,
+    write: Option<&Path>,
+    check: bool,
+) -> Result<ExitCode> {
+    use codeproof::schemas;
+    if let Some(dir) = write {
+        let stale = schemas::write_all(dir, check)?;
+        if stale.is_empty() {
+            println!("Schemas in {} match the artifact types.", dir.display());
+            return Ok(ExitCode::SUCCESS);
+        }
+        if check {
+            eprintln!(
+                "Schemas in {} differ from the artifact types: {}. Run `codeproof schema --write {}` after a deliberate format change, and record it in CHANGELOG.md.",
+                dir.display(),
+                stale.join(", "),
+                dir.display()
+            );
+            return Ok(ExitCode::from(1));
+        }
+        println!("Wrote: {}", stale.join(", "));
+        return Ok(ExitCode::SUCCESS);
+    }
+    match name {
+        Some(n) => {
+            let Some(a) = schemas::find(n) else {
+                let names: Vec<&str> = schemas::artifacts().iter().map(|a| a.name).collect();
+                anyhow::bail!("Unknown artifact `{n}`. Known: {}", names.join(", "));
+            };
+            println!("{}", serde_json::to_string_pretty(&a.schema())?);
+        }
+        None => {
+            let _ = list;
+            for a in schemas::artifacts() {
+                println!(
+                    "{:<20} {:<26} {:<36} {}",
+                    a.name, a.version_field, a.current_version, a.title
+                );
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

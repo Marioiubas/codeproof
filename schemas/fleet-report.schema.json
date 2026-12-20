@@ -1,0 +1,180 @@
+{
+  "$defs": {
+    "CheckVerdict": {
+      "description": "Outcome of one check. `Info` records measurements without a verdict of\nits own; policies may still set thresholds on its measurements.",
+      "enum": [
+        "pass",
+        "fail",
+        "inconclusive",
+        "info"
+      ],
+      "type": "string"
+    },
+    "Point": {
+      "properties": {
+        "anchor": {
+          "default": "self-reported",
+          "description": "What places this report in time (0.34): `log`, `signed` or\n`self-reported`.",
+          "type": "string"
+        },
+        "checks": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "digest": {
+          "default": "",
+          "description": "Canonical digest of the report (as decisions cite it).",
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "generated_at": {
+          "type": "string"
+        },
+        "integrity": {
+          "type": "string"
+        },
+        "log_seq": {
+          "description": "Sequence of the first logged decision citing this report.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pass_rate": {
+          "description": "Passed checks over all checks, or none when there are no checks.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "passed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/CheckVerdict"
+        }
+      },
+      "required": [
+        "generated_at",
+        "file",
+        "verdict",
+        "checks",
+        "passed",
+        "integrity"
+      ],
+      "type": "object"
+    },
+    "RepoSummary": {
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "type": "array"
+        },
+        "latest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latest_basis": {
+          "default": "self-reported",
+          "description": "What decided `latest` (0.34): `log`, `signed` or `self-reported`.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pass_rate_change": {
+          "description": "Latest pass rate minus the previous report's.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "skipped": {
+          "description": "Files that are not reports, with why.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trend": {
+          "description": "Verdicts, oldest first.",
+          "items": {
+            "$ref": "#/$defs/CheckVerdict"
+          },
+          "type": "array"
+        },
+        "unanchored": {
+          "default": 0,
+          "description": "Reports that could not be placed in time and so cannot be latest.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "directory",
+        "trend",
+        "history",
+        "skipped"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/fleet-report.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "generated_at": {
+      "type": "string"
+    },
+    "repositories": {
+      "items": {
+        "$ref": "#/$defs/RepoSummary"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": "codeproof-fleet/1",
+      "type": "string"
+    },
+    "summary": {
+      "additionalProperties": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "description": "Repositories by latest verdict (`pass`, `fail`, `inconclusive`, `info`).",
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema",
+    "generated_at",
+    "repositories",
+    "summary"
+  ],
+  "title": "FleetReport",
+  "type": "object",
+  "x-codeproof-version": "codeproof-fleet/1",
+  "x-codeproof-version-field": "schema"
+}

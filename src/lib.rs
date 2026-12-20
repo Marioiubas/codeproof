@@ -12,7 +12,13 @@
 //!   contains). Serialized reports carry [`model::REPORT_SCHEMA_VERSION`].
 //! * [`config::CodeProofConfig`] and [`config::CodeProofConfig::load`]: `codeproof.toml`.
 //! * [`report`], [`sarif`] and [`html`]: renderers for a report.
-//! * [`mcp`]: the stdio MCP server.
+//! * [`rules`]: the rule registry, the one source of every rule's id, name,
+//!   severity, languages, examples and false-positive notes.
+//! * [`schemas`]: the JSON Schema of every artifact (also committed under
+//!   `schemas/`).
+//! * [`mcp`]: the stdio MCP server, and [`lsp`], the stdio language server.
+//! * [`annotations`]: scan findings as GitHub Actions annotations or a GitLab
+//!   Code Quality report.
 //! * [`accept`]: acceptance reports (schema 1.0), release policies and
 //!   deployment gates for software, model, agent, dataset and
 //!   infrastructure evidence.
@@ -31,14 +37,19 @@ pub mod api;
 pub mod api_http;
 pub mod config;
 pub mod html;
+#[doc(hidden)]
 pub mod index;
 pub mod lsp;
 pub mod mcp;
 pub mod model;
 pub mod report;
+pub mod rules;
 pub mod sarif;
+pub mod schemas;
+#[doc(hidden)]
 pub mod signer;
 pub mod verifier;
+#[doc(hidden)]
 pub mod workspace;
 
 #[doc(hidden)]

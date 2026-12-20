@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "WitnessSignature": {
+      "additionalProperties": false,
+      "properties": {
+        "key_id": {
+          "type": "string"
+        },
+        "signature_hex": {
+          "type": "string"
+        },
+        "signed_at": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key_id",
+        "signed_at",
+        "signature_hex"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/log-checkpoint.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "head": {
+      "description": "Hash of the last of them.",
+      "type": "string"
+    },
+    "key_id": {
+      "type": "string"
+    },
+    "schema": {
+      "const": "codeproof-log-checkpoint/1",
+      "type": "string"
+    },
+    "signature_hex": {
+      "type": "string"
+    },
+    "signed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "size": {
+      "description": "Entries in the log when the checkpoint was made.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "witnesses": {
+      "description": "Countersignatures by witnesses (v0.33): each witness checked that\nthe log it holds has this head at this size before signing.",
+      "items": {
+        "$ref": "#/$defs/WitnessSignature"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "size",
+    "head",
+    "signed_at",
+    "key_id",
+    "signature_hex"
+  ],
+  "title": "Checkpoint",
+  "type": "object",
+  "x-codeproof-version": "codeproof-log-checkpoint/1",
+  "x-codeproof-version-field": "schema"
+}

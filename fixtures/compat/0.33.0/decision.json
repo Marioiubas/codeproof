@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0.0",
+  "tool_version": "0.33.0",
+  "decided_at": "2026-12-20T03:36:47.990885714Z",
+  "outcome": "accept",
+  "policy": {
+    "name": "compat",
+    "version": "1.0.0",
+    "digest": "sha256:27e4e4834a0a8c140d0e60d80a6e36036f30676999d2c9adba3d1e3dd95590a7",
+    "path": "/tmp/cpcompat/0.33.0/policy.toml"
+  },
+  "subjects": [
+    {
+      "kind": "software",
+      "name": "demo-auth",
+      "version": "e9a0c0eb4b21d86ad212deb22b29b03a26c46a74",
+      "digest": "sha256:1ff285423ae0176780d5f58976c3e5636eb4bed053d7c8deb85137b28bdf61a8"
+    }
+  ],
+  "sources": [
+    {
+      "kind": "report",
+      "path": "/tmp/cpcompat/0.33.0/verification-report.json",
+      "digest": "sha256:b07f6ab9844bca05bca8c9a7f3a9629aabb6fca94a7071bce2c66f74cd79b652"
+    },
+    {
+      "kind": "report",
+      "path": "/tmp/cpcompat/0.33.0/acceptance-report.json",
+      "digest": "sha256:108c250e82ff44b25d19599516f98576fb695a927c51089b3efd195c9302781c"
+    }
+  ],
+  "evidence": [
+    {
+      "path": "/tmp/cpcompat/0.33.0/acceptance-report.json",
+      "digest": "sha256:108c250e82ff44b25d19599516f98576fb695a927c51089b3efd195c9302781c",
+      "integrity": "unverified",
+      "note": "the acceptance report carries no seal (`codeproof accept seal`)"
+    }
+  ],
+  "protection": {
+    "outcome": "satisfied",
+    "policy_digest_pinned": false,
+    "changed_paths_checked": true,
+    "changed_paths_from": "diff:HEAD~1",
+    "protected_changes": [
+      "golden/data.txt"
+    ],
+    "approved_by": "reviewer",
+    "approver_key_id": "ce36b66dcd590167"
+  },
+  "rules": [
+    {
+      "rule": "suite",
+      "outcome": "satisfied",
+      "matched_checks": [
+        "tests.suite"
+      ],
+      "reasons": []
+    }
+  ],
+  "reasons": [],
+  "warnings": [
+    "policy digest was not pinned (--policy-digest): the policy file is trusted as found",
+    "/tmp/cpcompat/0.33.0/acceptance-report.json is unverified: the acceptance report carries no seal (`codeproof accept seal`)"
+  ],
+  "decision_digest": "sha256:95fe67a62cac06f4760c9c9629f9046a07fb19cd855dc0af03140a89d8a71ad7",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "2eed585971a83f0f",
+    "signature_hex": "88dcda2255390f5670b4e291f1db9abb557b7d98efc245c610f38181cf352fd0c27a89b59c7a62a4ba4fb007f45bfff48fc0773905c304b1bcaad1a8a5704f0c"
+  }
+}

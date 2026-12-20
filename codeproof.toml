@@ -513,3 +513,11 @@ criticality = "critical"
 files = ["src/sched.rs", "src/deadline.rs", "src/oidc.rs", "src/telemetry.rs", "src/api_http.rs", "src/accept/fleet.rs", "src/lsp.rs"]
 tests = ["CP-62"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-63"
+title = "Frozen contracts: one rule registry generates the README rule table, explain, docs/RULES.md and SARIF rule metadata, and a hand edit fails the check; every artifact this release writes validates against its committed JSON Schema; artifacts of every kind written by releases 0.23 to 0.35 load through the real loaders, and a newer format is refused with a message naming its version; the Intelligence OS envelope defaults to detail v1 and the deprecated details warn; every command has a documented exit-code row and exits 2 on a bad argument"
+criticality = "critical"
+files = ["src/rules.rs", "src/schemas.rs", "src/accept/intelos.rs", "src/accept/policy.rs", "src/accept/pack.rs", "src/sarif.rs", "src/doctor.rs"]
+tests = ["CP-63"]
+min_assertions = 10

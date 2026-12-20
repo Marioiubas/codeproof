@@ -1,0 +1,8 @@
+{
+  "schema": "codeproof-log-checkpoint/1",
+  "size": 1,
+  "head": "1033e45431be56eb6e8623731f9852a32fe76f5987145287decef86c9d45e44f",
+  "signed_at": "2026-12-20T03:36:48.023297044Z",
+  "key_id": "2eed585971a83f0f",
+  "signature_hex": "5926b1aef443908b7380cb1c89923e917467a38230310f89bf1caca40d92c100fe9151b14cc10c0a80fba1d4ad4d341d795496882e9876f2094cb182cfd71701"
+}

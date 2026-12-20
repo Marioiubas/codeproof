@@ -1,0 +1,458 @@
+{
+  "$defs": {
+    "Adjustment": {
+      "description": "One statistical comparison after the decision-wide correction.",
+      "properties": {
+        "adjusted_alpha": {
+          "format": "double",
+          "type": "number"
+        },
+        "bound": {
+          "description": "The bound tested, e.g. `>= 0.9`.",
+          "type": "string"
+        },
+        "check": {
+          "type": "string"
+        },
+        "family_size": {
+          "description": "Number of statistical comparisons in the family.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "p_method": {
+          "description": "`exact-binomial` (from the successes and n of a single-trial\nproportion) or `interval-bound` (the bound `(1 − confidence) / 2`\nimplied by an interval that excludes the threshold; 1 otherwise).",
+          "type": "string"
+        },
+        "p_value": {
+          "description": "One-sided p-value of \"the bound does not hold\".",
+          "format": "double",
+          "type": "number"
+        },
+        "procedure": {
+          "description": "The level this p-value had to meet: `holm` or `by`.",
+          "type": "string"
+        },
+        "rejected": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "check",
+        "metric",
+        "bound",
+        "p_value",
+        "p_method",
+        "procedure",
+        "adjusted_alpha",
+        "family_size",
+        "rejected"
+      ],
+      "type": "object"
+    },
+    "DecisionSignature": {
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "signature_hex": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "algorithm",
+        "key_id",
+        "signature_hex"
+      ],
+      "type": "object"
+    },
+    "EvidenceIntegrity": {
+      "description": "Integrity of one evidence file, as recorded in a gate decision.",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "integrity": {
+          "$ref": "#/$defs/Integrity"
+        },
+        "key_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "digest",
+        "integrity"
+      ],
+      "type": "object"
+    },
+    "Integrity": {
+      "description": "How far an evidence report can be shown to be the one its producer wrote.",
+      "oneOf": [
+        {
+          "const": "signed",
+          "description": "The seal holds and its signature verifies against the evidence key.",
+          "type": "string"
+        },
+        {
+          "const": "sealed",
+          "description": "The seal holds; no signature was checked (or none verified).",
+          "type": "string"
+        },
+        {
+          "const": "unverified",
+          "description": "The report carries no seal: anything could have written it.",
+          "type": "string"
+        },
+        {
+          "const": "broken",
+          "description": "The seal does not match the content; no check from it may pass.",
+          "type": "string"
+        }
+      ]
+    },
+    "LayerRef": {
+      "description": "One base layer as a decision records it.",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "serial": {
+          "description": "The layer's `serial`, when it states one (v0.33).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "digest",
+        "key_id"
+      ],
+      "type": "object"
+    },
+    "Outcome": {
+      "enum": [
+        "accept",
+        "block",
+        "escalate"
+      ],
+      "type": "string"
+    },
+    "PolicyRef": {
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "layers": {
+          "description": "Organisation and team layers the policy was merged under (v0.32),\noutermost first; `digest` is the repository layer's.",
+          "items": {
+            "$ref": "#/$defs/LayerRef"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "digest",
+        "path"
+      ],
+      "type": "object"
+    },
+    "Protection": {
+      "properties": {
+        "approved_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approver_key_id": {
+          "description": "Key id of the verified approval signature (absent in decisions made\nbefore v0.13, and when no approval was needed).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changed_paths_checked": {
+          "type": "boolean"
+        },
+        "changed_paths_from": {
+          "description": "`diff:<base>` or `list` (v0.23; absent in older records).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/RuleOutcome"
+        },
+        "policy_digest_pinned": {
+          "type": "boolean"
+        },
+        "protected_changes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "outcome",
+        "policy_digest_pinned",
+        "changed_paths_checked"
+      ],
+      "type": "object"
+    },
+    "RuleOutcome": {
+      "enum": [
+        "satisfied",
+        "violated",
+        "unresolved"
+      ],
+      "type": "string"
+    },
+    "RuleResult": {
+      "properties": {
+        "adjustments": {
+          "description": "The multiplicity correction applied to this rule's statistical\ncomparisons, one entry per check and bound.",
+          "items": {
+            "$ref": "#/$defs/Adjustment"
+          },
+          "type": "array"
+        },
+        "matched_checks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RuleOutcome"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "outcome",
+        "matched_checks",
+        "reasons"
+      ],
+      "type": "object"
+    },
+    "SourceRef": {
+      "description": "Where a report's checks came from.",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "Subject": {
+      "properties": {
+        "digest": {
+          "description": "Content digest of the thing evaluated (source tree, model weights,\nagent build, dataset manifest), e.g. `sha256:…`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SubjectKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SubjectKind": {
+      "description": "What is being accepted.",
+      "enum": [
+        "software",
+        "model",
+        "agent",
+        "dataset",
+        "infrastructure"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/decision.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The record of one gate decision. `decision_digest` covers every other\nfield except `signature`.",
+  "properties": {
+    "decided_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "decision_digest": {
+      "type": "string"
+    },
+    "evidence": {
+      "description": "Integrity of each evidence report (v0.23; absent in older records).",
+      "items": {
+        "$ref": "#/$defs/EvidenceIntegrity"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "$ref": "#/$defs/Outcome"
+    },
+    "policy": {
+      "$ref": "#/$defs/PolicyRef"
+    },
+    "protection": {
+      "$ref": "#/$defs/Protection"
+    },
+    "reasons": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/RuleResult"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "description": "Refused on read when it names a schema this release does not read.",
+      "pattern": "^\\s*1(\\.[0-9]+){0,2}([-+].*)?\\s*$",
+      "type": "string"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DecisionSignature"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceRef"
+      },
+      "type": "array"
+    },
+    "subjects": {
+      "items": {
+        "$ref": "#/$defs/Subject"
+      },
+      "type": "array"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "trace_id": {
+      "description": "OpenTelemetry trace id of the run that made the decision, when\ntracing was on (v0.34; covered by the digest).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "tool_version",
+    "decided_at",
+    "outcome",
+    "policy",
+    "subjects",
+    "sources",
+    "protection",
+    "rules",
+    "reasons",
+    "decision_digest"
+  ],
+  "title": "Decision",
+  "type": "object",
+  "x-codeproof-version": "1.0.0",
+  "x-codeproof-version-field": "schema_version"
+}

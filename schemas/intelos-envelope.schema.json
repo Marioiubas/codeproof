@@ -1,0 +1,61 @@
+{
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/intelos-envelope.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One Intelligence OS evidence envelope, v1. Unknown fields are rejected on\nread, as Intelligence OS does.",
+  "properties": {
+    "detail": {
+      "additionalProperties": true,
+      "description": "Everything else; `detail.spec` names the detail's version.",
+      "properties": {
+        "spec": {
+          "enum": [
+            "intelligence.os/evidence/v1",
+            "intelligence.os/evidence/v1beta1",
+            "intelligence.os/evidence/v1alpha1"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "kind": {
+      "pattern": "^[a-z0-9_.-]{1,64}$",
+      "type": "string"
+    },
+    "source": {
+      "pattern": "^[a-z0-9_.-]{1,64}$",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "pass",
+        "fail",
+        "inconclusive",
+        "info"
+      ],
+      "type": "string"
+    },
+    "subject": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "title": {
+      "pattern": "^[^\\n]*$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source",
+    "subject",
+    "kind",
+    "status",
+    "title",
+    "detail"
+  ],
+  "title": "Envelope",
+  "type": "object",
+  "x-codeproof-version": "intelligence.os/evidence/v1",
+  "x-codeproof-version-field": "detail.spec"
+}
