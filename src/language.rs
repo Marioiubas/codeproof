@@ -221,7 +221,7 @@ pub fn rust_cfg_is_test(attr: &str) -> bool {
     };
     let tokens = cfg_tokens(inner);
     let mut pos = 0;
-    match parse_cfg(&tokens, &mut pos) {
+    match parse_cfg(&tokens, &mut pos, 0) {
         Some(pred) if pos == tokens.len() => pred.requires_test(),
         _ => false,
     }
@@ -274,7 +274,16 @@ fn cfg_tokens(s: &str) -> Vec<String> {
     out
 }
 
-fn parse_cfg(t: &[String], pos: &mut usize) -> Option<CfgPred> {
+/// Deepest `all`/`any`/`not` nesting read. Real predicates nest a few
+/// levels; a deeper one is not understood, so the item is not counted as
+/// test-only (parsing, `requires_test` and dropping the predicate all
+/// recurse, so the bound keeps hostile attributes off the stack).
+const MAX_CFG_NESTING: usize = 64;
+
+fn parse_cfg(t: &[String], pos: &mut usize, depth: usize) -> Option<CfgPred> {
+    if depth > MAX_CFG_NESTING {
+        return None;
+    }
     let name = t.get(*pos)?.clone();
     *pos += 1;
     match t.get(*pos).map(String::as_str) {
@@ -282,7 +291,7 @@ fn parse_cfg(t: &[String], pos: &mut usize) -> Option<CfgPred> {
             *pos += 1;
             let mut args = Vec::new();
             while t.get(*pos).map(String::as_str) != Some(")") {
-                args.push(parse_cfg(t, pos)?);
+                args.push(parse_cfg(t, pos, depth + 1)?);
                 if t.get(*pos).map(String::as_str) == Some(",") {
                     *pos += 1;
                 }

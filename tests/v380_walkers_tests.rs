@@ -272,7 +272,6 @@ fn the_analysis_stack_is_an_ordinary_8mb_and_the_cap_admits_100k_levels() {
 
 // @req CP-66
 #[test]
-#[ignore = "needs the iterative dataflow (v0.38 integration)"]
 fn a_full_analysis_of_a_50k_deep_file_completes_on_an_8mb_stack() {
     for f in fixtures() {
         let shallow =
@@ -389,7 +388,6 @@ fn the_symbol_index_reads_50k_deep_patterns_and_use_trees_on_an_8mb_stack() {
 
 // @req CP-66
 #[test]
-#[ignore = "needs the iterative dataflow (v0.38 integration)"]
 fn scan_analyses_a_50k_deep_file_in_every_family() {
     for f in fixtures() {
         let dir = tempfile::tempdir().unwrap();
@@ -416,4 +414,25 @@ fn scan_analyses_a_50k_deep_file_in_every_family() {
             v["unanalyzed"]
         );
     }
+}
+
+// @req CP-66
+#[test]
+fn a_hostile_cfg_attribute_nesting_is_bounded_not_recursed() {
+    use codeproof::language::rust_cfg_is_test;
+    // Real predicates keep their meaning.
+    assert!(rust_cfg_is_test("#[cfg(all(test, any(test, test)))]"));
+    assert!(!rust_cfg_is_test("#[cfg(not(test))]"));
+    let nest = |n: usize| format!("#[cfg({}test{})]", "all(".repeat(n), ")".repeat(n));
+    // Within the bound: still read.
+    assert!(rust_cfg_is_test(&nest(60)));
+    // Far past it, on an 8 MB stack: refused (not test-only), no overflow.
+    let deep = nest(500_000);
+    let r = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || rust_cfg_is_test(&deep))
+        .unwrap()
+        .join()
+        .expect("no stack overflow");
+    assert!(!r);
 }
