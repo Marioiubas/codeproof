@@ -15,6 +15,7 @@ use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
 };
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,7 +34,7 @@ pub struct GoldenLock {
 
 fn rel_path(base: &Path, file: &Path) -> Result<String> {
     let abs = file
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("{} not found", file.display()))?;
     let rel = abs
         .strip_prefix(base)
@@ -53,7 +54,7 @@ pub fn lock(lock_path: &Path, name: &str, files: &[&Path]) -> Result<GoldenLock>
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
-        .canonicalize()?;
+        .canonical()?;
     let mut map = BTreeMap::new();
     for f in files {
         let bytes = std::fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?;

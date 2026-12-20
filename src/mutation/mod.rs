@@ -9,6 +9,7 @@ use crate::model::{
     CoverageAttribution, ExecutionGraph, Mutant, MutantResult, MutantStatus, MutationSummary,
     RuntimeEvidenceSummary,
 };
+use crate::paths::PathExt as _;
 use crate::runner::run_command_with_policy;
 use anyhow::{Context, Result};
 use ignore::WalkBuilder;
@@ -690,6 +691,11 @@ fn copy_project_to_workspace(
             fs::create_dir_all(&target)?;
             initial.insert(PathBuf::from(&rel));
         } else if file_type.is_file() {
+            // A reserved device name (`con.py`) would open the console on
+            // Windows: such a file cannot be read, so it is not copied.
+            if crate::paths::is_reserved_on_this_platform(path) {
+                continue;
+            }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -703,13 +709,13 @@ fn copy_project_to_workspace(
 /// Recreates `link` at `target` only when it resolves to a path inside `src_root`.
 /// Returns whether the link was recreated.
 fn copy_contained_symlink(src_root: &Path, link: &Path, target: &Path) -> Result<bool> {
-    let Ok(resolved) = link.canonicalize() else {
+    let Ok(resolved) = link.canonical() else {
         return Ok(false);
     };
     let root = src_root
-        .canonicalize()
+        .canonical()
         .unwrap_or_else(|_| src_root.to_path_buf());
-    if !resolved.starts_with(&root) {
+    if !crate::paths::is_inside(&root, &resolved) {
         return Ok(false);
     }
     #[cfg(unix)]
@@ -727,10 +733,10 @@ fn copy_contained_symlink(src_root: &Path, link: &Path, target: &Path) -> Result
         // never back into the original tree or elsewhere on the host.
         let dst_root = sandbox_root_of(target, link, src_root);
         let ok = match (
-            target.canonicalize(),
-            dst_root.and_then(|d| d.canonicalize().ok()),
+            target.canonical(),
+            dst_root.and_then(|d| d.canonical().ok()),
         ) {
-            (Ok(t), Some(d)) => t.starts_with(&d),
+            (Ok(t), Some(d)) => crate::paths::is_inside(&d, &t),
             // A dangling link in the copy is harmless only if it was so in
             // the original too; drop it to be safe.
             _ => false,
@@ -748,6 +754,7 @@ fn copy_contained_symlink(src_root: &Path, link: &Path, target: &Path) -> Result
 }
 
 /// The sandbox root for `target`, the copy of `link` (which lies under `src_root`).
+#[cfg(unix)]
 fn sandbox_root_of(target: &Path, link: &Path, src_root: &Path) -> Option<PathBuf> {
     let depth = link.strip_prefix(src_root).ok()?.components().count();
     let mut root = target.to_path_buf();
@@ -766,9 +773,9 @@ pub fn write_contained(root: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
     if !meta.file_type().is_file() {
         anyhow::bail!("refusing to write {}: not a regular file", file.display());
     }
-    let canon_root = root.canonicalize()?;
-    let canon = file.canonicalize()?;
-    if !canon.starts_with(&canon_root) {
+    let canon_root = root.canonical()?;
+    let canon = file.canonical()?;
+    if !crate::paths::is_inside(&canon_root, &canon) {
         anyhow::bail!(
             "refusing to write {}: it resolves outside the workspace",
             file.display()
@@ -780,6 +787,13 @@ pub fn write_contained(root: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a symbolic link or junction
+        // itself, never what it points to (the Windows `O_NOFOLLOW`).
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000);
     }
     let mut f = opts
         .open(&canon)

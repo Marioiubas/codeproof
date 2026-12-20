@@ -1,5 +1,10 @@
 //! v0.11 remote execution on ComputeMesh, against a fake `cmesh` that runs
 //! the submitted task locally the way a worker would.
+//!
+//! The fake `cmesh` is a `#!/bin/sh` script run as an executable, which
+//! Windows cannot do, so the end-to-end tests are Unix-only and their
+//! helpers unused on Windows; the parsing tests run everywhere.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use codeproof::accept::remote::{
     bundle_digest, normalize_fingerprint, parse_cancelled, parse_job_id, request_id,

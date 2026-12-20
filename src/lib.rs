@@ -97,6 +97,8 @@ pub mod oidc;
 #[doc(hidden)]
 pub mod packs;
 #[doc(hidden)]
+pub mod paths;
+#[doc(hidden)]
 pub mod perf;
 #[doc(hidden)]
 pub mod results_import;

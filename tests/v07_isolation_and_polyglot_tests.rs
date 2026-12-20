@@ -102,6 +102,7 @@ fn test_isolated_container_config_hardening_validation_and_fail_closed_probing()
     // `--` terminates option parsing immediately before the image reference
     let image_pos = args.iter().position(|a| a == "node:24-alpine").unwrap();
     assert_eq!(args[image_pos - 1], "--");
+    // Unix only: the container runs as the caller's uid:gid, a POSIX notion.
     #[cfg(unix)]
     {
         let expected = format!("{}:{}", unsafe { libc::getuid() }, unsafe {

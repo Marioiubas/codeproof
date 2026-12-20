@@ -201,7 +201,7 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
             continue;
         };
 
-        let Ok(source) = fs::read_to_string(path) else {
+        let Ok(source) = crate::paths::read_to_string(path) else {
             continue;
         };
 

@@ -4,6 +4,7 @@ use crate::model::{
     ArtifactManifest, ArtifactSignature, EnvironmentManifest, ExecutionMode, Verdict,
     VerificationReport,
 };
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -256,6 +257,7 @@ pub fn input_tree_digest(src: &Path) -> Result<String> {
             );
         }
     }
+    let on_disk = paths.clone();
     if let Ok(o) = crate::git::hardened_git(src)
         .args([
             "ls-files",
@@ -273,6 +275,14 @@ pub fn input_tree_digest(src: &Path) -> Result<String> {
             }
         }
     }
+    // On a case-insensitive filesystem git can list `A.rs` and `a.rs` while
+    // only one is on disk, and both names would read that one file: keep
+    // the spelling on disk, so the file is hashed once.
+    let paths = if crate::paths::CASE_INSENSITIVE_DEFAULT_FS {
+        crate::paths::resolve_case_collisions(&paths, &on_disk)
+    } else {
+        paths
+    };
     let mut h = Sha256::new();
     for rel in paths {
         if rel.starts_with(".git/") || rel == ".git" || excludes.is_match(&rel) {
@@ -280,17 +290,21 @@ pub fn input_tree_digest(src: &Path) -> Result<String> {
         }
         let path = src.join(&rel);
         let (key, value) = match fs::symlink_metadata(&path) {
-            Ok(m) if m.file_type().is_symlink() => (
-                format!("L:{rel}"),
-                fs::read_link(&path)
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .as_bytes()
-                    .to_vec(),
-            ),
+            Ok(m) if m.file_type().is_symlink() => {
+                let target = fs::read_link(&path).unwrap_or_default();
+                // Windows spells a link target with `\`; the digest uses `/`
+                // so the same tree hashes the same on every platform.
+                let target = if cfg!(windows) {
+                    crate::paths::to_slash(&target)
+                } else {
+                    target.to_string_lossy().into_owned()
+                };
+                (format!("L:{rel}"), target.into_bytes())
+            }
             Ok(m) if m.is_file() => {
                 let mut fh = Sha256::new();
-                fh.update(fs::read(&path).unwrap_or_default());
+                // A reserved device name reads as empty, like an unreadable file.
+                fh.update(crate::paths::read(&path).unwrap_or_default());
                 (format!("F:{rel}"), fh.finalize().to_vec())
             }
             // Submodule work trees and other directories are not files.
@@ -438,7 +452,7 @@ pub fn verify_proof_artifact_with_key(
     let proof_hash_valid = actual_proof_hash == report.proof_hash;
 
     let root = repo_root
-        .canonicalize()
+        .canonical()
         .unwrap_or_else(|_| repo_root.to_path_buf());
     let (config, resolved_cfg_path) = CodeProofConfig::load(&root, config_path)?;
     let files = collect_source_files(&root, &config)?;

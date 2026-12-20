@@ -1,5 +1,6 @@
 use crate::exec::{ExecutionPolicy, probe_container_runtime, redact_secrets, sanitized_env};
 use crate::model::{ExecutionMode, TestRunSummary};
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
 use std::io::Read;
 use std::path::Path;
@@ -47,7 +48,7 @@ impl CommandExecution {
     }
 }
 
-/// Runs `command` in `working_dir` via `sh -c` under `policy`, using hardened container
+/// Runs `command` in `working_dir` via [`shell_command`] (`sh -c` on Unix) under `policy`, using hardened container
 /// isolation (for `ExecutionMode::Isolated`) or sanitized host env with process-group kill
 /// and bounded pipe buffers (for `ExecutionMode::TrustedLocal`).
 pub fn run_command_with_policy(
@@ -89,7 +90,7 @@ pub fn run_command_with_policy(
         std::fs::create_dir(&ws)?;
         crate::broker_exec::stage_workspace(working_dir, &ws)?;
         // The broker requires the workspace, canonical, as its working directory.
-        let ws = ws.canonicalize()?;
+        let ws = ws.canonical()?;
         let env: Vec<(String, String)> = policy
             .allow_env_passthrough
             .iter()
@@ -135,14 +136,15 @@ pub fn run_command_with_policy(
         c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     } else {
-        let mut c = Command::new("sh");
-        c.arg("-c")
-            .arg(command)
-            .current_dir(working_dir)
+        let mut c = shell_command(command);
+        c.current_dir(working_dir)
             .env_clear()
-            .envs(sanitized_env(extra_env, &policy.allow_env_passthrough))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .envs(sanitized_env(extra_env, &policy.allow_env_passthrough));
+        // Windows programs (cargo, node, cmd itself) fail without the system
+        // variables a cleared environment drops; none of them is a secret.
+        #[cfg(windows)]
+        c.envs(windows_system_env(std::env::vars()));
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     };
 
@@ -155,6 +157,10 @@ pub fn run_command_with_policy(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Failed to spawn test command: {command}"))?;
+    // The Windows counterpart of the process group: every process the
+    // command starts joins this job, and the whole job is killed below.
+    #[cfg(windows)]
+    let job = win_job::Job::new().filter(|j| j.assign(&child));
 
     let child_pid = child.id();
     let stdout_pipe = child.stdout.take();
@@ -186,6 +192,10 @@ pub fn run_command_with_policy(
     // output pipes open, or keep writing to the tree.
     #[cfg(unix)]
     kill_process_group(child_pid as libc::pid_t);
+    #[cfg(windows)]
+    if let Some(job) = &job {
+        job.kill();
+    }
     let _ = child_pid;
     if timed_out && let Some((bin, name)) = container_cleanup {
         let _ = Command::new(bin).args(["rm", "-f", &name]).output();
@@ -236,6 +246,162 @@ pub fn run_command_with_policy(
         stderr,
         broker_evidence,
     })
+}
+
+/// The command that runs a shell `command` line: `sh -c COMMAND` on Unix.
+/// On Windows, `sh -c COMMAND` with the `sh.exe` found on `PATH` (Git for
+/// Windows puts one there) or in `%ProgramFiles%\Git\bin`, so the same
+/// `test_command` means the same on every platform; without one,
+/// `cmd.exe /d /s /c "COMMAND"`. See docs/WINDOWS.md.
+pub fn shell_command(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        match windows_sh(std::env::var_os("PATH"), std::env::var_os("ProgramFiles")) {
+            Some(sh) => {
+                let mut c = Command::new(sh);
+                c.arg("-c").arg(command);
+                c
+            }
+            None => {
+                use std::os::windows::process::CommandExt;
+                let mut c = Command::new("cmd.exe");
+                // `/s` strips exactly the outer quotes, so the line reaches
+                // cmd unchanged whatever quotes it contains.
+                c.args(["/d", "/s", "/c"]).raw_arg(format!("\"{command}\""));
+                c
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    }
+}
+
+/// Which `sh.exe` runs commands on Windows: the first in `path` (entries
+/// separated by `;`), else `<program_files>\Git\bin\sh.exe`; `None` when
+/// neither exists. Takes its inputs as arguments so it can be tested on
+/// any platform.
+pub fn windows_sh(
+    path: Option<std::ffi::OsString>,
+    program_files: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let from_path = path.into_iter().flat_map(|p| {
+        p.to_string_lossy()
+            .split(';')
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| std::path::Path::new(d.trim().trim_matches('"')).join("sh.exe"))
+            .collect::<Vec<_>>()
+    });
+    let git = program_files.map(|p| {
+        std::path::Path::new(&p)
+            .join("Git")
+            .join("bin")
+            .join("sh.exe")
+    });
+    from_path.chain(git).find(|c| c.is_file())
+}
+
+/// The Windows system variables a command needs after `env_clear`
+/// (`SystemRoot`, `ComSpec`, `PATHEXT`, the profile and program
+/// directories, ...), taken from `vars`. None of them carries a secret;
+/// names are matched without regard to case, as Windows does.
+pub fn windows_system_env(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    const NEEDED: &[&str] = &[
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "OS",
+        "USERPROFILE",
+        "USERNAME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "ALLUSERSPROFILE",
+        "PUBLIC",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+    ];
+    vars.filter(|(k, _)| NEEDED.contains(&k.to_ascii_uppercase().as_str()))
+        .collect()
+}
+
+#[cfg(windows)]
+mod win_job {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+
+    /// A job object that kills every process in it when killed or closed.
+    pub struct Job(HANDLE);
+
+    impl Job {
+        pub fn new() -> Option<Self> {
+            // SAFETY: plain Win32 calls on a handle this struct owns; the
+            // limit struct is zero-initialised (valid for this C struct) and
+            // passed with its exact size.
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if h.is_null() {
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    h,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(h);
+                    return None;
+                }
+                Some(Self(h))
+            }
+        }
+
+        /// Puts `child` (and so everything it starts from now on) in the job.
+        /// A process the child started before this call is not in it: the
+        /// window is the few instructions between spawn and assignment.
+        pub fn assign(&self, child: &std::process::Child) -> bool {
+            // SAFETY: both handles are valid for the duration of the call.
+            unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) != 0 }
+        }
+
+        pub fn kill(&self) {
+            // SAFETY: the handle is owned and open.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: closing the handle this struct owns, once.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 /// SIGKILL every process left in group `pgid`.
@@ -348,5 +514,86 @@ fn tail_lines(text: &str, max_lines: usize) -> String {
         text.trim().to_string()
     } else {
         lines[lines.len() - max_lines..].join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(CP-66)
+    #[test]
+    fn windows_system_variables_are_kept_by_name_in_any_case() {
+        let vars = [
+            ("SystemRoot", "C:\\Windows"),
+            ("COMSPEC", "C:\\Windows\\system32\\cmd.exe"),
+            ("pathext", ".COM;.EXE"),
+            ("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+            ("GITHUB_TOKEN", "ghp_x"),
+            ("AWS_SECRET_ACCESS_KEY", "x"),
+            ("RANDOM", "1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let kept: Vec<String> = windows_system_env(vars.into_iter())
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            kept,
+            ["SystemRoot", "COMSPEC", "pathext", "ProgramFiles(x86)"]
+        );
+    }
+
+    // @req(CP-66)
+    #[test]
+    fn the_windows_shell_is_found_on_path_then_under_git() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, git) = (d.path().join("a"), d.path().join("b"), d.path().join("pf"));
+        for dir in [&a, &b, &git.join("Git").join("bin")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(b.join("sh.exe"), "").unwrap();
+        std::fs::write(git.join("Git").join("bin").join("sh.exe"), "").unwrap();
+        let path = |dirs: &[&std::path::Path]| {
+            Some(std::ffi::OsString::from(
+                dirs.iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ))
+        };
+        // The first `sh.exe` on PATH wins over Git's.
+        assert_eq!(
+            windows_sh(path(&[&a, &b]), Some(git.clone().into())),
+            Some(b.join("sh.exe"))
+        );
+        // Not on PATH: Git for Windows' own.
+        assert_eq!(
+            windows_sh(path(&[&a]), Some(git.clone().into())),
+            Some(git.join("Git").join("bin").join("sh.exe"))
+        );
+        // Neither: `cmd.exe` is used instead.
+        assert_eq!(windows_sh(path(&[&a]), None), None);
+        assert_eq!(windows_sh(None, None), None);
+    }
+
+    // @req(CP-66)
+    #[test]
+    fn commands_run_through_sh_c_or_cmd_on_windows() {
+        let c = shell_command("echo hi");
+        let prog = c.get_program().to_string_lossy().into_owned();
+        let args: Vec<_> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(windows) && prog == "cmd.exe" {
+            assert_eq!(args, ["/d", "/s", "/c", "\"echo hi\""]);
+        } else if cfg!(windows) {
+            assert!(prog.to_ascii_lowercase().ends_with("sh.exe"), "{prog}");
+            assert_eq!(args, ["-c", "echo hi"]);
+        } else {
+            assert_eq!(prog, "sh");
+            assert_eq!(args, ["-c", "echo hi"]);
+        }
     }
 }

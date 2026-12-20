@@ -306,7 +306,16 @@ fn bundles_with_unsafe_paths_or_bad_metadata_are_rejected() {
     let src = pack_source(dir.path(), "orders", "1.0.0", "MIT");
     let good = pack::build(&src).unwrap();
 
-    for path in ["../escape.txt", "/etc/passwd", "a/../../b", "a\\b"] {
+    // `C:x` is a plain name on Unix but drive-relative on Windows: a pack
+    // is judged the same on every platform.
+    for path in [
+        "../escape.txt",
+        "/etc/passwd",
+        "a/../../b",
+        "a\\b",
+        "C:escape.txt",
+        "c:/escape.txt",
+    ] {
         let mut b = good.clone();
         b.files[0].path = path.into();
         assert!(b.validate().is_err(), "{path} must be refused");

@@ -19,6 +19,7 @@
 //! changes within `CODEPROOF_LSP_DEBOUNCE_MS` (default 200 ms) of each
 //! other is one scan, run once the burst is quiet.
 
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -240,7 +241,7 @@ pub fn diagnostics(root: &Path) -> Result<Vec<(PathBuf, Vec<Value>)>> {
     // the editor has open.
     let project = crate::verifier::resolve_project_root(root)?;
     let root = match root
-        .canonicalize()
+        .canonical()
         .ok()
         .and_then(|c| project.strip_prefix(&c).ok().map(|rel| root.join(rel)))
     {
