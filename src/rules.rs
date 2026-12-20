@@ -99,7 +99,17 @@ pub const ALL_LANGUAGES: &[&str] = &[
     "C#",
     "Ruby",
 ];
-const DATAFLOW_LANGUAGES: &[&str] = &["TypeScript", "JavaScript", "Rust", "Python", "Go", "Java"];
+const DATAFLOW_LANGUAGES: &[&str] = &[
+    "TypeScript",
+    "JavaScript",
+    "Rust",
+    "Python",
+    "Go",
+    "Java",
+    "Kotlin",
+    "C#",
+    "Ruby",
+];
 /// Rules whose evidence is a coverage report or a diff apply to any language
 /// that report covers; an empty list means that.
 const ANY_REPORTED: &[&str] = &[];
@@ -343,7 +353,7 @@ pub static RULES: &[Rule] = &[
         kind: Some(FindingKind::CriticalBehaviorHiddenBehindMocks),
         severity: RuleSeverity::High,
         evidence: EvidenceKind::DataFlow,
-        languages: &["TypeScript", "JavaScript", "Python"],
+        languages: &["TypeScript", "JavaScript", "Python", "Kotlin", "C#", "Ruby"],
         detects: "Test mocks/patches the module under test and asserts only mocked results",
         rationale: "Asserting the return value of a mock of the module under test checks the mock, not the module.",
         remediation: "Test real production logic or an isolated in-memory boundary rather than asserting mocked return values of the module under test.",

@@ -484,6 +484,18 @@ pub(super) fn eval_rust_expr(
                     }
                     return out;
                 }
+                // A test helper that hands back its receiver
+                // (`fn tagged(mut self) -> Self { self }`, a `&mut Self`
+                // builder): the value is the receiver's.
+                if func.kind() == "field_expression"
+                    && let Some(field) = func.child_by_field_name("field")
+                    && state
+                        .helpers
+                        .returns_its_receiver(node_text(field, source).trim())
+                    && let Some(recv) = func.child_by_field_name("value")
+                {
+                    return eval_rust_expr(recv, source, state);
+                }
                 if func.kind() == "field_expression"
                     && let Some(field) = func.child_by_field_name("field")
                     && matches!(

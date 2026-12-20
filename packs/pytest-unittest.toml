@@ -1,0 +1,5 @@
+# pytest and unittest: decorators that always skip a test. The conditional
+# forms (`skipif`, `skipIf`, `skipUnless`) guard an environment and are not skips.
+name = "pytest-unittest"
+language = "python"
+skips = ["pytest.mark.skip", "mark.skip", "unittest.skip", "skip"]

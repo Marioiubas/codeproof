@@ -75,6 +75,51 @@ pub struct FileHelpers {
     /// file, like `foreign`.
     #[serde(default)]
     pub call_sites: BTreeMap<String, BTreeSet<String>>,
+    /// Go: struct types embedding testify's `suite.Suite`, whose `Test*`
+    /// methods are tests.
+    #[serde(default)]
+    pub go_suites: BTreeSet<String>,
+    /// Go: every method as `Type.Method`, so a suite's own methods
+    /// (`s.Load()`) are not taken for testify assertions.
+    #[serde(default)]
+    pub go_methods: BTreeSet<String>,
+    /// Test helpers that hand back their own receiver (a fluent
+    /// `with_x(mut self) -> Self { ..; self }`, `return this`): the value
+    /// of a call is the receiver's (CP009). A name also in
+    /// `returns_value` for another reason is not one.
+    #[serde(default)]
+    pub returns_receiver: BTreeSet<String>,
+    /// Of those, the ones that take and give back their receiver by value
+    /// (Rust `fn tagged(mut self) -> Self`): dropping what one returns
+    /// drops the receiver, so the call is not one that returns nothing.
+    #[serde(default)]
+    pub moves_receiver: BTreeSet<String>,
+    /// Test helpers that always raise (Python `raise`, Java and
+    /// JavaScript `throw`) whatever they are given: a call to one raises
+    /// without running production code.
+    #[serde(default)]
+    pub throws: BTreeSet<String>,
+    /// For each helper, the helpers its body calls unconditionally (as a
+    /// statement of the body itself): calling one that always raises
+    /// makes the caller always raise ([`FileHelpers::resolve`]).
+    #[serde(default)]
+    pub uncond_calls: BTreeMap<String, BTreeSet<String>>,
+    /// The project's own framework-pack skip and focus names for this
+    /// file's language (see [`crate::packs`]). Per file, like `foreign`.
+    #[serde(default)]
+    pub pack_skips: BTreeSet<String>,
+    #[serde(default)]
+    pub pack_focus: BTreeSet<String>,
+    /// Names (classes, objects, functions, Ruby constants) that the symbol
+    /// index resolved, for this file, to definitions in the repository's
+    /// production code (Kotlin, C#, Ruby). Per file, like `foreign`.
+    #[serde(default)]
+    pub production: BTreeSet<String>,
+    /// The symbol index ran for this file: `production` is then the whole
+    /// set of production names it sees, and any other name is abstained on
+    /// rather than guessed from the file alone. Per file.
+    #[serde(default)]
+    pub production_indexed: bool,
 }
 
 impl FileHelpers {
@@ -91,6 +136,21 @@ impl FileHelpers {
         self.imported_asserting
             .extend(other.imported_asserting.iter().cloned());
         self.shadowed.extend(other.shadowed.iter().cloned());
+        self.go_suites.extend(other.go_suites.iter().cloned());
+        self.go_methods.extend(other.go_methods.iter().cloned());
+        self.returns_receiver
+            .extend(other.returns_receiver.iter().cloned());
+        self.moves_receiver
+            .extend(other.moves_receiver.iter().cloned());
+        self.throws.extend(other.throws.iter().cloned());
+        for (name, callees) in &other.uncond_calls {
+            self.uncond_calls
+                .entry(name.clone())
+                .or_default()
+                .extend(callees.iter().cloned());
+        }
+        self.production.extend(other.production.iter().cloned());
+        self.production_indexed |= other.production_indexed;
         for (name, callees) in &other.calls {
             self.calls
                 .entry(name.clone())
@@ -100,8 +160,28 @@ impl FileHelpers {
     }
 
     /// Marks as asserting every helper that calls an asserting helper,
-    /// directly or through other helpers.
+    /// directly or through other helpers, and as always raising every
+    /// helper that unconditionally calls one that always raises, up to
+    /// [`SUMMARY_DEPTH`] calls deep. Recursion never raises by itself, so
+    /// a cycle stays unknown.
     pub fn resolve(&mut self) {
+        for _ in 0..SUMMARY_DEPTH {
+            let newly: Vec<String> = self
+                .uncond_calls
+                .iter()
+                .filter(|(name, callees)| {
+                    !self.throws.contains(*name)
+                        && callees
+                            .iter()
+                            .any(|c| c != *name && self.throws.contains(c))
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            if newly.is_empty() {
+                break;
+            }
+            self.throws.extend(newly);
+        }
         loop {
             let newly: Vec<String> = self
                 .calls
@@ -137,6 +217,28 @@ impl FileHelpers {
             && self.overridden.is_empty()
             && self.imported_asserting.is_empty()
             && self.shadowed.is_empty()
+            && self.go_suites.is_empty()
+            && self.go_methods.is_empty()
+            && self.returns_receiver.is_empty()
+            && self.moves_receiver.is_empty()
+            && self.throws.is_empty()
+            && self.uncond_calls.is_empty()
+            && self.pack_skips.is_empty()
+            && self.pack_focus.is_empty()
+            && self.production.is_empty()
+            && !self.production_indexed
+    }
+
+    /// Go: the methods the package's test files declare on testify suite
+    /// types (`s.Load()` calls one of these, not a testify assertion).
+    pub fn go_suite_methods(&self) -> BTreeSet<String> {
+        self.go_methods
+            .iter()
+            .filter_map(|tm| {
+                let (ty, m) = tm.split_once('.')?;
+                self.go_suites.contains(ty).then(|| m.to_string())
+            })
+            .collect()
     }
 
     /// A call to an asserting helper: by its bare name, through `self`/
@@ -167,11 +269,36 @@ impl FileHelpers {
             .trim_end_matches('?');
         !self.foreign.contains(binding)
     }
+    /// A call to a test helper that returns its receiver (see
+    /// `returns_receiver`), and that no declaration of the name (here or,
+    /// for the typed languages, anywhere in the repository) returns
+    /// another value.
+    pub fn returns_its_receiver(&self, callee: &str) -> bool {
+        let base = callee.rsplit(['.', ':']).next().unwrap_or(callee).trim();
+        self.returns_receiver.contains(base)
+            && !self.returns_value.contains(base)
+            && !self.asserting.contains(base)
+    }
+
+    /// A call to a test helper that always raises: by its bare name or
+    /// through `self`/`this`, never through a binding to another library.
+    pub fn always_raises(&self, callee: &str) -> bool {
+        let callee = callee.trim();
+        let (binding, base) = match callee.rsplit_once('.') {
+            Some((recv, base)) => (Some(recv.trim()), base.trim()),
+            None => (None, callee),
+        };
+        self.throws.contains(base)
+            && !self.asserting.contains(base)
+            && binding.is_none_or(|b| matches!(b, "self" | "this" | "cls"))
+    }
+
     pub fn returns_nothing(&self, callee: &str) -> bool {
         let base = callee.rsplit(['.', ':']).next().unwrap_or(callee);
         self.no_return.contains(base)
             && !self.asserting.contains(base)
             && !self.returns_value.contains(base)
+            && !self.moves_receiver.contains(base)
     }
 
     /// Records `name`'s callees as written, for the symbol index.
@@ -194,6 +321,9 @@ impl FileHelpers {
         }
     }
 }
+
+/// How many calls deep a summary (always raises) is propagated.
+pub const SUMMARY_DEPTH: usize = 8;
 
 /// JavaScript runtime globals: a call through one is never a helper call.
 const JS_GLOBALS: &[&str] = &[
@@ -308,13 +438,28 @@ fn go_text_asserts(text: &str) -> bool {
 
 /// Collects Go helpers from a parsed `_test.go` file.
 pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
-    let mut h = FileHelpers::default();
+    let mut h = FileHelpers {
+        go_suites: crate::analyzer::decl::go_suite_types(root, source),
+        ..FileHelpers::default()
+    };
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if matches!(n.kind(), "function_declaration" | "method_declaration")
             && let Some(name) = n.child_by_field_name("name")
         {
             let name = node_text(name, source).trim().to_string();
+            if let Some(ty) = n
+                .child_by_field_name("receiver")
+                .and_then(|r| r.named_child(0))
+                .and_then(|d| d.child_by_field_name("type"))
+            {
+                let ty: String = node_text(ty, source)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                h.go_methods
+                    .insert(format!("{}.{name}", ty.trim_start_matches('*')));
+            }
             if !name.starts_with("Test") {
                 if n.child_by_field_name("result").is_none() {
                     h.no_return.insert(name.clone());
@@ -382,6 +527,71 @@ fn rust_returns_receiver(func: Node<'_>, ret: Node<'_>, source: &str) -> bool {
     false
 }
 
+/// True for a method taking `self` or `mut self` by value, declared to
+/// return `Self` (or its `impl` type), whose body ends in `self` and
+/// returns nothing else.
+fn rust_moves_receiver_back(func: Node<'_>, ret: Node<'_>, source: &str) -> bool {
+    let compact = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let ret = compact(node_text(ret, source));
+    let params = func
+        .child_by_field_name("parameters")
+        .map(|p| compact(node_text(p, source)))
+        .unwrap_or_default();
+    let by_value = ["(self", "(mutself"].iter().any(|p| {
+        params
+            .strip_prefix(p)
+            .is_some_and(|r| r.starts_with([',', ')']))
+    });
+    if !by_value {
+        return false;
+    }
+    let self_type = ret == "Self" || {
+        let mut p = func.parent();
+        let mut found = false;
+        while let Some(n) = p {
+            if n.kind() == "impl_item" {
+                found = n.child_by_field_name("type").is_some_and(|t| {
+                    let ty = compact(node_text(t, source));
+                    ty == ret || ty.split('<').next() == Some(ret.as_str())
+                });
+                break;
+            }
+            p = n.parent();
+        }
+        found
+    };
+    let Some(body) = func.child_by_field_name("body") else {
+        return false;
+    };
+    if !self_type {
+        return false;
+    }
+    // Every `return` gives back `self`, outside closures and nested items.
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "closure_expression" | "function_item" | "impl_item" => continue,
+            "return_expression" => {
+                if compact(node_text(n, source)) != "returnself" {
+                    return false;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut w = n.walk();
+        stack.extend(n.named_children(&mut w));
+    }
+    let last = (0..body.named_child_count())
+        .rev()
+        .filter_map(|i| body.named_child(i))
+        .find(|c| !matches!(c.kind(), "line_comment" | "block_comment"));
+    last.is_some_and(|l| {
+        let text = compact(node_text(l, source));
+        matches!(text.as_str(), "self" | "returnself" | "returnself;")
+    })
+}
+
 fn rust_text_asserts(text: &str) -> bool {
     text.contains("assert") || text.contains("panic!") || text.contains("unreachable!")
 }
@@ -407,6 +617,15 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             // discarding that discards nothing.
                             Some(t) if rust_returns_receiver(n, t, source) => {
                                 h.no_return.insert(name.clone());
+                                h.returns_receiver.insert(name.clone());
+                            }
+                            // `fn tagged(mut self) -> Self { ..; self }`
+                            // hands back its receiver too, but by value:
+                            // dropping it loses it, so the call still
+                            // returns a value.
+                            Some(t) if rust_moves_receiver_back(n, t, source) => {
+                                h.moves_receiver.insert(name.clone());
+                                h.returns_receiver.insert(name.clone());
                             }
                             Some(_) => {
                                 h.returns_value.insert(name.clone());
@@ -589,6 +808,9 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 if asserts {
                     h.asserting.insert(name);
                 } else {
+                    let (raised, calls) =
+                        unconditional_effects(body, source, &|s| s.kind() == "throw_statement");
+                    record_unconditional(&mut h, &name, raised, calls);
                     h.record_call_sites(&name, sites);
                     h.record_calls(&name, callees);
                 }
@@ -600,12 +822,108 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let fluent = java_fluent(&fluent_candidates);
     for (name, _) in fluent_candidates {
         if fluent.contains(&name) {
-            h.no_return.insert(name);
+            h.no_return.insert(name.clone());
+            h.returns_receiver.insert(name);
         } else {
             h.returns_value.insert(name);
         }
     }
     h
+}
+
+/// What a body does unconditionally, statement by statement: whether one
+/// of its own statements raises (`throw`, `raise`), and the helpers its
+/// own expression statements call (a bare name, or through `self`/`this`).
+/// Statements under a branch, loop or `try` are not unconditional.
+fn unconditional_effects(
+    body: Node<'_>,
+    source: &str,
+    raises: &dyn Fn(Node<'_>) -> bool,
+) -> (bool, BTreeSet<String>) {
+    let mut raised = false;
+    let mut calls = BTreeSet::new();
+    let mut w = body.walk();
+    for stmt in body.named_children(&mut w) {
+        if raises(stmt) {
+            raised = true;
+            break;
+        }
+        // A statement that can return or leave the body early (`if c:
+        // return x`) makes everything after it conditional.
+        if may_leave_early(stmt) {
+            break;
+        }
+        if stmt.kind() != "expression_statement" {
+            continue;
+        }
+        let Some(expr) = stmt.named_child(0) else {
+            continue;
+        };
+        let callee = match expr.kind() {
+            "call" | "call_expression" => expr.child_by_field_name("function"),
+            "method_invocation" => expr
+                .child_by_field_name("object")
+                .is_none_or(|o| o.kind() == "this")
+                .then(|| expr.child_by_field_name("name"))
+                .flatten(),
+            _ => None,
+        };
+        if let Some(c) = callee {
+            let text = node_text(c, source).trim();
+            let (recv, base) = match text.rsplit_once('.') {
+                Some((r, b)) => (Some(r.trim()), b.trim()),
+                None => (None, text),
+            };
+            if recv.is_none_or(|r| matches!(r, "self" | "this" | "cls")) && !base.is_empty() {
+                calls.insert(base.to_string());
+            }
+        }
+    }
+    (raised, calls)
+}
+
+/// Whether `n` contains a statement that leaves the enclosing body before
+/// its end (`return`, `yield`, `break`, `continue`), not counting nested
+/// functions, lambdas and classes, whose statements leave only themselves.
+fn may_leave_early(n: Node<'_>) -> bool {
+    let mut stack = vec![n];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "return_statement" | "yield" | "yield_expression" | "yield_statement"
+            | "break_statement" | "continue_statement" | "goto_statement" => return true,
+            "function_definition"
+            | "lambda"
+            | "class_definition"
+            | "function_declaration"
+            | "function_expression"
+            | "arrow_function"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "class_declaration"
+            | "class"
+            | "lambda_expression"
+            | "method_declaration"
+            | "class_body" => continue,
+            _ => {}
+        }
+        let mut w = n.walk();
+        stack.extend(n.named_children(&mut w));
+    }
+    false
+}
+
+/// Records `name`'s unconditional effects: always raising, or the helpers
+/// it calls unconditionally (for [`FileHelpers::resolve`]).
+fn record_unconditional(h: &mut FileHelpers, name: &str, raised: bool, calls: BTreeSet<String>) {
+    if raised {
+        h.throws.insert(name.to_string());
+    } else if !calls.is_empty() {
+        h.uncond_calls
+            .entry(name.to_string())
+            .or_default()
+            .extend(calls);
+    }
 }
 
 /// What a Java `return` statement gives back.
@@ -928,9 +1246,29 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     let mut w = c.walk();
                     inner.extend(c.children(&mut w));
                 }
+                // What it returns: nothing, its receiver, or a value.
+                match python_returns(body, source) {
+                    PyReturns::Nothing => {
+                        h.no_return.insert(name.clone());
+                    }
+                    // `return self`: the object the caller already has, so
+                    // discarding it discards nothing.
+                    PyReturns::Receiver => {
+                        h.no_return.insert(name.clone());
+                        h.returns_receiver.insert(name.clone());
+                    }
+                    PyReturns::Value => {
+                        h.returns_value.insert(name.clone());
+                    }
+                }
                 if asserts {
                     h.asserting.insert(name);
                 } else {
+                    let (raised, calls) = unconditional_effects(body, source, &|s| {
+                        s.kind() == "raise_statement"
+                            && !node_text(s, source).contains("AssertionError")
+                    });
+                    record_unconditional(&mut h, &name, raised, calls);
                     h.record_call_sites(&name, sites);
                     h.record_calls(&name, callees);
                 }
@@ -940,6 +1278,44 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         stack.extend(n.children(&mut w));
     }
     h
+}
+
+/// What a Python function gives back.
+enum PyReturns {
+    /// No `return` with a value and no `yield`.
+    Nothing,
+    /// Every `return` gives back `self`.
+    Receiver,
+    Value,
+}
+
+/// What a Python function body returns, not counting nested functions,
+/// lambdas and classes.
+fn python_returns(body: Node<'_>, source: &str) -> PyReturns {
+    let mut any_value = false;
+    let mut all_self = true;
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "function_definition" | "lambda" | "class_definition" => continue,
+            "yield" => return PyReturns::Value,
+            "return_statement" => {
+                if let Some(v) = n.named_child(0) {
+                    any_value = true;
+                    all_self &= node_text(v, source).trim() == "self";
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut w = n.walk();
+        stack.extend(n.named_children(&mut w));
+    }
+    match (any_value, all_self) {
+        (false, _) => PyReturns::Nothing,
+        (true, true) => PyReturns::Receiver,
+        (true, false) => PyReturns::Value,
+    }
 }
 
 /// Names a Python file binds to standard-library modules or their members
@@ -1099,6 +1475,11 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if asserts {
                 h.asserting.insert(name);
             } else {
+                if body.kind() == "statement_block" {
+                    let (raised, calls) =
+                        unconditional_effects(body, source, &|s| s.kind() == "throw_statement");
+                    record_unconditional(&mut h, &name, raised, calls);
+                }
                 h.record_call_sites(&name, sites);
                 h.record_calls(&name, callees);
             }
@@ -1208,6 +1589,145 @@ fn js_package_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
         }
     }
     out
+}
+
+/// Names a JavaScript/TypeScript file binds by destructuring an assertion
+/// module, each with the text it stands for: `const { equal } =
+/// require('node:assert')` binds `equal` to `assert.equal`, `const {
+/// strict: assert } = require('assert')` binds `assert` to `assert`, and
+/// `import { expect as e } from 'chai'` binds `e` to `expect`. Only
+/// top-level bindings are read.
+pub fn js_assertion_aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> {
+    let unquote = |t: &str| {
+        t.trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+            .to_string()
+    };
+    // What a member of the module stands for, if it asserts.
+    let member = |spec: &str, name: &str| -> Option<String> {
+        match spec {
+            "assert" | "node:assert" | "assert/strict" | "node:assert/strict" => {
+                Some(if matches!(name, "strict" | "default") {
+                    "assert".to_string()
+                } else {
+                    format!("assert.{name}")
+                })
+            }
+            "chai" => matches!(name, "expect" | "assert").then(|| name.to_string()),
+            _ => None,
+        }
+    };
+    let mut out = BTreeMap::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        match item.kind() {
+            "import_statement" => {
+                let Some(spec) = item.child_by_field_name("source") else {
+                    continue;
+                };
+                let spec = unquote(node_text(spec, source));
+                let mut stack = vec![item];
+                while let Some(n) = stack.pop() {
+                    if n.kind() == "import_specifier" {
+                        let name = n
+                            .child_by_field_name("name")
+                            .map(|x| node_text(x, source).trim().to_string());
+                        let local = n
+                            .child_by_field_name("alias")
+                            .map(|x| node_text(x, source).trim().to_string())
+                            .or_else(|| name.clone());
+                        if let (Some(name), Some(local)) = (name, local)
+                            && let Some(canon) = member(&spec, &name)
+                            && canon != local
+                        {
+                            out.insert(local, canon);
+                        }
+                        continue;
+                    }
+                    let mut w2 = n.walk();
+                    stack.extend(n.named_children(&mut w2));
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut w2 = item.walk();
+                for d in item.named_children(&mut w2) {
+                    let (Some(pattern), Some(value)) = (
+                        d.child_by_field_name("name"),
+                        d.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    if pattern.kind() != "object_pattern" {
+                        continue;
+                    }
+                    let v: String = node_text(value, source)
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect();
+                    let Some(spec) = v
+                        .strip_prefix("require(")
+                        .and_then(|r| r.strip_suffix(')'))
+                        .map(unquote)
+                    else {
+                        continue;
+                    };
+                    let mut w3 = pattern.walk();
+                    for p in pattern.named_children(&mut w3) {
+                        let (name, local) = match p.kind() {
+                            "shorthand_property_identifier_pattern" => {
+                                let n = node_text(p, source).trim().to_string();
+                                (n.clone(), n)
+                            }
+                            "pair_pattern" => {
+                                let (Some(k), Some(v)) =
+                                    (p.child_by_field_name("key"), p.child_by_field_name("value"))
+                                else {
+                                    continue;
+                                };
+                                if v.kind() != "identifier" {
+                                    continue;
+                                }
+                                (
+                                    node_text(k, source).trim().to_string(),
+                                    node_text(v, source).trim().to_string(),
+                                )
+                            }
+                            _ => continue,
+                        };
+                        if let Some(canon) = member(&spec, &name)
+                            && canon != local
+                        {
+                            out.insert(local, canon);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `text` with a leading name from [`js_assertion_aliases`] replaced by
+/// what it stands for (`equal(a, b)` → `assert.equal(a, b)`).
+pub fn js_dealias<'t>(
+    aliases: &BTreeMap<String, String>,
+    text: &'t str,
+) -> std::borrow::Cow<'t, str> {
+    if aliases.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let trimmed = text.trim_start();
+    let end = trimmed
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(trimmed.len());
+    let (head, rest) = trimmed.split_at(end);
+    match aliases.get(head) {
+        Some(canon) if rest.is_empty() || rest.trim_start().starts_with(['(', '.']) => {
+            std::borrow::Cow::Owned(format!("{canon}{rest}"))
+        }
+        _ => std::borrow::Cow::Borrowed(text),
+    }
 }
 
 /// The helpers a file defines, by language.

@@ -72,9 +72,33 @@ pub fn parse_guarded(
     parser
         .set_language(&language.ts_language())
         .map_err(|e| format!("cannot load the {} grammar: {e}", language.display_name()))?;
-    let tree = parser
-        .parse(source, None)
-        .ok_or_else(|| "the parser gave up on this file".to_string())?;
+    // A grammar's external scanner can stop making progress on malformed
+    // input (tree-sitter-kotlin-ng on some files with U+FFFD) while its
+    // memory grows without bound: the parse gets a time budget, generous
+    // for any real file, and a file that exceeds it is reported unanalysed.
+    let budget = parse_budget(source.len());
+    let started = std::time::Instant::now();
+    let mut over_budget = false;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        over_budget = started.elapsed() > budget;
+        over_budget
+    };
+    let bytes = source.as_bytes();
+    let tree = parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
+    );
+    let tree = match tree {
+        Some(t) => t,
+        None if over_budget => {
+            return Err(format!(
+                "the parser did not finish within {} s (malformed input the grammar cannot recover from)",
+                budget.as_secs()
+            ));
+        }
+        None => return Err("the parser gave up on this file".to_string()),
+    };
     let depth = tree_depth(tree.root_node(), MAX_TREE_DEPTH);
     if depth > MAX_TREE_DEPTH {
         return Err(format!(
@@ -82,6 +106,12 @@ pub fn parse_guarded(
         ));
     }
     Ok(tree)
+}
+
+/// The time a file of `len` bytes may take to parse: a few seconds, and a
+/// second more per 100 KB (real files parse at several MB/s).
+pub fn parse_budget(len: usize) -> std::time::Duration {
+    std::time::Duration::from_millis(3_000 + (len / 100) as u64)
 }
 
 /// Stack size for threads that run the analyzers (virtual memory; only the
@@ -205,6 +235,10 @@ impl AnalysisOptions {
 pub struct AnalysisStats {
     pub cache_hits: usize,
     pub cache_misses: usize,
+    /// True when the symbol index was replayed from the cache.
+    pub index_reused: bool,
+    /// Time spent on the symbol index, in microseconds.
+    pub index_micros: u64,
 }
 
 static DEFAULT_OPTIONS: std::sync::RwLock<Option<AnalysisOptions>> = std::sync::RwLock::new(None);
@@ -350,6 +384,10 @@ pub fn analyze_repo_with(
         packages.set_packs(
             crate::packs::vocabulary(&config.framework_packs).map_err(|e| anyhow::anyhow!(e))?,
         );
+        packages.set_markers(
+            crate::packs::project_markers(&config.framework_packs)
+                .map_err(|e| anyhow::anyhow!(e))?,
+        );
         let ts_digest = crate::analysis_cache::digest_debug(&ts_helpers);
         let outcomes = par_map(&files, jobs, |file| {
             // Between files: past the deadline, stop instead of starting another.
@@ -383,7 +421,12 @@ pub fn analyze_repo_with(
             }
             (analysis, false)
         });
-        let mut stats = AnalysisStats::default();
+        let timing = packages.index_timing();
+        let mut stats = AnalysisStats {
+            index_reused: timing.reused,
+            index_micros: timing.micros,
+            ..AnalysisStats::default()
+        };
         let mut analyses = Vec::with_capacity(outcomes.len());
         // The first error in file order, so the message is the same for
         // every worker count.
@@ -458,8 +501,11 @@ pub struct PackageIndex {
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
     symbols: crate::index::SymbolIndex,
+    index_timing: crate::index::cache::IndexTiming,
     /// Framework-pack assertions per language family (see [`crate::packs`]).
     packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
+    /// The project's own framework-pack skip and focus names per family.
+    markers: std::collections::BTreeMap<&'static str, crate::packs::Markers>,
 }
 
 fn typed_key(l: Language) -> Option<&'static str> {
@@ -467,6 +513,8 @@ fn typed_key(l: Language) -> Option<&'static str> {
         Language::Java => Some("java"),
         Language::Go => Some("go"),
         Language::Rust => Some("rust"),
+        Language::Kotlin => Some("kotlin"),
+        Language::CSharp => Some("csharp"),
         _ => None,
     }
 }
@@ -504,7 +552,7 @@ impl PackageIndex {
                 return None;
             }
             let typed = typed_key(f.language);
-            let indexed = f.language != Language::Rust;
+            let indexed = true;
             let (scope, share) = match package_scope(f.language, &f.rel_path) {
                 Some(s) => s,
                 // Go production files: only their return types and
@@ -521,11 +569,13 @@ impl PackageIndex {
                 Option<crate::index::FileSymbols>,
             )>;
             let key = cache.map(|_| crate::analysis_cache::extract_key(f));
-            let cached: Option<Extract> = match (cache, &key) {
+            // With a cache, each extract is stored with the digest of what
+            // it contributes to the symbol index (see `index::cache`).
+            let cached: Option<(Extract, Option<String>)> = match (cache, &key) {
                 (Some(c), Some(k)) => c.get_extract(k),
                 _ => None,
             };
-            let extract: Extract = cached.unwrap_or_else(|| {
+            let (extract, contribution): (Extract, Option<String>) = cached.unwrap_or_else(|| {
                 let fresh = (|| {
                     let tree = parse_guarded(f.language, &f.source).ok()?;
                     let h = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -550,24 +600,41 @@ impl PackageIndex {
                         .flatten();
                     Some((h, classes, symbols))
                 })();
+                let contribution = cache.and_then(|_| {
+                    let (h, _, sym) = fresh.as_ref()?;
+                    crate::index::cache::contribution_digest(&(h, sym.as_ref()?))
+                });
+                let stored = (fresh, contribution);
                 if let (Some(c), Some(k)) = (cache, &key) {
-                    c.put_extract(k, &fresh);
+                    c.put_extract(k, &stored);
                 }
-                fresh
+                stored
             });
             let (h, classes, symbols) = extract?;
-            Some((scope, share, typed, h, classes, symbols))
+            Some((scope, share, typed, h, classes, symbols, contribution))
         });
         // The symbol index reads every file's own helpers and symbols,
         // before scope sharing filters them.
-        let symbols = {
+        let started = std::time::Instant::now();
+        let (symbols, reused) = {
+            let mut parts: Vec<crate::index::cache::KeyPart<'_>> = Vec::new();
+            let mut keyed = cache.is_some();
             let inputs: Vec<crate::index::IndexInput<'_>> = files
                 .iter()
                 .zip(&extracted)
                 .filter_map(|(f, item)| {
-                    let (_, _, _, h, _, Some(sym)) = item.as_ref()? else {
+                    let (_, _, _, h, _, Some(sym), contribution) = item.as_ref()? else {
                         return None;
                     };
+                    match contribution {
+                        Some(c) if keyed => parts.push(crate::index::cache::KeyPart {
+                            rel_path: &f.rel_path,
+                            abs_path: &f.abs_path,
+                            language: f.language,
+                            contribution: c,
+                        }),
+                        _ => keyed = false,
+                    }
                     Some(crate::index::IndexInput {
                         rel_path: &f.rel_path,
                         abs_path: &f.abs_path,
@@ -577,10 +644,30 @@ impl PackageIndex {
                     })
                 })
                 .collect();
-            crate::index::SymbolIndex::build(&inputs, jobs)
+            // Past the deadline the inputs may be partial: never stored.
+            let key = (keyed && !crate::deadline::expired())
+                .then(|| crate::index::cache::index_key(&parts));
+            match (cache, &key) {
+                (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
+                    Some(ix) => (ix, true),
+                    None => {
+                        let probes = crate::index::cache::Probes::default();
+                        let ix = crate::index::SymbolIndex::build_probed(&inputs, jobs, &probes);
+                        if !crate::deadline::expired() {
+                            crate::index::cache::store(c, k, &ix, probes);
+                        }
+                        (ix, false)
+                    }
+                },
+                _ => (crate::index::SymbolIndex::build(&inputs, jobs), false),
+            }
+        };
+        let index_timing = crate::index::cache::IndexTiming {
+            reused,
+            micros: started.elapsed().as_micros() as u64,
         };
         for item in extracted {
-            let Some((scope, share, typed, mut h, classes, _)) = item else {
+            let Some((scope, share, typed, mut h, classes, file_syms, _)) = item else {
                 continue;
             };
             {
@@ -589,10 +676,12 @@ impl PackageIndex {
                         .entry(k)
                         .or_default()
                         .extend(h.no_return.iter().cloned());
+                    // A by-value builder (`fn tagged(mut self) -> Self`)
+                    // returns a value too.
                     typed_value
                         .entry(k)
                         .or_default()
-                        .extend(h.returns_value.iter().cloned());
+                        .extend(h.returns_value.iter().chain(&h.moves_receiver).cloned());
                 }
                 if let Some(classes) = classes {
                     py_classes.extend(classes);
@@ -604,8 +693,18 @@ impl PackageIndex {
                         h.no_return.clear();
                         h.returns_value.clear();
                         h.calls.clear();
+                        h.returns_receiver.clear();
+                        h.moves_receiver.clear();
+                        h.throws.clear();
+                        h.uncond_calls.clear();
                     }
                     Share::All => {}
+                }
+                // A helper the file defines twice (in two inline modules,
+                // or as a function and a method) is not shared: which one
+                // a call names is unknown.
+                if let Some(sym) = &file_syms {
+                    h.asserting.retain(|n| !sym.redefined.contains(n));
                 }
                 if h.is_empty() {
                     continue;
@@ -620,8 +719,15 @@ impl PackageIndex {
             typed_value,
             py_overridden,
             symbols,
+            index_timing,
             packs: Default::default(),
+            markers: Default::default(),
         }
+    }
+
+    /// Whether the symbol index was replayed, and the time it took.
+    pub fn index_timing(&self) -> crate::index::cache::IndexTiming {
+        self.index_timing
     }
 
     /// The repository's symbol index.
@@ -635,6 +741,14 @@ impl PackageIndex {
         packs: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     ) {
         self.packs = packs;
+    }
+
+    /// Applies the project's own framework-pack skip and focus names.
+    pub fn set_markers(
+        &mut self,
+        markers: std::collections::BTreeMap<&'static str, crate::packs::Markers>,
+    ) {
+        self.markers = markers;
     }
 
     /// What `file` can see from the rest of the repository, if anything.
@@ -671,6 +785,15 @@ impl PackageIndex {
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
             out.shadowed.extend(b.shadowed.iter().cloned());
+            out.production.extend(b.production.iter().cloned());
+        }
+        // The data flow of these languages resolves production names through
+        // the index alone, never by guessing from the file.
+        if matches!(
+            file.language,
+            Language::Kotlin | Language::CSharp | Language::Ruby
+        ) {
+            out.production_indexed = true;
         }
         if let Some(names) = self.packs.get(crate::packs::language_family(file.language)) {
             // Only the names the file could call, so a pack does not change
@@ -685,6 +808,13 @@ impl PackageIndex {
                     })
                     .cloned(),
             );
+        }
+        if let Some(m) = self
+            .markers
+            .get(crate::packs::language_family(file.language))
+        {
+            out.pack_skips.extend(m.skips.iter().cloned());
+            out.pack_focus.extend(m.focus.iter().cloned());
         }
         (!out.is_empty()).then_some(out)
     }
@@ -730,6 +860,14 @@ fn analyze_source_with_helpers(
     package: Option<&crate::dataflow::helpers::FileHelpers>,
 ) -> Result<FileAnalysis> {
     let is_test_file = Language::is_test_file(Path::new(rel_path));
+    // The project's own skip and focus names, for this file's analysis.
+    let _markers = crate::packs::ProjectMarkers::enter(
+        crate::packs::language_family(language),
+        crate::packs::Markers {
+            skips: package.map(|p| p.pack_skips.clone()).unwrap_or_default(),
+            focus: package.map(|p| p.pack_focus.clone()).unwrap_or_default(),
+        },
+    );
     let tree = match parse_guarded(language, source) {
         Ok(t) => t,
         Err(reason) => {

@@ -49,6 +49,8 @@ pub struct VerifyOptions {
     pub allow_remote_contracts: bool,
     pub sign_key: Option<PathBuf>,
     pub full_suite_mutation: bool,
+    /// See [`MutationOptions::impact_scope`].
+    pub impact_scope: bool,
     pub container_image: Option<String>,
     pub container_runtime: Option<String>,
     pub collect_coverage: bool,
@@ -76,6 +78,7 @@ impl VerifyOptions {
             allow_remote_contracts: false,
             sign_key: None,
             full_suite_mutation: false,
+            impact_scope: true,
             container_image: None,
             container_runtime: None,
             collect_coverage: false,
@@ -293,6 +296,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
             runtime_coverage: runtime_evidence.as_ref(),
             execution_graph: execution_graph.as_ref(),
             full_suite: opts.full_suite_mutation,
+            impact_scope: opts.impact_scope,
         };
         let _span = crate::telemetry::span("verify.mutation");
         Some(run_mutation_testing(

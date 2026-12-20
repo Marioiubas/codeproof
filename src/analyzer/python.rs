@@ -325,10 +325,9 @@ fn is_interface_declaration(fn_node: Node<'_>, source: &str) -> bool {
 fn is_unconditional_python_skip(decorator: &str) -> bool {
     let d = decorator.trim().trim_start_matches('@');
     let name = d.split('(').next().unwrap_or(d).trim();
-    matches!(
-        name,
-        "pytest.mark.skip" | "mark.skip" | "unittest.skip" | "skip"
-    )
+    // The names come from the framework packs (`pytest.mark.skip`,
+    // `unittest.skip`, ...).
+    crate::packs::is_skip("python", name)
 }
 
 /// True for a placeholder-shaped body that is a deliberate choice:

@@ -22,8 +22,20 @@ pub fn generate_mutants(
     max_mutants: usize,
     diff_scope: Option<&DiffScope>,
 ) -> GeneratedMutants {
+    generate_mutants_scoped(files, filter, max_mutants, diff_scope, &|_| true)
+}
+
+/// [`generate_mutants`], keeping only the candidates `keep` accepts (before
+/// the cap, so the budget goes to mutants in scope).
+pub fn generate_mutants_scoped(
+    files: &[ScannedFile],
+    filter: Option<&str>,
+    max_mutants: usize,
+    diff_scope: Option<&DiffScope>,
+    keep: &(dyn Fn(&Mutant) -> bool + Sync),
+) -> GeneratedMutants {
     crate::analyzer::with_large_stack(|| {
-        generate_mutants_inner(files, filter, max_mutants, diff_scope)
+        generate_mutants_inner(files, filter, max_mutants, diff_scope, keep)
     })
 }
 
@@ -32,6 +44,7 @@ fn generate_mutants_inner(
     filter: Option<&str>,
     max_mutants: usize,
     diff_scope: Option<&DiffScope>,
+    keep: &(dyn Fn(&Mutant) -> bool + Sync),
 ) -> GeneratedMutants {
     let mut per_file: BTreeMap<String, Vec<Mutant>> = BTreeMap::new();
 
@@ -69,6 +82,7 @@ fn generate_mutants_inner(
         if let Some(scope) = diff_scope {
             candidates.retain(|m| scope.touches_line(&m.file, m.line));
         }
+        candidates.retain(|m| keep(m));
 
         if !candidates.is_empty() {
             per_file.insert(file.rel_path.clone(), candidates);

@@ -29,6 +29,15 @@
 //! Imports that look local but cannot be resolved, ambiguous modules and
 //! dynamic imports are reported as abstentions, never guessed.
 
+pub mod cache;
+pub mod reach;
+mod rust_mod;
+mod tsconfig;
+
+pub use rust_mod::RustModDecl;
+
+pub use tsconfig::strip_jsonc;
+
 use crate::analyzer::node_text;
 use crate::dataflow::helpers::FileHelpers;
 use crate::language::Language;
@@ -56,6 +65,27 @@ pub struct FileSymbols {
     /// never credited.
     #[serde(default)]
     pub rebound: BTreeSet<String>,
+    /// Kotlin, C#, Ruby: the classes, objects, interfaces, structs, records
+    /// and Ruby modules the file declares (Ruby also as written, `A::B`).
+    #[serde(default)]
+    pub types: BTreeSet<String>,
+    /// Rust: the `mod name;` declarations (see [`rust_mod`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rust_mods: Vec<RustModDecl>,
+    /// Rust: the names of inline modules (`mod tests { .. }`), folded
+    /// into the file's module.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub inline_mods: BTreeSet<String>,
+    /// Rust: each free function's callees as written, for summaries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub call_sites: BTreeMap<String, BTreeSet<String>>,
+    /// Function names the file defines more than once: in Rust, at any
+    /// nesting (an inline module's helper and a top-level function, or two
+    /// inline modules); in Python and JavaScript, as a free function and a
+    /// method. Which definition a bare call names depends on scope, so no
+    /// definition's assertions are credited to it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub redefined: BTreeSet<String>,
 }
 
 /// One import binding.
@@ -107,8 +137,10 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
             }
             Language::Java => java_node(n, source, &mut s, &mut binds),
             Language::Go => go_node(n, source, &mut s, &mut binds),
-            // Not indexed yet: helpers resolve within a directory scope.
-            Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => {}
+            Language::Kotlin => kotlin_node(n, source, &mut s, &mut binds),
+            Language::CSharp => csharp_node(n, source, &mut s, &mut binds),
+            Language::Ruby => ruby_node(n, source, &mut s, &mut binds),
+            Language::Rust => rust_mod::rust_node(n, source, &mut s, &mut binds),
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
@@ -125,7 +157,74 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
         .collect();
     s.imports
         .sort_by(|a, b| (a.line, &a.local).cmp(&(b.line, &b.local)));
+    s.redefined = redefined_functions(language, root, source);
     s
+}
+
+/// See [`FileSymbols::redefined`].
+fn redefined_functions(language: Language, root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let js = matches!(
+        language,
+        Language::JavaScript | Language::TypeScript | Language::Tsx
+    );
+    if !(js || matches!(language, Language::Rust | Language::Python)) {
+        return BTreeSet::new();
+    }
+    // name → (free functions, methods)
+    let mut count: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let parent_kind = |up: usize| {
+            let mut p = Some(n);
+            for _ in 0..up {
+                p = p.and_then(|x| x.parent());
+            }
+            p.map(|x| x.kind())
+        };
+        let found = match (language, n.kind()) {
+            (Language::Rust, "function_item") => Some(false),
+            (Language::Python, "function_definition") => {
+                let p = if parent_kind(1) == Some("decorated_definition") {
+                    2
+                } else {
+                    1
+                };
+                Some(parent_kind(p + 1) == Some("class_definition"))
+            }
+            (_, "function_declaration" | "generator_function_declaration") if js => Some(false),
+            (_, "method_definition") if js => Some(true),
+            (_, "variable_declarator") if js => n
+                .child_by_field_name("value")
+                .filter(|v| js_is_function(*v))
+                .map(|_| false),
+            _ => None,
+        };
+        if let Some(method) = found
+            && let Some(name) = n.child_by_field_name("name")
+        {
+            let e = count
+                .entry(node_text(name, source).trim().to_string())
+                .or_default();
+            if method {
+                e.1 += 1;
+            } else {
+                e.0 += 1;
+            }
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    count
+        .into_iter()
+        .filter(|(_, (free, method))| {
+            if language == Language::Rust {
+                free + method > 1
+            } else {
+                *free > 0 && *method > 0
+            }
+        })
+        .map(|(k, _)| k)
+        .collect()
 }
 
 fn bind(binds: &mut BTreeMap<String, usize>, name: &str) {
@@ -712,6 +811,243 @@ fn go_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<
     }
 }
 
+/// A dotted name as written, without whitespace or backquotes.
+fn dotted(n: Node<'_>, source: &str) -> String {
+    node_text(n, source)
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '`')
+        .collect()
+}
+
+fn capitalized(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+fn kotlin_node(
+    n: Node<'_>,
+    source: &str,
+    s: &mut FileSymbols,
+    binds: &mut BTreeMap<String, usize>,
+) {
+    match n.kind() {
+        "identifier" => {
+            let t = node_text(n, source).trim().trim_matches('`');
+            // Capitalized names (classes of the package used without an
+            // import) and the names of called functions.
+            let callee = n
+                .parent()
+                .is_some_and(|p| p.kind() == "call_expression" && p.child(0) == Some(n));
+            if capitalized(t) || callee {
+                s.references.insert(t.to_string());
+            }
+        }
+        "function_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().trim_matches('`').to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "class_declaration" | "object_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                s.types
+                    .insert(node_text(name, source).trim().trim_matches('`').to_string());
+            }
+        }
+        "package_header" => {
+            let mut w = n.walk();
+            if let Some(q) = n
+                .named_children(&mut w)
+                .find(|c| c.kind() == "qualified_identifier")
+            {
+                s.package = Some(dotted(q, source));
+            }
+        }
+        "import" => {
+            let mut w = n.walk();
+            let kids: Vec<Node<'_>> = n.children(&mut w).collect();
+            let Some(q) = kids.iter().find(|c| c.kind() == "qualified_identifier") else {
+                return;
+            };
+            let path = dotted(*q, source);
+            let line = line_of(n);
+            if kids.iter().any(|c| c.kind() == "*") {
+                s.imports.push(Import {
+                    local: "*".into(),
+                    spec: path,
+                    kind: ImportKind::Star,
+                    line,
+                });
+                return;
+            }
+            let alias = kids
+                .iter()
+                .skip_while(|c| c.kind() != "as")
+                .find(|c| c.kind() == "identifier")
+                .map(|a| node_text(*a, source).trim().trim_matches('`').to_string());
+            let last = path.rsplit('.').next().unwrap_or(&path).to_string();
+            s.imports.push(Import {
+                local: alias.unwrap_or(last),
+                spec: path,
+                kind: ImportKind::Module,
+                line,
+            });
+        }
+        _ => {}
+    }
+}
+
+fn csharp_node(
+    n: Node<'_>,
+    source: &str,
+    s: &mut FileSymbols,
+    binds: &mut BTreeMap<String, usize>,
+) {
+    match n.kind() {
+        "identifier" => {
+            let t = node_text(n, source).trim().trim_start_matches('@');
+            if capitalized(t) {
+                s.references.insert(t.to_string());
+            }
+        }
+        "method_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "class_declaration"
+        | "struct_declaration"
+        | "record_declaration"
+        | "record_struct_declaration"
+        | "interface_declaration"
+        | "enum_declaration" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                s.types.insert(node_text(name, source).trim().to_string());
+            }
+        }
+        "namespace_declaration" | "file_scoped_namespace_declaration" => {
+            if s.package.is_none()
+                && let Some(name) = n.child_by_field_name("name")
+            {
+                s.package = Some(dotted(name, source));
+            }
+        }
+        "using_directive" => {
+            let mut w = n.walk();
+            let kids: Vec<Node<'_>> = n.children(&mut w).collect();
+            let is_static = kids.iter().any(|c| c.kind() == "static");
+            let alias = n.child_by_field_name("name");
+            let Some(target) = kids.iter().rev().find(|c| {
+                c.is_named()
+                    && alias.is_none_or(|a| a.id() != c.id())
+                    && matches!(c.kind(), "identifier" | "qualified_name" | "generic_name")
+            }) else {
+                return;
+            };
+            let spec = dotted(*target, source);
+            let line = line_of(n);
+            let imp = match (alias, is_static) {
+                (Some(a), _) => Import {
+                    local: node_text(a, source).trim().to_string(),
+                    spec,
+                    kind: ImportKind::Module,
+                    line,
+                },
+                // `using static T;`: T's members, unqualified.
+                (None, true) => Import {
+                    local: "*".into(),
+                    spec,
+                    kind: ImportKind::Star,
+                    line,
+                },
+                // `using N;`: the types of namespace N.
+                (None, false) => Import {
+                    local: "*".into(),
+                    spec,
+                    kind: ImportKind::Module,
+                    line,
+                },
+            };
+            s.imports.push(imp);
+        }
+        _ => {}
+    }
+}
+
+fn ruby_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
+    match n.kind() {
+        "constant" => {
+            s.references.insert(node_text(n, source).trim().to_string());
+        }
+        "scope_resolution" => {
+            s.references.insert(dotted(n, source));
+        }
+        "method" | "singleton_method" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let name = node_text(name, source).trim().to_string();
+                bind(binds, &name);
+                s.defined.insert(name);
+            }
+        }
+        "class" | "module" => {
+            if let Some(name) = n.child_by_field_name("name") {
+                let full = dotted(name, source);
+                let last = full.rsplit("::").next().unwrap_or(&full).to_string();
+                s.types.insert(last);
+                s.types.insert(full);
+            }
+        }
+        "call" => {
+            if n.child_by_field_name("receiver").is_some() {
+                return;
+            }
+            let Some(m) = n.child_by_field_name("method") else {
+                return;
+            };
+            let m = node_text(m, source).trim();
+            if !matches!(m, "require" | "require_relative") {
+                return;
+            }
+            let Some(args) = n.child_by_field_name("arguments") else {
+                return;
+            };
+            let line = line_of(n);
+            let first = args.named_child(0);
+            let literal = first.filter(|f| {
+                f.kind() == "string" && {
+                    let mut w = f.walk();
+                    f.named_children(&mut w)
+                        .all(|c| c.kind() == "string_content")
+                }
+            });
+            match literal {
+                Some(f) if args.named_child_count() == 1 => {
+                    let path = unquote(node_text(f, source));
+                    s.imports.push(Import {
+                        local: "*".into(),
+                        spec: if m == "require_relative" {
+                            format!("./{path}")
+                        } else {
+                            path
+                        },
+                        kind: ImportKind::Star,
+                        line,
+                    });
+                }
+                _ => s.imports.push(Import {
+                    local: String::new(),
+                    spec: node_text(n, source).trim().chars().take(80).collect(),
+                    kind: ImportKind::Dynamic,
+                    line,
+                }),
+            }
+        }
+        _ => {}
+    }
+}
+
 /// One file as the index sees it.
 pub struct IndexInput<'a> {
     pub rel_path: &'a str,
@@ -732,7 +1068,7 @@ pub enum Summary {
 }
 
 /// What a file's imports contribute to its helpers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileBindings {
     /// Callees, exactly as written, that reach an asserting definition
     /// (`check`, `h.check`, `testutil.Equal`).
@@ -740,10 +1076,13 @@ pub struct FileBindings {
     /// Bare names bound by an import to a definition that provably does
     /// not assert (Python and JavaScript only).
     pub shadowed: BTreeSet<String>,
+    /// Kotlin, C#, Ruby: names the file uses that resolve to a declaration
+    /// of the repository's production code (not test code), unambiguously.
+    pub production: BTreeSet<String>,
 }
 
 /// Why an import was not resolved.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abstention {
     pub file: String,
     pub line: usize,
@@ -752,7 +1091,7 @@ pub struct Abstention {
 }
 
 /// Counts for one language family.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanguageStats {
     pub files: usize,
     pub modules: usize,
@@ -782,7 +1121,19 @@ fn family(l: Language) -> Option<&'static str> {
         Language::JavaScript | Language::TypeScript | Language::Tsx => Some("javascript"),
         Language::Java => Some("java"),
         Language::Go => Some("go"),
-        Language::Rust | Language::Kotlin | Language::CSharp | Language::Ruby => None,
+        Language::Kotlin => Some("kotlin"),
+        Language::CSharp => Some("csharp"),
+        Language::Ruby => Some("ruby"),
+        Language::Rust => Some("rust"),
+    }
+}
+
+/// `local.name`, or `local::name` in Rust.
+fn member(fam: &str, local: &str, name: &str) -> String {
+    if fam == "rust" {
+        format!("{local}::{name}")
+    } else {
+        format!("{local}.{name}")
     }
 }
 
@@ -814,6 +1165,10 @@ fn module_id(input: &IndexInput<'_>) -> Option<String> {
             }
             Some(rel.rsplit_once('/').map_or("", |(d, _)| d).to_string())
         }
+        // One module per file: a Kotlin or C# file declares any number of
+        // types and functions of its package, a Ruby file is `require`d by
+        // path.
+        "kotlin" | "csharp" | "ruby" => Some(rel.to_string()),
         _ => None,
     }
 }
@@ -827,6 +1182,13 @@ struct Module {
     /// rebound in their file): their summary is unknown.
     ambiguous: BTreeSet<String>,
     go_package: Option<String>,
+    /// Kotlin package, C# namespace.
+    package: Option<String>,
+    /// Kotlin, C#, Ruby: the types the module declares.
+    types: BTreeSet<String>,
+    /// Test code (see [`is_test_support`]): its declarations are never
+    /// production code.
+    test: bool,
 }
 
 type DefRef = (&'static str, String, String);
@@ -834,6 +1196,11 @@ type DefRef = (&'static str, String, String);
 enum Resolved {
     Module(String),
     Modules(Vec<String>),
+    /// Every top-level declaration of these modules, unqualified (Kotlin
+    /// `import p.*`, C# `using static T;`, a Ruby `require`).
+    Stars(Vec<String>),
+    /// The types of these modules, by their names (a C# `using N;`).
+    Types(Vec<String>),
     External,
     Abstain(&'static str),
 }
@@ -881,17 +1248,29 @@ impl SymbolIndex {
     /// Builds the index over `inputs` (in file order: the result does not
     /// depend on it, but abstentions are listed in it).
     pub fn build(inputs: &[IndexInput<'_>], jobs: usize) -> Self {
+        Self::build_probed(inputs, jobs, &cache::Probes::default())
+    }
+
+    /// [`SymbolIndex::build`], recording in `probes` every file outside the
+    /// scanned sources that resolution reads (see [`cache`]).
+    pub fn build_probed(inputs: &[IndexInput<'_>], jobs: usize, probes: &cache::Probes) -> Self {
         let mut ix = SymbolIndex::default();
         // Modules, per family.
         let mut modules: BTreeMap<&'static str, BTreeMap<String, Module>> = BTreeMap::new();
         let mut file_module: BTreeMap<&str, (&'static str, String)> = BTreeMap::new();
+        let rust_tree = rust_mod::RustTree::build(inputs, probes);
         for input in inputs {
             let Some(fam) = family(input.language) else {
                 continue;
             };
             let support = is_test_support(input);
             ix.stats.entry(fam).or_default().files += 1;
-            let Some(id) = module_id(input) else {
+            let id = if fam == "rust" {
+                rust_tree.module_of(input.rel_path).cloned()
+            } else {
+                module_id(input)
+            };
+            let Some(id) = id else {
                 continue;
             };
             let m = modules
@@ -903,12 +1282,20 @@ impl SymbolIndex {
             if fam == "go" {
                 m.go_package = input.symbols.package.clone();
             }
+            if matches!(fam, "kotlin" | "csharp") {
+                m.package = input.symbols.package.clone();
+            }
+            m.types.extend(input.symbols.types.iter().cloned());
+            m.test |= support;
             for d in &input.symbols.defined {
                 // Only test code asserts: a production method that
                 // validates its input (`expect(JsonToken.NULL)`) is not a
                 // test helper.
                 let asserts = support && input.helpers.asserting.contains(d);
-                let callees = input.helpers.call_sites.get(d).cloned().unwrap_or_default();
+                let mut callees = input.helpers.call_sites.get(d).cloned().unwrap_or_default();
+                if let Some(more) = input.symbols.call_sites.get(d) {
+                    callees.extend(more.iter().cloned());
+                }
                 if input.symbols.rebound.contains(d) || m.defs.contains_key(d) {
                     m.ambiguous.insert(d.clone());
                 }
@@ -928,6 +1315,9 @@ impl SymbolIndex {
             st.definitions = ms.values().map(|m| m.defs.len()).sum();
         }
         let go_mods = GoModules::default();
+        go_mods.index_all(inputs, probes);
+        let ts_configs = tsconfig::TsConfigs::default();
+        let js_packages = JsPackages::build(inputs, probes);
         let tables = Tables::new(&modules);
         // Each file's import bindings, resolved to module ids.
         // file → [(local, kind, module ids)]
@@ -955,16 +1345,78 @@ impl SymbolIndex {
                     }
                 }
             }
+            // Kotlin: the top-level declarations of the file's own package
+            // are in scope without an import.
+            if fam == "kotlin" {
+                let pkg = input.symbols.package.clone().unwrap_or_default();
+                let ids: Vec<String> = tables
+                    .kt_by_package
+                    .get(&pkg)
+                    .into_iter()
+                    .flatten()
+                    .filter(|id| id.as_str() != input.rel_path)
+                    .cloned()
+                    .collect();
+                if !ids.is_empty() {
+                    out.push(("*".to_string(), ImportKind::Star, ids));
+                }
+            }
+            // C#: the types of the file's namespace and of every enclosing
+            // namespace are in scope without a `using`.
+            if fam == "csharp" {
+                let mut ns = input.symbols.package.clone().unwrap_or_default();
+                loop {
+                    let ids: Vec<String> = tables
+                        .cs_by_namespace
+                        .get(&ns)
+                        .into_iter()
+                        .flatten()
+                        .filter(|id| id.as_str() != input.rel_path)
+                        .cloned()
+                        .collect();
+                    out.extend(cs_type_bindings(&ids, ms, &input.symbols.references));
+                    match ns.rsplit_once('.') {
+                        Some((outer, _)) => ns = outer.to_string(),
+                        None if !ns.is_empty() => ns = String::new(),
+                        None => break,
+                    }
+                }
+            }
+            if fam == "rust" {
+                rust_tree.resolve_file(input, &mut st, &mut abst, &mut out);
+                return Some((fam, out, st, abst, BTreeSet::new(), BTreeSet::new()));
+            }
             for imp in &input.symbols.imports {
                 st.imports += 1;
                 let r = if imp.kind == ImportKind::Dynamic {
                     Resolved::Abstain("dynamic import")
+                } else if fam == "javascript" {
+                    match resolve_js(input.rel_path, &imp.spec, ms) {
+                        // A bare specifier: a path alias or `baseUrl`
+                        // module of the nearest tsconfig, if any, else a
+                        // package of this repository (an npm, yarn or pnpm
+                        // workspace), if any.
+                        Resolved::External | Resolved::Abstain("path alias") => {
+                            match ts_configs
+                                .resolve(input.abs_path, input.rel_path, &imp.spec, ms, probes)
+                                .unwrap_or_else(|| resolve_js(input.rel_path, &imp.spec, ms))
+                            {
+                                Resolved::External => js_packages
+                                    .resolve(&imp.spec, ms)
+                                    .unwrap_or(Resolved::External),
+                                r => r,
+                            }
+                        }
+                        r => r,
+                    }
                 } else {
                     match fam {
                         "python" => resolve_python(input.rel_path, imp, ms, &tables),
-                        "javascript" => resolve_js(input.rel_path, &imp.spec, ms),
                         "java" => resolve_java(imp, ms, &tables),
-                        "go" => go_mods.resolve(input, &imp.spec, ms),
+                        "go" => go_mods.resolve(input, &imp.spec, ms, probes),
+                        "kotlin" => resolve_kotlin(imp, ms, &tables),
+                        "csharp" => resolve_csharp(imp, ms, &tables),
+                        "ruby" => resolve_ruby(input.rel_path, &imp.spec, ms),
                         _ => Resolved::External,
                     }
                 };
@@ -995,7 +1447,25 @@ impl SymbolIndex {
                         if matches!(kind, ImportKind::Name(_)) && fam == "go" {
                             kind = ImportKind::Module;
                         }
+                        // Kotlin: an imported top-level function is a name,
+                        // not a class to call through.
+                        if fam == "kotlin" {
+                            let name = imp.spec.rsplit('.').next().unwrap_or(&imp.spec);
+                            if ms.get(&id).is_some_and(|m| {
+                                m.defs.contains_key(name) && !m.types.contains(name)
+                            }) {
+                                kind = ImportKind::Name(name.to_string());
+                            }
+                        }
                         out.push((local, kind, vec![id]));
+                    }
+                    Resolved::Stars(ids) => {
+                        st.resolved += 1;
+                        out.push(("*".to_string(), ImportKind::Star, ids));
+                    }
+                    Resolved::Types(ids) => {
+                        st.resolved += 1;
+                        out.extend(cs_type_bindings(&ids, ms, &input.symbols.references));
                     }
                     Resolved::Modules(ids) => {
                         st.resolved += 1;
@@ -1017,13 +1487,18 @@ impl SymbolIndex {
                     }
                 }
             }
-            Some((fam, out, st, abst))
+            let (prod, prod_deps) = production_names(input, fam, &out, ms, &tables);
+            Some((fam, out, st, abst, prod, prod_deps))
         });
         let mut resolved: BTreeMap<&str, Vec<Bound>> = BTreeMap::new();
+        let mut production: BTreeMap<&str, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
         for (input, item) in inputs.iter().zip(per_file) {
-            let Some((fam, out, st, abst)) = item else {
+            let Some((fam, out, st, abst, prod, prod_deps)) = item else {
                 continue;
             };
+            if !prod.is_empty() || !prod_deps.is_empty() {
+                production.insert(input.rel_path, (prod, prod_deps));
+            }
             let t = ix.stats.entry(fam).or_default();
             t.imports += st.imports;
             t.resolved += st.resolved;
@@ -1045,7 +1520,12 @@ impl SymbolIndex {
                 // for an imported class, `this.positive` in Java). A method
                 // call on a value (`thing.check`) is never resolved to a
                 // function that merely shares its name.
-                if let Some((recv, name)) = callee.rsplit_once('.') {
+                let member = if fam == "rust" {
+                    callee.rsplit_once("::")
+                } else {
+                    callee.rsplit_once('.')
+                };
+                if let Some((recv, name)) = member {
                     if fam == "java"
                         && (recv == "this" || module.rsplit('.').next() == Some(recv))
                         && has(module, name)
@@ -1226,6 +1706,20 @@ impl SymbolIndex {
             let mut b = FileBindings::default();
             let mut deps = BTreeSet::new();
             let rebound = &input.symbols.rebound;
+            // Rust: how many glob-imported modules define each name (a name
+            // two globs bring in is ambiguous, and never credited).
+            let mut globbed: BTreeMap<&str, usize> = BTreeMap::new();
+            if fam == "rust" {
+                for (_, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
+                    if *kind == ImportKind::Star {
+                        for id in ids {
+                            for d in ms.get(id).into_iter().flat_map(|m| m.defs.keys()) {
+                                *globbed.entry(d.as_str()).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+            }
             for (local, kind, ids) in resolved.get(input.rel_path).into_iter().flatten() {
                 // A name bound twice in the file (two imports, an import and
                 // a definition, a parameter or a local) is credited to
@@ -1289,7 +1783,7 @@ impl SymbolIndex {
                                                 .into_iter()
                                                 .flatten()
                                             {
-                                                b.asserting.insert(format!("{local}.{d}"));
+                                                b.asserting.insert(member(fam, local, d));
                                             }
                                         }
                                         break;
@@ -1318,14 +1812,23 @@ impl SymbolIndex {
                         }
                         ImportKind::Module => {
                             for d in asserting_defs.into_iter().flatten() {
-                                b.asserting.insert(format!("{local}.{d}"));
+                                b.asserting.insert(member(fam, local, d));
                             }
                         }
                         ImportKind::Star => {
                             for d in asserting_defs.into_iter().flatten() {
                                 // A name the file defines or binds itself is
                                 // not the star import's.
-                                if !rebound.contains(*d) && !input.symbols.defined.contains(*d) {
+                                // Rust: an explicit `use` of the name shadows
+                                // a glob, and two globs make it ambiguous.
+                                let explicit = fam == "rust"
+                                    && (input.symbols.imports.iter().any(|i| {
+                                        i.local == *d && !matches!(i.kind, ImportKind::Star)
+                                    }) || globbed.get(*d).is_some_and(|n| *n > 1));
+                                if !rebound.contains(*d)
+                                    && !input.symbols.defined.contains(*d)
+                                    && !explicit
+                                {
                                     b.asserting.insert((*d).to_string());
                                 }
                             }
@@ -1333,6 +1836,13 @@ impl SymbolIndex {
                         ImportKind::Dynamic => {}
                     }
                 }
+            }
+            // A function the file defines twice: a bare call to it is
+            // credited to neither definition.
+            b.shadowed.extend(input.symbols.redefined.iter().cloned());
+            if let Some((prod, prod_deps)) = production.get(input.rel_path) {
+                b.production.extend(prod.iter().cloned());
+                deps.extend(prod_deps.iter().cloned());
             }
             // A name with an asserting and a non-asserting binding is not
             // credited.
@@ -1409,6 +1919,22 @@ const TEST_FRAMEWORKS: &[&str] = &[
     "vitest",
     "@jest/globals",
     "@testing-library",
+    // Kotlin
+    "io.kotest",
+    "io.mockk",
+    "kotlin.test",
+    // C#
+    "Xunit",
+    "NUnit",
+    "Microsoft.VisualStudio.TestTools",
+    "Moq",
+    "NSubstitute",
+    "FakeItEasy",
+    "FluentAssertions",
+    // Ruby
+    "rspec",
+    "minitest",
+    "test/unit",
 ];
 
 /// True for test code: a test file, a file under a test-support directory,
@@ -1435,6 +1961,8 @@ fn is_test_support(input: &IndexInput<'_>) -> bool {
                 | "testdata"
                 | "testlib"
                 | "testsupport"
+                // Gradle's `src/testFixtures/…`.
+                | "testfixtures"
         )
     }) {
         return true;
@@ -1459,6 +1987,13 @@ struct Tables {
     py_segments: BTreeSet<String>,
     /// Java package → the ids of its classes.
     java_by_package: BTreeMap<String, Vec<String>>,
+    /// Kotlin package → the ids of its files.
+    kt_by_package: BTreeMap<String, Vec<String>>,
+    /// C# namespace → the ids of its files.
+    cs_by_namespace: BTreeMap<String, Vec<String>>,
+    /// Ruby constant → (the production files declaring it, declared in
+    /// test code too).
+    rb_constants: BTreeMap<String, (Vec<String>, bool)>,
 }
 
 impl Tables {
@@ -1480,6 +2015,27 @@ impl Tables {
                 .entry(pkg.to_string())
                 .or_default()
                 .push(id.clone());
+        }
+        for (fam, table) in [
+            ("kotlin", &mut t.kt_by_package),
+            ("csharp", &mut t.cs_by_namespace),
+        ] {
+            for (id, m) in modules.get(fam).into_iter().flatten() {
+                table
+                    .entry(m.package.clone().unwrap_or_default())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+        for (id, m) in modules.get("ruby").into_iter().flatten() {
+            for c in &m.types {
+                let e = t.rb_constants.entry(c.clone()).or_default();
+                if m.test {
+                    e.1 = true;
+                } else {
+                    e.0.push(id.clone());
+                }
+            }
         }
         t
     }
@@ -1561,7 +2117,7 @@ fn normalize(path: &str) -> Option<String> {
 
 fn resolve_js(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolved {
     if !(spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == "..") {
-        return if spec.starts_with("@/") || spec.starts_with("~/") || spec.starts_with('#') {
+        return if tsconfig::looks_like_alias(spec) {
             Resolved::Abstain("path alias")
         } else {
             Resolved::External
@@ -1647,16 +2203,384 @@ fn java_external_or_abstain(spec: &str, t: &Tables) -> Resolved {
     }
 }
 
+/// Bindings of the types `ids` declare that the file names (C#: a type
+/// of a visible namespace is used by its name).
+fn cs_type_bindings(
+    ids: &[String],
+    ms: &BTreeMap<String, Module>,
+    references: &BTreeSet<String>,
+) -> Vec<(String, ImportKind, Vec<String>)> {
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(m) = ms.get(id) else { continue };
+        for t in &m.types {
+            if references.contains(t) {
+                out.push((t.clone(), ImportKind::Module, vec![id.clone()]));
+            }
+        }
+    }
+    out
+}
+
+/// True when `pkg`, or a package enclosing it, is one of the repository's.
+fn ours(pkg: &str, table: &BTreeMap<String, Vec<String>>) -> bool {
+    let mut cur = pkg;
+    while !cur.is_empty() {
+        if table.contains_key(cur) {
+            return true;
+        }
+        cur = cur.rsplit_once('.').map_or("", |(p, _)| p);
+    }
+    false
+}
+
+/// The one file of `ids` that declares `name` (a type or a function).
+fn declaring(ids: &[String], ms: &BTreeMap<String, Module>, name: &str) -> Resolved {
+    let hits: Vec<&String> = ids
+        .iter()
+        .filter(|id| {
+            ms.get(*id)
+                .is_some_and(|m| m.types.contains(name) || m.defs.contains_key(name))
+        })
+        .collect();
+    match hits.as_slice() {
+        [one] => Resolved::Module((*one).clone()),
+        [] => Resolved::Abstain("unresolved repository declaration"),
+        _ => Resolved::Abstain("declared in more than one file"),
+    }
+}
+
+fn resolve_kotlin(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+    let spec = imp.spec.as_str();
+    if imp.kind == ImportKind::Star {
+        return match t.kt_by_package.get(spec) {
+            Some(ids) => Resolved::Stars(ids.clone()),
+            None if ours(spec, &t.kt_by_package) => {
+                Resolved::Abstain("unresolved repository package")
+            }
+            None => Resolved::External,
+        };
+    }
+    // `p.Outer.Inner` is declared in Outer's file.
+    let mut cur = spec;
+    while let Some((pkg, name)) = cur.rsplit_once('.') {
+        if let Some(ids) = t.kt_by_package.get(pkg) {
+            return declaring(ids, ms, name);
+        }
+        if capitalized(pkg.rsplit('.').next().unwrap_or(pkg)) {
+            cur = pkg;
+            continue;
+        }
+        break;
+    }
+    let pkg = spec.rsplit_once('.').map_or("", |(p, _)| p);
+    if ours(pkg, &t.kt_by_package) {
+        Resolved::Abstain("unresolved repository package")
+    } else {
+        Resolved::External
+    }
+}
+
+fn resolve_csharp(imp: &Import, ms: &BTreeMap<String, Module>, t: &Tables) -> Resolved {
+    let spec = imp.spec.as_str();
+    // `using N;`: a namespace.
+    if imp.kind == ImportKind::Module && imp.local == "*" {
+        if let Some(ids) = t.cs_by_namespace.get(spec) {
+            return Resolved::Types(ids.clone());
+        }
+        let prefix = format!("{spec}.");
+        return if t.cs_by_namespace.keys().any(|k| k.starts_with(&prefix)) {
+            // A namespace of the repository's that only holds others.
+            Resolved::Types(Vec::new())
+        } else {
+            Resolved::External
+        };
+    }
+    // An alias or `using static`: a type.
+    let Some((ns, name)) = spec.rsplit_once('.') else {
+        return Resolved::External;
+    };
+    let r = match t.cs_by_namespace.get(ns) {
+        Some(ids) => declaring(ids, ms, name),
+        None if ours(ns, &t.cs_by_namespace) => {
+            Resolved::Abstain("unresolved repository namespace")
+        }
+        None => Resolved::External,
+    };
+    match (r, &imp.kind) {
+        (Resolved::Module(id), ImportKind::Star) => Resolved::Stars(vec![id]),
+        (r, _) => r,
+    }
+}
+
+fn resolve_ruby(file: &str, spec: &str, ms: &BTreeMap<String, Module>) -> Resolved {
+    let with_ext = |p: &str| {
+        if p.ends_with(".rb") {
+            p.to_string()
+        } else {
+            format!("{p}.rb")
+        }
+    };
+    if let Some(rel) = spec.strip_prefix("./") {
+        let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+        let joined = if dir.is_empty() {
+            with_ext(rel)
+        } else {
+            format!("{dir}/{}", with_ext(rel))
+        };
+        return match normalize(&joined) {
+            Some(id) if ms.contains_key(&id) => Resolved::Stars(vec![id]),
+            _ => Resolved::Abstain("unresolved require_relative"),
+        };
+    }
+    // `require "a/b"`: a file on the load path, which is `lib/` (or the
+    // repository root) in the repository's own code.
+    let target = with_ext(spec);
+    let suffix = format!("/{target}");
+    let hits: Vec<&String> = ms
+        .keys()
+        .filter(|id| **id == target || id.ends_with(&suffix))
+        .collect();
+    let lib: Vec<&&String> = hits
+        .iter()
+        .filter(|id| ***id == format!("lib/{target}") || id.ends_with(&format!("/lib/{target}")))
+        .collect();
+    match (hits.as_slice(), lib.as_slice()) {
+        ([], _) => Resolved::External,
+        ([one], _) => Resolved::Stars(vec![(*one).clone()]),
+        (_, [one]) => Resolved::Stars(vec![(**one).clone()]),
+        _ => Resolved::Abstain("ambiguous require"),
+    }
+}
+
+/// Kotlin, C#, Ruby: the names a file uses that resolve, unambiguously,
+/// to declarations of the repository's production code, and the files
+/// declaring them. A name that a test file also declares where the file
+/// can see it, or that the file declares or binds itself, is abstained on.
+fn production_names(
+    input: &IndexInput<'_>,
+    fam: &str,
+    out: &[(String, ImportKind, Vec<String>)],
+    ms: &BTreeMap<String, Module>,
+    t: &Tables,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut seen: BTreeMap<String, (BTreeSet<String>, bool)> = BTreeMap::new();
+    if !matches!(fam, "kotlin" | "csharp" | "ruby") {
+        return Default::default();
+    }
+    let mut note = |name: &str, id: &str| {
+        if let Some(m) = ms.get(id) {
+            let e = seen.entry(name.to_string()).or_default();
+            if m.test {
+                e.1 = true;
+            } else {
+                e.0.insert(id.to_string());
+            }
+        }
+    };
+    let refs = &input.symbols.references;
+    for (local, kind, ids) in out {
+        match kind {
+            ImportKind::Module | ImportKind::Name(_) if local != "*" => {
+                for id in ids {
+                    note(local, id);
+                }
+            }
+            // Ruby's required files are not where its constants come from
+            // (any loaded file can declare them); see below.
+            ImportKind::Star if fam != "ruby" => {
+                for id in ids {
+                    let Some(m) = ms.get(id) else { continue };
+                    for name in m.types.iter().chain(m.defs.keys()) {
+                        if refs.contains(name) {
+                            note(name, id);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if fam == "ruby" {
+        // Constants are global once loaded (and autoloaded in Rails).
+        for r in refs {
+            if let Some((prod, test)) = t.rb_constants.get(r) {
+                let e = seen.entry(r.clone()).or_default();
+                e.0.extend(prod.iter().filter(|id| *id != input.rel_path).cloned());
+                e.1 |= *test;
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    let mut deps = BTreeSet::new();
+    for (name, (ids, test)) in seen {
+        if test
+            || ids.is_empty()
+            || input.symbols.defined.contains(&name)
+            || input.symbols.types.contains(&name)
+            || input.symbols.rebound.contains(&name)
+        {
+            continue;
+        }
+        deps.extend(ids);
+        names.insert(name);
+    }
+    (names, deps)
+}
+
+/// How a workspace package's entry point is declared.
+enum JsEntry {
+    /// `exports` (a string, or `"."` mapped to a string) or `main`.
+    Path(String),
+    /// Neither: `index`.
+    Index,
+    /// Conditional or pattern `exports`: not followed.
+    Complex,
+}
+
+/// The JavaScript packages of this repository (npm, yarn and pnpm
+/// workspaces, or any `package.json` above an indexed file), by name, so
+/// `import { add } from '@acme/calc'` resolves to the package's entry
+/// instead of being taken for an outside dependency.
+#[derive(Default)]
+struct JsPackages {
+    /// name → (directory, entry); `None` when two packages share it.
+    by_name: BTreeMap<String, Option<(String, JsEntry)>>,
+}
+
+fn js_bare(spec: &str) -> bool {
+    !(spec.starts_with('.') || spec.starts_with('/') || spec.contains(':'))
+}
+
+impl JsPackages {
+    /// Reads the `package.json` of every directory above an indexed
+    /// JavaScript file (through `probes`), when some file imports a bare
+    /// specifier.
+    fn build(inputs: &[IndexInput<'_>], probes: &cache::Probes) -> Self {
+        let mut out = JsPackages::default();
+        let js: Vec<&IndexInput<'_>> = inputs
+            .iter()
+            .filter(|i| family(i.language) == Some("javascript"))
+            .collect();
+        if !js
+            .iter()
+            .any(|i| i.symbols.imports.iter().any(|imp| js_bare(&imp.spec)))
+        {
+            return out;
+        }
+        let mut dirs: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
+        for input in js {
+            let parts: Vec<&str> = input.rel_path.split('/').collect();
+            let Some(root) = input.abs_path.ancestors().nth(parts.len()) else {
+                continue;
+            };
+            for k in 0..parts.len() {
+                let rel = parts[..k].join("/");
+                if parts[..k].contains(&"node_modules") {
+                    break;
+                }
+                dirs.entry(rel.clone()).or_insert_with(|| root.join(&rel));
+            }
+        }
+        for (rel, abs) in dirs {
+            let Some(text) = probes.read(&abs.join("package.json")) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(name) = v.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            let entry = match v.get("exports") {
+                Some(serde_json::Value::String(p)) => JsEntry::Path(p.clone()),
+                Some(serde_json::Value::Object(o)) => match o.get(".") {
+                    Some(serde_json::Value::String(p)) if o.len() == 1 => JsEntry::Path(p.clone()),
+                    _ => JsEntry::Complex,
+                },
+                Some(_) => JsEntry::Complex,
+                None => match v.get("main").and_then(|m| m.as_str()) {
+                    Some(p) => JsEntry::Path(p.to_string()),
+                    None => JsEntry::Index,
+                },
+            };
+            match out.by_name.entry(name.to_string()) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(Some((rel, entry)));
+                }
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    e.insert(None);
+                }
+            }
+        }
+        out
+    }
+
+    /// A bare specifier naming a package of this repository: its module,
+    /// or an abstention when that cannot be told. `None`: not ours.
+    fn resolve(&self, spec: &str, ms: &BTreeMap<String, Module>) -> Option<Resolved> {
+        let (name, pkg) = self
+            .by_name
+            .iter()
+            .filter(|(n, _)| {
+                spec == n.as_str()
+                    || spec
+                        .strip_prefix(n.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+            .max_by_key(|(n, _)| n.len())?;
+        let Some((dir, entry)) = pkg else {
+            return Some(Resolved::Abstain(
+                "two packages of this repository share the name",
+            ));
+        };
+        let target = match (&spec[name.len()..], entry) {
+            ("", JsEntry::Path(p)) => normalize(&format!("{dir}/{p}")),
+            ("", JsEntry::Index) => normalize(&format!("{dir}/index")),
+            ("", JsEntry::Complex) => None,
+            // A subpath: the file under the package, unless `exports`
+            // remaps it.
+            (sub, JsEntry::Path(_) | JsEntry::Index) => normalize(&format!("{dir}{sub}")),
+            (_, JsEntry::Complex) => None,
+        };
+        Some(target.and_then(|t| tsconfig::module_at(&t, ms)).map_or(
+            Resolved::Abstain("unresolved package of this repository"),
+            Resolved::Module,
+        ))
+    }
+}
+
 /// Go module paths, read from the `go.mod` files above each Go file.
 #[derive(Default)]
 struct GoModules {
     cache: std::sync::Mutex<BTreeMap<std::path::PathBuf, Option<(String, String)>>>,
+    /// Every module path of the repository's `go.mod` files governing a
+    /// Go file → the directories that declare it.
+    all: std::sync::Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl GoModules {
+    /// Reads the `go.mod` governing every Go file of `inputs`, so an
+    /// import of another module of the repository is known as ours.
+    fn index_all(&self, inputs: &[IndexInput<'_>], probes: &cache::Probes) {
+        let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for input in inputs.iter().filter(|i| family(i.language) == Some("go")) {
+            if let Some((m, base)) = self.module_of(input, probes) {
+                all.entry(m).or_default().insert(base);
+            }
+        }
+        if let Ok(mut a) = self.all.lock() {
+            *a = all;
+        }
+    }
+
     /// The `(module path, repository-relative directory)` of the `go.mod`
     /// governing `input`.
-    fn module_of(&self, input: &IndexInput<'_>) -> Option<(String, String)> {
+    fn module_of(
+        &self,
+        input: &IndexInput<'_>,
+        probes: &cache::Probes,
+    ) -> Option<(String, String)> {
         let depth = input.rel_path.matches('/').count();
         let mut dir = input.abs_path.parent()?.to_path_buf();
         let mut rel: Vec<&str> = input.rel_path.split('/').collect();
@@ -1667,8 +2591,8 @@ impl GoModules {
                     return hit;
                 }
             } else {
-                let found = std::fs::read_to_string(dir.join("go.mod"))
-                    .ok()
+                let found = probes
+                    .read(&dir.join("go.mod"))
                     .and_then(|text| {
                         text.lines().find_map(|l| {
                             l.trim()
@@ -1694,17 +2618,40 @@ impl GoModules {
         input: &IndexInput<'_>,
         spec: &str,
         ms: &BTreeMap<String, Module>,
+        probes: &cache::Probes,
     ) -> Resolved {
-        let Some((module, base)) = self.module_of(input) else {
-            return Resolved::External;
-        };
-        let rest = if spec == module {
-            Some("")
-        } else {
-            spec.strip_prefix(&format!("{module}/"))
-        };
-        let Some(rest) = rest else {
-            return Resolved::External;
+        let own = self.module_of(input, probes);
+        fn under_module<'a>(spec: &'a str, module: &str) -> Option<&'a str> {
+            if spec == module {
+                Some("")
+            } else {
+                spec.strip_prefix(module)?.strip_prefix('/')
+            }
+        }
+        let under = |module: &str| under_module(spec, module);
+        // The file's own module, else the longest other module of this
+        // repository the path is under (a `go.work` workspace, a
+        // `replace` directive): a package of it is resolved, never taken
+        // for an outside dependency.
+        let found = own
+            .as_ref()
+            .and_then(|(m, b)| Some((under(m)?, b.clone())))
+            .map(Ok)
+            .or_else(|| {
+                let all = self.all.lock().ok()?;
+                let (m, bases) = all
+                    .iter()
+                    .filter(|(m, _)| under(m).is_some())
+                    .max_by_key(|(m, _)| m.len())?;
+                Some(match bases.len() {
+                    1 => Ok((under(m)?, bases.iter().next()?.clone())),
+                    _ => Err(()),
+                })
+            });
+        let (rest, base) = match found {
+            None => return Resolved::External,
+            Some(Err(())) => return Resolved::Abstain("module path of two go.mod files"),
+            Some(Ok(x)) => x,
         };
         let dir = [base.as_str(), rest]
             .iter()
@@ -1776,7 +2723,7 @@ pub fn render_index(report: &IndexReport) -> String {
             s.unknown
         ));
     }
-    out.push_str("\nRust is not indexed: its helpers are still matched by name within a crate or test tree.\n");
+    out.push_str("\nRust: macros are not expanded; `impact` still selects every test when a Rust file changes, because paths written without a `use` are not tracked.\n");
     if !report.abstentions.is_empty() {
         out.push_str(&format!(
             "\nAbstained on {} import(s): nothing was credited or shadowed through them.\n",
@@ -1856,23 +2803,50 @@ pub fn impact_report(
     base: &str,
     jobs: usize,
 ) -> anyhow::Result<ImpactReport> {
-    use crate::dataflow::helpers::package_scope;
     let changed = crate::git_diff::changed_files(root, base)?;
     let files = crate::analyzer::collect_source_files(root, config)?;
     let packages = crate::analyzer::with_large_stack(|| {
         crate::analyzer::PackageIndex::build_cached(&files, jobs, None)
     });
     let ix = packages.symbol_index();
+    let (selected, everything, tests) = select_tests(&files, ix, &changed);
+    Ok(ImpactReport {
+        schema_version: INDEX_REPORT_SCHEMA.to_string(),
+        base: crate::term::sanitize(base),
+        changed_files: changed.iter().map(|c| crate::term::sanitize(c)).collect(),
+        selected: selected
+            .into_iter()
+            .map(|(file, reason)| SelectedTest {
+                file: crate::term::sanitize(&file),
+                reason,
+            })
+            .collect(),
+        test_files: tests,
+        everything: everything.is_some(),
+    })
+}
+
+/// The test files `changed` can affect, each with its reason; the reason
+/// every test is selected, if the change cannot be scoped; and the number
+/// of test files (see [`impact_report`]).
+pub fn select_tests(
+    files: &[crate::analyzer::ScannedFile],
+    ix: &SymbolIndex,
+    changed: &[String],
+) -> (BTreeMap<String, String>, Option<String>, usize) {
+    use crate::dataflow::helpers::package_scope;
     let is_test = |f: &crate::analyzer::ScannedFile| Language::is_test_file(Path::new(&f.rel_path));
     let tests: Vec<&crate::analyzer::ScannedFile> = files.iter().filter(|f| is_test(f)).collect();
     let source: BTreeMap<&str, &crate::analyzer::ScannedFile> =
         files.iter().map(|f| (f.rel_path.as_str(), f)).collect();
     let mut selected: BTreeMap<String, String> = BTreeMap::new();
     let mut everything: Option<String> = None;
-    for c in &changed {
+    for c in changed {
         match source.get(c.as_str()) {
             Some(f) if f.language == Language::Rust => {
-                everything.get_or_insert(format!("{c} changed (Rust is not indexed)"));
+                everything.get_or_insert(format!(
+                    "{c} changed (Rust paths and macros are not tracked)"
+                ));
             }
             Some(_) => {}
             None if is_inert_document(c) => {}
@@ -1961,20 +2935,7 @@ pub fn impact_report(
             }
         }
     }
-    Ok(ImpactReport {
-        schema_version: INDEX_REPORT_SCHEMA.to_string(),
-        base: crate::term::sanitize(base),
-        changed_files: changed.iter().map(|c| crate::term::sanitize(c)).collect(),
-        selected: selected
-            .into_iter()
-            .map(|(file, reason)| SelectedTest {
-                file: crate::term::sanitize(&file),
-                reason,
-            })
-            .collect(),
-        test_files: tests.len(),
-        everything: everything.is_some(),
-    })
+    (selected, everything, tests.len())
 }
 
 /// Renders an [`ImpactReport`].

@@ -11,16 +11,22 @@ use std::path::Path;
 use tree_sitter::Node;
 
 pub mod assertion;
+mod csharp;
 mod go;
 pub mod helpers;
 mod java;
+mod kotlin;
 mod python;
+mod ruby;
 mod rust;
 mod ts;
 
+pub use csharp::*;
 pub use go::*;
 pub use java::*;
+pub use kotlin::*;
 pub use python::*;
+pub use ruby::*;
 pub use rust::*;
 pub use ts::*;
 
@@ -45,6 +51,162 @@ impl ValueOrigin {
             (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
             (Self::LocalPure, Self::LocalPure) => Self::LocalPure,
         }
+    }
+}
+
+/// A test found by the Kotlin, C# or Ruby analyzer that runs: its name,
+/// the node its findings point at, and the code it runs.
+pub struct DfTest<'t> {
+    pub name: String,
+    pub node: Node<'t>,
+    pub body: Node<'t>,
+    /// The framework checks the test outside its body: JUnit 4
+    /// `@Test(expected = …)`, MSTest `[ExpectedException]`, an RSpec
+    /// `before` hook that sets a message expectation.
+    pub checked_outside: bool,
+}
+
+/// The join of the Kotlin, C# and Ruby data flow. Unlike
+/// [`ValueOrigin::join`], an unknown part makes a mocked value unknown: a
+/// value is "only mocked" when every part of it is known to be mocked or
+/// a constant, so CP013 never fires on a value that may come from the
+/// code under test.
+fn join_strict(a: ValueOrigin, b: ValueOrigin) -> ValueOrigin {
+    use ValueOrigin::*;
+    match (a, b) {
+        (ProductionDerived, _) | (_, ProductionDerived) => ProductionDerived,
+        (Unknown, _) | (_, Unknown) => Unknown,
+        (MockedProduction, _) | (_, MockedProduction) => MockedProduction,
+        (LocalPure, LocalPure) => LocalPure,
+    }
+}
+
+/// What the data flow of one Kotlin, C# or Ruby test found.
+#[derive(Default)]
+struct Flow<'a> {
+    assertions: Vec<AssertionRecord<'a>>,
+    /// Statements discarding a production call's result: (statement,
+    /// callee as written, identifiers of the call).
+    ignored: Vec<(Node<'a>, String, Vec<String>)>,
+    asserted_identifiers: BTreeSet<String>,
+}
+
+/// True when `body` holds an assertion (by `is_assertion`) outside every
+/// assertion the flow recorded: in a lambda passed to code the flow does
+/// not follow, a local function, an initialiser. What it checks is
+/// unknown, so it counts as a non-constant assertion.
+fn has_unseen_assertion(
+    body: Node<'_>,
+    flow: &Flow<'_>,
+    is_assertion: &dyn Fn(Node<'_>) -> bool,
+) -> bool {
+    crate::analyzer::common::descendants(body)
+        .into_iter()
+        .any(|d| {
+            is_assertion(d)
+                && !flow.assertions.iter().any(|r| {
+                    r.node.start_byte() <= d.start_byte() && d.end_byte() <= r.node.end_byte()
+                })
+        })
+}
+
+/// Reports CP009, CP012 and CP013 for one Kotlin, C# or Ruby test, by the
+/// rules the other languages use:
+///
+/// - CP009 for each non-tautological assertion whose every operand is a
+///   local constant or literal;
+/// - CP013 when at least one assertion checks a value returned by a stubbed
+///   mock and no assertion checks anything else (production-derived or
+///   unknown);
+/// - CP012 for each discarded production call when no assertion checks a
+///   value that is not a local constant.
+fn report_flow(
+    flow: &Flow<'_>,
+    language: &str,
+    family: assertion::Family,
+    file: &str,
+    test_name: &str,
+    source: &str,
+    out: &mut FileAnalysis,
+) {
+    let mut emitted_disconnected = false;
+    let mut has_non_pure = false;
+    let mut has_other = false;
+    let mut mocked = Vec::new();
+    for rec in &flow.assertions {
+        match rec.origin {
+            ValueOrigin::LocalPure => {
+                if assertion::is_tautological(family, rec.text) {
+                    continue;
+                }
+                emitted_disconnected = true;
+                let mut finding = make_finding(
+                    FindingKind::DisconnectedAssertion,
+                    Severity::High,
+                    file,
+                    rec.node,
+                    test_name,
+                    format!(
+                        "{language} assertion `{}` in `{test_name}` checks only local constants/literals with no data-flow dependency on production code",
+                        rec.text.lines().next().unwrap_or("").trim()
+                    ),
+                    source,
+                );
+                finding.confidence = Confidence::High;
+                out.findings.push(finding);
+            }
+            ValueOrigin::MockedProduction => {
+                has_non_pure = true;
+                mocked.push(rec);
+            }
+            ValueOrigin::ProductionDerived | ValueOrigin::Unknown => {
+                has_non_pure = true;
+                has_other = true;
+            }
+        }
+    }
+    if !has_other && let Some(first) = mocked.first() {
+        let mut finding = make_finding(
+            FindingKind::CriticalBehaviorHiddenBehindMocks,
+            Severity::High,
+            file,
+            first.node,
+            test_name,
+            format!(
+                "{language} test `{test_name}` stubs a mock and asserts only the values the mock returns, without evidence from unmocked production code"
+            ),
+            source,
+        );
+        finding.confidence = Confidence::High;
+        out.findings.push(finding);
+    }
+    if has_non_pure {
+        return;
+    }
+    for (stmt, sym, captures) in &flow.ignored {
+        if captures
+            .iter()
+            .any(|id| flow.asserted_identifiers.contains(id))
+        {
+            continue;
+        }
+        let mut finding = make_finding(
+            FindingKind::IgnoredProductionReturn,
+            Severity::Medium,
+            file,
+            *stmt,
+            sym,
+            format!(
+                "{language} test `{test_name}` invokes `{sym}` but discards its return value without asserting production-derived state"
+            ),
+            source,
+        );
+        finding.confidence = if emitted_disconnected || flow.assertions.is_empty() {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        };
+        out.findings.push(finding);
     }
 }
 

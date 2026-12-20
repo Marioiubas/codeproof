@@ -316,6 +316,21 @@ pub fn render_mutation_terminal(summary: &MutationSummary) -> String {
             r.mutant.description, r.duration_ms
         ));
     }
+    if !summary.out_of_scope.is_empty() {
+        out.push_str(&format!(
+            "\n  Out of the impact scope: {} mutant(s) on changed lines not tested\n",
+            summary.out_of_scope.len()
+        ));
+        for s in &summary.out_of_scope {
+            out.push_str(&format!(
+                "    {}:{}  {}  ({})\n",
+                crate::term::sanitize(&s.file),
+                s.line,
+                s.operator,
+                s.reason
+            ));
+        }
+    }
     out
 }
 

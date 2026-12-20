@@ -89,6 +89,31 @@ struct Entry {
     #[serde(default)]
     #[allow(dead_code)]
     note: Option<String>,
+    /// Held-out corpus only: who contributed the case.
+    contributor: Option<String>,
+    /// Held-out corpus only: the two independent labels.
+    #[serde(default)]
+    labels: Vec<IndependentLabel>,
+    /// Held-out corpus only: who settled a disagreement (`label` is theirs).
+    adjudicated_by: Option<String>,
+}
+
+/// One labeller's verdict on a held-out case, given without seeing the
+/// other's or the detector's.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndependentLabel {
+    by: String,
+    label: Label,
+}
+
+/// The held-out corpus's own settings (`heldout.toml` at its root).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeldoutSettings {
+    /// CodeProof's authors: a case they contributed or labelled is not
+    /// held out, however it was written.
+    authors: Vec<String>,
 }
 
 /// What the harness runs for a case.
@@ -116,6 +141,10 @@ pub struct DiskCase {
     pub source: Option<String>,
     /// Rules not scored on this case.
     pub also: Vec<FindingKind>,
+    /// Held-out corpus only: the contributor and the independent labels
+    /// (labeller, positive?), in manifest order.
+    pub contributor: Option<String>,
+    pub labels: Vec<(String, bool)>,
 }
 
 fn kind_of(spec: &str) -> Option<FindingKind> {
@@ -163,9 +192,45 @@ fn inside(rd: &Path, rel: &str, at: &str) -> Result<std::path::PathBuf> {
 /// Loads every case under `dir`, refusing a malformed or unpinned one: a
 /// case the harness cannot trust is an error, never a silent skip.
 pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
+    load_with(dir, None)
+}
+
+/// A GitHub-style handle: letters, digits and `-`.
+fn handle_ok(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 39 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Loads the held-out corpus in `dir` (`heldout.toml` plus one directory per
+/// rule, in the accuracy corpus's format). Each case must name its
+/// `contributor` and carry exactly two independent `labels` from two
+/// different labellers, none of them a CodeProof author listed in
+/// `heldout.toml`. When the labels disagree, `adjudicated_by` names who
+/// settled it and `label` is the settled label; when they agree, `label`
+/// must equal them.
+pub fn load_heldout(dir: &Path) -> Result<Vec<DiskCase>> {
+    let settings = dir.join("heldout.toml");
+    let raw = std::fs::read_to_string(&settings).with_context(|| {
+        format!(
+            "held-out corpus {} has no readable heldout.toml",
+            dir.display()
+        )
+    })?;
+    let s: HeldoutSettings =
+        toml::from_str(&raw).with_context(|| format!("Failed to parse {}", settings.display()))?;
+    if s.authors.is_empty() || !s.authors.iter().all(|a| handle_ok(a)) {
+        bail!(
+            "{}: `authors` lists CodeProof's authors by handle (letters, digits, `-`)",
+            settings.display()
+        );
+    }
+    let authors: Vec<String> = s.authors.iter().map(|a| a.to_ascii_lowercase()).collect();
+    load_with(dir, Some(&authors))
+}
+
+fn load_with(dir: &Path, heldout_authors: Option<&[String]>) -> Result<Vec<DiskCase>> {
     if !dir.is_dir() {
         bail!(
-            "accuracy corpus {} not found: run `bench --suite accuracy` from a CodeProof checkout, or pass --cases DIR",
+            "corpus {} not found: run `bench` from a CodeProof checkout, or pass --corpus DIR",
             dir.display()
         );
     }
@@ -242,6 +307,7 @@ pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
                     }
                 }
             }
+            let (contributor, labels) = independent_labels(&e, heldout_authors, &at)?;
             let mut also = Vec::new();
             for a in &e.also {
                 let k = kind_of(a).ok_or_else(|| anyhow::anyhow!("{at}: unknown rule `{a}`"))?;
@@ -291,10 +357,91 @@ pub fn load(dir: &Path) -> Result<Vec<DiskCase>> {
                 origin: e.origin,
                 source: e.source,
                 also,
+                contributor,
+                labels,
             });
         }
     }
     Ok(out)
+}
+
+/// A held-out case's contributor and its labellers' (handle, positive).
+type Provenance = (Option<String>, Vec<(String, bool)>);
+
+/// Checks a case's held-out fields: refused in the accuracy corpus,
+/// required and independent of the authors in the held-out one.
+fn independent_labels(
+    e: &Entry,
+    heldout_authors: Option<&[String]>,
+    at: &str,
+) -> Result<Provenance> {
+    let Some(authors) = heldout_authors else {
+        if e.contributor.is_some() || !e.labels.is_empty() || e.adjudicated_by.is_some() {
+            bail!(
+                "{at}: `contributor`, `labels` and `adjudicated_by` belong to the held-out corpus"
+            );
+        }
+        return Ok((None, Vec::new()));
+    };
+    let is_author = |h: &str| authors.iter().any(|a| a.eq_ignore_ascii_case(h));
+    let contributor = e
+        .contributor
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("{at}: a held-out case names its `contributor`"))?;
+    if !handle_ok(&contributor) {
+        bail!("{at}: `contributor` is a handle (letters, digits, `-`)");
+    }
+    if is_author(&contributor) {
+        bail!(
+            "{at}: contributor `{contributor}` is a CodeProof author; held-out cases come from others"
+        );
+    }
+    if e.labels.len() != 2 {
+        bail!(
+            "{at}: a held-out case has exactly two independent `labels`, found {}",
+            e.labels.len()
+        );
+    }
+    for l in &e.labels {
+        if !handle_ok(&l.by) {
+            bail!("{at}: a labeller is a handle (letters, digits, `-`)");
+        }
+        if is_author(&l.by) {
+            bail!("{at}: labeller `{}` is a CodeProof author", l.by);
+        }
+    }
+    if e.labels[0].by.eq_ignore_ascii_case(&e.labels[1].by) {
+        bail!("{at}: the two labels must come from two different labellers");
+    }
+    if e.labels[0].label == e.labels[1].label {
+        if e.label != e.labels[0].label {
+            bail!("{at}: both labellers agree, so `label` must be theirs");
+        }
+        if e.adjudicated_by.is_some() {
+            bail!("{at}: `adjudicated_by` is for a disagreement; the labellers agree");
+        }
+    } else {
+        match e.adjudicated_by.as_deref() {
+            Some(a) if is_author(a) => {
+                bail!("{at}: adjudicator `{a}` is a CodeProof author")
+            }
+            Some(a) if e.labels.iter().any(|l| l.by.eq_ignore_ascii_case(a)) => {
+                bail!(
+                    "{at}: adjudicator `{a}` labelled this case; a third person settles a disagreement"
+                )
+            }
+            Some(a) if handle_ok(a) && !is_author(a) => {}
+            _ => bail!(
+                "{at}: the labellers disagree; name who settled it in `adjudicated_by` (not an author)"
+            ),
+        }
+    }
+    let labels = e
+        .labels
+        .iter()
+        .map(|l| (l.by.clone(), l.label == Label::Positive))
+        .collect();
+    Ok((Some(contributor), labels))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {

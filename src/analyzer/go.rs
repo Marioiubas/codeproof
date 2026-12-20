@@ -30,11 +30,18 @@ fn walk(
                 .map(|n| node_text(n, source).to_string())
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
-            let is_go_test = (is_test_file || file.ends_with("_test.go"))
+            let in_test_file = is_test_file || file.ends_with("_test.go");
+            // A testify suite method (`func (s *MySuite) TestX()`) is a test
+            // that `suite.Run` runs; `s` asserts.
+            let suite_receiver = in_test_file
+                .then(|| super::decl::go_suite_test_receiver(node, source, &h.go_suites))
+                .flatten();
+            let is_go_test = in_test_file
                 && fn_name.starts_with("Test")
-                && node
-                    .child_by_field_name("parameters")
-                    .is_some_and(|p| node_text(p, source).contains("testing.T"));
+                && (suite_receiver.is_some()
+                    || node
+                        .child_by_field_name("parameters")
+                        .is_some_and(|p| node_text(p, source).contains("testing.T")));
 
             if is_go_test {
                 let mut req_ids = extract_requirement_ids(&fn_name);
@@ -54,7 +61,11 @@ fn walk(
                             req_ids.push(id);
                         }
                     }
-                    let receivers = go_test_handles(node, source);
+                    let mut receivers = go_test_handles(node, source);
+                    if let Some(r) = &suite_receiver {
+                        // `s.T().Skip()`.
+                        receivers.push(format!("{r}.T()"));
+                    }
                     skipped = has_go_skip_call(body, source, &receivers);
                     if skipped {
                         out.findings.push(make_finding(
@@ -67,7 +78,15 @@ fn walk(
                             source,
                         ));
                     }
-                    let names = super::decl::GoTestNames::of(node, source);
+                    let names = match suite_receiver.clone() {
+                        Some(r) => super::decl::GoTestNames::of_suite(
+                            node,
+                            source,
+                            r,
+                            h.go_suite_methods(),
+                        ),
+                        None => super::decl::GoTestNames::of(node, source),
+                    };
                     assertions = count_go_assertions(body, source, file, &fn_name, h, &names, out);
                 }
 
@@ -286,7 +305,7 @@ fn has_go_skip_call(node: Node<'_>, source: &str, receivers: &[String]) -> bool 
     {
         let fn_txt = node_text(func, source).trim();
         if let Some((receiver, method)) = fn_txt.rsplit_once('.')
-            && matches!(method, "Skip" | "SkipNow" | "Skipf")
+            && crate::packs::is_skip("go", method)
             && is_go_test_handle(receiver.trim(), receivers)
         {
             return true;
@@ -314,8 +333,15 @@ fn count_go_assertions(
         let fn_txt = node_text(func, source).trim();
         let is_testing_failure = names.is_failure_call(fn_txt);
         let is_assert_lib = names.is_assert_call(fn_txt);
+        let first_arg = node
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .map(|a| node_text(a, source));
 
-        if is_testing_failure || h.is_asserting_call(fn_txt) {
+        if is_testing_failure
+            || h.is_asserting_call(fn_txt)
+            || names.is_suite_run(fn_txt, first_arg)
+        {
             count += 1;
         } else if is_assert_lib {
             let full = node_text(node, source);

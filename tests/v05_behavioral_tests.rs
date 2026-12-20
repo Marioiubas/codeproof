@@ -535,21 +535,22 @@ fn test_three_tier_benchmark_heldout_and_wilson_cis() {
     assert_eq!(parsed["total_cases"], 2);
 }
 
-/// The 0.30 regression cases per compiled-in language: (defective, clean).
+/// The 0.30 and 0.37 regression cases per compiled-in language:
+/// (defective, clean).
 fn polyglot_cases() -> (usize, usize) {
     let mut d = 0;
     let mut c = 0;
     if cfg!(feature = "lang-kotlin") {
-        d += 9;
-        c += 7;
+        d += 12;
+        c += 10;
     }
     if cfg!(feature = "lang-csharp") {
-        d += 9;
-        c += 7;
+        d += 12;
+        c += 10;
     }
     if cfg!(feature = "lang-ruby") {
-        d += 10;
-        c += 6;
+        d += 13;
+        c += 9;
     }
     (d, c)
 }

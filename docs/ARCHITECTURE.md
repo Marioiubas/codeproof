@@ -36,7 +36,11 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    tree-sitter): discovers test cases and their `@req(ID)` tags, counts real
    assertions, and emits AST rules CP001–CP008 and CP015–CP017. Which
    syntax declares a test (tables, focus, skips, property runners) is decided
-   once in `analyzer::decl`, for the analyzers and data-flow alike. What an
+   once in `analyzer::decl`, for the analyzers and data-flow alike. The
+   names that assert, skip or focus a test come from framework packs
+   (`packs/*.toml` and `[[framework_pack]]` in `codeproof.toml`, read by
+   `packs`); the structure around them (a conditional skip, TestNG's
+   `enabled = false`, xUnit's `Skip = "…"`) stays in code. What an
    assertion checks (equal, not equal, truthy, falsy) is read once in
    `dataflow::assertion`, whose single rule decides CP004 for every API and
    language, with constant folding. `analyzer` also

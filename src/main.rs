@@ -217,6 +217,10 @@ enum Commands {
         /// Scope mutation testing to lines changed relative to this git ref (e.g. HEAD, main)
         #[arg(long)]
         diff: Option<String>,
+        /// With --diff, mutate every changed line, including code that no
+        /// test `impact` selects can reach (0.36 behaviour)
+        #[arg(long)]
+        no_impact_scope: bool,
         /// In a workspace (`[workspace]` in codeproof.toml), verify only the
         /// members a change against this git ref affects: those with a
         /// changed file, and the members that depend on them
@@ -312,6 +316,10 @@ enum Commands {
         /// Scope mutation testing to lines changed relative to this git ref
         #[arg(long)]
         diff: Option<String>,
+        /// With --diff, mutate every changed line, including code that no
+        /// test `impact` selects can reach (0.36 behaviour)
+        #[arg(long)]
+        no_impact_scope: bool,
         /// Parallel mutation worker count (0 = auto)
         #[arg(long, default_value_t = 0)]
         jobs: usize,
@@ -755,6 +763,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
         Commands::Verify {
             path,
             config,
+            no_impact_scope,
             format,
             output,
             mutate,
@@ -799,6 +808,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 allow_remote_contracts,
                 sign_key,
                 full_suite_mutation: full_suite,
+                impact_scope: !no_impact_scope,
                 container_image,
                 container_runtime,
                 collect_coverage,
@@ -947,6 +957,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
         Commands::Mutate {
             path,
             config,
+            no_impact_scope,
             max_mutants,
             filter,
             diff,
@@ -996,6 +1007,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 runtime_coverage: None,
                 execution_graph: None,
                 full_suite,
+                impact_scope: !no_impact_scope,
             };
             let summary = run_mutation_testing(&root, &cfg, &scan.files, &mut_opts)?;
             let rendered = match format {
@@ -1289,6 +1301,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         container_runtime: None,
                         collect_coverage: false,
                         baseline_report: None,
+                        impact_scope: true,
                     };
                     let report = verify_project(&opts)?;
                     last_verdict = report.verdict;
@@ -1420,11 +1433,17 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             ..
         } => {
             let suite: BenchSuite = suite.into();
-            // Only the accuracy markdown is free of timings; any other
-            // output differs on every run, so a check of it could never pass.
-            if check && !(suite == BenchSuite::Accuracy && matches!(format, TextFormat::Markdown)) {
+            // Only the accuracy and held-out markdown is free of timings;
+            // any other output, including the held-out suite over a JSON
+            // corpus file, differs on every run, so a check of it could never
+            // pass.
+            let heldout_dir = corpus.as_deref().is_none_or(|p| p.is_dir());
+            let documented = (suite == BenchSuite::Accuracy
+                || (suite == BenchSuite::Heldout && heldout_dir))
+                && matches!(format, TextFormat::Markdown);
+            if check && !documented {
                 eprintln!(
-                    "error: --check compares a generated document; use it with --suite accuracy --format markdown"
+                    "error: --check compares a generated document; use it with --suite accuracy, or heldout over a corpus directory, and --format markdown"
                 );
                 return Ok(ExitCode::from(2));
             }
@@ -1434,10 +1453,14 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 TextFormat::Markdown if suite == BenchSuite::Accuracy => {
                     codeproof::bench::render_accuracy_markdown(&report)
                 }
+                TextFormat::Markdown if report.heldout.is_some() => {
+                    codeproof::bench::render_heldout_markdown(&report)
+                }
                 TextFormat::Markdown => render_bench_markdown(&report),
                 TextFormat::Terminal => render_bench_terminal(&report),
             };
             let mut code = ExitCode::SUCCESS;
+            let mut stale = false;
             match (check, output.as_deref()) {
                 (true, Some(path)) => {
                     let committed = match std::fs::read_to_string(path) {
@@ -1452,10 +1475,20 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                             "error: {} is out of date; regenerate it without --check",
                             path.display()
                         );
+                        stale = true;
                         code = ExitCode::from(1);
                     }
                 }
                 _ => emit_output(rendered, output.as_deref())?,
+            }
+            if let Some(h) = &report.heldout {
+                if let Some(why) = &h.reason {
+                    eprintln!("INCONCLUSIVE: the held-out suite does not measure: {why}");
+                    if !stale {
+                        return Ok(ExitCode::from(3));
+                    }
+                }
+                return Ok(code);
             }
             if let Some(why) = report.unusable() {
                 eprintln!("error: the bench run is not a measurement: {why}");

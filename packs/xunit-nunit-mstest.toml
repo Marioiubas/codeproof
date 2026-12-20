@@ -1,0 +1,5 @@
+# NUnit and MSTest `[Ignore]`, NUnit `[Explicit]` (runs only when named).
+# xUnit's `[Fact(Skip = "…")]` is read in code.
+name = "xunit-nunit-mstest"
+language = "csharp"
+skips = ["Ignore", "Explicit"]

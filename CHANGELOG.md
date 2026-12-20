@@ -1,11 +1,52 @@
 # Changelog
 
-## [Unreleased]
+## [0.37.0] - 2026-12-20
+
+Accuracy II: language parity and an external held-out corpus. Kotlin, C# and Ruby get the data-flow rules the other languages have, the symbol index covers them and Rust, and `bench --suite heldout` measures accuracy on code the authors did not choose. That corpus is empty at release: the process for contributing to it opens now, and until non-authors contribute cases its result is INCONCLUSIVE. 1.0 waits for it; it is not replaced with an author-built set.
+
+### Added
+- **CP009, CP012 and CP013 for Kotlin, C# and Ruby** (`src/dataflow/{kotlin,csharp,ruby}.rs`). CP009 fires when every operand of an assertion is a literal or constant local; CP013 when assertions check only values a stub returned (MockK, Mockito-Kotlin, Moq, NSubstitute, FakeItEasy, RSpec doubles, `allow(..).to receive`, Minitest::Mock); CP012 for a discarded production return in a test with no non-constant assertion. The rules abstain when unsure: project assertion helpers, `verify`/`Received`, locals rebound in branches or captured by lambdas and blocks, `lateinit`, the RSpec implicit subject, `allow_any_instance_of`, void or side-effect-named methods, calls with lambda arguments, and (in Ruby) any method whose name does not look like a query.
+- **The symbol index covers Kotlin, C# and Ruby** (declarations, packages and namespaces, imports, `using`s, `require`s; Kotlin star imports and same-package names, C# enclosing namespaces) **and Rust** (`mod` trees from every crate root Cargo.toml places, `use crate::`/`self::`/`super::`, grouped and glob imports, `pub use` re-exports, workspace crates by unambiguous name). Names it cannot resolve with certainty are abstained on.
+- **tsconfig/jsconfig `paths` and `baseUrl`**, read as JSONC and followed through relative `extends` (up to 8 hops). Ambiguous or unresolvable aliases, and configs that extend a package, are abstained on.
+- **Warm index reuse:** the built index is cached under a digest of every file's contribution and of every outside file resolution read (`go.mod`, `tsconfig.json`, `Cargo.toml`). On the 20,000-file synthetic repository a warm re-scan adds 15–22 ms for the index (about 250 ms before). `perf` reports `index_ms` and `index_reused`.
+- **`verify --diff` and `mutate --diff` mutation scoped by `impact`:** mutants in changed code that no selected test can reach are reported in `out_of_scope` with a reason instead of being run. Report fields `MutationSummary.impact_scoped` and `out_of_scope` are optional and additive.
+- **The 0.27 assertion gaps:** Go testify suites (`s.Equal`, `s.Require().X`, `suite.Run` under any import alias, suites declared in sibling files); chai should-style (`x.should.equal(y)`, and `x.should.equal(x)` as CP004); `assertTrue(Boolean.TRUE)` as CP004 in Java and Kotlin; destructured `require` and import specifiers of `assert`, `node:assert` and chai, including renamed bindings.
+- **Skip and focus vocabularies in framework packs:** the built-in names now live in eight pack files under `packs/`, and a project's `[[framework_pack]]` can add `skips` and `focus` names without code. They are scoped to the project and language and are part of the cache key.
+- **Helper summaries** for returns-receiver (Rust, Python: a fluent helper's value keeps its receiver's origin), void (a Python test helper that returns nothing is not a discarded return) and throws (a helper that always raises, propagated through unconditional calls up to 8 deep; used for Python `pytest.raises`/`assertRaises` blocks).
+- **`bench --suite heldout`** reads `fixtures/heldout`: cases contributed by people who are not CodeProof authors (`heldout.toml` lists the authors), each labelled independently by two non-authors, with a third non-author settling any disagreement. It reports n, Wilson intervals, raw agreement and Cohen's kappa, and is **INCONCLUSIVE (exit 3)** when there are no cases, the corpus is one-sided, or kappa is undefined or below 0.6. `--format markdown --output docs/HELDOUT.md --check` keeps [docs/HELDOUT.md](docs/HELDOUT.md) current; CI runs it and reports exit 3 as a notice. `--corpus FILE.json` keeps its earlier meaning.
+- [docs/HELDOUT_LABELLING.md](docs/HELDOUT_LABELLING.md), the labelling guide, and a "Contributing Held-out Cases" section in CONTRIBUTING.md.
+- **Accuracy corpus:** 150 blind-labelled cases for CP009, CP012 and CP013 in Kotlin, C# and Ruby (16–17 per cell, 8 positive each; 50 excerpted from commit-pinned, permissively licensed repositories). The labeller saw neither the detectors nor their output. 18 regression cases (K17–K22, CS17–CS22, RB17–RB22).
+- Tests (CP-65): `tests/v370_{languages,gaps,index,heldout}_tests.rs`.
+
+### Measured
+[docs/ACCURACY.md](docs/ACCURACY.md) now scores 2,017 cases: TP 682, FP 159, TN 867, FN 365 overall (0.36: 1,849 cases, TP 659, FP 151, FN 307 before this release's cases were added). On the new blind-labelled Kotlin, C# and Ruby cells the rules raise no false positive (specificity 100% in all nine) and find few defects:
+
+| Rule | Kotlin | C# | Ruby |
+| --- | --- | --- | --- |
+| CP009 | 3 of 9 | 2 of 9 | 3 of 9 |
+| CP012 | 1 of 9 | 1 of 9 | 1 of 9 |
+| CP013 | 3 of 9 | 5 of 9 | 3 of 9 |
+
+Most misses are calls wrapped in `assertDoesNotThrow { }` or made on a mock, where the rules abstain by design. CP012's recall is low in every language (23.9% overall). No detector was changed to fit these cases. The 0.27 gap fixes moved Go precision from 72.5% to 77.9% and CP002's recall from 82.2% to 83.3%; the review fixes removed one C# CP013 false positive. The held-out suite is INCONCLUSIVE: it has no cases yet.
 
 ### Changed
+- `corpus/baseline.json`: FluentValidation gains 4 CP012 findings, each read and confirmed: should-not-throw tests that discard `Validate`/`ValidateAsync`'s result and assert nothing.
+- docs/EXIT_CODES.md: `bench` may exit 3 for an INCONCLUSIVE held-out suite read from a directory. This adds a case to the frozen contract; no existing code changes meaning.
+- The analysis cache's per-file extract format changed; old entries are misses.
 - **Brokered execution:** a `failed` broker result is a failing test only when the command itself failed (`nonzero_exit`, `signalled`, `output_invalid`). A session the broker killed at its memory limit, or a `failed` result with no reason or an unknown one, is an error and no longer a test result. A broker refusal, including `executable_missing`, remains an error. Because CodeProof runs `sh -c <command>`, the broker checks only that `sh` exists: a tool missing inside the command still exits 127 and is reported as the command failing, as in the other execution modes.
-
 - **Brokered execution:** the broker's `evidence_digest` (Sandbox `exec_evidence/v1`) is read and checked; a malformed one is an error. It is not yet written to the verification report, because a new `TestRunSummary` field is a breaking library-API change (cargo-semver-checks), so that waits for the next breaking release.
+
+### Fixed (adversarial review before release)
+Three independent reviewers tried to break this release before it merged. Every bug below was reproduced first and now has a regression test with a control that must keep its verdict.
+- **`verify --diff` mutation scoping skipped code that tests run.** Reach is by name, so a function called through a protocol or by a computed name was reported out of scope although a selected test executes it: JS default exports, Go methods behind interfaces (`String`, `Less`), Kotlin operators, Ruby `+`, Rust `impl Read`, Java `Comparator.compare`, Python `getattr` dispatch. Such methods and files are now always in scope (see [docs/RUNTIME_EVIDENCE.md](docs/RUNTIME_EVIDENCE.md#diff-scoped-mutation---diff-v0370)). JS workspace packages and Go multi-module repositories (`go.work`, `replace`) resolve instead of looking external, and a changed file no test is selected for stays in scope when the index abstained on any import. Gaps remain (cross-file dynamic dispatch, reflection, macro-built names), so **`--no-impact-scope`** mutates every changed line as 0.36 did.
+- **A helper defined twice in one file** (a Rust inline `mod tests`, or a Python/JS free function beside a same-named method) let an asserting definition credit calls to a non-asserting one. Such names are now credited to neither. This also predated 0.37.
+- **Kotlin, C# and Ruby false positives:** assignments in Kotlin `when` entries and brace-less `if`/`for`/`while` bodies, and in Ruby `rescue` clauses, were not followed (CP009 on the "raised flag" idiom); Kotlin `"v=$n"` and `"""…"""` templates counted as literals; production functions named like matchers (`beautify`, `containsDigit`) were read as matchers in single-file mode; Ruby matcher arguments with a receiver (`eq(helper.compute)`) were literal; writes through local functions, object expressions, tuple and multiple assignment, assignments inside expressions and aliased Ruby collections were missed. **CP013** treated partial mocks and real-method stubs as mocks: NSubstitute `ForPartsOf`, Moq `CallBase`, Mockito `thenCallRealMethod`, MockK `callOriginal`, RSpec `and_call_original`; these are now spies, where only explicitly stubbed members are mocked.
+- **C# and Ruby data flow was quadratic** in the tests of a file (4,000 tests: 82 s); Kotlin too. Class-level bindings are computed once per class: 3,000 tests now take under 0.4 s in each language.
+- **The parser could run forever.** A malformed Kotlin file with a U+FFFD character made tree-sitter-kotlin-ng's scanner loop with growing memory (4.6 GB after 150 s). Every parse now has a budget (3 s plus 1 s per 100 KB); a file over it is reported unanalysed (CP100, exit 3), never a hang. The budget is wall-clock time, so a heavily loaded machine could mark a very large file unanalysed. This predated 0.37.
+- **Held-out suite:** an adjudicator who labelled the case is refused (a third person settles); Cohen's kappa is computed from integer counts, so exactly 0.6 is not "below 0.6"; `--check` is refused for the held-out suite over a JSON corpus, whose output carries timings.
+- **Go:** `suite.Run` under an aliased testify import (`tsuite.Run`) hands the test to the suite, so the outer `Test*` is not assertionless.
+- **Python throws summary:** a helper raises unconditionally only if no earlier statement can return; `if ok: return cfg` followed by `raise` is conditional (it had produced a CP009 false positive).
+- The C# CP012 message names the receiver as written (`new Calc().ComputeAsync`, not `newCalc()`), which changes the finding symbol for such receivers. Gradle `src/testFixtures` is test support, not production.
 
 ## [0.36.0] - 2026-12-20
 
