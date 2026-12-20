@@ -1,0 +1,11 @@
+[project]
+name = "httpclient"
+test_command = "true"
+
+[[requirements]]
+id = "NET-03"
+title = "Retries back off exponentially and stop after the budget"
+criticality = "high"
+files = ["pkg/retry/backoff.go"]
+tests = ["NET-03"]
+min_assertions = 1

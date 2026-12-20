@@ -1,0 +1,11 @@
+[project]
+name = "storefront"
+test_command = "true"
+
+[[requirements]]
+id = "PRICE-05"
+title = "Bulk discounts apply from 10 units"
+criticality = "high"
+files = ["app/pricing.py"]
+tests = ["PRICE-05"]
+min_assertions = 2

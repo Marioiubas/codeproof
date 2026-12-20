@@ -1,0 +1,14 @@
+[project]
+name = "retention"
+test_command = "true"
+
+[[requirements]]
+id = "RET-01"
+title = "Data older than the plan's retention is purged"
+criticality = "high"
+files = ["src/retention.js"]
+tests = ["RET-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 1.0

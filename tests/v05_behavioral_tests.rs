@@ -473,7 +473,10 @@ fn test_three_tier_benchmark_heldout_and_wilson_cis() {
     assert_eq!(reg.tp, 77 + pd);
     // Every false positive is a second rule firing on a defective case
     // (scored per (case, rule) since 0.24.0); no clean case is flagged.
+    // Since 0.36 the second defects these cases have by definition are not
+    // scored, so there are none.
     assert_eq!(reg.fp, reg.wrong_rule_detections);
+    assert_eq!(reg.fp, 0);
     assert_eq!(reg.tn, 67 + pc);
     assert_eq!(reg.fn_count, 0);
 

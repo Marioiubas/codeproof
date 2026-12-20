@@ -1,0 +1,15 @@
+[project]
+name = "webhooks"
+test_command = "true"
+
+[[requirements]]
+id = "HOOK-02"
+title = "Outgoing webhooks are throttled per endpoint"
+criticality = "medium"
+files = ["svc/throttle.py"]
+tests = ["HOOK-02"]
+min_assertions = 1
+
+[requirements.evidence]
+runtime_required = true
+min_branch_coverage = 60.0

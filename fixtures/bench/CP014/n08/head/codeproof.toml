@@ -1,0 +1,11 @@
+[project]
+name = "orders"
+test_command = "true"
+
+[[requirements]]
+id = "ORD-07"
+title = "Cancelled orders cannot be shipped"
+criticality = "critical"
+files = ["src/Orders/OrderStateMachine.cs"]
+tests = ["ORD-07"]
+min_assertions = 1

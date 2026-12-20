@@ -1,0 +1,428 @@
+rule = "CP013"
+
+# ---------------------------------------------------------------- typescript
+
+[[case]]
+id = "cp013-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_automock_subject_return.ts"
+path = "src/cart/__tests__/pricing.test.ts"
+origin = "authored"
+note = "pricing.test.ts auto-mocks ../pricing (the module under test), sets computeTotal's return to 42 and asserts 42: only the mock is checked."
+
+[[case]]
+id = "cp013-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_vi_mock_factory_subject.ts"
+path = "src/text/tokenizer.spec.ts"
+origin = "authored"
+note = "vi.mock factory replaces ./tokenizer (the subject of tokenizer.spec.ts); both assertions read the factory's canned token list."
+
+[[case]]
+id = "cp013-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_spyon_subject_export.ts"
+path = "tests/rateLimiter.test.ts"
+origin = "authored"
+note = "jest.spyOn(...).mockReturnValue on the subject module's own export isAllowed, then asserts isAllowed() returns the stubbed boolean."
+
+[[case]]
+id = "cp013-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_prototype_spy_same_method.ts"
+path = "src/invoices/InvoiceService.test.ts"
+origin = "authored"
+note = "Patches InvoiceService.prototype.calculateTax and asserts the same method's return; the class under test never runs."
+
+[[case]]
+id = "cp013-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_resolved_value_subject_async.ts"
+path = "src/auth/__tests__/session.test.ts"
+origin = "authored"
+note = "Async variant: jest.mock factory for ../session plus mockResolvedValue, asserted with .resolves.toEqual of the same object."
+
+[[case]]
+id = "cp013-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_partial_mock_asserts_mocked_fn.ts"
+path = "tests/discount.test.ts"
+origin = "authored"
+note = "Partial mock (importActual spread) of the subject module, but the one replaced export, applyDiscount, is exactly the function asserted. Hard positive: contrast with n04."
+
+[[case]]
+id = "cp013-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_asserts_calls_on_mocked_subject.ts"
+path = "src/validation/__tests__/email.test.ts"
+origin = "authored"
+note = "Subject module ../email mocked; the test calls the mock itself and asserts its return plus toHaveBeenCalledWith/Times, which only echo the test's own call."
+
+[[case]]
+id = "cp013-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_jest_mocked_flags.ts"
+path = "src/flags/featureFlags.test.ts"
+origin = "authored"
+note = "Automock of ./featureFlags with jest.mocked in beforeEach; one test asserts the stubbed true, the other asserts the automock's default undefined from getVariant."
+
+[[case]]
+id = "cp013-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_dependencies_mocked_subject_real.ts"
+path = "packages/cache/__tests__/restoreCache.test.ts"
+origin = "real"
+source = "https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/cache/__tests__/restoreCache.test.ts#L1-L121"
+license = "MIT"
+also = ["CP008"]
+note = "Lines 1-27 (imports, jest.mock of internal dependencies cacheHttpClient/cacheUtils/tar, beforeAll spies) and 102-121 (one test) kept verbatim; lines 28-101 removed. The subject restoreCache from ../src/cache stays real and its return value and warning logging are asserted. Mock count makes CP008 plausible."
+
+[[case]]
+id = "cp013-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_partial_os_mock_real_config.ts"
+path = "packages/artifact/__tests__/config.test.ts"
+origin = "real"
+source = "https://github.com/actions/toolkit/blob/01538f29fbbf970ef8b044790b8c4f5139406db2/packages/artifact/__tests__/config.test.ts#L1-L90"
+license = "MIT"
+note = "Lines 1-15 and 62-90 kept verbatim (lines 16-61 removed); a closing '})' appended to end the describe. Only os.cpus is mocked (requireActual spread); config.getConcurrency is real and asserted."
+
+[[case]]
+id = "cp013-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_mock_db_dependency_real_service.ts"
+path = "src/users/__tests__/userService.test.ts"
+origin = "authored"
+note = "Mocks the ../db dependency, not ../userService; the asserted display name is computed by the real getUserDisplayName."
+
+[[case]]
+id = "cp013-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_partial_mock_keeps_asserted_real.ts"
+path = "src/reporting/__tests__/report.test.ts"
+origin = "authored"
+note = "Partial mock of the module under test (requireActual spread) replacing only sendReport; the asserted formatReport is the real one. This is the FP shape named in the rule's limits, labelled negative by the definition."
+
+[[case]]
+id = "cp013-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_spy_clock_method_real_expiry.ts"
+path = "src/auth/Token.test.ts"
+origin = "authored"
+note = "Spies on the subject class's clock method Token.prototype.now only; isExpired stays real and its result is asserted."
+
+[[case]]
+id = "cp013-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_vi_mock_fs_real_loader.ts"
+path = "src/config/loadConfig.test.ts"
+origin = "authored"
+note = "vi.mock of node:fs/promises (a boundary), the real loadConfig parses/merges and its output and rejection are asserted."
+
+[[case]]
+id = "cp013-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_stub_fetch_real_client_mapping.ts"
+path = "tests/apiClient.test.ts"
+origin = "authored"
+note = "Replaces global fetch with a jest.fn; ApiClient.getUser is real and its snake_case-to-User mapping is asserted."
+
+# ---------------------------------------------------------------- javascript
+
+[[case]]
+id = "cp013-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_jest_mock_slugify.js"
+path = "lib/__tests__/slugify.test.js"
+origin = "authored"
+note = "CommonJS: jest.mock('../slugify') in slugify.test.js, mockReturnValue then assert that value."
+
+[[case]]
+id = "cp013-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_sinon_stub_subject_method.js"
+path = "test/cart.spec.js"
+origin = "authored"
+note = "Mocha + sinon: stubs cart.total on the module under test and asserts the stub's 99."
+
+[[case]]
+id = "cp013-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_jest_domock_then_require.js"
+path = "test/quota.test.js"
+origin = "authored"
+note = "jest.doMock replaces ../src/quota before require; remaining() is the factory's lambda returning 0."
+
+[[case]]
+id = "cp013-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_vi_mock_async_subject.js"
+path = "src/hash.test.js"
+origin = "authored"
+note = "ESM vitest: vi.mock('./hash.js') with an async factory; the regex assertion only matches the fake hash string (not a real credential)."
+
+[[case]]
+id = "cp013-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_spyon_mock_implementation_subject.js"
+path = "src/mailer/mailer.test.js"
+origin = "authored"
+note = "mockImplementation on the subject's own buildSubject: the asserted string is produced by the test's lambda, not the module."
+
+[[case]]
+id = "cp013-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_sinon_prototype_resolves.js"
+path = "test/inventory.spec.js"
+origin = "authored"
+note = "sinon.stub(Inventory.prototype, 'reserve').resolves(true) and the awaited reserve() is asserted equal to true."
+
+[[case]]
+id = "cp013-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_automock_undefined_and_calls.js"
+path = "lib/__tests__/parseCsv.test.js"
+origin = "authored"
+note = "Automocked subject with no return configured: asserts the automock's undefined and the call the test itself made."
+
+[[case]]
+id = "cp013-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_vi_spyon_return_once_chain.js"
+path = "src/router.test.js"
+origin = "authored"
+note = "vi.spyOn on a namespace import of the subject with chained mockReturnValueOnce; both assertions read the queued values."
+
+[[case]]
+id = "cp013-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_spy_on_http2_connect_real_pool.js"
+path = "tests/unit/helpers/Http2Sessions.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/helpers/Http2Sessions.test.js#L1-L44"
+license = "MIT"
+note = "Lines 1-44 verbatim (first test only); a closing '});' appended for the describe. Only http2.connect (dependency) is spied; the real Http2Sessions pool's reuse is asserted."
+
+[[case]]
+id = "cp013-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_spy_on_signal_listener_real_compose.js"
+path = "tests/unit/composeSignals.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/composeSignals.test.js#L1-L84"
+license = "MIT"
+note = "Lines 1-5 and 56-84 verbatim (lines 6-55 removed); '  });' and '});' appended to close the describes. Spies only watch AbortSignal listeners; the real composeSignals reason is asserted."
+
+[[case]]
+id = "cp013-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_jest_mock_db_real_repo.js"
+path = "lib/__tests__/userRepo.test.js"
+origin = "authored"
+note = "jest.mock of the db dependency; real findActiveUsers filters and sorts, and the derived ids are asserted."
+
+[[case]]
+id = "cp013-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_sinon_stub_http_real_mapping.js"
+path = "test/weather.spec.js"
+origin = "authored"
+note = "sinon stubs the httpClient dependency; the asserted celsius value is computed by the real weather.getForecast."
+
+[[case]]
+id = "cp013-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_partial_requireactual_real_round.js"
+path = "test/pricing.test.js"
+origin = "authored"
+note = "Partial mock of the module under test via requireActual that replaces loadRates only; the asserted roundCurrency is real. Rule-limit FP shape, labelled negative."
+
+[[case]]
+id = "cp013-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_proxyquire_stub_s3_real_uploader.js"
+path = "test/uploader.spec.js"
+origin = "authored"
+note = "proxyquire injects a stub for the ./s3 dependency; the key returned by the real uploader.upload is asserted."
+
+[[case]]
+id = "cp013-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_spy_date_now_real_expiry.js"
+path = "src/session.test.js"
+origin = "authored"
+note = "Only Date.now is stubbed; isExpired from ./session runs for real."
+
+# ---------------------------------------------------------------- python
+
+[[case]]
+id = "cp013-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_patch_decorator_subject_function.py"
+path = "tests/test_invoice.py"
+origin = "authored"
+note = "@patch('billing.invoice.compute_total', return_value=42) in test_invoice.py, then asserts invoice.compute_total(...) == 42."
+
+[[case]]
+id = "cp013-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_patch_object_subject_method.py"
+path = "tests/test_rate_limiter.py"
+origin = "authored"
+note = "patch.object(RateLimiter, 'allow', return_value=...) context manager; each test asserts the stubbed boolean."
+
+[[case]]
+id = "cp013-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_mocker_patch_subject.py"
+path = "tests/test_auth.py"
+origin = "authored"
+note = "pytest-mock mocker.patch of app.auth.verify_token; both asserts read the canned claims."
+
+[[case]]
+id = "cp013-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_monkeypatch_subject_function.py"
+path = "tests/test_pricing.py"
+origin = "authored"
+note = "monkeypatch.setattr replaces pricing.apply_discount with a lambda returning 80; parametrized asserts compare against that constant."
+
+[[case]]
+id = "cp013-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_side_effect_exception_subject.py"
+path = "tests/unit/test_parser.py"
+origin = "authored"
+note = "Mocked result is a raised exception: parser.parse is patched with side_effect=ValueError and assertRaises/assertIn check the mock's error."
+
+[[case]]
+id = "cp013-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_assert_called_on_patched_subject.py"
+path = "tests/test_rates.py"
+origin = "authored"
+note = "Patches shipping.rates.quote and asserts assert_called_once_with plus the mock's return value; the call args are the test's own."
+
+[[case]]
+id = "cp013-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_asyncmock_subject_coroutine.py"
+path = "tests/test_client.py"
+origin = "authored"
+note = "AsyncMock patched over weather.client.fetch_forecast; the awaited result and assert_awaited_once_with only see the mock."
+
+[[case]]
+id = "cp013-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_patch_multiple_subject.py"
+path = "inventory/tests/test_stock.py"
+origin = "authored"
+note = "patch.multiple over inventory.stock replaces reserve and release; both assertions read configured return values."
+
+[[case]]
+id = "cp013-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_patch_object_write_real_usage.py"
+path = "tests/unit/cli/test_formatters.py"
+origin = "real"
+source = "https://github.com/aws/aws-sam-cli/blob/6972d3322e7403504d124922ee24a1caebd1528f/tests/unit/cli/test_formatters.py#L1-L27"
+license = "Apache-2.0"
+note = "Verbatim. patch.object replaces the formatter's write method; write_usage stays real and the call list it produces (ANSI-formatted usage) is asserted."
+
+[[case]]
+id = "cp013-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_patch_private_helper_real_execute.py"
+path = "tests/unit/lib/sync/test_infra_sync_executor.py"
+origin = "real"
+source = "https://github.com/aws/aws-sam-cli/blob/6972d3322e7403504d124922ee24a1caebd1528f/tests/unit/lib/sync/test_infra_sync_executor.py#L1-L55"
+license = "Apache-2.0"
+also = ["CP008"]
+note = "Verbatim. Patches a private helper of the class under test (InfraSyncExecutor._auto_skip_infra_sync) plus Session/datetime; execute_infra_sync is real and its result fields are asserted. Partial-mock near miss; heavy mocking makes CP008 plausible."
+
+[[case]]
+id = "cp013-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_patch_stage_predicate_real_bootstrap.py"
+path = "tests/unit/lib/pipeline/bootstrap/test_environment.py"
+origin = "real"
+source = "https://github.com/aws/aws-sam-cli/blob/6972d3322e7403504d124922ee24a1caebd1528f/tests/unit/lib/pipeline/bootstrap/test_environment.py#L1-L140"
+license = "Apache-2.0"
+note = "Lines 1-11, 28 (class header) and 130-140 kept verbatim; everything else removed. Patches Stage.did_user_provide_all_required_resources and names in the stage module; the real Stage.bootstrap decides not to call update_stack, which is what is asserted. Judgement call: the only assertion is on a mock, but it observes the real method's decision."
+
+[[case]]
+id = "cp013-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_patch_dependency_in_subject_namespace.py"
+path = "tests/test_service.py"
+origin = "authored"
+note = "Patch target is inside the subject's module path (orders.service.send_email) but names an imported dependency; place_order is real and its total/status are asserted."
+
+[[case]]
+id = "cp013-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_monkeypatch_time_real_expiry.py"
+path = "tests/test_token.py"
+origin = "authored"
+note = "monkeypatch only replaces time.time; Token.is_expired is real."
+
+[[case]]
+id = "cp013-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_patch_loader_real_render.py"
+path = "tests/test_report.py"
+origin = "authored"
+note = "mocker.patch.object on the subject class's data loader _load_rows; Report.render stays real and its formatted table is asserted."
+
+[[case]]
+id = "cp013-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_patch_requests_real_mapping.py"
+path = "tests/test_github.py"
+origin = "authored"
+note = "Patches requests.get as seen from repostats.github; get_stars is real. 42 originates in mock data but is extracted by production code (and the 404 branch returns a derived 0)."

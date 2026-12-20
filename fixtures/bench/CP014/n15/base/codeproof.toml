@@ -1,0 +1,10 @@
+[project]
+name = "link-shortener"
+
+[[requirements]]
+id = "LINK-02"
+title = "Only http and https targets can be shortened"
+criticality = "critical"
+files = ["src/validateTarget.js"]
+tests = ["LINK-02"]
+min_assertions = 2

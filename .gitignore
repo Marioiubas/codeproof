@@ -10,6 +10,8 @@
 *.key
 .DS_Store
 coverage/
+# The accuracy corpus's coverage reports are fixtures: they ship.
+!/fixtures/bench/**/coverage/
 codeproof.sarif
 codeproof-report.html
 .env

@@ -1,0 +1,11 @@
+[project]
+name = "billing-portal"
+test_command = "true"
+
+[[requirements]]
+id = "BILL-11"
+title = "Refunds never exceed the captured amount"
+criticality = "critical"
+files = ["src/billing/"]
+tests = ["BILL-11"]
+min_assertions = 1

@@ -1,0 +1,11 @@
+[project]
+name = "billing"
+test_command = "true"
+
+[[requirements]]
+id = "BILL-03"
+title = "Late fees are capped at 10% of the invoice total"
+criticality = "high"
+files = ["src/billing/late_fee.py"]
+tests = ["BILL-03"]
+min_assertions = 2

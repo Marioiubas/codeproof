@@ -1,0 +1,14 @@
+[project]
+name = "gradebook"
+test_command = "true"
+
+[[requirements]]
+id = "GRADE-01"
+title = "Scores map to letter grades and out-of-range scores are rejected"
+criticality = "medium"
+files = ["lib/grading.rb"]
+tests = ["GRADE-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 90.0

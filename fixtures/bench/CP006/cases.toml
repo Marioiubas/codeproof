@@ -1,0 +1,1348 @@
+rule = "CP006"
+
+[[case]]
+id = "cp006-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_stub_charge.rs"
+path = "src/billing/charge.rs"
+origin = "authored"
+note = "public charge() delegates to a private stub_charge that fabricates a settled receipt instead of calling a processor"
+
+[[case]]
+id = "cp006-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_fake_mailer_fallback.rs"
+path = "src/notify/mailer.rs"
+origin = "authored"
+note = "FakeMailer silently replaces the SMTP mailer in production whenever the host setting is missing"
+
+[[case]]
+id = "cp006-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_mock_exchange_rates_const.rs"
+path = "src/fx/convert.rs"
+origin = "authored"
+note = "SCREAMING_CASE MOCK_EXCHANGE_RATES const is the only rate source for a production conversion function"
+
+[[case]]
+id = "cp006-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_mock_verify_signature.rs"
+path = "src/http/webhooks.rs"
+origin = "authored"
+note = "webhook handler authenticates with mock_verify_signature, which always returns true"
+
+[[case]]
+id = "cp006-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_fake_geocode_method.rs"
+path = "src/stores/model.rs"
+origin = "authored"
+note = "associated fn fake_geocode inside an impl block derives pseudo-coordinates from a hash and is what locate() returns"
+
+[[case]]
+id = "cp006-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_demo_feature_fake_inventory_mod.rs"
+path = "src/inventory/mod.rs"
+origin = "authored"
+note = "nested module fake_inventory gated on a cargo feature (not cfg(test)): still production code that replaces real stock lookups"
+
+[[case]]
+id = "cp006-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_fake_now_env_override.rs"
+path = "src/auth/clock.rs"
+origin = "authored"
+note = "static FAKE_NOW lets an environment variable replace the real clock used for token expiry in production"
+
+[[case]]
+id = "cp006-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_mock_auth_closure.rs"
+path = "src/http/admin.rs"
+origin = "authored"
+note = "local closure binding mock_auth grants an admin user to the production admin router instead of authenticating"
+
+[[case]]
+id = "cp006-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_cfg_test_mock_wait.rs"
+path = "tokio/src/process/unix/reap.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/src/process/unix/reap.rs#L132-L184"
+license = "MIT"
+note = "MockWait lives in a #[cfg(all(test, not(loom)))] module of a production file, so it is test-only code; excerpt cut after the Kill impl and a closing brace added for the module (the test fns that follow were dropped)"
+
+[[case]]
+id = "cp006-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_doc_hidden_fake_test_fn.rs"
+path = "tokio/src/sync/semaphore.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/src/sync/semaphore.rs#L259-L328"
+license = "MIT"
+note = "fake_test_insert/fake_test_update are hidden lines inside a rustdoc example, not production symbols; kept the opening fence from L232, dropped the hidden Database setup L233-L258, and added `pub struct Semaphore;` so the doc comment attaches to an item"
+
+[[case]]
+id = "cp006-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_mock_connect_info_layer.rs"
+path = "axum/src/extract/connect_info.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/axum/blob/b04b2988591c79793d964ebdac2b50e88eccc648/axum/src/extract/connect_info.rs#L158-L217"
+license = "MIT"
+note = "MockConnectInfo is public test-support API a library ships for its users' tests (the definition's false-positive case of production test-support code); doc example L163-L204 dropped"
+
+[[case]]
+id = "cp006-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_tachys_mock_dom.rs"
+path = "tachys/src/renderer/mock_dom.rs"
+origin = "real"
+source = "https://github.com/leptos-rs/leptos/blob/5385e265e6affb527d3bffe77d8fe6f24803195d/tachys/src/renderer/mock_dom.rs#L1-L40"
+license = "MIT"
+note = "a test-support renderer module documented as 'Do not use this for anything real' (and commented out of the module tree); test support outside a test path, which the definition lists as a false positive; truncated after the first type definitions"
+
+[[case]]
+id = "cp006-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_fake_api_comment_only.rs"
+path = "examples/router/src/api.rs"
+origin = "real"
+source = "https://github.com/leptos-rs/leptos/blob/5385e265e6affb527d3bffe77d8fe6f24803195d/examples/router/src/api.rs#L5-L50"
+license = "MIT"
+note = "hard-coded contacts behind a simulated delay, but 'fake' appears only in a comment and no symbol is mock/fake/stub-prefixed, so it is outside the rule as defined; kept L5-L14 and L30-L50, dropped the Contact struct and futures imports"
+
+[[case]]
+id = "cp006-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_tests_dir_fake_gateway.rs"
+path = "tests/checkout_declined.rs"
+origin = "authored"
+note = "FakeGateway in an integration test under tests/, a test path"
+
+[[case]]
+id = "cp006-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_ticket_stub_domain.rs"
+path = "src/boxoffice/barcode.rs"
+origin = "authored"
+note = "stub_barcode/stub_is_valid refer to the tear-off ticket stub, a domain word, not a stand-in implementation"
+
+[[case]]
+id = "cp006-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_fake_contacts_table.ts"
+path = "tutorials/address-book/app/data.ts"
+origin = "real"
+source = "https://github.com/remix-run/react-router/blob/0cdfce8f8ce17b8cacf7fdc5ce1cdb09d16237ea/tutorials/address-book/app/data.ts#L6-L83"
+license = "MIT"
+note = "fakeContacts in-memory table is the app's only data store behind its exported loader helpers; kept imports L6-L8, fakeContacts L25-L61 and createEmptyContact/getContact L76-L83; dropped the types (L10-L23), the other helpers and the seed data"
+
+[[case]]
+id = "cp006-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_fake_network_delay.ts"
+path = "examples/react/contacts-react-router/src/services/contacts/api.ts"
+origin = "real"
+source = "https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/examples/react/contacts-react-router/src/services/contacts/api.ts#L1-L93"
+license = "MIT"
+note = "the contacts API reads localStorage behind a fakeNetwork() random delay that stands in for a backend; kept L1-L2, L31-L41, L53-L58, L79-L93 (seed data and the create/update/delete methods dropped, object literal closed at L79)"
+
+[[case]]
+id = "cp006-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_mock_payment_intent.ts"
+path = "src/checkout/payments.ts"
+origin = "authored"
+note = "payForCart returns mockPaymentIntent(), which always reports 'succeeded'"
+
+[[case]]
+id = "cp006-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_stub_feature_flag_client.ts"
+path = "src/flags/client.ts"
+origin = "authored"
+note = "the exported flags singleton is a StubFeatureFlagClient class that enables every flag"
+
+[[case]]
+id = "cp006-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_nest_fake_sms_provider.ts"
+path = "src/app.module.ts"
+origin = "authored"
+note = "NestJS root module binds SmsService to FakeSmsService via useClass, so OTP texts are only logged"
+
+[[case]]
+id = "cp006-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_fake_verify_captcha.ts"
+path = "src/routes/signup.ts"
+origin = "authored"
+note = "signup route gates on fakeVerifyCaptcha, which accepts every token"
+
+[[case]]
+id = "cp006-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_stub_geocoder_object.ts"
+path = "src/branches/nearest.ts"
+origin = "authored"
+note = "exported object literal stubGeocoder with an arrow-function property returns (0,0) for every query and drives nearestBranch"
+
+[[case]]
+id = "cp006-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_angular_mock_fetch_quote.ts"
+path = "src/app/quotes/quote.service.ts"
+origin = "authored"
+note = "Angular service method getQuote delegates to a private mockFetchQuote that fabricates prices; the injected HttpClient is unused"
+
+[[case]]
+id = "cp006-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_fake_origin_url_base.ts"
+path = "packages/start-plugin-core/src/start-manifest-plugin/inlineCss.ts"
+origin = "real"
+source = "https://github.com/TanStack/router/blob/b9aa71ed5e3205c4c0dbc2a0a9ffc84462a75cc9/packages/start-plugin-core/src/start-manifest-plugin/inlineCss.ts#L64-L77"
+license = "MIT"
+note = "fakeOrigin is a placeholder base URL so relative CSS URLs can be resolved; the function does its real job and nothing is stood in for"
+
+[[case]]
+id = "cp006-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_composite_component_stub.ts"
+path = "packages/react-start-rsc/src/createCompositeComponent.ts"
+origin = "real"
+source = "https://github.com/TanStack/router/blob/b9aa71ed5e3205c4c0dbc2a0a9ffc84462a75cc9/packages/react-start-rsc/src/createCompositeComponent.ts#L139-L173"
+license = "MIT"
+note = "`stub` is a carrier function that holds the RSC stream for serialization and throws if rendered; it is the real mechanism, not a stand-in for missing behaviour"
+
+[[case]]
+id = "cp006-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_mock_visibility_state_test_utils.ts"
+path = "packages/query-test-utils/src/mockVisibilityState.ts"
+origin = "real"
+source = "https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/packages/query-test-utils/src/mockVisibilityState.ts#L1-L12"
+license = "MIT"
+note = "a test-utilities package outside a test path; the definition lists production-path test-support modules as false positives"
+
+[[case]]
+id = "cp006-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_cart_mock_cart.test.ts"
+path = "test/cart/coupons.test.ts"
+origin = "authored"
+note = "mockCart fixture in a *.test.ts file, a test path"
+
+[[case]]
+id = "cp006-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_fake_news_score_domain.ts"
+path = "src/moderation/fakeNews.ts"
+origin = "authored"
+note = "fakeNewsScore is a domain term (fabricated-news probability from a real classifier), the 'domain word starting with fake' case"
+
+[[case]]
+id = "cp006-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_angular_testing_mock_router.ts"
+path = "src/testing/mock-router.ts"
+origin = "authored"
+note = "Angular src/testing/ helper only imported by specs: test support outside a recognised test path, which the definition lists as a false positive"
+
+[[case]]
+id = "cp006-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_pyi_stub_generator_domain.ts"
+path = "src/codegen/pyi.ts"
+origin = "authored"
+note = "stubFileContents/stubWrite generate PEP 484 type-stub files; 'stub' is the domain artefact, not a fake implementation"
+
+[[case]]
+id = "cp006-tsx-p01"
+label = "positive"
+language = "tsx"
+file = "tsx/p01_fake_auth_provider.tsx"
+path = "src/auth.tsx"
+origin = "authored"
+note = "AuthProvider signs users in through fakeAuthProvider, which accepts anyone after a timeout"
+
+[[case]]
+id = "cp006-tsx-p02"
+label = "positive"
+language = "tsx"
+file = "tsx/p02_mock_orders_page.tsx"
+path = "src/pages/Orders.tsx"
+origin = "authored"
+note = "orders page renders the MOCK_ORDERS constant instead of fetching orders"
+
+[[case]]
+id = "cp006-tsx-n01"
+label = "negative"
+language = "tsx"
+file = "tsx/n01_mock_photos_comment_only.tsx"
+path = "examples/react/location-masking/src/main.tsx"
+origin = "real"
+source = "https://github.com/TanStack/router/blob/b9aa71ed5e3205c4c0dbc2a0a9ffc84462a75cc9/examples/react/location-masking/src/main.tsx#L20-L61"
+license = "MIT"
+note = "photos are generated in place of a real API, but 'mock' appears only in comments and the symbols (fetchPhotos, fetchPhoto) are not mock/fake/stub-prefixed, so it is outside the rule as defined; imports and routes dropped"
+
+[[case]]
+id = "cp006-tsx-n02"
+label = "negative"
+language = "tsx"
+file = "tsx/n02_device_mockup_frame.tsx"
+path = "src/editor/MockupFrame.tsx"
+origin = "authored"
+note = "a design 'mockup' (device frame) is a product feature; mockupFrameStyle/MockupFrame are domain words, not mock logic"
+
+[[case]]
+id = "cp006-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_express_fake_auth_middleware.js"
+path = "src/app.js"
+origin = "authored"
+note = "app-wide Express middleware fakeAuth assigns an admin user to every request"
+
+[[case]]
+id = "cp006-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_mock_weather_data.js"
+path = "src/services/weather.js"
+origin = "authored"
+note = "CommonJS getForecast serves canned mockWeatherData instead of calling a weather provider"
+
+[[case]]
+id = "cp006-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_stub_email_transport_class.js"
+path = "src/mail/transport.js"
+origin = "authored"
+note = "createTransport returns a StubEmailTransport class instance that logs and reports every mail accepted"
+
+[[case]]
+id = "cp006-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_fake_upload_esm.js"
+path = "src/tickets/attachments.js"
+origin = "authored"
+note = "exported arrow fn fakeUpload returns a local object URL; attachToTicket never stores the files"
+
+[[case]]
+id = "cp006-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_mock_map_component.jsx"
+path = "src/components/StoreLocator.jsx"
+origin = "authored"
+note = "JSX component MockMap renders a static image in place of the real map widget on the store locator"
+
+[[case]]
+id = "cp006-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_stub_inventory_check.js"
+path = "src/orders/place-order.js"
+origin = "authored"
+note = "placeOrder checks stock with stubInventoryCheck, which always reports 999 in stock"
+
+[[case]]
+id = "cp006-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_lambda_mock_dynamo.js"
+path = "functions/accounts/handler.js"
+origin = "authored"
+note = "Lambda handler reads accounts from an in-memory mockDynamo on every non-prod stage"
+
+[[case]]
+id = "cp006-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_prototype_fake_refund.js"
+path = "lib/payment-service.js"
+origin = "authored"
+note = "prototype method fakeRefund backs the public refund(), so refunds are never sent"
+
+[[case]]
+id = "cp006-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_sinon_fake_impl.js"
+path = "src/sinon/fake.js"
+origin = "real"
+source = "https://github.com/sinonjs/sinon/blob/cfee783680b3eff6f172283beb6582ae631ccf5c/src/sinon/fake.js#L1-L51"
+license = "BSD-3-Clause"
+note = "source of a test-double library: `fake` is its product API, test support rather than a stand-in for application behaviour; truncated after fake.withContext"
+
+[[case]]
+id = "cp006-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_msw_respond_with_mock.js"
+path = "examples/react/offline-react-router/public/mockServiceWorker.js"
+origin = "real"
+source = "https://github.com/TanStack/query/blob/40991b1632e48d50b43c0016fdf4253bd78bc62e/examples/react/offline-react-router/public/mockServiceWorker.js#L4-L340"
+license = "MIT"
+note = "vendored, generated Mock Service Worker script (dev/test tooling, 'do NOT modify'); kept header L4-L8, the IS_MOCKED_RESPONSE constant L12 and respondWithMock L319-L340"
+
+[[case]]
+id = "cp006-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_jest_mock_fetch.test.js"
+path = "test/profile.test.js"
+origin = "authored"
+note = "mockFetch in a *.test.js file, a test path"
+
+[[case]]
+id = "cp006-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_jest_manual_mock_axios.js"
+path = "__mocks__/axios.js"
+origin = "authored"
+note = "Jest manual mock in the root __mocks__/ directory: test support only loaded by jest.mock, outside the recognised test paths, which the definition lists as a false positive"
+
+[[case]]
+id = "cp006-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_dts_stub_header_domain.js"
+path = "scripts/build-types/stubs.js"
+origin = "authored"
+note = "stubFileHeader/stubOutputPath build .d.ts declaration stubs; 'stub' is the generated artefact, not fake logic"
+
+[[case]]
+id = "cp006-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_honeypot_fake_login_page.js"
+path = "src/security/honeypot.js"
+origin = "authored"
+note = "fakeLoginPage is a deliberate decoy (honeypot) that also records the probe; serving the decoy is the requirement, so nothing real is stood in for"
+
+[[case]]
+id = "cp006-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_testing_mock_store.js"
+path = "src/testing/mockStore.js"
+origin = "authored"
+note = "redux mockStore helper in src/testing/ used only by component tests: test support outside a recognised test path (definition's false-positive case)"
+
+[[case]]
+id = "cp006-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_fake_decode_token_security.py"
+path = "docs_src/security/tutorial003.py"
+origin = "real"
+source = "https://github.com/fastapi/fastapi/blob/48f3584d8bf2326e26b5ccd4fc26156a49e6937b/docs_src/security/tutorial003.py#L1-L94"
+license = "MIT"
+note = "runnable app whose login and current-user dependency rely on fake_hash_password, fake_decode_token and fake_users_db ('This doesn't provide any security at all'); whole file, unchanged"
+
+[[case]]
+id = "cp006-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_fake_ml_model_lifespan.py"
+path = "docs_src/events/tutorial003.py"
+origin = "real"
+source = "https://github.com/fastapi/fastapi/blob/48f3584d8bf2326e26b5ccd4fc26156a49e6937b/docs_src/events/tutorial003.py#L1-L28"
+license = "MIT"
+note = "the /predict endpoint is served by fake_answer_to_everything_ml_model loaded in the lifespan hook; whole file"
+
+[[case]]
+id = "cp006-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_fake_save_user.py"
+path = "docs_src/extra_models/tutorial001.py"
+origin = "real"
+source = "https://github.com/fastapi/fastapi/blob/48f3584d8bf2326e26b5ccd4fc26156a49e6937b/docs_src/extra_models/tutorial001.py#L1-L41"
+license = "MIT"
+note = "POST /user/ calls fake_save_user ('User saved! ..not really') with fake_password_hasher; whole file"
+
+[[case]]
+id = "cp006-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_fake_video_streamer.py"
+path = "docs_src/custom_response/tutorial007.py"
+origin = "real"
+source = "https://github.com/fastapi/fastapi/blob/48f3584d8bf2326e26b5ccd4fc26156a49e6937b/docs_src/custom_response/tutorial007.py#L1-L16"
+license = "MIT"
+note = "async generator fake_video_streamer yields placeholder bytes as the endpoint's response body; whole file"
+
+[[case]]
+id = "cp006-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_underscore_fake_send_sms.py"
+path = "accounts/views.py"
+origin = "authored"
+note = "private helper _fake_send_sms (prefix after a leading underscore) only logs the one-time login code; the view reports it as sent"
+
+[[case]]
+id = "cp006-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_mock_payment_provider_registry.py"
+path = "payments/providers.py"
+origin = "authored"
+note = "MockPaymentProvider class is registered as the default provider and approves every charge"
+
+[[case]]
+id = "cp006-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_flask_stub_users.py"
+path = "app/api.py"
+origin = "authored"
+note = "Flask endpoint authorises API keys against STUB_USERS via stub_lookup_user"
+
+[[case]]
+id = "cp006-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_async_mock_llm_complete.py"
+path = "support/drafting.py"
+origin = "authored"
+note = "when LLM_URL is unset, draft_reply silently uses mock_llm_complete, which returns a canned reply"
+
+[[case]]
+id = "cp006-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_fake_runtime_timing.py"
+path = "django/contrib/auth/hashers.py"
+origin = "real"
+source = "https://github.com/django/django/blob/75c356457b9c742933124e6dc2eb7422135c5c30/django/contrib/auth/hashers.py#L39-L72"
+license = "BSD-3-Clause"
+note = "fake_runtime flags when to run a dummy hash so failed logins take the same time (timing-attack defence): real security behaviour, not a stand-in"
+
+[[case]]
+id = "cp006-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_migration_fake_apply.py"
+path = "django/db/migrations/executor.py"
+origin = "real"
+source = "https://github.com/django/django/blob/75c356457b9c742933124e6dc2eb7422135c5c30/django/db/migrations/executor.py#L241-L266"
+license = "BSD-3-Clause"
+note = "fake / fake_initial implement migrate --fake (record a migration as applied without running it), a documented feature; kept the class line L10 and apply_migration L241-L266"
+
+[[case]]
+id = "cp006-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_django_test_client_fake_payload.py"
+path = "django/test/client.py"
+origin = "real"
+source = "https://github.com/django/django/blob/75c356457b9c742933124e6dc2eb7422135c5c30/django/test/client.py#L69-L98"
+license = "BSD-3-Clause"
+note = "FakePayload belongs to Django's test client package (django/test/, not a recognised test path): test support outside a test path, which the definition lists as a false positive; truncated after read()"
+
+[[case]]
+id = "cp006-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_tests_mock_gateway.py"
+path = "tests/billing/test_invoices.py"
+origin = "authored"
+note = "mock_gateway fixture in a pytest test module, a test path"
+
+[[case]]
+id = "cp006-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_grpc_stub_client.py"
+path = "orders/clients/inventory.py"
+origin = "authored"
+note = "`stub` is a gRPC client stub that makes the real RPC; 'stub' is gRPC's name for the client, not a fake"
+
+[[case]]
+id = "cp006-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_conftest_fake_clock.py"
+path = "conftest.py"
+origin = "authored"
+note = "pytest conftest.py fixture module: test support, though conftest.py is not a recognised test path name"
+
+[[case]]
+id = "cp006-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_mock_interview_domain.py"
+path = "coaching/scheduling.py"
+origin = "authored"
+note = "'mock interview' is the product's practice-interview feature; MockInterviewSlot/mock_interview_slots compute real availability"
+
+[[case]]
+id = "cp006-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_timeutil_mock_now.go"
+path = "modules/timeutil/timestamp.go"
+origin = "real"
+source = "https://github.com/go-gitea/gitea/blob/161ba4f11b27aae09edaaebf994f6ce592316566/modules/timeutil/timestamp.go#L4-L40"
+license = "MIT"
+note = "package-level mockNow plus exported MockSet/MockUnset let a mocked time replace time.Now() inside production TimeStampNow(); a test hook, but it lives in and changes a production code path; dropped the licence header"
+
+[[case]]
+id = "cp006-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_svg_mock_icon_registry.go"
+path = "modules/svg/svg.go"
+origin = "real"
+source = "https://github.com/go-gitea/gitea/blob/161ba4f11b27aae09edaaebf994f6ce592316566/modules/svg/svg.go#L4-L80"
+license = "MIT"
+note = "exported MockIcon writes placeholder SVGs into the production icon registry that RenderHTML serves from; kept package L4, svgIconItem L19-L22, the var block L30-L37 and MockIcon L64-L80, dropped imports and the render functions"
+
+[[case]]
+id = "cp006-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_queue_mock_backoff_duration.go"
+path = "modules/queue/backoff.go"
+origin = "real"
+source = "https://github.com/go-gitea/gitea/blob/161ba4f11b27aae09edaaebf994f6ce592316566/modules/queue/backoff.go#L4-L35"
+license = "MIT"
+note = "mockBackoffDuration overwrites the package backoff durations that the production backoffOptionsDefault reads; kept L4-L9, L11-L14, L25-L35, dropped the backoffFunc/backoffOptions types and backoffCall"
+
+[[case]]
+id = "cp006-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_fake_charge_handler.go"
+path = "internal/checkout/handler.go"
+origin = "authored"
+note = "HTTP handler charges through fakeCharge, which returns a constant charge ID"
+
+[[case]]
+id = "cp006-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_mock_sms_sender_struct.go"
+path = "internal/notify/sender.go"
+origin = "authored"
+note = "unexported mockSMSSender struct is the fallback NewSender returns for any provider other than twilio, so SMS are silently dropped"
+
+[[case]]
+id = "cp006-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_stub_rates_map.go"
+path = "internal/pricing/convert.go"
+origin = "authored"
+note = "package var stubRates is the only rate source for the exported Convert"
+
+[[case]]
+id = "cp006-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_mock_login_handler.go"
+path = "internal/web/auth.go"
+origin = "authored"
+note = "exported MockLoginHandler is registered on POST /login and logs in any username without a password"
+
+[[case]]
+id = "cp006-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_fake_user_id_const.go"
+path = "internal/api/middleware.go"
+origin = "authored"
+note = "typed const fakeUserID is put in every request context by the auth middleware instead of a real session lookup"
+
+[[case]]
+id = "cp006-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_translation_mock_locale.go"
+path = "modules/translation/mock.go"
+origin = "real"
+source = "https://github.com/go-gitea/gitea/blob/161ba4f11b27aae09edaaebf994f6ce592316566/modules/translation/mock.go#L4-L39"
+license = "MIT"
+note = "MockLocale is a translation double used only by tests: test support in a production package, the definition's false-positive case; truncated after TrString"
+
+[[case]]
+id = "cp006-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_session_mock_mem_store.go"
+path = "modules/session/mem.go"
+origin = "real"
+source = "https://github.com/go-gitea/gitea/blob/161ba4f11b27aae09edaaebf994f6ce592316566/modules/session/mem.go#L4-L92"
+license = "MIT"
+note = "mockMemStore/NewMockMemStore is a separate Store type only constructed by tests; it does not touch the real memory backend. Kept L4-L14 and L68-L92, dropped the memoryBackend code and the remaining methods"
+
+[[case]]
+id = "cp006-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_merge_upstream_fake_pr.go"
+path = "services/repository/merge_upstream.go"
+origin = "real"
+source = "https://github.com/go-gitea/gitea/blob/161ba4f11b27aae09edaaebf994f6ce592316566/services/repository/merge_upstream.go#L22-L82"
+license = "MIT"
+note = "fakeIssue/fakePR are synthetic adapter objects so the real pull.Update merge runs for an upstream sync; the merge really happens, so no behaviour is stood in for. Hard case. Kept the package line and MergeUpstream, dropped imports"
+
+[[case]]
+id = "cp006-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_tracegen_fake_span_duration.go"
+path = "internal/tracegen/worker.go"
+origin = "real"
+source = "https://github.com/jaegertracing/jaeger/blob/64e2f1361c5cbeea80bc6ea40f6a8ebb7b687665/internal/tracegen/worker.go#L32-L81"
+license = "Apache-2.0"
+note = "tracegen is a load generator whose purpose is synthetic traces, so fakeSpanDuration is the requirement rather than a stand-in; kept package line, the const block L32-L34 and simulateOneTrace L51-L81"
+
+[[case]]
+id = "cp006-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_testify_mock_struct.go"
+path = "mock/mock.go"
+origin = "real"
+source = "https://github.com/stretchr/testify/blob/87a7b9d57689f6579db2da795ab8deeab29cb724/mock/mock.go#L297-L325"
+license = "MIT"
+note = "the Mock type of a mocking library; test support is the library's product. Package line L1 plus L297-L325"
+
+[[case]]
+id = "cp006-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_fake_clock_test.go"
+path = "internal/scheduler/scheduler_test.go"
+origin = "authored"
+note = "fakeClock in a _test.go file, a test path"
+
+[[case]]
+id = "cp006-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_cheque_stub_domain.go"
+path = "internal/payroll/stub.go"
+origin = "authored"
+note = "stubLines renders the pay stub attached to a cheque: domain word, real output"
+
+[[case]]
+id = "cp006-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_FakePaymentGateway.java"
+path = "src/main/java/com/acme/shop/payments/FakePaymentGateway.java"
+origin = "authored"
+note = "Spring @Service FakePaymentGateway is the PaymentGateway bean and approves every charge"
+
+[[case]]
+id = "cp006-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_ProductController.java"
+path = "src/main/java/com/acme/catalog/web/ProductController.java"
+origin = "authored"
+note = "REST endpoint serves the static MOCK_PRODUCTS list instead of the catalogue"
+
+[[case]]
+id = "cp006-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_AuthService.java"
+path = "src/main/java/com/acme/identity/AuthService.java"
+origin = "authored"
+note = "login() accepts any six-character code through the package-private stubVerifyOtp"
+
+[[case]]
+id = "cp006-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_MailConfig.java"
+path = "src/main/java/com/acme/notifications/config/MailConfig.java"
+origin = "authored"
+note = "@Bean mockMailSender (anonymous MailSender that prints) is active in every profile except prod; profile-gated but still production code that replaces real mail"
+
+[[case]]
+id = "cp006-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_ShippingQuoteService.java"
+path = "src/main/java/com/acme/shipping/ShippingQuoteService.java"
+origin = "authored"
+note = "field fakeRates holds an anonymous RateProvider returning 1 for every lane, used by quote()"
+
+[[case]]
+id = "cp006-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_ShipmentService.java"
+path = "src/main/java/com/acme/shipping/ShipmentService.java"
+origin = "authored"
+note = "ship() stores a random number from static fakeTrackingNumber() instead of booking with a carrier"
+
+[[case]]
+id = "cp006-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_CreditCheckService.java"
+path = "src/main/java/com/acme/lending/CreditCheckService.java"
+origin = "authored"
+note = "nested record StubCreditScore with a constant 750 score replaces the bureau check in loan approval"
+
+[[case]]
+id = "cp006-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_MockLocationProvider.java"
+path = "app/src/main/java/com/acme/delivery/location/MockLocationProvider.java"
+origin = "authored"
+note = "the tracking screen's LocationSource is MockLocationProvider, which always reports the depot"
+
+[[case]]
+id = "cp006-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_mockito_mock_parameter_resolver.java"
+path = "mockito-extensions/mockito-junit-jupiter/src/main/java/org/mockito/junit/jupiter/resolver/MockParameterResolver.java"
+origin = "real"
+source = "https://github.com/mockito/mockito/blob/6cdb55625f65834c8a46d32099f5555235de3277/mockito-extensions/mockito-junit-jupiter/src/main/java/org/mockito/junit/jupiter/resolver/MockParameterResolver.java#L5-L36"
+license = "MIT"
+note = "JUnit 5 extension of a mocking library: test support in src/main, the definition's false-positive case; licence header dropped"
+
+[[case]]
+id = "cp006-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_grpc_abstract_blocking_stub.java"
+path = "stub/src/main/java/io/grpc/stub/AbstractBlockingStub.java"
+origin = "real"
+source = "https://github.com/grpc/grpc-java/blob/0eb540be46bd9b8d8ae3efed776dcac23fe5c282/stub/src/main/java/io/grpc/stub/AbstractBlockingStub.java#L17-L70"
+license = "Apache-2.0"
+note = "gRPC's 'stub' is the real RPC client (the class even says DO NOT MOCK); newStub and the local `stub` variable are production machinery, not fakes"
+
+[[case]]
+id = "cp006-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_grpc_service_config_fake_config.java"
+path = "core/src/main/java/io/grpc/internal/ServiceConfigUtil.java"
+origin = "real"
+source = "https://github.com/grpc/grpc-java/blob/0eb540be46bd9b8d8ae3efed776dcac23fe5c282/core/src/main/java/io/grpc/internal/ServiceConfigUtil.java#L270-L307"
+license = "Apache-2.0"
+note = "fakeConfig converts the deprecated loadBalancingPolicy into the config shape callers expect: a real normalisation step, not a stand-in; kept package L17 and class line L48, the method L270-L307, and added a closing brace"
+
+[[case]]
+id = "cp006-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_OrderServiceTest.java"
+path = "src/test/java/com/acme/orders/OrderServiceTest.java"
+origin = "authored"
+note = "@Mock field mockRepository in a JUnit test under src/test/java, a test path"
+
+[[case]]
+id = "cp006-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_FakeClock.java"
+path = "acme-testing/src/main/java/com/acme/testing/FakeClock.java"
+origin = "authored"
+note = "FakeClock in a shared test-support artifact (src/main of acme-testing): test support outside a test path, which the definition lists as a false positive"
+
+[[case]]
+id = "cp006-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_PayrollPrinter.java"
+path = "src/main/java/com/acme/payroll/PayrollPrinter.java"
+origin = "authored"
+note = "stubLines prints a pay stub: domain word, real output"
+
+[[case]]
+id = "cp006-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_FakeBanknoteDetector.java"
+path = "src/main/java/com/acme/atm/validation/FakeBanknoteDetector.java"
+origin = "authored"
+note = "FakeBanknoteDetector detects counterfeit notes from sensor data: 'fake' is the domain, the detection logic is real"
+
+[[case]]
+id = "cp006-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_jetnews_fake_posts_repository.kt"
+path = "JetNews/app/src/main/java/com/example/jetnews/data/posts/impl/FakePostsRepository.kt"
+origin = "real"
+source = "https://github.com/android/compose-samples/blob/924e1b5587f54f1a8b48c39aee0f30c2f503f97d/JetNews/app/src/main/java/com/example/jetnews/data/posts/impl/FakePostsRepository.kt#L17-L86"
+license = "Apache-2.0"
+note = "FakePostsRepository (hard-coded posts, simulated network delay and failures) is the PostsRepository the app's container builds; kept the package line and the class L31-L86, dropped imports"
+
+[[case]]
+id = "cp006-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_jetnews_fake_interests_repository.kt"
+path = "JetNews/app/src/main/java/com/example/jetnews/data/interests/impl/FakeInterestsRepository.kt"
+origin = "real"
+source = "https://github.com/android/compose-samples/blob/924e1b5587f54f1a8b48c39aee0f30c2f503f97d/JetNews/app/src/main/java/com/example/jetnews/data/interests/impl/FakeInterestsRepository.kt#L17-L115"
+license = "Apache-2.0"
+note = "FakeInterestsRepository serves hard-coded topics and keeps selections in memory, wired as the app's InterestsRepository; kept L17-L18, L29-L46, L75-L83, L92-L97, L110 and L115, dropped imports, the people/publications lists and their methods"
+
+[[case]]
+id = "cp006-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_jetcaster_mock_episode_player.kt"
+path = "Jetcaster/core/domain/src/main/java/com/example/jetcaster/core/player/MockEpisodePlayer.kt"
+origin = "real"
+source = "https://github.com/android/compose-samples/blob/924e1b5587f54f1a8b48c39aee0f30c2f503f97d/Jetcaster/core/domain/src/main/java/com/example/jetcaster/core/player/MockEpisodePlayer.kt#L17-L112"
+license = "Apache-2.0"
+note = "MockEpisodePlayer, provided by the app's DI module as its EpisodePlayer, only advances a timer and plays no audio; kept package, the class header and fields L35-L46 and play() L87-L112, closing brace added"
+
+[[case]]
+id = "cp006-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_fake_auth_repository_object.kt"
+path = "app/src/main/java/com/acme/wallet/auth/AuthRepository.kt"
+origin = "authored"
+note = "Kotlin object FakeAuthRepository signs in any credentials and is the app graph's AuthRepository"
+
+[[case]]
+id = "cp006-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_mock_profile_fun.kt"
+path = "app/src/main/java/com/acme/social/profile/ProfileViewModel.kt"
+origin = "authored"
+note = "top-level fun mockProfile seeds the ViewModel's state, so the profile screen never loads real data"
+
+[[case]]
+id = "cp006-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_stub_config_top_level_val.kt"
+path = "app/src/main/java/com/acme/news/config/ConfigRepository.kt"
+origin = "authored"
+note = "top-level val stubConfig is what ConfigRepository.fetch() returns, which disables the paywall"
+
+[[case]]
+id = "cp006-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_ktor_fake_balance.kt"
+path = "server/src/main/kotlin/com/acme/bank/routes/Balance.kt"
+origin = "authored"
+note = "Ktor route answers balance requests from the private fakeBalance helper"
+
+[[case]]
+id = "cp006-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_koin_stub_push_notifier.kt"
+path = "app/src/main/java/com/acme/chat/di/AppModule.kt"
+origin = "authored"
+note = "the only Notifier the Koin module binds is StubPushNotifier, which only logs"
+
+[[case]]
+id = "cp006-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_nia_data_test_fake_topics_repository.kt"
+path = "core/data-test/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/test/repository/FakeTopicsRepository.kt"
+origin = "real"
+source = "https://github.com/android/nowinandroid/blob/2982e63cb691ad49cd009aab43dc206fee6699c2/core/data-test/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/test/repository/FakeTopicsRepository.kt#L17-L62"
+license = "Apache-2.0"
+note = "lives in the core:data-test module and is only used by test source sets: test support outside a test path, the definition's false-positive case"
+
+[[case]]
+id = "cp006-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_nia_stub_analytics_helper.kt"
+path = "core/analytics/src/main/kotlin/com/google/samples/apps/nowinandroid/core/analytics/StubAnalyticsHelper.kt"
+origin = "real"
+source = "https://github.com/android/nowinandroid/blob/2982e63cb691ad49cd009aab43dc206fee6699c2/core/analytics/src/main/kotlin/com/google/samples/apps/nowinandroid/core/analytics/StubAnalyticsHelper.kt#L17-L34"
+license = "Apache-2.0"
+note = "ambiguous: a documented logcat-only AnalyticsHelper bound only in the demo flavour, 'used in builds where no analytics events should be sent'. Labelled negative because there sending nothing is the requirement, so nothing needed is stood in for. Compare kotlin-p08, where the stub is the app's only notifier"
+
+[[case]]
+id = "cp006-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_okio_fake_file_system.kt"
+path = "okio-fakefilesystem/src/commonMain/kotlin/okio/fakefilesystem/FakeFileSystem.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio-fakefilesystem/src/commonMain/kotlin/okio/fakefilesystem/FakeFileSystem.kt#L40-L104"
+license = "Apache-2.0"
+note = "published in-memory file system 'useful for testing' (a test-support library in commonMain); kept package L16, the KDoc, class header and first constructors L40-L77 and the fields L99-L104, closing brace added"
+
+[[case]]
+id = "cp006-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_mockk_builder_fn.kt"
+path = "modules/mockk/src/commonMain/kotlin/io/mockk/MockK.kt"
+origin = "real"
+source = "https://github.com/mockk/mockk/blob/a04194b8b78ee1a14e963e0d7393143c3ab44593/modules/mockk/src/commonMain/kotlin/io/mockk/MockK.kt#L3-L58"
+license = "Apache-2.0"
+note = "the mockk() builder of a mocking library, test support by design; file-level @file:Suppress line dropped"
+
+[[case]]
+id = "cp006-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_cart_view_model_test.kt"
+path = "app/src/test/java/com/acme/shop/cart/CartViewModelTest.kt"
+origin = "authored"
+note = "fakeRepository in a unit test under src/test, a test path"
+
+[[case]]
+id = "cp006-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_mock_exam_domain.kt"
+path = "app/src/main/java/com/acme/examprep/scoring/MockExam.kt"
+origin = "authored"
+note = "'mock exam' is the product's practice-exam feature; MockExam/mockExamScore compute real scores"
+
+[[case]]
+id = "cp006-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_common_test_fake_uploader.kt"
+path = "shared/src/commonTest/kotlin/com/acme/sync/SyncQueueBehaviour.kt"
+origin = "authored"
+note = "FakeUploader in a KMP commonTest source set, a test path; the file name does not end in Test"
+
+[[case]]
+id = "cp006-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_eshop_mock_sign_in.cs"
+path = "src/ClientApp/ViewModels/LoginViewModel.cs"
+origin = "real"
+source = "https://github.com/dotnet/eShop/blob/f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd/src/ClientApp/ViewModels/LoginViewModel.cs#L57-L81"
+license = "MIT"
+note = "MockSignInAsync relay command 'authenticates' by sleeping one second and navigating to the catalogue, with no credential check; kept the namespace and class declaration L9-L12 and the method L57-L81, dropped fields and the other commands, closing brace added"
+
+[[case]]
+id = "cp006-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_eshop_catalog_mock_data.cs"
+path = "src/ClientApp/Services/Catalog/CatalogMockService.cs"
+origin = "real"
+source = "https://github.com/dotnet/eShop/blob/f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd/src/ClientApp/Services/Catalog/CatalogMockService.cs#L1-L116"
+license = "MIT"
+note = "the client app's catalogue service in mock mode serves static MockCatalog/MockCatalogBrands/MockCatalogTypes; kept L1-L15 and L64-L116 (catalogue list trimmed to its last item), UTF-8 BOM removed"
+
+[[case]]
+id = "cp006-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_eshop_order_mock_orders.cs"
+path = "src/ClientApp/Services/Order/OrderMockService.cs"
+origin = "real"
+source = "https://github.com/dotnet/eShop/blob/f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd/src/ClientApp/Services/Order/OrderMockService.cs#L1-L134"
+license = "MIT"
+note = "order history in mock mode comes from MockOrders built from MockPaymentToken/MockOrderCheckout; kept L1-L10, L49-L73 (first order only), L116-L134, closing brace added; MockAdress/MockOrderItems definitions dropped"
+
+[[case]]
+id = "cp006-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_fake_tax_calculator.cs"
+path = "src/Contoso.Checkout/CheckoutServiceCollectionExtensions.cs"
+origin = "authored"
+note = "DI registration binds ITaxCalculator to an internal FakeTaxCalculator that charges no tax"
+
+[[case]]
+id = "cp006-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_stub_exchange_rate_property.cs"
+path = "src/Contoso.Billing/InvoiceTotals.cs"
+origin = "authored"
+note = "auto-property StubEurRate (fixed 1.10) is used for every EUR conversion"
+
+[[case]]
+id = "cp006-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_minimal_api_mock_weather.cs"
+path = "src/Contoso.Weather.Api/Program.cs"
+origin = "authored"
+note = "top-level-statements minimal API: a static local function MockForecasts backs the public endpoint"
+
+[[case]]
+id = "cp006-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_fake_identity_middleware.cs"
+path = "src/Contoso.Portal/Security/FakeIdentityMiddleware.cs"
+origin = "authored"
+note = "FakeIdentityMiddleware makes every request an Administrator principal"
+
+[[case]]
+id = "cp006-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_mock_shipment_tracker_lambda.cs"
+path = "src/Contoso.Fulfilment/TrackingService.cs"
+origin = "authored"
+note = "readonly delegate field _mockCarrierLookup (underscore-prefixed) invents a carrier status from the last digit"
+
+[[case]]
+id = "cp006-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_moq_mock_behavior_enum.cs"
+path = "src/Moq/MockBehavior.cs"
+origin = "real"
+source = "https://github.com/devlooped/moq/blob/d89841abc07eb66b185ce0e4b39ef392a34d98d1/src/Moq/MockBehavior.cs#L1-L26"
+license = "MIT"
+note = "MockBehavior enum of a mocking library: test support is the library's product; UTF-8 BOM removed"
+
+[[case]]
+id = "cp006-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_eshop_throw_fake_exception_string.cs"
+path = "src/EventBusRabbitMQ/RabbitMQEventBus.cs"
+origin = "real"
+source = "https://github.com/dotnet/eShop/blob/f75cb1d7f56b6a65dbe0eb578a3e8317a542d6bd/src/EventBusRabbitMQ/RabbitMQEventBus.cs#L132-L181"
+license = "MIT"
+note = "'fake' appears only in a string literal (a fault-injection message marker); no mock/fake/stub-prefixed symbol, and messages are processed for real. Kept the namespace line and OnMessageReceived; the primary-constructor class declaration is replaced by a minimal partial class wrapper"
+
+[[case]]
+id = "cp006-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_InvoiceServiceTests.cs"
+path = "tests/Contoso.Billing.Tests/InvoiceServiceTests.cs"
+origin = "authored"
+note = "mockRepository in an xUnit test project, a test path"
+
+[[case]]
+id = "cp006-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_mock_trial_domain.cs"
+path = "src/LawSchool.Moots/MockTrialScheduler.cs"
+origin = "authored"
+note = "'mock trial' is the domain (a moot court exercise); MockTrial/MockTrialScheduler do real scheduling"
+
+[[case]]
+id = "cp006-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_testing_project_fake_clock.cs"
+path = "src/Contoso.Testing/FakeTimeProvider.cs"
+origin = "authored"
+note = "FakeTimeProvider in a shared Contoso.Testing support project referenced only by test projects; the project name is not a recognised test directory. The definition's false-positive case"
+
+[[case]]
+id = "cp006-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_stubborn_retry_domain.cs"
+path = "src/Contoso.Messaging/StubbornDeliveryPolicy.cs"
+origin = "authored"
+note = "'Stubborn' begins with 'stub' but is an ordinary English word for the retry class; real backoff logic"
+
+[[case]]
+id = "cp006-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_xunit_fake_http_handler.cs"
+path = "src/Contoso.Weather.Client/ForecastClientTest.cs"
+origin = "authored"
+note = "nested FakeHandler in a ForecastClientTest.cs class file, a test path by file name even though under src/"
+
+[[case]]
+id = "cp006-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_fake_payment_gateway_default.rb"
+path = "app/services/payment_gateway.rb"
+origin = "authored"
+note = "PaymentGateway.default memoises a FakePaymentGateway whose charge always succeeds"
+
+[[case]]
+id = "cp006-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_stub_geocode_concern.rb"
+path = "app/models/concerns/geocodable.rb"
+origin = "authored"
+note = "ActiveSupport::Concern before_save callback stores coordinates from stub_geocode, which returns London for every address"
+
+[[case]]
+id = "cp006-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_mock_rates_constant.rb"
+path = "lib/currency.rb"
+origin = "authored"
+note = "frozen constant MOCK_RATES is the only rate table behind Currency.convert"
+
+[[case]]
+id = "cp006-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_sinatra_fake_authenticate.rb"
+path = "app/api.rb"
+origin = "authored"
+note = "Sinatra login route trusts helpers-block method fake_authenticate, which makes anyone an admin"
+
+[[case]]
+id = "cp006-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_mock_mailer_initializer.rb"
+path = "config/initializers/notifications.rb"
+origin = "authored"
+note = "initializer installs module MockMailer as the app-wide mailer; mail is only logged"
+
+[[case]]
+id = "cp006-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_define_method_fake_checks.rb"
+path = "app/services/loan_screening.rb"
+origin = "authored"
+note = "metaprogrammed fake_credit_check/fake_fraud_check/fake_sanctions_check (define_method) always pass and decide loan screening"
+
+[[case]]
+id = "cp006-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_fake_translator_lambda.rb"
+path = "app/services/translation_service.rb"
+origin = "authored"
+note = "lambda constant FAKE_TRANSLATOR is the default translator and only prefixes the locale"
+
+[[case]]
+id = "cp006-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_mock_sync_job.rb"
+path = "app/jobs/mock_sync_job.rb"
+origin = "authored"
+note = "MockSyncJob, enqueued by the controller, marks an account synced without syncing anything"
+
+[[case]]
+id = "cp006-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_rails_simple_stubs.rb"
+path = "activesupport/lib/active_support/testing/time_helpers.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activesupport/lib/active_support/testing/time_helpers.rb#L6-L58"
+license = "MIT"
+note = "SimpleStubs backs travel_to in ActiveSupport::Testing: test support shipped in lib/ (not a test path), the definition's false-positive case; kept L1-L2, L6-L58, requires dropped, closing ends added"
+
+[[case]]
+id = "cp006-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_rails_log_subscriber_mock_logger.rb"
+path = "activesupport/lib/active_support/log_subscriber/test_helper.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activesupport/lib/active_support/log_subscriber/test_helper.rb#L56-L91"
+license = "MIT"
+note = "MockLogger inside LogSubscriber::TestHelper, test support in lib/; kept the enclosing module/class lines L7, L8, L39 and MockLogger L56-L91, closing ends added"
+
+[[case]]
+id = "cp006-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_rails_bound_schema_fake_pool.rb"
+path = "activerecord/lib/active_record/connection_adapters/schema_cache.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activerecord/lib/active_record/connection_adapters/schema_cache.rb#L146-L175"
+license = "MIT"
+note = "FakePool is an adapter that gives one real connection the pool interface (with_connection yields it); behaviour is real, not stood in for. Hard case. Kept L5-L6 and L146-L175, closing ends added"
+
+[[case]]
+id = "cp006-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_actioncable_stub_connection.rb"
+path = "actioncable/lib/action_cable/channel/test_case.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/actioncable/lib/action_cable/channel/test_case.rb#L195-L214"
+license = "MIT"
+note = "stub_connection is part of ActionCable::Channel::TestCase, test support in lib/; kept the nesting lines L8-L9, L133-L134 and L195-L214, closing ends added"
+
+[[case]]
+id = "cp006-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_rspec_mocks_stub_chain.rb"
+path = "lib/rspec/mocks/message_chain.rb"
+origin = "real"
+source = "https://github.com/rspec/rspec-mocks/blob/3caa9ac841e146d618421f870077c0ad684e6cad/lib/rspec/mocks/message_chain.rb#L75-L87"
+license = "MIT"
+note = "StubChain / stub_chain_on from a mocking library; kept module lines L1-L2 and L75-L87"
+
+[[case]]
+id = "cp006-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_payment_spec_fake_gateway.rb"
+path = "spec/services/checkout_spec.rb"
+origin = "authored"
+note = "let(:fake_gateway) in an RSpec spec, a test path"
+
+[[case]]
+id = "cp006-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_mock_neck_apparel_domain.rb"
+path = "app/models/garment.rb"
+origin = "authored"
+note = "'mock neck' is a collar style; mock_neck?/mock_necks are domain names on a real model"

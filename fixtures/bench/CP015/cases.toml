@@ -1,0 +1,1117 @@
+rule = "CP015"
+
+# ---------------------------------------------------------------- rust
+
+[[case]]
+id = "cp015-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_signal_recv_is_some.rs"
+path = "tokio/tests/signal_twice.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/signal_twice.rs#L9-L23"
+license = "MIT"
+note = "only assertion is recv().await.is_some(); the received value is never checked. Dropped crate-level cfg attributes and the mod support declaration"
+
+[[case]]
+id = "cp015-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_weak_upgrade_is_some.rs"
+path = "tokio/tests/sync_mpsc_weak.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/sync_mpsc_weak.rs#L212-L218"
+license = "MIT"
+note = "upgrade().is_some() is the sole assertion; kept one use line from the file header (L10)"
+
+[[case]]
+id = "cp015-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_subcommand_matches_is_some.rs"
+path = "tests/builder/help.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/help.rs#L3211-L3219"
+license = "MIT OR Apache-2.0"
+note = "only checks that subcommand matches exist; kept the clap use line from the file header, dropped other imports"
+
+[[case]]
+id = "cp015-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_default_value_is_some.rs"
+path = "tests/builder/opts.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/opts.rs#L623-L630"
+license = "MIT OR Apache-2.0"
+note = "maps the default value to &str and then only asserts is_some(), never that it is \"32\"; added a minimal use line"
+
+[[case]]
+id = "cp015-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_derive_parse_is_ok.rs"
+path = "tests/derive/subcommands.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/derive/subcommands.rs#L539-L557"
+license = "MIT OR Apache-2.0"
+note = "parse result only checked with is_ok(); which variant was parsed is not asserted; added a minimal use line"
+
+[[case]]
+id = "cp015-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_infer_subcommands_all_is_ok.rs"
+path = "tests/derive/issues.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/derive/issues.rs#L34-L55"
+license = "MIT OR Apache-2.0"
+note = "four assertions, every one is try_parse_from(..).is_ok(); kept the clap use line from the file header"
+
+[[case]]
+id = "cp015-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_catch_unwind_is_ok.rs"
+path = "tokio-util/tests/time_delay_queue.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio-util/tests/time_delay_queue.rs#L834-L848"
+license = "MIT"
+note = "no-panic smoke test: the only assertion is catch_unwind(..).is_ok(). The definition says smoke tests are flagged. Kept three use lines from the header"
+
+[[case]]
+id = "cp015-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_config_load_ok_and_some.rs"
+path = "src/config.rs"
+origin = "authored"
+note = "inline #[cfg(test)] unit test module in a src file; three assertions, all existence/success (is_ok, is_some, matches!(_, Some(_))); replicas/region never checked"
+
+[[case]]
+id = "cp015-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_upgrade_is_none.rs"
+path = "tokio/tests/sync_mpsc_weak.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/sync_mpsc_weak.rs#L220-L227"
+license = "MIT"
+note = "is_none() asserts a specific value (absence after the last sender is dropped), not existence or success; kept one use line from the header"
+
+[[case]]
+id = "cp015-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_semaphore_ok_then_err.rs"
+path = "tokio/tests/sync_semaphore_owned.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/sync_semaphore_owned.rs#L6-L20"
+license = "MIT"
+note = "mixes is_ok() with is_err(): the second acquire must fail while the permit is held. A failure check is a behavioural check, so not every assertion is existence/success. Kept the two use lines (L6-L7)"
+
+[[case]]
+id = "cp015-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_subcommand_value_eq.rs"
+path = "tests/builder/help.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/help.rs#L3194-L3209"
+license = "MIT OR Apache-2.0"
+note = "near miss of p03: same subcommand_matches call, but asserts the value equals Some(\"foo\"); reduced the use line"
+
+[[case]]
+id = "cp015-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_timer_is_some_then_none.rs"
+path = "tokio/tests/rt_event_loop.rs"
+origin = "real"
+also = ["CP002"]
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/rt_event_loop.rs#L340-L358"
+license = "MIT"
+note = "starts with is_some() but ends with assert_eq!(next_sleep(), None) and a state check; added two use lines (helper event_loop() lives elsewhere in the file); triage (v0.36): CP002 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp015-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_downcast_is_some_type_check.rs"
+path = "tests/open_store.rs"
+origin = "authored"
+note = "downcast_ref::<io::Error>().is_some() is a type check (Rust's isinstance); the definition says type checks are not weak. Hard case: syntactically an is_some()"
+
+[[case]]
+id = "cp015-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_matches_variant_payload.rs"
+path = "tests/lexer.rs"
+origin = "authored"
+note = "matches! with a variant and a guard on the payload checks the value; is_eof() is a state check"
+
+[[case]]
+id = "cp015-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_unwrap_then_eq.rs"
+path = "tests/authority.rs"
+origin = "authored"
+note = "begins with is_ok()/is_some() but also asserts port and host values, so not every assertion is weak"
+
+# ---------------------------------------------------------------- python
+
+[[case]]
+id = "cp015-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_response_ok_only.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L2599-L2602"
+license = "Apache-2.0"
+note = "only assertion is r.ok (call succeeded); added the enclosing class TestRequests and import requests"
+
+[[case]]
+id = "cp015-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_endpoint_not_none_and_200.py"
+path = "tests/test_session_interface.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_session_interface.py#L1-L28"
+license = "BSD-3-Clause"
+note = "assertions are request.endpoint is not None and status_code == 200; a 200 status only says the request succeeded. Hard case: one assertion is an equality on a status code, labelled weak by the plain reading 'checks success'"
+
+[[case]]
+id = "cp015-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_hook_args_exist.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L1190-L1198"
+license = "Apache-2.0"
+note = "resp is not None and kwargs != {} (non-empty) only check that arguments exist, never what they are; assertions sit in a nested hook. Added the enclosing class and import"
+
+[[case]]
+id = "cp015-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_every_route_returns_200.py"
+path = "tests/test_response_model_sub_types.py"
+origin = "real"
+source = "https://github.com/fastapi/fastapi/blob/48f3584d8bf2326e26b5ccd4fc26156a49e6937b/tests/test_response_model_sub_types.py#L1-L45"
+license = "MIT"
+note = "four assertions, all status_code == 200 (success only); whole file; repo cloned as tiangolo/fastapi which redirects to fastapi/fastapi"
+
+[[case]]
+id = "cp015-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_ssl_context_status_200.py"
+path = "tests/test_config.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/test_config.py#L82-L86"
+license = "BSD-3-Clause"
+note = "single assertion status_code == 200 after a TLS request: a success check; added import httpx"
+
+[[case]]
+id = "cp015-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_pickled_session_status_200.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L1619-L1627"
+license = "Apache-2.0"
+note = "pickling round-trip checked only by status_code == 200 of a later request; added the enclosing class and the needed imports"
+
+[[case]]
+id = "cp015-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_unittest_assert_is_not_none.py"
+path = "tests/test_sku_repository.py"
+origin = "authored"
+note = "unittest style: three assertIsNotNone calls; the price and warehouse values are never compared"
+
+[[case]]
+id = "cp015-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_async_token_not_none.py"
+path = "tests/test_login.py"
+origin = "authored"
+note = "async pytest test; every assertion is 'is not None' on the session and its fields"
+
+[[case]]
+id = "cp015-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_context_available_then_value.py"
+path = "tests/test_converters.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_converters.py#L28-L41"
+license = "BSD-3-Clause"
+note = "two 'is not None' checks in the converter, but the test also asserts the response body equals b\"admin\"; kept the imports it uses from L1-L5"
+
+[[case]]
+id = "cp015-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_next_request_then_url.py"
+path = "tests/client/test_redirects.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/client/test_redirects.py#L140-L151"
+license = "BSD-3-Clause"
+note = "has next_request is not None, alongside status-code, URL and 'is None' value checks; redirects() helper defined elsewhere in the file; added import httpx"
+
+[[case]]
+id = "cp015-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_weakref_freed_is_none.py"
+path = "tests/test_basic.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_basic.py#L1961-L1975"
+license = "BSD-3-Clause"
+note = "weak() is not None is followed by weak() is None after del: the test checks a state change. require_cpython_gc is defined elsewhere in the file; added imports"
+
+[[case]]
+id = "cp015-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_request_identity_kept.py"
+path = "tests/test_testing.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_testing.py#L198-L203"
+license = "BSD-3-Clause"
+note = "req is not None, then an identity check (is) that the same request object is current: a value check"
+
+[[case]]
+id = "cp015-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_route_group_match_values.py"
+path = "tests/test_frontend.py"
+origin = "real"
+source = "https://github.com/fastapi/fastapi/blob/48f3584d8bf2326e26b5ccd4fc26156a49e6937b/tests/test_frontend.py#L125-L142"
+license = "MIT"
+note = "route_group is not None then match/child_scope equality checks; trimmed after L142 (more of the same plus pytest.raises); added imports; write_file helper defined elsewhere"
+
+[[case]]
+id = "cp015-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_isinstance_only.py"
+path = "tests/test_parse_amount.py"
+origin = "authored"
+note = "is not None plus isinstance(value, Decimal); the definition says isinstance type checks are deliberately not weak, so not every assertion is weak"
+
+[[case]]
+id = "cp015-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_raises_with_match.py"
+path = "tests/test_labels.py"
+origin = "authored"
+note = "pytest.raises with a message match and an 'is None' value check; neither test checks only existence or success"
+
+# ---------------------------------------------------------------- go
+
+[[case]]
+id = "cp015-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_multipart_form_notnil.go"
+path = "context_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/context_test.go#L184-L201"
+license = "MIT"
+note = "every assertion is require.NoError or assert.NotNil; the form's field and file contents are never compared. Reduced the import block to what the test uses"
+
+[[case]]
+id = "cp015-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_pusher_notnil.go"
+path = "response_writer_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/response_writer_test.go#L361-L367"
+license = "MIT"
+note = "single assert.NotNil; whether the pusher is the wrapped one is not checked; added package and import lines"
+
+[[case]]
+id = "cp015-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_circular_ref_noerror.go"
+path = "binding/form_mapping_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/binding/form_mapping_test.go#L503-L511"
+license = "MIT"
+note = "only require.NoError: mapping a circular struct must not fail; the resulting struct is never inspected; added package and import lines"
+
+[[case]]
+id = "cp015-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_required_bind_noerror.go"
+path = "binding/binding_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/binding/binding_test.go#L815-L824"
+license = "MIT"
+note = "only require.NoError; the bound value (*obj.Hoge == 0) is never checked; added package and import lines"
+
+[[case]]
+id = "cp015-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_engine_notnil.go"
+path = "ginS/gins_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/ginS/gins_test.go#L196-L204"
+license = "MIT"
+note = "comment admits it only verifies NoMethod is callable; sole assertion is NotNil(engine()); kept the imports it uses"
+
+[[case]]
+id = "cp015-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_reader_render_noerror.go"
+path = "render/reader_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/render/reader_test.go#L15-L23"
+license = "MIT"
+note = "render must not fail; recorder body and headers are never checked; added package and import lines"
+
+[[case]]
+id = "cp015-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_stdlib_err_nil_and_nonnil.go"
+path = "internal/ledger/ledger_test.go"
+origin = "authored"
+note = "plain testing package, no assertion library: err != nil -> Fatalf and two == nil -> Error checks. All are existence/success checks written as if statements"
+
+[[case]]
+id = "cp015-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_suite_require_noerror.go"
+path = "orders/checkout_test.go"
+origin = "authored"
+note = "testify suite methods: s.Require().NoError, s.NotNil, s.NotEmpty; order contents never compared"
+
+[[case]]
+id = "cp015-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_pusher_nil.go"
+path = "response_writer_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/response_writer_test.go#L369-L375"
+license = "MIT"
+note = "assert.Nil asserts the specific value nil (no pusher), the mirror image of p02; added package and import lines"
+
+[[case]]
+id = "cp015-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_form_file_filename_equal.go"
+path = "context_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/context_test.go#L153-L169"
+license = "MIT"
+note = "same NoError scaffolding as p01, plus assert.Equal on the uploaded file name; reduced the import block"
+
+[[case]]
+id = "cp015-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_notnil_then_helper_asserts.go"
+path = "binding/binding_msgpack_test.go"
+origin = "real"
+also = ["CP009"]
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/binding/binding_msgpack_test.go#L9-L54"
+license = "MIT"
+note = "the test body only has NotNil/NoError, but it delegates to a helper (same file) that asserts obj.Foo == \"bar\" and that a bad body fails. Hard case: the value assertions live in a helper. Dropped the copyright header and build tag; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp015-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_errors_is_sentinel.go"
+path = "accounts/store_test.go"
+origin = "authored"
+note = "checks the error kind with errors.Is and that the account is nil: the definition's remedy (assert the error kind)"
+
+[[case]]
+id = "cp015-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_istype_check.go"
+path = "codec/decode_test.go"
+origin = "authored"
+note = "NoError/NotNil plus assert.IsType; type checks are deliberately not weak per the definition"
+
+[[case]]
+id = "cp015-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_table_driven_got_want.go"
+path = "slug/slug_test.go"
+origin = "authored"
+note = "table-driven stdlib test: err != nil -> Fatalf (success) but also got != want comparison"
+
+[[case]]
+id = "cp015-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_require_error.go"
+path = "binding/binding_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/binding/binding_test.go#L826-L835"
+license = "MIT"
+note = "require.Error asserts that binding fails when a required field is missing: a failure check, not existence or success. Hard case near p04; added package and import lines"
+
+# ---------------------------------------------------------------- java
+
+[[case]]
+id = "cp015-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_interface_field_isnotnull.java"
+path = "gson/src/test/java/com/google/gson/functional/ExposeFieldsTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/ExposeFieldsTest.java#L118-L124"
+license = "Apache-2.0"
+note = "Truth assertThat(..).isNotNull() is the only check on the deserialized field; wrapped in a minimal class declaration with the gson field, kept the used imports"
+
+[[case]]
+id = "cp015-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_tojson_isnotnull.java"
+path = "gson/src/test/java/com/google/gson/functional/CircularReferenceTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/CircularReferenceTest.java#L112-L121"
+license = "Apache-2.0"
+note = "serializing a DAG is checked only by toJson(..) isNotNull, which any string (even wrong JSON) satisfies; kept the nested type it uses, minimal class wrapper"
+
+[[case]]
+id = "cp015-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_allocator_instance_isnotnull.java"
+path = "gson/src/test/java/com/google/gson/internal/UnsafeAllocatorInstantiationTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/internal/UnsafeAllocatorInstantiationTest.java#L58-L63"
+license = "Apache-2.0"
+note = "no-exception smoke test asserting only isNotNull (definition: smoke tests are flagged); kept the nested ConcreteClass and the class header, dropped the other tests"
+
+[[case]]
+id = "cp015-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_recursive_adapter_isnotnull.java"
+path = "gson/src/test/java/com/google/gson/internal/bind/RecursiveTypesResolveTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/internal/bind/RecursiveTypesResolveTest.java#L35-L53"
+license = "Apache-2.0"
+note = "regression for infinite recursion checked only by adapter isNotNull; dropped the class javadoc and later tests"
+
+[[case]]
+id = "cp015-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_getclass_assertnotnull_twice.java"
+path = "src/test/java/org/apache/commons/lang3/ClassUtilsTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/ClassUtilsTest.java#L1462-L1469"
+license = "Apache-2.0"
+note = "two assertNotNull calls; which class was resolved (String[] vs String[][]) is never compared; added minimal class declaration and imports"
+
+[[case]]
+id = "cp015-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_short_class_name_nonnull.java"
+path = "src/test/java/org/apache/commons/lang3/ClassUtilsGetShortClassNameTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/ClassUtilsGetShortClassNameTest.java#L148-L152"
+license = "Apache-2.0"
+note = "the test name says it: only non-null short names are asserted; added minimal class declaration and imports"
+
+[[case]]
+id = "cp015-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_user_name_overloads_nonnull.java"
+path = "src/test/java/org/apache/commons/lang3/SystemPropertiesTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/SystemPropertiesTest.java#L1041-L1047"
+license = "Apache-2.0"
+note = "four assertNotNull on overloads with different defaults; the default-value behaviour is never checked; minimal class wrapper"
+
+[[case]]
+id = "cp015-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_helper_only_weak_checks.java"
+path = "src/test/java/org/apache/commons/lang3/SystemPropertiesTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/SystemPropertiesTest.java#L47-L52"
+license = "Apache-2.0"
+note = "the test calls a helper (L47-L59) whose checks are assertNotNull, assertFalse(isEmpty()) and assertDoesNotThrow: existence and success only. Test method from L706-L709; dropped the commented-out debug lines from the helper. Hard case: weak checks inside a helper"
+
+[[case]]
+id = "cp015-java-p09"
+label = "positive"
+language = "java"
+file = "java/p09_does_not_throw_and_present.java"
+path = "src/test/java/com/example/billing/invoice/InvoiceNumberParserTest.java"
+origin = "authored"
+note = "assertDoesNotThrow (success) plus assertTrue(optional.isPresent()) (existence); the parsed year and sequence are never checked"
+
+[[case]]
+id = "cp015-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_isnotnull_then_hassize.java"
+path = "gson/src/test/java/com/google/gson/functional/CircularReferenceTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/CircularReferenceTest.java#L123-L129"
+license = "Apache-2.0"
+note = "mirror of p02: isNotNull followed by hasSize(2) on the children, a value check; minimal class wrapper and nested type"
+
+[[case]]
+id = "cp015-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_assert_throws_message.java"
+path = "gson/src/test/java/com/google/gson/internal/UnsafeAllocatorInstantiationTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/internal/UnsafeAllocatorInstantiationTest.java#L46-L56"
+license = "Apache-2.0"
+note = "assertThrows with the error message checked: the error kind and message are the remedy the definition asks for"
+
+[[case]]
+id = "cp015-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_field_values_equal.java"
+path = "gson/src/test/java/com/google/gson/functional/ExposeFieldsTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/ExposeFieldsTest.java#L100-L107"
+license = "Apache-2.0"
+note = "same shape as p01 but asserts field values with isEqualTo; minimal class wrapper"
+
+[[case]]
+id = "cp015-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_assert_instance_of.java"
+path = "src/test/java/com/example/storage/BlobStoreFactoryTest.java"
+origin = "authored"
+note = "assertNotNull plus assertInstanceOf; type checks are deliberately not weak per the definition"
+
+[[case]]
+id = "cp015-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_assert_null_after_evict.java"
+path = "src/test/java/com/example/cache/LruCacheTest.java"
+origin = "authored"
+note = "JUnit 4: assertNotNull before the third put, then assertNull after eviction: checks a state change"
+
+[[case]]
+id = "cp015-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_assertj_optional_contains.java"
+path = "src/test/java/com/example/users/UserDirectoryTest.java"
+origin = "authored"
+note = "AssertJ isPresent() followed by contains(value), which checks the Optional's value"
+
+[[case]]
+id = "cp015-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_notnull_then_assert_equals.java"
+path = "src/test/java/com/example/money/CurrencyConverterTest.java"
+origin = "authored"
+note = "two assertNotNull guards and then assertEquals on the converted amount"
+
+# ---------------------------------------------------------------- kotlin
+
+[[case]]
+id = "cp015-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_zip_metadata_not_null.kt"
+path = "okio/src/jvmTest/kotlin/okio/FileLeakTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/FileLeakTest.kt#L83-L87"
+license = "Apache-2.0"
+note = "only assertNotNull on the metadata; minimal class wrapper and imports (fixtures fakeFileSystem/fakeZip/fakeEntry are fields of the real class)"
+
+[[case]]
+id = "cp015-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_timeout_or_null_not_null.kt"
+path = "kotlinx-coroutines-core/jvm/test/jdk8/time/DurationOverflowTest.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/jvm/test/jdk8/time/DurationOverflowTest.kt#L48-L53"
+license = "Apache-2.0"
+note = "expression-bodied runTest test; assertNotNull in a loop is the only check (the block returns Unit, so non-null means 'did not time out'). Kept the class header and durations field, dropped other tests and one unused import"
+
+[[case]]
+id = "cp015-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_generated_key_not_null.kt"
+path = "exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt#L697-L713"
+license = "Apache-2.0"
+note = "generated id only checked non-null; minimal class wrapper and imports"
+
+[[case]]
+id = "cp015-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_db_generated_uuid_not_null.kt"
+path = "exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-tests/src/test/kotlin/org/jetbrains/exposed/v1/tests/shared/dml/InsertTests.kt#L974-L990"
+license = "Apache-2.0"
+note = "two assertNotNull on database-generated UUID columns; minimal class wrapper and imports"
+
+[[case]]
+id = "cp015-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_spring_bean_not_null.kt"
+path = "exposed-spring-boot-starter/src/test/kotlin/org/jetbrains/exposed/v1/spring/boot/autoconfigure/ExposedAutoConfigurationTest.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-spring-boot-starter/src/test/kotlin/org/jetbrains/exposed/v1/spring/boot/autoconfigure/ExposedAutoConfigurationTest.kt#L29-L50"
+license = "Apache-2.0"
+note = "backtick-named test, only assertNotNull on an injected bean; kept the annotation and the one field it uses, dropped other fields and tests, reduced imports"
+
+[[case]]
+id = "cp015-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_query_first_or_null_not_null.kt"
+path = "exposed-java-time/src/test/kotlin/org/jetbrains/exposed/v1/javatime/DateTimeLiteralTest.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-java-time/src/test/kotlin/org/jetbrains/exposed/v1/javatime/DateTimeLiteralTest.kt#L50-L59"
+license = "Apache-2.0"
+note = "a less-than literal query only checked for returning some row (firstOrNull non-null), not which one; minimal class wrapper and imports"
+
+[[case]]
+id = "cp015-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_kotest_should_not_be_null.kt"
+path = "src/test/kotlin/com/example/catalog/ProductImporterSpec.kt"
+origin = "authored"
+note = "Kotest FunSpec with shouldNotBeNull() on the product and its price; values never compared"
+
+[[case]]
+id = "cp015-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_run_catching_is_success.kt"
+path = "src/test/kotlin/com/example/sync/ContactSyncTest.kt"
+origin = "authored"
+note = "runCatching { }.isSuccess and getOrNull() != null: a success smoke test"
+
+[[case]]
+id = "cp015-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_zip_source_equals.kt"
+path = "okio/src/jvmTest/kotlin/okio/FileLeakTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/FileLeakTest.kt#L89-L95"
+license = "Apache-2.0"
+note = "same zip fixture as p01 but asserts the entry content equals \"FooBar\"; minimal class wrapper"
+
+[[case]]
+id = "cp015-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_spring_bean_is_null.kt"
+path = "exposed-spring-boot-starter/src/test/kotlin/org/jetbrains/exposed/v1/spring/boot/autoconfigure/ExposedAutoConfigurationTest.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-spring-boot-starter/src/test/kotlin/org/jetbrains/exposed/v1/spring/boot/autoconfigure/ExposedAutoConfigurationTest.kt#L52-L55"
+license = "Apache-2.0"
+note = "assertNull: the initializer bean must be absent, a specific value; near miss of p05. Kept the annotation and field (L38-L39), reduced imports"
+
+[[case]]
+id = "cp015-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_datetime_literal_equals.kt"
+path = "exposed-java-time/src/test/kotlin/org/jetbrains/exposed/v1/javatime/DateTimeLiteralTest.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-java-time/src/test/kotlin/org/jetbrains/exposed/v1/javatime/DateTimeLiteralTest.kt#L61-L72"
+license = "Apache-2.0"
+note = "neighbour of p06 that compares the selected datetime with assertEquals; minimal class wrapper and imports"
+
+[[case]]
+id = "cp015-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_timeout_negative_is_null.kt"
+path = "kotlinx-coroutines-core/jvm/test/jdk8/time/DurationOverflowTest.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/jvm/test/jdk8/time/DurationOverflowTest.kt#L55-L62"
+license = "Apache-2.0"
+note = "assertNull(result): a negative timeout must yield null, a specific value; neighbour of p02. Class header kept, imports reduced"
+
+[[case]]
+id = "cp015-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_kotest_instance_of.kt"
+path = "src/test/kotlin/com/example/payments/GatewayFactorySpec.kt"
+origin = "authored"
+note = "Kotest shouldNotBeNull followed by shouldBeInstanceOf<StripeGateway>(); type checks are not weak per the definition"
+
+[[case]]
+id = "cp015-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_assert_not_null_smart_cast_then_equals.kt"
+path = "src/test/kotlin/com/example/users/UserRepositoryTest.kt"
+origin = "authored"
+note = "assertNotNull used to smart-cast the result, then assertEquals on id and name"
+
+[[case]]
+id = "cp015-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_assert_fails_with_message.kt"
+path = "src/test/kotlin/com/example/units/QuantityParserTest.kt"
+origin = "authored"
+note = "assertFailsWith checks the exception type, then the message content is checked"
+
+# ---------------------------------------------------------------- typescript
+
+[[case]]
+id = "cp015-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_defaults_to_be_defined.test.ts"
+path = "packages/jest-config/src/__tests__/Defaults.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-config/src/__tests__/Defaults.test.ts#L1-L12"
+license = "MIT"
+note = "whole file; the only assertion is toBeDefined() on the exported defaults"
+
+[[case]]
+id = "cp015-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_shard_not_to_throw.test.ts"
+path = "packages/jest-config/src/__tests__/parseShardPair.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-config/src/__tests__/parseShardPair.test.ts#L57-L59"
+license = "MIT"
+note = "not.toThrow() only: the parsed shard {shardIndex, shardCount} is never checked; kept the import line (L7)"
+
+[[case]]
+id = "cp015-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_process_on_not_null.test.ts"
+path = "packages/jest-environment-node/src/__tests__/node_environment.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-environment-node/src/__tests__/node_environment.test.ts#L30-L39"
+license = "MIT"
+note = "not.toBeNull() on process.on; kept imports and the context constant from L8-L16, wrapped in the original describe"
+
+[[case]]
+id = "cp015-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_fake_set_timeout_defined.test.ts"
+path = "packages/jest-fake-timers/src/__tests__/modernFakeTimers.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-fake-timers/src/__tests__/modernFakeTimers.test.ts#L13-L28"
+license = "MIT"
+note = "toBeDefined() on global.setTimeout, which was already defined before useFakeTimers(): the check passes whether or not the mock was installed. Dropped licence header and an unused type import"
+
+[[case]]
+id = "cp015-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_angular_service_truthy.spec.ts"
+path = "examples/angular/shared/sub.service.spec.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/examples/angular/shared/sub.service.spec.ts#L1-L18"
+license = "MIT"
+note = "Angular CLI boilerplate 'should create': toBeTruthy() on the injected service is an existence check. Whole file"
+
+[[case]]
+id = "cp015-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_dispatch_event_not_to_throw.test.ts"
+path = "test/unit/test/dom.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/dom.test.ts#L26-L30"
+license = "MIT"
+note = "not.toThrow() smoke test; kept the environment docblock and reduced the vitest import from L1-L6"
+
+[[case]]
+id = "cp015-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_globals_to_be_defined.spec.ts"
+path = "test/unit/test/environments/jsdom.spec.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/environments/jsdom.spec.ts#L1-L15"
+license = "MIT"
+note = "two tests, every assertion toBeDefined() on environment globals; dropped two unused imports"
+
+[[case]]
+id = "cp015-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_node_test_assert_ok.test.ts"
+path = "test/session-store.test.ts"
+origin = "authored"
+note = "node:test with node:assert: assert.ok on the session and its id, notEqual(x, undefined); no value is compared"
+
+[[case]]
+id = "cp015-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_process_copy_not_to_be.test.ts"
+path = "packages/jest-environment-node/src/__tests__/node_environment.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-environment-node/src/__tests__/node_environment.test.ts#L19-L28"
+license = "MIT"
+note = "not.toBe(otherObject) is an identity comparison between two environments (they must differ), not an existence check; shares a describe with p03"
+
+[[case]]
+id = "cp015-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_jsdom_defined_then_href.test.ts"
+path = "test/unit/test/dom.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/dom.test.ts#L1-L24"
+license = "MIT"
+note = "four toBeDefined() then toBe(url) and toEqual(outerHTML): not every assertion is weak. Dropped the declare global block"
+
+[[case]]
+id = "cp015-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_shard_to_throw_message.test.ts"
+path = "packages/jest-config/src/__tests__/parseShardPair.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-config/src/__tests__/parseShardPair.test.ts#L9-L13"
+license = "MIT"
+note = "toThrow with the expected message: checks the error, near miss of p02's not.toThrow(); kept the import line"
+
+[[case]]
+id = "cp015-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_angular_title_equal.spec.ts"
+path = "examples/angular/app.component.spec.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/examples/angular/app.component.spec.ts#L1-L40"
+license = "MIT"
+note = "same Angular scaffold as p05 but the kept test asserts the rendered h1 text; dropped the 'should create' and title tests (L26-L32)"
+
+[[case]]
+id = "cp015-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_to_be_instance_of.test.ts"
+path = "test/config.test.ts"
+origin = "authored"
+note = "toBeDefined() plus toBeInstanceOf(ConfigError); the definition says toBeInstanceOf is deliberately not weak"
+
+[[case]]
+id = "cp015-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_to_be_undefined_after_expiry.test.ts"
+path = "test/ttl-cache.test.ts"
+origin = "authored"
+note = "toBeDefined() before expiry, toBeUndefined() after: a state change. toBeUndefined asserts a specific value"
+
+[[case]]
+id = "cp015-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_defined_then_match_object.test.ts"
+path = "test/orders.test.ts"
+origin = "authored"
+note = "toBeDefined/not.toBeNull guards followed by toMatchObject on the body"
+
+# ---------------------------------------------------------------- javascript
+
+[[case]]
+id = "cp015-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_node_path_exports_defined.test.js"
+path = "packages/jest-runtime/src/__tests__/runtime_node_path.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-runtime/src/__tests__/runtime_node_path.test.js#L9-L36"
+license = "MIT"
+note = "module found via NODE_PATH is only checked with toBeDefined(); its exports are never compared. Dropped the sibling tests (L38-L74)"
+
+[[case]]
+id = "cp015-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_automock_mock_truthy.test.js"
+path = "examples/automatic-mocks/__tests__/automock.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/examples/automatic-mocks/__tests__/automock.test.js#L1-L8"
+license = "MIT"
+note = "toBeTruthy() on the .mock property only shows that a mock object exists; dropped the second test"
+
+[[case]]
+id = "cp015-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_module_constructable_not_to_throw.test.js"
+path = "packages/jest-runtime/src/__tests__/runtime_require_module.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-runtime/src/__tests__/runtime_require_module.test.js#L349-L354"
+license = "MIT"
+note = "constructing Module is only checked with not.toThrow(); added the 'use strict' line and a minimal describe/beforeEach mirroring the file's setup"
+
+[[case]]
+id = "cp015-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_mapped_mock_truthy.test.js"
+path = "packages/jest-runtime/src/__tests__/runtime_create_mock_from_module.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-runtime/src/__tests__/runtime_create_mock_from_module.test.js#L9-L51"
+license = "MIT"
+note = "the test name claims mapped modules resolve correctly, yet the only check is that a .mock property is truthy. Dropped the other createMockFromModule tests (L23-L41)"
+
+[[case]]
+id = "cp015-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_cancel_token_not_to_throw.test.js"
+path = "tests/browser/cancelToken.browser.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/browser/cancelToken.browser.test.js#L69-L73"
+license = "MIT"
+note = "not.toThrow() only; wrapped in the original describe blocks, kept the used imports"
+
+[[case]]
+id = "cp015-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_resolves_to_be_defined.test.js"
+path = "tests/browser/requests.browser.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/browser/requests.browser.test.js#L304-L337"
+license = "MIT"
+note = "two tests whose only assertion is await expect(promise).resolves.toBeDefined() (the helper's own check is toBeDefined too); response status/data never checked. Kept the startRequest helper (L114-L120); dropped the mock XHR class and the rejecting test between them (L315-L326)"
+
+[[case]]
+id = "cp015-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_mocha_chai_exist.spec.js"
+path = "test/api/health.spec.js"
+origin = "authored"
+note = "mocha + chai: to.exist and to.not.be.undefined property assertions (no call parentheses); payload values never checked"
+
+[[case]]
+id = "cp015-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_node_assert_does_not_throw.test.js"
+path = "test/plugins.test.js"
+origin = "authored"
+note = "node:test smoke test: assert.doesNotThrow, assert.ok and notStrictEqual(x, undefined); which plugins loaded is never checked"
+
+[[case]]
+id = "cp015-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_cancel_token_throws_message.test.js"
+path = "tests/browser/cancelToken.browser.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/browser/cancelToken.browser.test.js#L57-L67"
+license = "MIT"
+note = "the throwing counterpart of p05: checks the error class and message"
+
+[[case]]
+id = "cp015-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_rejects_with_code_and_message.test.js"
+path = "tests/browser/requests.browser.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/browser/requests.browser.test.js#L315-L326"
+license = "MIT"
+note = "the helper's toBeDefined is weak but the test checks instanceof, error code and message; kept startRequest (L114-L120)"
+
+[[case]]
+id = "cp015-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_relative_node_path_throws.test.js"
+path = "packages/jest-runtime/src/__tests__/runtime_node_path.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-runtime/src/__tests__/runtime_node_path.test.js#L9-L73"
+license = "MIT"
+note = "sibling of p01 that asserts the exact 'Cannot find module' error; dropped the three toBeDefined tests (L28-L56)"
+
+[[case]]
+id = "cp015-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_not_to_throw_then_state.test.js"
+path = "test/store.test.js"
+origin = "authored"
+note = "not.toThrow() followed by toEqual on the unchanged state"
+
+[[case]]
+id = "cp015-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_chai_instanceof_and_message.spec.js"
+path = "test/duration.spec.js"
+origin = "authored"
+note = "chai to.exist plus an.instanceof(RangeError): the type check is not weak per the definition"
+
+[[case]]
+id = "cp015-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_to_be_null_after_logout.test.js"
+path = "test/auth.test.js"
+origin = "authored"
+note = "not.toBeNull() after login, toBeNull() after logout: asserts a state change"
+
+[[case]]
+id = "cp015-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_ava_truthy_then_is.test.js"
+path = "test/slugify.test.js"
+origin = "authored"
+note = "ava: t.truthy guard then t.is on the exact slug"

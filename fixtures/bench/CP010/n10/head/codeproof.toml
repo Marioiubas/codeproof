@@ -1,0 +1,11 @@
+[project]
+name = "feature-flags"
+test_command = "true"
+
+[[requirements]]
+id = "FLAG-01"
+title = "Percentage rollouts are sticky per user"
+criticality = "medium"
+files = ["src/rollout.ts"]
+tests = ["FLAG-01"]
+min_assertions = 1

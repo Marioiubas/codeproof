@@ -1,0 +1,11 @@
+[project]
+name = "fx-service"
+test_command = "true"
+
+[[requirements]]
+id = "FX-02"
+title = "Currency conversion rounds half-even to the minor unit"
+criticality = "high"
+files = ["src/main/java/com/acme/fx/Converter.java"]
+tests = ["FX-02"]
+min_assertions = 1

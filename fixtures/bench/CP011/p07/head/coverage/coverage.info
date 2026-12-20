@@ -1,0 +1,38 @@
+SF:src/Shipping/CustomsDeclaration.cs
+FN:5,System.Void Shipping.CustomsDeclaration::.ctor(System.String,System.Decimal)
+FN:11,System.String Shipping.CustomsDeclaration::get_Country()
+FN:12,System.Decimal Shipping.CustomsDeclaration::get_Value()
+FN:15,System.Boolean Shipping.CustomsDeclaration::RequiresForm()
+FNDA:1,System.Void Shipping.CustomsDeclaration::.ctor(System.String,System.Decimal)
+FNDA:1,System.String Shipping.CustomsDeclaration::get_Country()
+FNDA:1,System.Decimal Shipping.CustomsDeclaration::get_Value()
+FNDA:0,System.Boolean Shipping.CustomsDeclaration::RequiresForm()
+DA:5,1
+DA:6,1
+DA:7,1
+DA:8,1
+DA:9,1
+DA:11,1
+DA:12,1
+DA:15,0
+DA:16,0
+DA:17,0
+DA:18,0
+DA:20,0
+DA:21,0
+DA:22,0
+DA:24,0
+DA:25,0
+BRDA:16,10,0,0
+BRDA:16,10,1,0
+BRDA:16,24,0,0
+BRDA:16,24,1,0
+BRDA:20,52,0,0
+BRDA:20,52,1,0
+LF:16
+LH:7
+BRF:6
+BRH:0
+FNF:4
+FNH:3
+end_of_record

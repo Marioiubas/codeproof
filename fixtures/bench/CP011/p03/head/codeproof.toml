@@ -1,0 +1,15 @@
+[project]
+name = "shop-pricing"
+test_command = "true"
+
+[[requirements]]
+id = "PRC-01"
+title = "Volume and membership discounts stack up to 20%"
+criticality = "high"
+files = ["src/main/java/com/shop/pricing/DiscountPolicy.java"]
+tests = ["PRC-01"]
+min_assertions = 2
+
+[requirements.evidence]
+runtime_required = true
+min_branch_coverage = 80.0

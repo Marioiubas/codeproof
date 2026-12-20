@@ -1,0 +1,1552 @@
+rule = "CP004"
+
+# ---- rust ----
+
+[[case]]
+id = "cp004-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_unwrap_then_assert_true.rs"
+path = "tests/parse.rs"
+origin = "real"
+source = "https://github.com/maciejhirsz/json-rust/blob/0775592d339002ab148185264970c2a6e30b5d37/tests/parse.rs#L322-L338"
+license = "MIT OR Apache-2.0"
+also = ["CP003"]
+note = "assert!(true) after parse().unwrap(); the only assertion is constant, so the test is also assertionless by CP003's definition. Verbatim; file-level imports (json::parse) dropped."
+
+[[case]]
+id = "cp004-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_async_attr_constant_asserts.rs"
+path = "tests/test.rs"
+origin = "real"
+source = "https://github.com/async-rs/async-attributes/blob/59961600efc94ea49dba6ec57bd8afca797b564f/tests/test.rs#L1-L13"
+license = "MIT OR Apache-2.0"
+also = ["CP003", "CP009"]
+note = "Whole file verbatim. assert_eq!(2 * 2, 4) compares two constant expressions and assert!(true) is constant; both async tests have only tautological assertions (CP003 too).; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp004-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_match_arm_assert_true.rs"
+path = "tests/recovery_errors.rs"
+origin = "real"
+source = "https://github.com/SpinResearch/RustySecrets/blob/38f98ff87eb42c55056c89578f89a0ef97f32c20/tests/recovery_errors.rs#L117-L136"
+license = "BSD-3-Clause"
+note = "Err(_) => assert!(true) in a match arm beside a real assert_ne! in the Ok arm. The tautology sits next to a real assertion, so not CP003. Verbatim; imports dropped."
+
+[[case]]
+id = "cp004-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_option_match_assert_true.rs"
+path = "tests/query_test.rs"
+origin = "real"
+source = "https://github.com/michiel/jsonapi-rust/blob/e2bd2ef8c6001afdc6deee644f7b29d5ba992fc6/tests/query_test.rs#L93-L125"
+license = "MIT"
+note = "Several None => assert!(true) / Some(_) => assert!(true) arms, alongside assert!(false) arms and real assert_eq! checks. Verbatim; imports dropped."
+
+[[case]]
+id = "cp004-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_error_kind_arm.rs"
+path = "tests/checkpoint_tests.rs"
+origin = "real"
+source = "https://github.com/faster-rs/faster-rs/blob/b268fe819287d7f76e944d8df3b5b3b50ee29968/tests/checkpoint_tests.rs#L72-L87"
+license = "MIT"
+note = "FasterError::InvalidType => assert!(true) after a real assert!(checkpoint.is_err()). Verbatim; imports dropped."
+
+[[case]]
+id = "cp004-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_load_missing_file.rs"
+path = "tests/test_io.rs"
+origin = "real"
+source = "https://github.com/MikhailKravets/NeuroFlow/blob/c4df80b036b79aeb896e8ce7aab90eb8deb45f42/tests/test_io.rs#L109-L115"
+license = "MIT"
+note = "Err(_) => assert!(true); the Ok arm's assert!(false) can fail, so the test is not assertionless, but assert!(true) itself is constant. Verbatim; imports dropped."
+
+[[case]]
+id = "cp004-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_self_compare_after_roundtrip.rs"
+path = "tests/invoice_roundtrip.rs"
+origin = "authored"
+note = "assert_eq!(decoded, decoded) compares a variable with itself (the author meant invoice); a real len() assertion sits beside it."
+
+[[case]]
+id = "cp004-rust-p09"
+label = "positive"
+language = "rust"
+file = "rust/p09_distinct_literals_ne.rs"
+path = "tests/router.rs"
+origin = "authored"
+note = "assert_ne!(\"GET\", \"POST\") compares distinct literals as unequal; real lookups asserted beside it."
+
+[[case]]
+id = "cp004-rust-p10"
+label = "positive"
+language = "rust"
+file = "rust/p10_constant_arithmetic.rs"
+path = "tests/pagination_test.rs"
+origin = "authored"
+also = ["CP003", "CP009"]
+note = "assert_eq!(40 / 20 + 1, 3) is all constants while the computed _pages is never checked; it is the only assertion (CP003 too). Nested mod.; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp004-rust-p11"
+label = "positive"
+language = "rust"
+file = "rust/p11_rstest_case_self_eq.rs"
+path = "tests/duration_parse.rs"
+origin = "authored"
+note = "#[rstest] parameterised test: assert!(expected == expected, ...) is a self-comparison with a format message; the weak but real parsed.as_millis() > 0 check sits beside it."
+
+[[case]]
+id = "cp004-rust-p12"
+label = "positive"
+language = "rust"
+file = "rust/p12_negated_false_in_loop.rs"
+path = "tests/ledger_balance.rs"
+origin = "authored"
+note = "assert!(!false, ...) inside a loop, beside a real per-transaction assert_eq!."
+
+[[case]]
+id = "cp004-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_dhat_assert_expected_panic.rs"
+path = "tests/heap-panics.rs"
+origin = "real"
+source = "https://github.com/nnethercote/dhat-rs/blob/30e041bbf5bc1d160366494a9489d0ca340db3a8/tests/heap-panics.rs#L1-L48"
+license = "MIT OR Apache-2.0"
+note = "dhat::assert!(true) is the code under test: it is expected to panic (no profiler running / not testing mode) and assert_is_panic checks that, so it can fail. Verbatim."
+
+[[case]]
+id = "cp004-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_parse_bool_literal_expected.rs"
+path = "tests/parse.rs"
+origin = "real"
+source = "https://github.com/maciejhirsz/json-rust/blob/0775592d339002ab148185264970c2a6e30b5d37/tests/parse.rs#L1-L15"
+license = "MIT OR Apache-2.0"
+note = "assert_eq!(parse(\"true\").unwrap(), true): a boolean literal as the expected value against a computed one. Verbatim."
+
+[[case]]
+id = "cp004-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_partial_cmp_reflexive.rs"
+path = "tests/version_order.rs"
+origin = "authored"
+note = "v.cmp(&v) mentions v twice, but the assertion compares the computed Ordering with Ordering::Equal; a broken Ord impl fails it."
+
+[[case]]
+id = "cp004-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_two_rng_draws_differ.rs"
+path = "tests/idgen.rs"
+origin = "authored"
+note = "assert_ne!(ids.next_id(), ids.next_id()): textually identical sides, but each call advances the generator; the registry's false_positives names this (side-effecting expression) as a case the rule should not count as a defect."
+
+[[case]]
+id = "cp004-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_named_protocol_constant.rs"
+path = "tests/frame_limits.rs"
+origin = "authored"
+note = "Asserts named crate constants against the RFC values; the constants live in production code and can change, so the assertion can fail (not literal-vs-literal)."
+
+[[case]]
+id = "cp004-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_clone_equals_original.rs"
+path = "tests/settings_clone.rs"
+origin = "authored"
+note = "assert_eq!(copy, original) where copy = original.clone(): two different bindings; checks Clone/PartialEq."
+
+[[case]]
+id = "cp004-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_assert_false_unreachable_arm.rs"
+path = "tests/lexer_errors.rs"
+origin = "authored"
+note = "assert!(false, ...) in an unexpected match arm is a constant assertion that always fails, the opposite of one that cannot fail."
+
+[[case]]
+id = "cp004-rust-n08"
+label = "negative"
+language = "rust"
+file = "rust/n08_bool_literal_expected_side.rs"
+path = "tests/acl_policy.rs"
+origin = "authored"
+note = "Boolean literals on one side only (assert_eq!(x, true), assert_eq!(false, x), x != false); the other side is computed."
+
+[[case]]
+id = "cp004-rust-n09"
+label = "negative"
+language = "rust"
+file = "rust/n09_assert2_macro_smoke.rs"
+path = "tests/no_prelude.rs"
+origin = "real"
+source = "https://github.com/de-vri-es/assert2-rs/blob/cbd048fc2166141a80d393af0f1286bdf8fd0f81/tests/no_prelude.rs#L1-L28"
+license = "BSD-2-Clause"
+note = "Hard case: assert2's own test that its assert!/check! macros work under #![no_implicit_prelude]. The arguments are constant (2 + 3 == 5, true), but the macros are the code under test, so the assertions are the subject, not checks that cannot fail. Decided negative like other tests of an assertion library (testify, j2cl). Verbatim."
+
+
+# ---- typescript ----
+
+[[case]]
+id = "cp004-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_try_catch_true_true.ts"
+path = "schematics/tpl/index.spec.ts"
+origin = "real"
+source = "https://github.com/ng-alain/delon/blob/a13e5d7c7f3303289071399c5738eb89b6e1ad2b/schematics/tpl/index.spec.ts#L1-L37"
+license = "MIT"
+note = "try { await run(); expect(true).toBe(false) } catch { expect(true).toBe(true) }: the catch-arm assertion is constant (and also swallows the try-arm failure). expect(true).toBe(false) compares distinct literals as equal, which always fails, so not CP003. Whole file verbatim."
+
+[[case]]
+id = "cp004-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_placeholder_beside_type_test.ts"
+path = "packages/sdk/src/index.spec.ts"
+origin = "real"
+source = "https://github.com/featurevisor/featurevisor/blob/378750b39818e5dc18dd8c397e13199bd8308139/packages/sdk/src/index.spec.ts#L1-L30"
+license = "MIT"
+also = ["CP003", "CP009"]
+note = "'should be a function' contains only expect(true).toBe(true) (that test is assertionless too); the next test in the file has real toEqual checks. Whole file verbatim.; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp004-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_complete_callback_true.ts"
+path = "spec/notify.spec.ts"
+origin = "real"
+source = "https://github.com/ngrx/notify/blob/dd18a172dea53ad337b0f20e91253a14dac19b76/spec/notify.spec.ts#L98-L115"
+license = "MIT"
+also = ["CP003"]
+note = "expect(true).toBe(true) inside an observable complete callback before done(); reaching done() is the real signal, the expect is constant and the only assertion. One `it` block verbatim."
+
+[[case]]
+id = "cp004-typescript-p04"
+label = "positive"
+language = "tsx"
+file = "typescript/p04_trailing_true_after_called_with.tsx"
+path = "packages/manager/apps/pci-ai-tools/src/data/api/ai/app/logs/logs.spec.tsx"
+origin = "real"
+source = "https://github.com/ovh/manager/blob/fabc4beef0caeb779dc0498c7c08f42945ea8eda/packages/manager/apps/pci-ai-tools/src/data/api/ai/app/logs/logs.spec.tsx#L1-L21"
+license = "BSD-3-Clause"
+note = "Trailing expect(true).toBe(true) after real toHaveBeenCalled/toHaveBeenCalledWith checks. Whole file verbatim (.tsx without JSX)."
+
+[[case]]
+id = "cp004-typescript-p05"
+label = "positive"
+language = "tsx"
+file = "typescript/p05_no_throw_true_twice.tsx"
+path = "packages/corelib/src/base/dialogs.spec.tsx"
+origin = "real"
+source = "https://github.com/serenity-is/Serenity/blob/febd2e6f618ed78d19dfd2df7ef9a54514fdfc1c/packages/corelib/src/base/dialogs.spec.tsx#L980-L987"
+license = "MIT"
+also = ["CP003"]
+note = "Two expect(true).toBe(true) after calls that should not throw; the test's only assertions. describe block L980-987 verbatim, closing `});` added."
+
+[[case]]
+id = "cp004-typescript-p06"
+label = "positive"
+language = "tsx"
+file = "typescript/p06_waitfor_settle_helper.tsx"
+path = "catalog/app/utils/perspective.spec.tsx"
+origin = "real"
+source = "https://github.com/quiltdata/quilt/blob/c0d2d6fe30413f753107bc74b4100267ba0392c5/catalog/app/utils/perspective.spec.tsx#L76-L159"
+license = "Apache-2.0"
+note = "Hard case: helper `settle = () => waitFor(() => expect(true).toBe(true))` uses a constant expectation as a promise-flush idiom ('without asserting anything'), called from a test with real assertions. By the plain definition the expectation cannot fail, so positive. Kept imports L2 and L4, the helper L76-77, and one test L144-159 inside an added describe wrapper; mocks/subject helper dropped."
+
+[[case]]
+id = "cp004-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_self_to_equal.test.ts"
+path = "test/headers.test.ts"
+origin = "authored"
+note = "Vitest expect(expected).toStrictEqual(expected) (meant merged), beside a real toHaveLength check."
+
+[[case]]
+id = "cp004-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_distinct_literals_not_tobe.ts"
+path = "src/__tests__/cursor.test.ts"
+origin = "authored"
+note = "test.each round-trip; expect(\"base64url\").not.toBe(\"base64\") compares distinct literals as unequal, beside a real toEqual."
+
+[[case]]
+id = "cp004-typescript-p09"
+label = "positive"
+language = "typescript"
+file = "typescript/p09_node_assert_strict_equal_literals.ts"
+path = "test/cli.test.ts"
+origin = "authored"
+note = "node:test with assert/strict: assert.strictEqual(true, true, msg) beside a real deepEqual."
+
+[[case]]
+id = "cp004-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_rule_tester_code_strings.ts"
+path = "src/rules/__tests__/no-test-return-statement.test.ts"
+origin = "real"
+source = "https://github.com/jest-community/eslint-plugin-jest/blob/6066a389c2a73e01ab1239980262b9a52c082719/src/rules/__tests__/no-test-return-statement.test.ts#L1-L36"
+license = "MIT"
+note = "ESLint RuleTester inputs: expect(1).toBe(1) appears only inside string and dedent template literals that are lint fixtures, not executed assertions. Lines 1-36 (valid cases) kept; the invalid list replaced by `invalid: []` and the call closed."
+
+[[case]]
+id = "cp004-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_type_level_expect_helper.ts"
+path = "packages/sdk/src/instance.spec.ts"
+origin = "real"
+source = "https://github.com/featurevisor/featurevisor/blob/378750b39818e5dc18dd8c397e13199bd8308139/packages/sdk/src/instance.spec.ts#L1-L100"
+license = "MIT"
+note = "Hard case: expectExactType<IsExact<typeof x, T>>(true) passes literal true, but the check is the generic constraint T extends true, which fails at type-check time; the helper's expect(value).toBe(true) compares a parameter. Real runtime assertions follow. Kept L1-24 (types, helper), the describe line L54 and the test L59-100, closing braces added; other helpers and tests dropped."
+
+[[case]]
+id = "cp004-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_repeated_call_literal_expected.ts"
+path = "packages/sdk/src/instance.spec.ts"
+origin = "real"
+source = "https://github.com/featurevisor/featurevisor/blob/378750b39818e5dc18dd8c397e13199bd8308139/packages/sdk/src/instance.spec.ts#L397-L411"
+license = "MIT"
+note = "Repeated expect(sdk.setDatafile(datafile)).toBe(true) / toBe(false): boolean literals as expected values of side-effecting calls. Kept the import (L8), describe line (L54) and the test L397-411; closing `});` added."
+
+[[case]]
+id = "cp004-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_side_effect_ids_not_equal.ts"
+path = "test/ids.test.ts"
+origin = "authored"
+note = "expect(createId()).not.toBe(createId()): identical text, two side-effecting calls; the registry's false_positives says such cases are not real defects."
+
+[[case]]
+id = "cp004-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_literal_in_actual_position.ts"
+path = "test/permissions.spec.ts"
+origin = "authored"
+note = "expect(true).toBe(canPublish(...)): the literal is in the 'actual' slot but the other side is computed, so it can fail."
+
+[[case]]
+id = "cp004-typescript-n06"
+label = "negative"
+language = "tsx"
+file = "typescript/n06_commented_placeholder.tsx"
+path = "src/components/Toggle.test.tsx"
+origin = "authored"
+note = "expect(true).toBe(true) appears only in a comment; the real assertion is toHaveBeenCalledWith(true). JSX render."
+
+[[case]]
+id = "cp004-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_named_default_constant.ts"
+path = "test/client.spec.ts"
+origin = "authored"
+note = "expect(DEFAULT_RETRIES).toBe(3) pins an imported production constant; it fails if the constant changes, so not literal-vs-literal."
+
+[[case]]
+id = "cp004-typescript-n08"
+label = "negative"
+language = "typescript"
+file = "typescript/n08_fail_sentinel_in_branch.ts"
+path = "test/config.test.ts"
+origin = "authored"
+note = "expect(false).toBe(true) after the call that should throw is a fail sentinel: distinct literals compared as equal always fail, the opposite of a tautology."
+
+# ---- javascript ----
+
+[[case]]
+id = "cp004-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_destroy_no_crash.spec.js"
+path = "spec/setup.spec.js"
+origin = "real"
+source = "https://github.com/yabwe/medium-editor/blob/d113a74437fda6f1cbd5f146b0f2c46288b118ea/spec/setup.spec.js#L93-L105"
+license = "MIT"
+also = ["CP003"]
+note = "Jasmine regression test whose only assertion is expect(true).toBe(true) after editor.destroy(); also assertionless. One `it` block verbatim, surrounding describe dropped."
+
+[[case]]
+id = "cp004-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_true_after_real_expects.spec.js"
+path = "spec/toolbar.spec.js"
+origin = "real"
+source = "https://github.com/yabwe/medium-editor/blob/d113a74437fda6f1cbd5f146b0f2c46288b118ea/spec/toolbar.spec.js#L415-L433"
+license = "MIT"
+note = "expect(true).toBe(true) at the end of a spec that also has real toolbar class assertions. One `it` block verbatim."
+
+[[case]]
+id = "cp004-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_vows_then_ok_true.js"
+path = "vows/DeferredList.test.js"
+origin = "real"
+source = "https://github.com/heavylifters/deferred-js/blob/c7e43a3b331fac701189a0d2207d131669a73aa4/vows/DeferredList.js#L1-L73"
+license = "MIT"
+note = "Vows batch: assert.ok(true) inside .then callbacks next to real assert.equal checks. Lines 1-10, 43-51 and 58-71 kept, two vows and the rest of the batch dropped, closing braces added. Original path vows/DeferredList.js renamed with .test.js so it is analysed as a test file."
+
+[[case]]
+id = "cp004-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_cleanup_ok_true.spec.js"
+path = "spec/Control.FullScreen.spec.js"
+origin = "real"
+source = "https://github.com/brunob/leaflet.fullscreen/blob/78691f3cc39d33c2fb87a4308f93c670214173ba/spec/Control.FullScreen.spec.js#L280-L291"
+license = "MIT"
+note = "'If no errors thrown, cleanup was successful' then assert.ok(true), after a real assert.ok(control.link). Inner describe block verbatim; helpers (mountControl, map) defined elsewhere in the file."
+
+[[case]]
+id = "cp004-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_sanity_strict_equal.spec.js"
+path = "src/utils/sanity.spec.js"
+origin = "real"
+source = "https://github.com/nadimtuhin/captan/blob/2c3739863e13defe5915788fd5904d801609778e/src/utils/sanity.spec.js#L1-L7"
+license = "MIT"
+also = ["CP003"]
+note = "Whole file: assert.strictEqual(true, true) as the only assertion of a 'sanity' test (CP003 too)."
+
+[[case]]
+id = "cp004-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_distinct_literals_not_strict_equal.test.js"
+path = "test/locale.test.js"
+origin = "authored"
+note = "node:test; assert.notStrictEqual('en-GB', 'en-US') compares distinct literals as unequal, beside real strictEqual checks."
+
+[[case]]
+id = "cp004-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_mocha_chai_self_deep_equal.spec.js"
+path = "test/menu.spec.js"
+origin = "authored"
+note = "Chai BDD chain expect(file).to.deep.equal(file): self-comparison, beside a real lengthOf check."
+
+[[case]]
+id = "cp004-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_chai_true_property.spec.js"
+path = "test/store.spec.js"
+origin = "authored"
+note = "Chai property assertion expect(true).to.be.true on a literal (no call parentheses), beside a real count check. ESM imports."
+
+[[case]]
+id = "cp004-javascript-p09"
+label = "positive"
+language = "javascript"
+file = "javascript/p09_bare_assert_constant_comparison.test.js"
+path = "test/backoff.test.js"
+origin = "authored"
+note = "Bare assert(1 === 1) (callable module) beside a real deepStrictEqual."
+
+[[case]]
+id = "cp004-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_two_nonces_not_equal.test.mjs"
+path = "scripts/run-terminal-shell-probe.test.mjs"
+origin = "real"
+source = "https://github.com/baicie/terminal/blob/b2236f7dd9db91de5943642f7cd6c0c27f167e8a/scripts/run-terminal-shell-probe.test.mjs#L1-L28"
+license = "MIT"
+note = "assert.notEqual(first, second) where both come from separate createShellProbeNonce() calls: different bindings, can fail if nonces repeat. Verbatim (first test of the file)."
+
+[[case]]
+id = "cp004-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_result_vs_RESULT.test.mjs"
+path = "scripts/run-terminal-shell-probe.test.mjs"
+origin = "real"
+source = "https://github.com/baicie/terminal/blob/b2236f7dd9db91de5943642f7cd6c0c27f167e8a/scripts/run-terminal-shell-probe.test.mjs#L169-L214"
+license = "MIT"
+note = "assert.deepEqual(result, RESULT): the two names differ only by case (computed result vs module constant). Lines 1-20 (imports, RESULT) plus the test at L169-214, other tests dropped."
+
+[[case]]
+id = "cp004-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_generated_code_contains_placeholder.test.js"
+path = "test/scaffold.test.js"
+origin = "authored"
+note = "'assert.ok(true);' appears only inside a string the generator is expected to emit; the real assertions check generated output."
+
+[[case]]
+id = "cp004-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_lengths_of_two_arrays.spec.js"
+path = "test/split.spec.js"
+origin = "authored"
+note = "assert.equal(left.length, right.length): same property on two different bindings, not a self-comparison."
+
+[[case]]
+id = "cp004-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_literal_expected_from_call.test.js"
+path = "test/calendar.test.js"
+origin = "authored"
+note = "it.each table: literals only on the expected side (toBe(expected), toBe('boolean')) against computed values."
+
+[[case]]
+id = "cp004-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_should_not_have_been_called.spec.js"
+path = "spec/debounce.spec.js"
+origin = "authored"
+note = "Jasmine spy assertions with negation and literal count (not.toHaveBeenCalled, toBe(1)); nothing constant."
+
+[[case]]
+id = "cp004-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_identity_of_singleton_calls.test.js"
+path = "test/registry.test.js"
+origin = "authored"
+note = "expect(a).toBe(b) with a and b from two getRegistry() calls: checks singleton identity, can fail."
+
+# ---- python ----
+
+[[case]]
+id = "cp004-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_except_branch_assert_true.py"
+path = "tests/test_service.py"
+origin = "real"
+source = "https://github.com/geopython/pywps/blob/8f87d1cc8dbc337049e66670d1eb99ce628215ad/tests/test_service.py#L1-L16"
+license = "MIT"
+note = "self.assertTrue(True) in the except branch; the else branch's assertTrue(False, ...) can fail, so not assertionless. Verbatim."
+
+[[case]]
+id = "cp004-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_try_fail_except_true.py"
+path = "tests/test_session.py"
+origin = "real"
+source = "https://github.com/chrippa/livestreamer/blob/ab80dbd6560f6f9835865b2fc9f9c6015aee5658/tests/test_session.py#L1-L22"
+license = "BSD-2-Clause"
+note = "try: ...; self.assertTrue(False) except NoPluginError: self.assertTrue(True). The except-arm assertion is constant. Verbatim; remaining test methods dropped."
+
+[[case]]
+id = "cp004-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_bool_literal_asserts.py"
+path = "tests/test_bool.py"
+origin = "real"
+source = "https://github.com/cmbruns/pyopenxr/blob/3afa3cf0079b2c0b9af5a060f9b51e6b41d5e999/tests/test_bool.py#L1-L23"
+license = "Apache-2.0"
+note = "assertTrue(True) and assertFalse(False) are constants, sitting beside real checks of the library's xr.TRUE / xr.Bool32 values (those are not literals and can fail). Verbatim."
+
+[[case]]
+id = "cp004-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_no_crash_assert_true.py"
+path = "tests/tests.py"
+origin = "real"
+source = "https://github.com/plasticityai/magnitude/blob/7ac0baeaf181263b661c3ae00643d21e3fd90216/tests/tests.py#L516-L519"
+license = "MIT"
+also = ["CP003"]
+note = "'Previous line should not fail' followed by self.assertTrue(True): the only assertion is constant (CP003 too). Excerpt of one method; added `import unittest` and the enclosing class line (tests.py L27), dropped setUp and the other methods."
+
+[[case]]
+id = "cp004-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_self_compare_parsed.py"
+path = "tests/test_rates.py"
+origin = "authored"
+note = "Parametrised pytest; assert first == first is a self-comparison (meant first == second), beside a real currency check."
+
+[[case]]
+id = "cp004-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_unittest_assert_equal_same_arg.py"
+path = "tests/test_slugify.py"
+origin = "authored"
+also = ["CP003"]
+note = "self.assertEqual(expected, expected, msg=...) compares a variable with itself; result only appears in the message. Only assertion, so CP003 too."
+
+[[case]]
+id = "cp004-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_assert_not_false.py"
+path = "tests/test_inventory.py"
+origin = "authored"
+note = "assert not False, \"...\" (constant, the registry's own example) beside a real quantity assertion."
+
+[[case]]
+id = "cp004-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_distinct_literals_not_equal.py"
+path = "tests/test_money.py"
+origin = "authored"
+note = "self.assertNotEqual(\"$\", \"€\") compares two distinct literals as unequal, beside real startswith/endswith checks."
+
+[[case]]
+id = "cp004-python-p09"
+label = "positive"
+language = "python"
+file = "python/p09_assert_is_none_none.py"
+path = "tests/test_cache.py"
+origin = "authored"
+also = ["CP003"]
+note = "assert None is None: identity of two constants; the computed value is never checked (meant value is None). Only assertion, so CP003 too. Pytest class without unittest base."
+
+[[case]]
+id = "cp004-python-p10"
+label = "positive"
+language = "python"
+file = "python/p10_numeric_literal_equal.py"
+path = "tests/test_circle.py"
+origin = "authored"
+note = "assert 1 == 1.0 compares two numeric literals (equal across types, always true), beside a real isclose check."
+
+[[case]]
+id = "cp004-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_bool_is_true.py"
+path = "tests/models/test_cookies.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/models/test_cookies.py#L1-L21"
+license = "BSD-3-Clause"
+note = "assert bool(cookies) is True / is False: literal on one side, computed value on the other. Verbatim."
+
+[[case]]
+id = "cp004-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_copy_is_not_same.py"
+path = "tests/models/test_headers.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/models/test_headers.py#L53-L57"
+license = "BSD-3-Clause"
+note = "headers == headers_copy and headers is not headers_copy: two different (similarly named) bindings. Added `import httpx`."
+
+[[case]]
+id = "cp004-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_constructed_ne_literal.py"
+path = "tests/models/test_queryparams.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/models/test_queryparams.py#L1-L50"
+license = "BSD-3-Clause"
+note = "httpx.QueryParams() == httpx.QueryParams({}) and QueryParams({...}) != \"invalid\" look like constant/literal comparisons but exercise the class's __eq__/__ne__; QueryParams(q) == q compares a constructed copy with q. Verbatim."
+
+[[case]]
+id = "cp004-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_flag_is_false_literal.py"
+path = "tests/test_templating.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_templating.py#L443-L472"
+license = "BSD-3-Clause"
+note = "Many `assert app.jinja_env.auto_reload is True/False` and `... is None`: literals compared with computed attributes. Added `import flask`."
+
+[[case]]
+id = "cp004-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_assert_false_in_else.py"
+path = "tests/test_gateway.py"
+origin = "authored"
+note = "assert False, \"expected CardDeclined\" in the try/else always fails when reached: a constant assertion, but not one that cannot fail."
+
+[[case]]
+id = "cp004-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_side_effect_calls_differ.py"
+path = "tests/test_tokens.py"
+origin = "authored"
+note = "new_token() != new_token(): textually identical calls with side effects/randomness; the registry's false_positives names this as not a real defect."
+
+[[case]]
+id = "cp004-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_named_constant_expected.py"
+path = "tests/test_paging.py"
+origin = "authored"
+note = "assertEqual(DEFAULT_PAGE_SIZE, 50) and DEFAULT_PAGE_SIZE <= MAX_PAGE_SIZE check imported production constants, which can change; not literal-only."
+
+[[case]]
+id = "cp004-python-n08"
+label = "negative"
+language = "python"
+file = "python/n08_nan_self_inequality.py"
+path = "tests/test_stats.py"
+origin = "authored"
+note = "assert result != result is the NaN idiom: a self-comparison for inequality fails for every non-NaN value, so it can fail (it is not a self-equality). Ambiguous with the 'self-comparisons' wording; decided by the headline 'assertions that cannot fail'."
+
+# ---- go ----
+
+[[case]]
+id = "cp004-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_meant_cached_true_test.go"
+path = "schema/association_test.go"
+origin = "real"
+source = "https://github.com/Fs02/grimoire/blob/afa1da26c513591d7c5eb5add90f506b41954da4/schema/association_test.go#L28-L58"
+license = "MIT"
+note = "`_, cached = associationCache.Load(...)` followed by assert.True(t, true): the literal replaced the variable (meant cached). Real Equal/False checks around it. Package and imports (L1-8) plus TestAssociation verbatim; type declarations dropped."
+
+[[case]]
+id = "cp004-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_callback_true_beside_counter_test.go"
+path = "flow/context_test.go"
+origin = "real"
+source = "https://github.com/lindb/lindb/blob/612070e1dc6043d2ea47d5b3bc6dccd51eefaee4/flow/context_test.go#L40-L56"
+license = "Apache-2.0"
+note = "assert.True(t, true) inside a callback whose invocation is really checked by assert.Equal(t, 1, c). Licence header dropped; package/imports (L18-39) and the test verbatim."
+
+[[case]]
+id = "cp004-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_recover_true_else_fail_test.go"
+path = "kv/version/log_test.go"
+origin = "real"
+source = "https://github.com/lindb/lindb/blob/612070e1dc6043d2ea47d5b3bc6dccd51eefaee4/kv/version/log_test.go#L31-L43"
+license = "Apache-2.0"
+note = "Deferred recover: assert.True(t, true) when a panic happened, assert.Fail otherwise. The Fail branch is a real check; the True branch is constant. Test verbatim; import block reduced to testing and testify."
+
+[[case]]
+id = "cp004-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_require_and_assert_true_test.go"
+path = "go/libraries/doltcore/doltdb/gc_test.go"
+origin = "real"
+source = "https://github.com/dolthub/dolt/blob/3958a3a489c01522c5f82a2986bc4bd973cfb954/go/libraries/doltcore/doltdb/gc_test.go#L43-L54"
+license = "Apache-2.0"
+note = "require.True(t, true) and assert.True(t, true) at the top of a test whose real checks live in subtest helpers (testGarbageCollection, not in the excerpt). Not listed as CP003 because the helpers assert. Test verbatim; import block reduced."
+
+[[case]]
+id = "cp004-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_stop_with_nil_reader_test.go"
+path = "pkg/logs/tailers/container/tailer_test.go"
+origin = "real"
+source = "https://github.com/DataDog/datadog-agent/blob/cd62ec232fb561ee8ccfebeff1905728e96ee1c9/pkg/logs/tailers/container/tailer_test.go#L229-L240"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "tailer.Stop() then assert.True(t, true) as the only assertion (CP003 too). Test verbatim; package line kept, imports reduced to what the excerpt uses."
+
+[[case]]
+id = "cp004-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_table_driven_self_equal_test.go"
+path = "money/round_test.go"
+origin = "authored"
+note = "Table-driven subtest: assert.Equal(t, tc.want, tc.want) compares a selector expression with itself (meant got), beside a weak but real Greater check."
+
+[[case]]
+id = "cp004-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_require_distinct_literals_test.go"
+path = "migrate/apply_test.go"
+origin = "authored"
+note = "require.NotEqual(t, \"v1\", \"v2\", msg) compares distinct literals as unequal, beside real NoError/Equal checks."
+
+[[case]]
+id = "cp004-go-p09"
+label = "positive"
+language = "go"
+file = "go/p09_stdlib_if_self_compare_test.go"
+path = "semver/parse_test.go"
+origin = "authored"
+also = ["CP009"]
+note = "Standard-library style: `if want != want { t.Errorf(...) }` is a self-comparison guard that can never fire (meant v.Prerelease() != want); real Major() check beside it. Hard case: no assertion library.; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp004-go-p10"
+label = "positive"
+language = "go"
+file = "go/p10_false_literal_beside_real_test.go"
+path = "feature/flags_test.go"
+origin = "authored"
+note = "assert.False(t, false, msg), the registry's own constant example, beside real Enabled/Len checks."
+
+[[case]]
+id = "cp004-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_testify_true_under_test_test.go"
+path = "assert/assertions_test.go"
+origin = "real"
+source = "https://github.com/stretchr/testify/blob/87a7b9d57689f6579db2da795ab8deeab29cb724/assert/assertions_test.go#L900-L924"
+license = "MIT"
+note = "testify's own tests: True(mockT, true) / False(mockT, false) are the functions under test, called with a mock T, and their return values are checked with t.Error; True(mockT, false) is expected to return false. Tests verbatim; package line and `import \"testing\"` added (the real file has a larger import block)."
+
+[[case]]
+id = "cp004-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_want_vs_got_similar_names_test.go"
+path = "tokenize/split_test.go"
+origin = "authored"
+note = "Stdlib if-checks comparing want/got and wantLen/gotLen: similar names, different values."
+
+[[case]]
+id = "cp004-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_random_draws_not_equal_test.go"
+path = "session/id_test.go"
+origin = "authored"
+note = "assert.NotEqual(t, NewID(), NewID()): identical text, but two random calls; the registry's false_positives names this as not a real defect."
+
+[[case]]
+id = "cp004-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_named_status_constant_test.go"
+path = "api/healthz_test.go"
+origin = "authored"
+note = "assert.Equal(t, http.StatusOK, rec.Code): a named constant against a recorded value; no constant-only or self comparison."
+
+[[case]]
+id = "cp004-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_bool_var_from_lookup_test.go"
+path = "cache/cache_test.go"
+origin = "authored"
+note = "require.True(t, ok) / assert.False(t, ok): True/False on a computed comma-ok variable, the shape the real p01 bug was meant to have."
+
+[[case]]
+id = "cp004-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_fail_in_default_branch_test.go"
+path = "shapes/kind_test.go"
+origin = "authored"
+note = "assert.Fail in a type-switch default arm always fails when reached; it is not an assertion that cannot fail."
+
+[[case]]
+id = "cp004-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_literal_expected_bool_test.go"
+path = "validate/email_test.go"
+origin = "authored"
+note = "assert.Equal(t, true, IsEmail(...)): literal expected value against a computed call, plus a map-driven loop."
+
+[[case]]
+id = "cp004-go-n08"
+label = "negative"
+language = "go"
+file = "go/n08_parallel_constant_asserts_test.go"
+path = "testutil/assert/compat_race_test.go"
+origin = "real"
+source = "https://github.com/gookit/goutil/blob/4dad069f013265beadb9844bd75b4982f2dd5c94/testutil/assert/compat_race_test.go#L1-L21"
+license = "MIT"
+note = "Hard case: race test of the gookit assert package itself (run with -race). assert.Eq(t, j, j), assert.True(t, true) and assert.NoErr(t, nil) have constant/self arguments, but the assertion functions are the code under test (they must not write shared config), so they are not checks that cannot fail. Decided negative like other tests of an assertion library. Whole file verbatim."
+
+
+# ---- java ----
+
+[[case]]
+id = "cp004-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_block_exception_catch_true.java"
+path = "sentinel-core/src/test/java/com/alibaba/csp/sentinel/slots/block/flow/FlowPartialIntegrationTest.java"
+origin = "real"
+source = "https://github.com/alibaba/Sentinel/blob/a3f40ba8e900c8489bd520274739f17235a7721c/sentinel-core/src/test/java/com/alibaba/csp/sentinel/slots/block/flow/FlowPartialIntegrationTest.java#L16-L72"
+license = "Apache-2.0"
+note = "catch (BlockException e1) { assertTrue(true); } after a try whose assertTrue(false) is the real expect-to-throw check. Package, imports, setUp/tearDown and the first test verbatim; licence header and other tests dropped, closing brace added."
+
+[[case]]
+id = "cp004-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_no_throw_then_true.java"
+path = "api/src/test/java/com/alibaba/nacos/api/naming/utils/NamingUtilsTest.java"
+origin = "real"
+source = "https://github.com/alibaba/nacos/blob/bb3f67aa3324901345e0bf1e0ecf7bb461d2f41e/api/src/test/java/com/alibaba/nacos/api/naming/utils/NamingUtilsTest.java#L197-L238"
+license = "Apache-2.0"
+note = "Two `checkInstanceIsLegal(instance); assertTrue(true);` steps between real try/assertTrue(false)/catch assertEquals checks. Package/imports (L17-37) and one test method verbatim; other methods dropped, closing brace added."
+
+[[case]]
+id = "cp004-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_catch_iae_true.java"
+path = "server/src/test/java/com/alibaba/cobar/route/util/PermutationUtilTest.java"
+origin = "real"
+source = "https://github.com/alibaba/cobar/blob/bc36a14d4a3f8acc0db0b3b07a7db8d38afefda5/server/src/test/java/com/alibaba/cobar/route/util/PermutationUtilTest.java#L62-L75"
+license = "Apache-2.0"
+note = "JUnit 3 style junit.framework.Assert: assertTrue(true) in the expected-exception catch, assertFalse(true) (always fails) in the try and the Throwable catch. Package/imports/class line (L19-30) plus the method; the other test method dropped."
+
+[[case]]
+id = "cp004-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_linter_placate_true.java"
+path = "javatests/com/google/re2j/MatcherTest.java"
+origin = "real"
+source = "https://github.com/google/re2j/blob/52936c68c56c43c8bff91a5ce381f0d4296bc676/javatests/com/google/re2j/MatcherTest.java#L161-L192"
+license = "BSD-3-Clause"
+note = "assertTrue(true) in catch blocks ('Linter complains on empty catch block'), with fail() as the real check in the try. Three methods verbatim; package, the assertTrue/fail static imports and the class header kept, other imports and methods dropped."
+
+[[case]]
+id = "cp004-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_assertj_self_is_equal_to.java"
+path = "src/test/java/com/example/orders/OrderTotalsTest.java"
+origin = "authored"
+note = "AssertJ fluent self-comparison assertThat(total).isEqualTo(total), beside a real hasSize check."
+
+[[case]]
+id = "cp004-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_junit4_message_self_equals.java"
+path = "src/test/java/org/example/csv/CsvReaderTest.java"
+origin = "authored"
+note = "JUnit 4 three-argument assertEquals(\"msg\", expected, expected), the registry's own example shape; rows are only checked non-null."
+
+[[case]]
+id = "cp004-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_assert_not_equals_literals.java"
+path = "src/test/java/io/example/ids/Base62Test.java"
+origin = "authored"
+note = "@ParameterizedTest with a real assertEquals per row plus assertNotEquals(\"base62\", \"base64\") on two distinct literals."
+
+[[case]]
+id = "cp004-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_hamcrest_true_is_true.java"
+path = "src/test/java/com/acme/mail/TemplateRendererTest.java"
+origin = "authored"
+note = "Hamcrest assertThat(true, is(true)): constant actual and matcher, beside a real hasItem check."
+
+[[case]]
+id = "cp004-java-p09"
+label = "positive"
+language = "java"
+file = "java/p09_assert_null_null_in_lambda.java"
+path = "src/test/java/dev/sample/cache/LruCacheTest.java"
+origin = "authored"
+note = "assertNull(null, msg) inside an assertAll lambda (meant cache.get(\"b\")); sibling lambdas have real assertEquals."
+
+[[case]]
+id = "cp004-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_bugchecker_textblock_source.java"
+path = "core/src/test/java/com/google/errorprone/bugpatterns/MissingFailTest.java"
+origin = "real"
+source = "https://github.com/google/error-prone/blob/09ede2ccda0edb6e859323abbb748f969cae5067/core/src/test/java/com/google/errorprone/bugpatterns/MissingFailTest.java#L16-L182"
+license = "Apache-2.0"
+note = "Assert.assertTrue(true) appears only inside a Java text block passed to CompilationTestHelper as checker input; it is never executed. Lines 16-115 and 174-182 kept (the middle of the text block dropped), closing brace added."
+
+[[case]]
+id = "cp004-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_junit_emulation_assert_true.java"
+path = "junit/emul/javatests/org/junit/AssertTest.java"
+origin = "real"
+source = "https://github.com/google/j2cl/blob/de2ed2e051e39241826d2b0e8ba61ff67b368e3c/junit/emul/javatests/org/junit/AssertTest.java#L204-L220"
+license = "Apache-2.0"
+note = "Hard case: tests of j2cl's JUnit emulation. Assert.assertTrue(true) is the code under test (it must not throw), and the sibling tests expect assertTrue(false) to throw; the assertion API itself is the subject, so a broken implementation fails the test. Package/imports/fields (L16-28) and three methods kept, closing brace added."
+
+[[case]]
+id = "cp004-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_hash_codes_of_equal_objects.java"
+path = "src/test/java/com/example/geo/PointTest.java"
+origin = "authored"
+note = "assertEquals(a, b) and assertEquals(a.hashCode(), b.hashCode()) on two distinct instances; assertNotSame(a, b) confirms they differ."
+
+[[case]]
+id = "cp004-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_clock_reads_differ.java"
+path = "src/test/java/com/example/time/MonotonicClockTest.java"
+origin = "authored"
+note = "assertThat(clock.tick()).isNotEqualTo(clock.tick()): textually identical side-effecting calls; the registry's false_positives names this as not a real defect."
+
+[[case]]
+id = "cp004-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_fail_after_expected_throw.java"
+path = "src/test/java/org/example/parser/ExpressionParserTest.java"
+origin = "authored"
+note = "try { ...; fail(\"expected ParseException\") } catch { assertEquals(6, e.getOffset()) }: the correct form of the pattern the real positives get wrong."
+
+[[case]]
+id = "cp004-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_boolean_literal_expected.java"
+path = "src/test/java/com/example/flags/RolloutTest.java"
+origin = "authored"
+note = "assertEquals(false, computed) and assertTrue(!computed): boolean literal or negation only on one side."
+
+[[case]]
+id = "cp004-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_named_constants_expected.java"
+path = "src/test/java/com/example/http/LimitsTest.java"
+origin = "authored"
+note = "assertEquals(8192, Limits.MAX_HEADER_BYTES) pins a production constant that can change; not literal-vs-literal."
+
+# ---- kotlin ----
+
+[[case]]
+id = "cp004-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_fail_caught_by_throwable.kt"
+path = "src/jsTest/kotlin/trees.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.html/blob/a7a4d668c769539fa6cc3a904096da822e708748/src/jsTest/kotlin/trees.kt#L142-L156"
+license = "Apache-2.0"
+note = "try { ...; fail(...) } catch (expected: Throwable) { assertTrue(true) }: the catch-arm assertion is constant (and catching Throwable also swallows fail()'s AssertionError). Package line, the imports the method needs, class header and one test method verbatim; closing brace added."
+
+[[case]]
+id = "cp004-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_fold_success_true.kt"
+path = "commonskmm/src/androidHostTest/kotlin/org/dhis2/commons/validation/validators/FieldMaskValidatorTest.kt"
+origin = "real"
+source = "https://github.com/dhis2/dhis2-android-capture-app/blob/1657a145a160f29e5a91775fe3bbf57d3c315ae9/commonskmm/src/androidHostTest/kotlin/org/dhis2/commons/validation/validators/FieldMaskValidatorTest.kt#L1-L35"
+license = "BSD-3-Clause"
+note = "Result.fold({ assertTrue(true) }, { assertTrue(false) }) in lambdas: the success lambda is constant, the failure lambda is a real (always-failing) check. First 35 lines verbatim, closing brace added."
+
+[[case]]
+id = "cp004-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_try_true_catch_false.kt"
+path = "core/src/commonTest/kotlin/org/islandoftex/arara/core/session/SessionTest.kt"
+origin = "real"
+source = "https://github.com/islandoftex/arara/blob/68aaf3e7047f6d3b43433bf38a00b25a005e5231/core/src/commonTest/kotlin/org/islandoftex/arara/core/session/SessionTest.kt#L70-L80"
+license = "BSD-3-Clause"
+note = "try { Session.remove(\"A\"); assertTrue(true) } catch (_: AraraException) { assertTrue(false) }. Package/imports/class (L2-11) and one method; licence comment and other tests dropped, closing brace added."
+
+[[case]]
+id = "cp004-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_sweep_does_not_throw.kt"
+path = "landscapist-core/src/commonTest/kotlin/com/skydoves/landscapist/core/cache/TwoTierMemoryCacheTest.kt"
+origin = "real"
+source = "https://github.com/skydoves/landscapist/blob/44a34c4f922602b4f0c223c1ea70c87a750eb14b/landscapist-core/src/commonTest/kotlin/com/skydoves/landscapist/core/cache/TwoTierMemoryCacheTest.kt#L222-L233"
+license = "Apache-2.0"
+also = ["CP003"]
+note = "'this only checks the sweep does not throw' then assertTrue(true), the only assertion (CP003 too). Backtick-named test; package, two imports and class header kept, helpers (createCache etc.) dropped."
+
+[[case]]
+id = "cp004-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_same_expression_both_sides.kt"
+path = "okio/src/commonTest/kotlin/okio/PathTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/commonTest/kotlin/okio/PathTest.kt#L480-L486"
+license = "Apache-2.0"
+note = "Hard case: the first two assertEquals compare textually identical pure expressions (\"C:\\\\x\\\\y...\".toPath() on both sides), so they cannot fail; the next two (normalize = true against a different literal) are real. Package, used imports, class header and the method verbatim."
+
+[[case]]
+id = "cp004-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_equals_reflexive_self.kt"
+path = "okio/src/commonTest/kotlin/okio/ByteStringTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/commonTest/kotlin/okio/ByteStringTest.kt#L189-L195"
+license = "Apache-2.0"
+note = "Hard case: assertEquals(byteString, byteString) in an equals test (reflexivity), beside real equals/notEquals checks. The definition lists self-comparisons as tautological; decided positive by that plain reading even though it calls ByteString.equals. testBalloon DSL (val X by testSuite { test(\"...\") { } }), not @Test. Kept the testSuite/for/testSuite nesting and the one test verbatim, used imports only, closers added."
+
+[[case]]
+id = "cp004-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_kotest_should_be_self.kt"
+path = "src/test/kotlin/com/example/wallet/TransferSpec.kt"
+origin = "authored"
+note = "Kotest infix `receipt shouldBe receipt` (self-comparison) in a StringSpec, beside a real shouldHaveSize."
+
+[[case]]
+id = "cp004-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_assert_not_equals_literals.kt"
+path = "src/test/kotlin/org/example/http/RouteTableTest.kt"
+origin = "authored"
+note = "kotlin.test assertNotEquals(\"GET\", \"POST\") on distinct literals, beside a real assertEquals. Backtick test name."
+
+[[case]]
+id = "cp004-kotlin-p09"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p09_constant_inequality_in_runtest.kt"
+path = "src/test/kotlin/dev/sample/sync/DebouncerTest.kt"
+origin = "authored"
+note = "assertTrue(0 < 50, msg) compares two literals inside a runTest coroutine test, beside a real call-count check."
+
+[[case]]
+id = "cp004-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_test_sources_in_raw_strings.kt"
+path = "intellij-plugin/Edu-Kotlin/testSrc/com/jetbrains/edu/kotlin/slow/checker/KtExecutedTestsInfoTest.kt"
+origin = "real"
+source = "https://github.com/JetBrains/educational-plugin/blob/bbb17af695ed016dbb7a6fb4896fc7dff7170a78/intellij-plugin/Edu-Kotlin/testSrc/com/jetbrains/edu/kotlin/slow/checker/KtExecutedTestsInfoTest.kt#L1-L103"
+license = "Apache-2.0"
+note = "Assert.assertTrue(true) / assertFalse(true) / @Ignore appear only inside raw-string course fixtures (\"\"\"...\"\"\") that the checker test compiles and runs as student code. Whole file verbatim."
+
+[[case]]
+id = "cp004-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_parsed_literals_not_equal.kt"
+path = "okio/src/commonTest/kotlin/okio/PathTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/commonTest/kotlin/okio/PathTest.kt#L488-L492"
+license = "Apache-2.0"
+note = "assertNotEquals(\"/a\".toPath(), \"\\\\b\".toPath()): distinct literals, but each passes through toPath() and the assertion checks Path equality, so it can fail. Package, used imports, class header and the method verbatim."
+
+[[case]]
+id = "cp004-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_buffers_not_equal_then_equal.kt"
+path = "okio/src/jvmTest/kotlin/okio/BufferTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/BufferTest.kt#L449-L459"
+license = "Apache-2.0"
+note = "assertNotEquals(a, b) / assertEquals(a, b) and their hashCodes on two different buffers. Package, used imports, class header and the method verbatim."
+
+[[case]]
+id = "cp004-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_kotest_should_be_true_computed.kt"
+path = "src/test/kotlin/com/example/auth/PasswordPolicyTest.kt"
+origin = "authored"
+note = "Kotest `computed shouldBe true` / `shouldBe false`: literal only on the expected side."
+
+[[case]]
+id = "cp004-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_random_uuids_differ.kt"
+path = "src/test/kotlin/com/example/ids/RequestIdTest.kt"
+origin = "authored"
+note = "assertNotEquals(RequestId.next(), RequestId.next()): identical text, side-effecting calls; the registry's false_positives names this as not a real defect."
+
+[[case]]
+id = "cp004-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_fail_in_when_else.kt"
+path = "src/test/kotlin/org/example/parse/TokenTest.kt"
+origin = "authored"
+note = "fail(...) in a when-else branch always fails when reached; the real branch asserts the parsed value."
+
+[[case]]
+id = "cp004-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_named_constant_expected.kt"
+path = "src/test/kotlin/com/example/net/ClientConfigTest.kt"
+origin = "authored"
+note = "assertEquals(30_000L, ClientConfig.DEFAULT_TIMEOUT_MS) pins a production constant that can change; not literal-vs-literal."
+
+# ---- csharp ----
+
+[[case]]
+id = "cp004-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_after_not_null_true.cs"
+path = "unit/Errors/ErrorTests.cs"
+origin = "real"
+source = "https://github.com/ThreeMammals/Ocelot/blob/45d31fe7f158d5cf6dc927f7cdfb8e2e5aafdeed/unit/Errors/ErrorTests.cs#L107-L118"
+license = "MIT"
+note = "Assert.True(true) 'If we got here, properties are read-only' after Assert.NotNull checks. File-scoped namespace, the nested TestError class (L1-16) and one [Fact] verbatim; other facts dropped."
+
+[[case]]
+id = "cp004-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_no_throw_then_true.cs"
+path = "QrCodeGeneratorTest/ObjectsTest.cs"
+origin = "real"
+source = "https://github.com/manuelbl/QrCodeGenerator/blob/56ff55d58e8298b1fc0ff8a5b73e448ab374398c/QrCodeGeneratorTest/ObjectsTest.cs#L1-L27"
+license = "MIT"
+also = ["CP003"]
+note = "RequireNonNull_Succeeds: call then Assert.True(true), its only assertion (CP003 for that fact); the sibling fact uses Assert.Throws. Whole file verbatim."
+
+[[case]]
+id = "cp004-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_ctor_load_xunit_true.cs"
+path = "src/Compilers/Core/CodeAnalysisTest/CompilerResolverTests.cs"
+origin = "real"
+source = "https://github.com/dotnet/roslyn/blob/73470d978c7389401c92365a7161ebe6efef58ba/src/Compilers/Core/CodeAnalysisTest/CompilerResolverTests.cs#L6-L38"
+license = "MIT"
+note = "Hard case: Assert.True(true) in a test-class constructor, used only to force xUnit assemblies to load ('Ensure that Xunit dependencies are loaded'). It checks nothing and cannot fail; positive by the plain definition even though its purpose is a side effect. Usings, namespace, properties and constructor verbatim; the surrounding #if NET and the test methods dropped, closing brace added."
+
+[[case]]
+id = "cp004-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_fluent_true_should_be_true.cs"
+path = "CommandDotNet.DocExamples/Commands/Commands/Commands_CalculatorTests.cs"
+origin = "real"
+source = "https://github.com/bilal-fazlani/commanddotnet/blob/0a413721d2705917a4e4c3581c5e43aa79c0fb84/CommandDotNet.DocExamples/Commands/Commands/Commands_Calculator.cs#L1-L38"
+license = "MIT"
+also = ["CP003"]
+note = "Expression-bodied NUnit test `=> true.Should().BeTrue();` (FluentAssertions on a literal), the only assertion (CP003 too). Whole file verbatim. Original file name Commands_Calculator.cs; the case path adds a Tests suffix so the file is analysed as a test file (it is an NUnit [TestFixture] in a docs-examples project)."
+
+[[case]]
+id = "cp004-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_xunit_self_equal.cs"
+path = "tests/Acme.Pricing.Tests/DiscountCalculatorTests.cs"
+origin = "authored"
+note = "xUnit [Theory]: Assert.Equal(expected, expected) self-comparison (meant actual), beside a real InRange check."
+
+[[case]]
+id = "cp004-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_nunit_constraint_constant.cs"
+path = "tests/Contoso.Inventory.Tests/StockLevelTests.cs"
+origin = "authored"
+note = "NUnit constraint model Assert.That(true, Is.True, msg), beside a real Assert.That(stock.NeedsReorder, Is.True)."
+
+[[case]]
+id = "cp004-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_mstest_are_equal_literals.cs"
+path = "tests/Fabrikam.Text.Tests/WordCounterTests.cs"
+origin = "authored"
+note = "MSTest Assert.AreEqual(2, 2) compares two literals (meant count); weak real IsTrue(count > 0) beside it."
+
+[[case]]
+id = "cp004-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_not_equal_distinct_literals.cs"
+path = "tests/Northwind.Api.Tests/ETagTests.cs"
+origin = "authored"
+note = "async xUnit fact: Assert.NotEqual(\"\\\"v1\\\"\", \"\\\"v2\\\"\") compares distinct string literals as unequal (meant before.ETag vs after.ETag); NotNull checks beside it."
+
+[[case]]
+id = "cp004-csharp-p09"
+label = "positive"
+language = "csharp"
+file = "csharp/p09_fluent_self_should_be.cs"
+path = "tests/Shop.Orders.Tests/OrderMapperTests.cs"
+origin = "authored"
+note = "FluentAssertions dto.Should().BeEquivalentTo(dto): self-comparison through a fluent chain, beside a real HaveCount check."
+
+[[case]]
+id = "cp004-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_assertion_library_under_test.cs"
+path = "src/should.Facts/Core/TrueTests.cs"
+origin = "real"
+source = "https://github.com/erichexter/Should/blob/e1c349a2e81243135c99ac2f056066f952726968/src/should.Facts/Core/TrueTests.cs#L1-L22"
+license = "Apache-2.0"
+note = "Tests of the Should assertion library: `Assert` is aliased to Should.Core.Assertions.Assert, so Assert.True(true) exercises the code under test (must not throw), and the sibling fact checks Assert.True(false) throws TrueException. Whole file verbatim."
+
+[[case]]
+id = "cp004-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_same_reference_singleton.cs"
+path = "tests/Acme.Hosting.Tests/ServiceRegistrationTests.cs"
+origin = "authored"
+note = "Assert.Same(first, second) on two resolutions from the container: different bindings, checks singleton lifetime."
+
+[[case]]
+id = "cp004-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_new_guid_not_equal.cs"
+path = "tests/Acme.Ids.Tests/CorrelationIdTests.cs"
+origin = "authored"
+note = "Assert.NotEqual(CorrelationId.New(), CorrelationId.New()): identical text, side-effecting calls; the registry's false_positives names this as not a real defect."
+
+[[case]]
+id = "cp004-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_bool_literal_expected_computed.cs"
+path = "tests/Contoso.Validation.Tests/IbanValidatorTests.cs"
+origin = "authored"
+note = "NUnit [TestCase] with AreEqual(expected, computed) and Assert.That(computed, Is.EqualTo(true)): literal only on the expected side."
+
+[[case]]
+id = "cp004-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_assert_fail_in_catch_all.cs"
+path = "tests/Fabrikam.Parsing.Tests/DateParserTests.cs"
+origin = "authored"
+note = "Assert.Fail after the call that should throw (always fails when reached) and a real StringAssert in the catch."
+
+[[case]]
+id = "cp004-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_named_constant_expected.cs"
+path = "tests/Acme.Net.Tests/RetryPolicyTests.cs"
+origin = "authored"
+note = "Assert.Equal(3, RetryPolicy.DefaultMaxAttempts) pins a production constant that can change; not literal-vs-literal."
+
+[[case]]
+id = "cp004-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_verbatim_string_contains_assert.cs"
+path = "tests/Acme.Scaffolding.Tests/TestStubGeneratorTests.cs"
+origin = "authored"
+note = "\"Assert.True(true); // TODO\" appears only inside a verbatim string checked against generator output with Assert.Contains."
+
+[[case]]
+id = "cp004-csharp-n08"
+label = "negative"
+language = "csharp"
+file = "csharp/n08_custom_should_be_true_on_result.cs"
+path = "src/FluentValidation.Tests/InclusiveBetweenValidatorTests.cs"
+origin = "real"
+source = "https://github.com/FluentValidation/FluentValidation/blob/5903fa65863ec66dabf10646b9c09b33130a03e8/src/FluentValidation.Tests/InclusiveBetweenValidatorTests.cs#L19-L43"
+license = "Apache-2.0"
+note = "result.IsValid.ShouldBeTrue() / ShouldBeFalse() (project helpers in TestExtensions.cs) on a computed validation result, the near miss of true.Should().BeTrue(). Namespace, usings, constructor and the first two facts verbatim; closing brace added."
+
+# ---- ruby ----
+
+[[case]]
+id = "cp004-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_rescue_assert_true_message.rb"
+path = "test/netrc_test.rb"
+origin = "real"
+source = "https://github.com/heroku/netrc/blob/1e942b83281ea0f916c0a9b832d405ff7baba96a/test/netrc_test.rb#L100-L111"
+license = "MIT"
+note = "Minitest method with method-level rescue: `assert false, msg` after the call that should raise, `rescue Netrc::Error; assert true, \"\"` (constant). require/class lines (L1-4) and one method verbatim; setup and other tests dropped, closing `end` added."
+
+[[case]]
+id = "cp004-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_silence_then_assert_true.rb"
+path = "test/safely_test.rb"
+origin = "real"
+source = "https://github.com/ankane/safely/blob/e5ebde473c857fc15bd1a9e6da444357c7603e75/test/safely_test.rb#L47-L50"
+license = "MIT"
+also = ["CP003"]
+note = "test_silence: safely(...) { raise } then `assert true`, the only assertion (CP003 too). require/class lines (L1-3) and the method verbatim, closing `end` added."
+
+[[case]]
+id = "cp004-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_begin_rescue_assert_true.rb"
+path = "test/matchers_test.rb"
+origin = "real"
+source = "https://github.com/rmm5t/strip_attributes/blob/f8ef8e1712fb97734f7cad482ea078fe90d8457a/test/matchers_test.rb#L95-L111"
+license = "MIT"
+note = "minitest/spec `it` blocks: begin; assert_must ...; assert false; rescue; assert true; end. The rescue-arm assertion is constant; assert false is the real check (Minitest::Assertion is not a StandardError, so it escapes the bare rescue). requires, describe/include lines and two examples verbatim; mock model class and other examples dropped."
+
+[[case]]
+id = "cp004-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_rescue_in_example_true.rb"
+path = "spec/requests/site_admin/messages_spec.rb"
+origin = "real"
+source = "https://github.com/etewiah/property_web_builder/blob/34ed1756762bf3d4ba55b4eabda93e798e9ca6aa/spec/requests/site_admin/messages_spec.rb#L114-L132"
+license = "MIT"
+note = "RSpec example with a block-level rescue: real have_http_status(:not_found) expectation, then `rescue ActiveRecord::RecordNotFound; expect(true).to be true`. require and describe lines plus the context verbatim; other contexts dropped, closing `end` added."
+
+[[case]]
+id = "cp004-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_working_environment_true.rb"
+path = "spec/dspy_spec.rb"
+origin = "real"
+source = "https://github.com/vicentereig/dspy.rb/blob/39c6a9fca2305efd1a66f1a173b999b05fadaee5/spec/dspy_spec.rb#L1-L13"
+license = "MIT"
+also = ["CP003"]
+note = "'has a working test environment' with only expect(true).to be true (that example is also assertionless); the sibling example has a real expectation. First describe block verbatim, outer `end` added."
+
+[[case]]
+id = "cp004-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_minitest_self_assert_equal.rb"
+path = "test/models/invoice_number_test.rb"
+origin = "authored"
+note = "Rails test DSL: assert_equal expected, expected (paren-less, meant second), beside a real assert_match."
+
+[[case]]
+id = "cp004-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_rspec_eq_self.rb"
+path = "spec/services/slugger_spec.rb"
+origin = "authored"
+note = "RSpec named subject: expect(slug).to eq(slug) self-comparison, beside a real start_with."
+
+[[case]]
+id = "cp004-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_refute_equal_literals.rb"
+path = "test/semver_compare_test.rb"
+origin = "authored"
+note = "refute_equal \"1.0.0-rc.1\", \"1.0.0\" compares distinct literals as unequal, beside a real assert_operator."
+
+[[case]]
+id = "cp004-ruby-p09"
+label = "positive"
+language = "ruby"
+file = "ruby/p09_assert_nil_nil_and_refute_false.rb"
+path = "test/session_store_test.rb"
+origin = "authored"
+note = "assert_nil nil and refute false, \"...\" (constants) inside a Timecop block; real assert_equal on the size afterwards."
+
+[[case]]
+id = "cp004-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_heredoc_spec_source.rb"
+path = "spec/rubocop/cli/autocorrect_spec.rb"
+origin = "real"
+source = "https://github.com/rubocop/rubocop-rspec/blob/2f7b251b8a015f995e51275eb33154e6a184651f/spec/rubocop/cli/autocorrect_spec.rb#L97-L134"
+license = "MIT"
+note = "expect(true).to be true appears only inside <<~RUBY heredocs: the spec file written to disk for RuboCop to autocorrect and the expected output. Header lines 1-9 and one context (L97-134) verbatim, outer `end` added."
+
+[[case]]
+id = "cp004-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_framework_inner_test_assert_true.rb"
+path = "test/hooks.test.rb"
+origin = "real"
+source = "https://github.com/yippee-fun/quickdraw/blob/b0105055c33a46ab3c944fcc012a82abe673beea/test/hooks.test.rb#L1-L24"
+license = "MIT"
+note = "Tests of the Quickdraw test framework: `assert true` is the body of an inner test that assert_test(passes: 1) runs and checks, i.e. framework input under test; the outer test asserts the hook order. Lines 1-24 verbatim, class `end` added."
+
+[[case]]
+id = "cp004-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_two_new_objects_not_equal.rb"
+path = "spec/models/money_spec.rb"
+origin = "authored"
+note = "not_to eq between Money values built from different arguments, and eq between two different constructors; distinct literals are inputs, not the compared values."
+
+[[case]]
+id = "cp004-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_literal_expected_value.rb"
+path = "test/models/user_test.rb"
+origin = "authored"
+note = "assert_equal true, user.admin?: boolean literal as the expected value against a computed predicate."
+
+[[case]]
+id = "cp004-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_random_tokens_differ.rb"
+path = "spec/models/api_token_spec.rb"
+origin = "authored"
+note = "expect(ApiToken.generate).not_to eq(ApiToken.generate): identical text, side-effecting calls; the registry's false_positives names this as not a real defect."
+
+[[case]]
+id = "cp004-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_flunk_when_no_error.rb"
+path = "test/config_loader_test.rb"
+origin = "authored"
+note = "flunk after the call that should raise (always fails when reached) and a real assert_includes in the rescue: the correct form of the real positives' pattern."
+
+[[case]]
+id = "cp004-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_dup_is_not_same.rb"
+path = "test/settings_test.rb"
+origin = "authored"
+note = "refute_same original, copy where copy = original.dup: two bindings; checks a deep copy."

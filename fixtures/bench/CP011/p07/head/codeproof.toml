@@ -1,0 +1,14 @@
+[project]
+name = "customs"
+test_command = "true"
+
+[[requirements]]
+id = "CUS-02"
+title = "Customs forms are required above the de-minimis value"
+criticality = "high"
+files = ["src/Shipping/CustomsDeclaration.cs"]
+tests = ["CUS-02"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 70.0

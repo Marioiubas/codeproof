@@ -1,0 +1,1545 @@
+rule = "CP003"
+
+# Reading of the definition: CP003 = "Active tests with zero non-tautological assertions".
+# - A test whose only assertions are tautological (assert!(true), assertTrue(true), expect(true).toBe(true))
+#   has zero non-tautological assertions, so it IS a CP003 positive (and also a CP004 positive: also = ["CP004"]).
+# - Exception expectations (should_panic, assertThrows, pytest.raises, expect { }.to raise_error), snapshot/golden
+#   comparisons, assertions made inside a helper the test calls, panics/fail() on the wrong branch, and property
+#   tests returning a bool checked by the framework are assertions, so such tests are negatives.
+# - Tests that are not active (ignored / skipped / disabled) are negatives for CP003 even when assertionless
+#   (they carry also = ["CP002"]).
+# - A test that only proves "it compiles" or "it does not throw" still has zero assertions: positive.
+
+# ---------------------------------------------------------------- rust
+
+[[case]]
+id = "cp003-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_mut_arg_all.rs"
+path = "tests/builder/tests.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/tests.rs#L416-L428"
+license = "MIT"
+note = "Mutates every argument but never checks the result; only failure mode is a panic. Added 'use super::utils;' from the file header."
+
+[[case]]
+id = "cp003-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_build_recurses.rs"
+path = "tests/builder/tests.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/tests.rs#L476-L490"
+license = "MIT"
+note = "Regression test that only calls cmd.build(); no assertion (relies on internal debug_asserts not panicking). Added 'use clap::Command;'."
+
+[[case]]
+id = "cp003-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_send_sync_compile_only.rs"
+path = "clap_builder/src/builder/arg_group.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/clap_builder/src/builder/arg_group.rs#L589-L593"
+license = "MIT"
+note = "Compile-time Send+Sync check inside #[cfg(test)] mod; the test body has zero assertions, so by the plain definition it is assertionless (hard case: the check is the trait bound). Wrapped in the original '#[cfg(test)] mod test { use super::*; }' enclosing module, other tests dropped."
+
+[[case]]
+id = "cp003-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_lifetimes_compile_only.rs"
+path = "test_suite/tests/test_borrow.rs"
+origin = "real"
+source = "https://github.com/serde-rs/serde/blob/0233d417233589e5429d6235cacdb93d738d543a/test_suite/tests/test_borrow.rs#L165-L196"
+license = "MIT"
+note = "Test only declares types and nested fns (compile-time lifetime check); executes nothing and asserts nothing. The unwrap() calls are inside never-called nested fns. Imports added."
+
+[[case]]
+id = "cp003-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_rstest_cases.rs"
+path = "tests/slug.rs"
+origin = "authored"
+note = "#[rstest] parameterised test receives an expected value but only prints it; no assertion."
+
+[[case]]
+id = "cp003-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_proptest_no_prop_assert.rs"
+path = "tests/ringbuf_props.rs"
+origin = "authored"
+note = "Test declared inside proptest!{} with no prop_assert*/assert*; only checks that nothing panics."
+
+[[case]]
+id = "cp003-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_tokio_discarded_result.rs"
+path = "tests/relay.rs"
+origin = "authored"
+also = ["CP012"]
+note = "#[tokio::test(...)] with options; result of forward() discarded with let _ (also an ignored production return). .expect() on setup is not an assertion about behaviour."
+
+[[case]]
+id = "cp003-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_only_tautology.rs"
+path = "tests/ledger_transfer.rs"
+origin = "authored"
+also = ["CP004"]
+note = "Only assertion is assert!(true): zero non-tautological assertions, so positive per definition."
+
+[[case]]
+id = "cp003-rust-p09"
+label = "positive"
+language = "rust"
+file = "rust/p09_test_case_debug_only.rs"
+path = "tests/offsets.rs"
+origin = "authored"
+note = "#[test_case] cases; both match arms only dbg!/eprintln!, the Err arm does not fail the test."
+
+[[case]]
+id = "cp003-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_should_panic.rs"
+path = "tests/builder/action.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/tests/builder/action.rs#L222-L233"
+license = "MIT"
+note = "No assert macro, but #[should_panic = msg] is an exception expectation with a checked message. Imports from file header."
+
+[[case]]
+id = "cp003-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_snapshot_helper.rs"
+path = "clap_complete/tests/testsuite/bash.rs"
+origin = "real"
+source = "https://github.com/clap-rs/clap/blob/275db34ea9ac56b0f07bba784ab77a535bb492cc/clap_complete/tests/testsuite/bash.rs#L13-L23"
+license = "MIT"
+note = "Golden-file snapshot comparison through the project helper common::assert_matches. Kept header imports, dropped cfg'd consts."
+
+[[case]]
+id = "cp003-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_local_helper_assert.rs"
+path = "test_suite/tests/test_de.rs"
+origin = "real"
+source = "https://github.com/serde-rs/serde/blob/0233d417233589e5429d6235cacdb93d738d543a/test_suite/tests/test_de.rs#L868-L873"
+license = "MIT"
+note = "Test body calls a local helper named 'test' that asserts via serde_test; helper copied from the same file (L154-L163) above the test. Imports trimmed; assert_de_tokens_ignore is defined elsewhere in the original file."
+
+[[case]]
+id = "cp003-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_match_panic.rs"
+path = "test_suite/tests/test_borrow.rs"
+origin = "real"
+source = "https://github.com/serde-rs/serde/blob/0233d417233589e5429d6235cacdb93d738d543a/test_suite/tests/test_borrow.rs#L127-L163"
+license = "MIT"
+note = "No assert macros; checks are match arms that panic!(\"expected ...\") on the wrong variant, which is an assertion. Imports added."
+
+[[case]]
+id = "cp003-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_ignored_smoke.rs"
+path = "tests/smtp_smoke.rs"
+origin = "authored"
+also = ["CP002"]
+note = "Assertionless, but #[ignore] makes it not an active test, which the definition requires."
+
+[[case]]
+id = "cp003-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_insta_snapshot.rs"
+path = "tests/format_manifest.rs"
+origin = "authored"
+note = "insta::assert_snapshot!/assert_debug_snapshot! are snapshot assertions."
+
+[[case]]
+id = "cp003-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_quickcheck_bool_property.rs"
+path = "tests/varint_props.rs"
+origin = "authored"
+note = "#[quickcheck] property returning bool: the framework fails the test when it returns false, so the returned comparison is the assertion."
+
+[[case]]
+id = "cp003-rust-n08"
+label = "negative"
+language = "rust"
+file = "rust/n08_ensure_with_result.rs"
+path = "tests/archive_order.rs"
+origin = "authored"
+note = "anyhow::ensure! in a Result-returning test fails the test with a message: an assertion without the word assert."
+
+# ---------------------------------------------------------------- python
+
+[[case]]
+id = "cp003-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_attribute_access.py"
+path = "tests/test_packages.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_packages.py#L1-L5"
+license = "Apache-2.0"
+note = "Bare attribute access; would only fail with AttributeError, nothing asserted. Other two sibling tests dropped."
+
+[[case]]
+id = "cp003-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_parametrized_unicode_get.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L946-L957"
+license = "Apache-2.0"
+also = ["CP012"]
+note = "@pytest.mark.parametrize test whose response is discarded and never checked. Wrapped in the original 'class TestRequests:' with imports; other methods dropped."
+
+[[case]]
+id = "cp003-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_unraised_assertion_error.py"
+path = "tests/test_helpers.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_helpers.py#L220-L225"
+license = "BSD-3-Clause"
+note = "AssertionError(...) is constructed but never raised, so the test cannot fail on the checked condition: zero real assertions. Wrapped in original class TestNoImports (docstring dropped); import added."
+
+[[case]]
+id = "cp003-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_proxy_close.py"
+path = "tests/client/test_proxies.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/client/test_proxies.py#L113-L120"
+license = "BSD-3-Clause"
+also = ["CP012"]
+note = "Network-marked (not skipped) test; response discarded, only checks nothing raises. PROXY_URL constant copied from L31; imports added."
+
+[[case]]
+id = "cp003-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_decompress_gzip.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L942-L944"
+license = "Apache-2.0"
+also = ["CP012"]
+note = "Decodes the body and discards it; no assertion on content. Wrapped in original class TestRequests; import added."
+
+[[case]]
+id = "cp003-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_unittest_assert_true_constant.py"
+path = "tests/test_invoices.py"
+origin = "authored"
+also = ["CP004"]
+note = "unittest method whose only assertion is self.assertTrue(True, msg): tautological, so zero non-tautological assertions -> positive."
+
+[[case]]
+id = "cp003-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_hypothesis_given_no_assert.py"
+path = "tests/test_parse_row.py"
+origin = "authored"
+note = "Hypothesis @given property with no assert; it only prints the parsed row."
+
+[[case]]
+id = "cp003-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_async_commented_out_assert.py"
+path = "tests/test_notifier.py"
+origin = "authored"
+note = "Async pytest test whose asserts are commented out; remaining code only prints."
+
+[[case]]
+id = "cp003-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_helper_assertions.py"
+path = "tests/test_config.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_config.py#L10-L29"
+license = "BSD-3-Clause"
+note = "Tests contain no assert themselves; they call module-level helper common_object_test which asserts. Imports trimmed to flask; config comment dropped."
+
+[[case]]
+id = "cp003-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_pytest_raises_only.py"
+path = "tests/models/test_url.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/models/test_url.py#L341-L348"
+license = "BSD-3-Clause"
+note = "Only check is the pytest.raises context manager: an exception expectation counts as an assertion. Imports from file header."
+
+[[case]]
+id = "cp003-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_view_common_test.py"
+path = "tests/test_views.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_views.py#L7-L38"
+license = "BSD-3-Clause"
+note = "Test body has no assert; it delegates to common_test which asserts responses. test_basic_view (L17-L25) dropped from the middle; imports trimmed."
+
+[[case]]
+id = "cp003-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_skipped_placeholder.py"
+path = "tests/test_parquet.py"
+origin = "authored"
+also = ["CP002"]
+note = "Assertionless but unconditionally skipped with @pytest.mark.skip: not an active test."
+
+[[case]]
+id = "cp003-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_snapshot_assert_match.py"
+path = "tests/test_report_render.py"
+origin = "authored"
+note = "pytest-snapshot snapshot.assert_match golden comparison is the assertion."
+
+[[case]]
+id = "cp003-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_pytest_fail_branch.py"
+path = "tests/test_cron.py"
+origin = "authored"
+note = "No assert statement; pytest.fail() in the except branch fails the test when parsing rejects a valid expression."
+
+[[case]]
+id = "cp003-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_unittest_assert_raises_ctx.py"
+path = "tests/test_keyring.py"
+origin = "authored"
+note = "assertRaisesRegex context manager is an exception expectation with message check."
+
+[[case]]
+id = "cp003-python-n08"
+label = "negative"
+language = "python"
+file = "python/n08_mock_assert_called.py"
+path = "tests/test_checkout.py"
+origin = "authored"
+note = "Only assertion is mock assert_called_once_with on a collaborator: an interaction assertion, so the test is not assertionless."
+
+# ---------------------------------------------------------------- go
+
+[[case]]
+id = "cp003-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_tree_catch_max_params_test.go"
+path = "tree_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/tree_test.go#L888-L892"
+license = "MIT"
+note = "Adds a route and checks nothing (only a panic would fail it). Package clause and testing import added."
+
+[[case]]
+id = "cp003-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_tree_invalid_params_type_test.go"
+path = "tree_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/tree_test.go#L1256-L1267"
+license = "MIT"
+also = ["CP012"]
+note = "getValue result discarded; test only guards against a slice-bounds panic, with no assertion. Package clause and import added."
+
+[[case]]
+id = "cp003-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_concurrent_registration_test.go"
+path = "domain_test.go"
+origin = "real"
+also = ["CP012"]
+source = "https://github.com/gofiber/fiber/blob/372e7b87820d5a9f491150cc4ddd5a327cb8a191/domain_test.go#L1930-L1951"
+license = "MIT"
+note = "Concurrency smoke test (meant for -race); no t.Error/require/assert at all. Package clause and imports added.; triage (v0.36): CP012 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp003-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_app_new_test.go"
+path = "app_test.go"
+origin = "real"
+also = ["CP012"]
+source = "https://github.com/gofiber/fiber/blob/372e7b87820d5a9f491150cc4ddd5a327cb8a191/app_test.go#L1335-L1342"
+license = "MIT"
+note = "Constructs two apps and registers routes; nothing is checked. Package clause and import added.; triage (v0.36): CP012 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp003-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_table_subtests_log_only_test.go"
+path = "money/round_test.go"
+origin = "authored"
+note = "Table-driven t.Run subtests carry a want field but only t.Logf it; t.Log is not an assertion."
+
+[[case]]
+id = "cp003-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_ignored_error_test.go"
+path = "store/reserve_test.go"
+origin = "authored"
+also = ["CP012"]
+note = "Result and error assigned to _ and never checked."
+
+[[case]]
+id = "cp003-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_only_tautological_testify_test.go"
+path = "queue/bounded_test.go"
+origin = "authored"
+also = ["CP004"]
+note = "Only assertion is assert.True(t, true): tautological, so zero non-tautological assertions."
+
+[[case]]
+id = "cp003-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_parallel_http_no_check_test.go"
+path = "api/healthz_test.go"
+origin = "authored"
+note = "Request error and status are inspected only to close the body; failure is never reported."
+
+[[case]]
+id = "cp003-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_helper_with_fatal_test.go"
+path = "args_test.go"
+origin = "real"
+source = "https://github.com/spf13/cobra/blob/7e347144575b042e329f09a3d14110197f6d293a/args_test.go#L129-L133"
+license = "Apache-2.0"
+note = "Test body has no t.Error; the helper noArgsWithArgs (copied from L55-L64 of the same file) fails the test. Licence header dropped; imports trimmed."
+
+[[case]]
+id = "cp003-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_route_conflict_helper_test.go"
+path = "tree_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/tree_test.go#L880-L886"
+license = "MIT"
+note = "Delegates to testRoutes, which t.Errorf's on unexpected/missing panics; testRoute type and helper copied from L716-L737 of the same file."
+
+[[case]]
+id = "cp003-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_assert_panics_test.go"
+path = "auth_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/auth_test.go#L38-L46"
+license = "MIT"
+note = "Only assert.Panics: an exception (panic) expectation is an assertion. Imports trimmed."
+
+[[case]]
+id = "cp003-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_check_helper_test.go"
+path = "bash_completions_test.go"
+origin = "real"
+source = "https://github.com/spf13/cobra/blob/7e347144575b042e329f09a3d14110197f6d293a/bash_completions_test.go#L279-L289"
+license = "Apache-2.0"
+note = "Asserts through helpers check (copied from L33-L37 of the same file) and assertNoErr (defined elsewhere in the package)."
+
+[[case]]
+id = "cp003-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_example_output_test.go"
+path = "semver/example_test.go"
+origin = "authored"
+note = "Go Example with an // Output: block: go test compares stdout with it, so it is a golden-output assertion despite having no t."
+
+[[case]]
+id = "cp003-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_skip_short_test.go"
+path = "e2e/failover_test.go"
+origin = "authored"
+also = ["CP002"]
+note = "Assertionless but unconditionally t.Skip'd: not an active test."
+
+[[case]]
+id = "cp003-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_golden_file_test.go"
+path = "render/invoice_test.go"
+origin = "authored"
+note = "Golden-file test: cmp.Diff against testdata with t.Errorf."
+
+[[case]]
+id = "cp003-go-n08"
+label = "negative"
+language = "go"
+file = "go/n08_fuzz_with_check_test.go"
+path = "base58/fuzz_test.go"
+origin = "authored"
+note = "Fuzz target (f.Fuzz) whose body fails on round-trip mismatch."
+
+# ---------------------------------------------------------------- java
+
+[[case]]
+id = "cp003-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_GsonBuilderTest.java"
+path = "gson/src/test/java/com/google/gson/GsonBuilderTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/GsonBuilderTest.java#L178-L186"
+license = "Apache-2.0"
+note = "Registers adapters for core types in a loop; nothing checked (passes unless an exception is thrown). NULL_TYPE_ADAPTER copied from L40-L51; class wrapper and imports added."
+
+[[case]]
+id = "cp003-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_TypeHierarchyAdapterTest.java"
+path = "gson/src/test/java/com/google/gson/functional/TypeHierarchyAdapterTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/TypeHierarchyAdapterTest.java#L139-L146"
+license = "Apache-2.0"
+note = "Builds a Gson into an 'unused' local and asserts nothing. Class wrapper and imports added; nested Manager/Employee types dropped."
+
+[[case]]
+id = "cp003-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_PerformanceTest.java"
+path = "gson/src/test/java/com/google/gson/metrics/PerformanceTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/metrics/PerformanceTest.java#L48-L58"
+license = "Apache-2.0"
+note = "Active @Test with an empty body (comment only), kept so JUnit does not complain. Other (disabled) benchmarks dropped; licence header removed."
+
+[[case]]
+id = "cp003-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_Lang1703Test.java"
+path = "src/test/java/org/apache/commons/lang3/reflect/Lang1703Test.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/reflect/Lang1703Test.java#L17-L35"
+license = "Apache-2.0"
+note = "Regression test that just calls TypeUtils.toString and discards it; would only fail via StackOverflowError. Whole file minus licence header."
+also = ["CP012"]
+
+[[case]]
+id = "cp003-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_AutoCloseablesTest.java"
+path = "src/test/java/org/apache/commons/lang3/AutoCloseablesTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/AutoCloseablesTest.java#L130-L135"
+license = "Apache-2.0"
+note = "Name claims 'swallowsExceptions' but nothing is asserted (e.g. that both closeables were closed). ThrowingCloseable nested class copied from L38-L50; other tests and imports trimmed."
+
+[[case]]
+id = "cp003-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_ShippingRateParameterizedTest.java"
+path = "src/test/java/com/acme/shipping/ShippingRateParameterizedTest.java"
+origin = "authored"
+note = "@ParameterizedTest with @CsvSource expected column that is only printed."
+
+[[case]]
+id = "cp003-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_SessionStoreTest.java"
+path = "src/test/java/com/acme/auth/SessionStoreTest.java"
+origin = "authored"
+also = ["CP004", "CP012"]
+note = "Only assertion is assertTrue(true, msg): tautological, so the test has zero non-tautological assertions.; triage (v0.36): CP012 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp003-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_ExportJobIT.java"
+path = "src/test/java/com/acme/reports/ExportJobIT.java"
+origin = "authored"
+note = "@RepeatedTest + @Timeout; the timeout bounds duration but nothing about the result is asserted, and the expected-failure exception is logged and ignored."
+
+[[case]]
+id = "cp003-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_JdkOptionalTest.java"
+path = "gson/src/test/java/com/google/gson/functional/JdkOptionalTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/JdkOptionalTest.java#L44-L52"
+license = "Apache-2.0"
+note = "Tests call private roundTrip helper (copied from L215-L222, reflective-factory branch dropped) that asserts with Truth."
+
+[[case]]
+id = "cp003-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_StrTokenizerTest.java"
+path = "src/test/java/org/apache/commons/lang3/text/StrTokenizerTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/text/StrTokenizerTest.java#L658-L662"
+license = "Apache-2.0"
+note = "Test delegates to non-@Test helper testEmpty (copied from L676-L683), which asserts. checkClone defined elsewhere in the class."
+
+[[case]]
+id = "cp003-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_AutoCloseablesPropagateTest.java"
+path = "src/test/java/org/apache/commons/lang3/AutoCloseablesTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/AutoCloseablesTest.java#L80-L86"
+license = "Apache-2.0"
+note = "assertThrows exception expectation plus assertEquals on the cause. ThrowingCloseable copied from the same file; other members trimmed."
+
+[[case]]
+id = "cp003-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_LegacyParserTest.java"
+path = "src/test/java/com/acme/legacy/LegacyParserTest.java"
+origin = "authored"
+note = "JUnit 4 @Test(expected = ...) is an exception expectation, so the body needs no assert."
+
+[[case]]
+id = "cp003-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_KafkaBridgeTest.java"
+path = "src/test/java/com/acme/bridge/KafkaBridgeTest.java"
+origin = "authored"
+also = ["CP002"]
+note = "Assertionless, but @Disabled: not an active test."
+
+[[case]]
+id = "cp003-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_AuditListenerTest.java"
+path = "src/test/java/com/acme/audit/AuditListenerTest.java"
+origin = "authored"
+note = "Mockito verify(...) with an argThat matcher is the assertion."
+
+[[case]]
+id = "cp003-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_InvoicePdfApprovalTest.java"
+path = "src/test/java/com/acme/invoice/InvoicePdfApprovalTest.java"
+origin = "authored"
+note = "ApprovalTests Approvals.verify is a golden-master (snapshot) assertion."
+
+[[case]]
+id = "cp003-java-n08"
+label = "negative"
+language = "java"
+file = "java/n08_AddressValidatorTest.java"
+path = "src/test/java/com/acme/address/AddressValidatorTest.java"
+origin = "authored"
+note = "AssertJ assertSoftly lambda: all assertions are inside a callback."
+
+# ---------------------------------------------------------------- kotlin
+
+[[case]]
+id = "cp003-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_CommonOkioKotlinTest.kt"
+path = "okio/src/commonTest/kotlin/okio/CommonOkioKotlinTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/commonTest/kotlin/okio/CommonOkioKotlinTest.kt#L39-L41"
+license = "Apache-2.0"
+note = "Writes to blackholeSink and checks nothing. Class wrapper and Test import kept, sibling tests dropped."
+
+[[case]]
+id = "cp003-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_InflaterTest.kt"
+path = "okio/src/nativeTest/kotlin/okio/InflaterTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/nativeTest/kotlin/okio/InflaterTest.kt#L264-L269"
+license = "Apache-2.0"
+note = "Claims end() is idempotent but asserts nothing about the state after the second call. Class wrapper and import kept, other tests dropped."
+
+[[case]]
+id = "cp003-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_SocketTimeoutTest.kt"
+path = "okio/src/jvmTest/kotlin/okio/SocketTimeoutTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/SocketTimeoutTest.kt#L54-L63"
+license = "Apache-2.0"
+note = "Writes 1 MB through a socket with a timeout; nothing verified (only an exception would fail it). Imports trimmed, helpers socket()/ONE_MB defined elsewhere in the class."
+
+[[case]]
+id = "cp003-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_SlugGeneratorSpec.kt"
+path = "src/test/kotlin/com/acme/cms/SlugGeneratorSpec.kt"
+origin = "authored"
+also = ["CP012"]
+note = "Kotest StringSpec: both test blocks lack any matcher/assertion (one prints, one discards the result)."
+
+[[case]]
+id = "cp003-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_RetryPolicyTest.kt"
+path = "src/test/kotlin/com/acme/http/RetryPolicyTest.kt"
+origin = "authored"
+note = "Backticked runTest coroutine test that only println's the response and call count."
+
+[[case]]
+id = "cp003-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_CsvImporterTest.kt"
+path = "src/test/kotlin/com/acme/importer/CsvImporterTest.kt"
+origin = "authored"
+also = ["CP012"]
+note = "@ParameterizedTest/@ValueSource; returns early if the resource is missing and never checks the import result."
+
+[[case]]
+id = "cp003-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_FeatureFlagCacheTest.kt"
+path = "src/test/kotlin/com/acme/flags/FeatureFlagCacheTest.kt"
+origin = "authored"
+also = ["CP004"]
+note = "kotlin.test assertTrue(true) is the only assertion: tautological, so zero non-tautological assertions."
+
+[[case]]
+id = "cp003-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_ThumbnailWorkerTest.kt"
+path = "src/test/kotlin/com/acme/media/ThumbnailWorkerTest.kt"
+origin = "authored"
+note = "JUnit4 test; runCatching { }.onFailure { printStackTrace() } means even an exception does not fail it; nothing asserted."
+
+[[case]]
+id = "cp003-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_NioTest.kt"
+path = "okio/src/jvmTest/kotlin/okio/NioTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/NioTest.kt#L87-L92"
+license = "Apache-2.0"
+note = "Test delegates to private helper testReadableByteChannel (copied from L125-L141), which asserts. Other tests and TempDir fields dropped."
+
+[[case]]
+id = "cp003-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_FileLeakTest.kt"
+path = "okio/src/jvmTest/kotlin/okio/FileLeakTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/FileLeakTest.kt#L19-L102"
+license = "Apache-2.0"
+note = "Hard case. Test body has no assertion, but the class's @AfterEach runs checkNoOpenFiles() (throws on leaked handles) after every test, so the test fails if the code leaks: not 'passes whatever the code does'. Labelled negative per the rationale. Setup trimmed to one zip entry; other tests dropped."
+
+[[case]]
+id = "cp003-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_ImmediateYieldTest.kt"
+path = "kotlinx-coroutines-core/common/test/ImmediateYieldTest.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-core/common/test/ImmediateYieldTest.kt#L1-L21"
+license = "Apache-2.0"
+note = "No assert* call: the TestBase helpers expect(n)/finish(n) assert execution order and fail the test on a mismatch. Closing brace added; other tests dropped."
+
+[[case]]
+id = "cp003-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_TestRuleExample.kt"
+path = "kotlinx-coroutines-debug/test/TestRuleExample.kt"
+origin = "real"
+source = "https://github.com/Kotlin/kotlinx.coroutines/blob/c4b492a719ab8e944c183cb7f00d8ba494fc2715/kotlinx-coroutines-debug/test/TestRuleExample.kt#L1-L38"
+license = "Apache-2.0"
+also = ["CP002"]
+note = "Both tests are assertionless, but the class is @Ignore'd, so neither is an active test. Copyright header dropped."
+
+[[case]]
+id = "cp003-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_SocketReadTimeoutTest.kt"
+path = "okio/src/jvmTest/kotlin/okio/SocketTimeoutTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/SocketTimeoutTest.kt#L41-L52"
+license = "Apache-2.0"
+also = ["CP005"]
+note = "try { op; fail() } catch (expected: ...) {} idiom: fail() is the assertion that the exception occurs. The empty catch is literally an empty catch block (CP005 definition), hence also. Imports trimmed."
+
+[[case]]
+id = "cp003-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_MoneyParserTest.kt"
+path = "src/test/kotlin/com/acme/money/MoneyParserTest.kt"
+origin = "authored"
+note = "assertFailsWith<T> { } is an exception expectation."
+
+[[case]]
+id = "cp003-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_CartTotalsSpec.kt"
+path = "src/test/kotlin/com/acme/cart/CartTotalsSpec.kt"
+origin = "authored"
+note = "Kotest FunSpec with infix 'shouldBe' matcher: an assertion without the word assert."
+
+[[case]]
+id = "cp003-kotlin-n08"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n08_OrderServiceTest.kt"
+path = "src/test/kotlin/com/acme/orders/OrderServiceTest.kt"
+origin = "authored"
+note = "MockK coVerify(exactly = 1) interaction assertion."
+
+# ---------------------------------------------------------------- csharp
+
+[[case]]
+id = "cp003-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_DiagnosticContextTests.cs"
+path = "test/Serilog.Extensions.Hosting.Tests/DiagnosticContextTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Extensions.Hosting.Tests/DiagnosticContextTests.cs#L11-L16"
+license = "Apache-2.0"
+note = "'Is safe' test: calls Set with no active context and asserts nothing. Class wrapper and usings kept, other tests dropped."
+
+[[case]]
+id = "cp003-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_FileLoggerConfigurationExtensionsTests.cs"
+path = "test/Serilog.Sinks.File.Tests/FileLoggerConfigurationExtensionsTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Sinks.File.Tests/FileLoggerConfigurationExtensionsTests.cs#L10-L18"
+license = "Apache-2.0"
+also = ["CP012"]
+note = "Creates a logger on an invalid path and discards it; 'exceptions are suppressed' is never asserted. Other tests dropped."
+
+[[case]]
+id = "cp003-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_ValidateAndThrowTester.cs"
+path = "src/FluentValidation.Tests/ValidateAndThrowTester.cs"
+origin = "real"
+source = "https://github.com/FluentValidation/FluentValidation/blob/5903fa65863ec66dabf10646b9c09b33130a03e8/src/FluentValidation.Tests/ValidateAndThrowTester.cs#L64-L71"
+license = "Apache-2.0"
+note = "Does-not-throw test with no assertion (no Record.Exception/Assert). Class wrapper and usings trimmed; constructor and other tests dropped."
+
+[[case]]
+id = "cp003-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_ValidatorDescriptorTester.cs"
+path = "src/FluentValidation.Tests/ValidatorDescriptorTester.cs"
+origin = "real"
+source = "https://github.com/FluentValidation/FluentValidation/blob/5903fa65863ec66dabf10646b9c09b33130a03e8/src/FluentValidation.Tests/ValidatorDescriptorTester.cs#L57-L62"
+license = "Apache-2.0"
+also = ["CP012"]
+note = "Result of GetValidatorsForMember discarded; nothing asserted. Field and constructor copied from L26-L32; licence region header dropped."
+
+[[case]]
+id = "cp003-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_DiscountCalculatorTests.cs"
+path = "tests/Shop.Pricing.Tests/DiscountCalculatorTests.cs"
+origin = "authored"
+note = "NUnit [TestCase] rows with an expected argument that is only written to TestContext."
+
+[[case]]
+id = "cp003-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_GeocoderTests.cs"
+path = "tests/Maps.Geocoding.Tests/GeocoderTests.cs"
+origin = "authored"
+note = "xUnit [Theory]/[InlineData] async test with primary-constructor ITestOutputHelper; output only."
+
+[[case]]
+id = "cp003-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_TokenBucketTests.cs"
+path = "tests/RateLimiting.Tests/TokenBucketTests.cs"
+origin = "authored"
+also = ["CP004"]
+note = "MSTest [TestMethod] whose only assertion is Assert.IsTrue(true, msg): tautological -> zero non-tautological assertions."
+
+[[case]]
+id = "cp003-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_WebhookDispatcherTests.cs"
+path = "tests/Hooks.Tests/WebhookDispatcherTests.cs"
+origin = "authored"
+also = ["CP012"]
+note = "Awaited result explicitly discarded with '_ ='; class fixture injection; no assertion."
+
+[[case]]
+id = "cp003-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_RollingFileSinkTests.cs"
+path = "test/Serilog.Sinks.File.Tests/RollingFileSinkTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Sinks.File.Tests/RollingFileSinkTests.cs#L14-L18"
+license = "Apache-2.0"
+note = "Test delegates to static helper TestRollingEventSequence (copied with ExpectedFileName from L455-L501), which Assert.True's that each file exists. Usings trimmed."
+
+[[case]]
+id = "cp003-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_ReadOnlyPolicyRegistrySpecs.cs"
+path = "test/Polly.Specs/Registry/ReadOnlyPolicyRegistrySpecs.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.Specs/Registry/ReadOnlyPolicyRegistrySpecs.cs#L241-L250"
+license = "BSD-3-Clause"
+note = "NSubstitute Received(1) interaction check is the assertion. Class wrapper kept; fields and other tests dropped (global usings in the original project)."
+
+[[case]]
+id = "cp003-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_ArgumentNullTests.cs"
+path = "test/Serilog.Tests/ArgumentNullTests.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/test/Serilog.Tests/ArgumentNullTests.cs#L1-L51"
+license = "Apache-2.0"
+note = "Hard case: convention test with no Assert call; it throws an exception naming the offending file when the convention is violated, which is a hand-rolled assertion. Whole file verbatim (BOM stripped)."
+
+[[case]]
+id = "cp003-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_LdapDirectoryTests.cs"
+path = "tests/Identity.Ldap.Tests/LdapDirectoryTests.cs"
+origin = "authored"
+also = ["CP002"]
+note = "Assertionless but [Fact(Skip = ...)]: not an active test."
+
+[[case]]
+id = "cp003-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_ChunkedUploadTests.cs"
+path = "tests/Storage.Uploads.Tests/ChunkedUploadTests.cs"
+origin = "authored"
+note = "Assert.ThrowsAsync exception expectation is the only assertion."
+
+[[case]]
+id = "cp003-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_CurrencyFormatterTests.cs"
+path = "tests/Billing.Tests/CurrencyFormatterTests.cs"
+origin = "authored"
+note = "FluentAssertions .Should().Be(...) under NUnit [Test]."
+
+[[case]]
+id = "cp003-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_SitemapBuilderTests.cs"
+path = "tests/Seo.Tests/SitemapBuilderTests.cs"
+origin = "authored"
+note = "Verify snapshot (Verifier.Verify) returned as the test's Task: snapshot assertion."
+
+[[case]]
+id = "cp003-csharp-n08"
+label = "negative"
+language = "csharp"
+file = "csharp/n08_ConfigLoaderTests.cs"
+path = "tests/Tooling.Config.Tests/ConfigLoaderTests.cs"
+origin = "authored"
+note = "Shouldly Should.Throw<T> exception expectation plus ShouldContain on the message."
+
+# ---------------------------------------------------------------- ruby
+
+[[case]]
+id = "cp003-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_middleware_test.rb"
+path = "test/middleware_test.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/test/middleware_test.rb#L77-L80"
+license = "MIT"
+note = "Minitest 'it' block issues a request but never checks the response. Setup (L4-L13), MockMiddleware (L15-L20) and FreezeMiddleware (L69-L75) copied from the same file; other tests dropped."
+
+[[case]]
+id = "cp003-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_middleware_kwargs_test.rb"
+path = "test/middleware_test.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/test/middleware_test.rb#L100-L109"
+license = "MIT"
+note = "'handles keyword arguments' only performs get '/'; no assertion. MockMiddleware copied from L15-L20; setup block dropped."
+
+[[case]]
+id = "cp003-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_encoding_test.rb"
+path = "test/encoding_test.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/test/encoding_test.rb#L1-L19"
+license = "MIT"
+also = ["CP012"]
+note = "Both examples render a template and discard the output; the 'next unless defined? Encoding' guard is always false on modern Ruby, so the tests are active. Whole file."
+
+[[case]]
+id = "cp003-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_reporter_spec.rb"
+path = "spec/rspec/core/reporter_spec.rb"
+origin = "real"
+source = "https://github.com/rspec/rspec-core/blob/aec5f49485d97908183dbe790a7fefb8baaa8091/spec/rspec/core/reporter_spec.rb#L178-L182"
+license = "MIT"
+note = "'supports one arg (count)' calls report(1) {} with no expectation. Enclosing module/describe and the two lets it needs copied from L1-L7; other examples dropped."
+
+[[case]]
+id = "cp003-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_minitest_assert_true_test.rb"
+path = "test/mailers/invoice_mailer_test.rb"
+origin = "authored"
+also = ["CP004"]
+note = "Rails 'test \"...\" do' block whose only assertion is 'assert true': tautological, so zero non-tautological assertions."
+
+[[case]]
+id = "cp003-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_rspec_puts_only_spec.rb"
+path = "spec/geo/distance_spec.rb"
+origin = "authored"
+note = "RSpec example computes a value and only puts it."
+
+[[case]]
+id = "cp003-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_rails_test_block_test.rb"
+path = "test/controllers/admin/exports_controller_test.rb"
+origin = "authored"
+note = "Integration test issues a request (and maybe follows a redirect) without assert_response or any check."
+
+[[case]]
+id = "cp003-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_shared_example_no_expectation_spec.rb"
+path = "spec/cache/memory_store_spec.rb"
+origin = "authored"
+also = ["CP012"]
+note = "Examples declared inside shared_examples and included via it_behaves_like; neither has an expectation (read result discarded)."
+
+[[case]]
+id = "cp003-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_rack_test.rb"
+path = "test/rack_test.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/test/rack_test.rb#L1-L29"
+license = "MIT"
+note = "Example body has no assert; it calls the check helper defined in the same class, which asserts status and body. Remaining three examples dropped; closing 'end' added."
+
+[[case]]
+id = "cp003-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_json_spec.rb"
+path = "sinatra-contrib/spec/json_spec.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/sinatra-contrib/spec/json_spec.rb#L32-L46"
+license = "MIT"
+note = "Asserts through the results_in helper (expect ... to eq). Requires kept from L1-L4; shared examples dropped; closing 'end' added."
+
+[[case]]
+id = "cp003-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_cookies_spec.rb"
+path = "sinatra-contrib/spec/cookies_spec.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/sinatra-contrib/spec/cookies_spec.rb#L142-L146"
+license = "MIT"
+note = "Hard case. The '== [...]' comparison is a dropped (unasserted) result, but the example calls the cookies helper -> cookie_route, which runs expect(last_response).to be_ok and expect(body).to eq('ok'). The definition counts helper assertions, so the test is not assertionless (a bug, but not CP003). Helpers and before block copied from L1-L28."
+
+[[case]]
+id = "cp003-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_xit_pending_spec.rb"
+path = "spec/billing/stripe_sync_spec.rb"
+origin = "authored"
+also = ["CP002"]
+note = "Assertionless but declared with xit: skipped, not an active test."
+
+[[case]]
+id = "cp003-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_raise_error_spec.rb"
+path = "spec/semver/range_spec.rb"
+origin = "authored"
+note = "expect { }.to raise_error(Class, /msg/) exception expectation."
+
+[[case]]
+id = "cp003-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_minitest_assert_raises_test.rb"
+path = "test/ledger/journal_test.rb"
+origin = "authored"
+note = "Minitest def test_* method with only assert_raises."
+
+[[case]]
+id = "cp003-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_one_liner_is_expected_spec.rb"
+path = "spec/slug_spec.rb"
+origin = "authored"
+note = "One-liner examples 'it { is_expected.to ... }' with implicit subject."
+
+[[case]]
+id = "cp003-ruby-n08"
+label = "negative"
+language = "ruby"
+file = "ruby/n08_message_expectation_spec.rb"
+path = "spec/orders/cancel_spec.rb"
+origin = "authored"
+note = "Message expectation expect(double).to receive(...).with(...) set before the action is verified at the end of the example: an assertion."
+
+# ---------------------------------------------------------------- javascript
+
+[[case]]
+id = "cp003-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_router_not_throw.js"
+path = "test/Router.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/Router.js#L202-L205"
+license = "MIT"
+note = "Mocha sync test 'should not throw...' with no assertion. Original path test/Router.js renamed to test/Router.test.js so the path is a recognised test file; enclosing describe blocks reconstructed (inner one is '.multiple callbacks'), requires trimmed."
+
+[[case]]
+id = "cp003-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_listen_no_args.js"
+path = "test/app.listen.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/app.listen.js#L38-L43"
+license = "MIT"
+note = "done is called unconditionally via server.close(done); nothing about the server is checked. Original path test/app.listen.js renamed for test-path recognition; other tests dropped."
+
+[[case]]
+id = "cp003-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_typings_module.test.js"
+path = "tests/module/esm/tests/typings.module.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/module/esm/tests/typings.module.test.js#L1-L30"
+license = "MIT"
+note = "Vitest test that runs tsc through a helper and relies on it throwing on a non-zero exit; no assertion in the test (hard case). Other two tests dropped; describe closed."
+
+[[case]]
+id = "cp003-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_jest_each_no_expect.test.js"
+path = "src/__tests__/format.test.js"
+origin = "authored"
+note = "Jest test.each table with an expected column that is only console.log'ged."
+
+[[case]]
+id = "cp003-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_expect_true_tobe_true.test.js"
+path = "test/store.test.js"
+origin = "authored"
+also = ["CP004"]
+note = "Only assertion is expect(true).toBe(true): tautological, so zero non-tautological assertions."
+
+[[case]]
+id = "cp003-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_concurrent_vitest_no_assert.test.js"
+path = "test/resize.test.js"
+origin = "authored"
+also = ["CP012"]
+note = "describe.concurrent with an options-object test ({ timeout }); results awaited and discarded/voided, never checked."
+
+[[case]]
+id = "cp003-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_mocha_callback_unused_err.js"
+path = "test/cache.set.test.js"
+origin = "authored"
+note = "Mocha done-callback test that calls done() regardless of err: the callback completes even on failure, so nothing is verified."
+
+[[case]]
+id = "cp003-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_assertions_in_dead_branch.test.js"
+path = "test/csv.test.js"
+origin = "authored"
+note = "node:test test imports assert but never calls it; returning the rows checks nothing."
+
+[[case]]
+id = "cp003-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_emitter_done.js"
+path = "test/app.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/app.js#L8-L12"
+license = "MIT"
+note = "Hard case: no assert call, but done is passed as the 'foo' listener, so the test times out (fails) unless the app emits the event; the callback is the check, like expect.assertions. Labelled negative per the rationale. Original path test/app.js renamed; other tests dropped."
+
+[[case]]
+id = "cp003-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_supertest_expect_chain.js"
+path = "test/res.send.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/res.send.js#L12-L25"
+license = "MIT"
+note = "supertest .expect(200, '', done) asserts status and body. Original path test/res.send.js renamed; requires trimmed; describe blocks closed."
+
+[[case]]
+id = "cp003-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_redirect_helper.js"
+path = "test/res.location.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/res.location.js#L172-L181"
+license = "MIT"
+note = "Test calls testRequestedRedirect (copied with createRedirectServerForDomain from L127-L170 of the same file), which asserts via supertest .expect and assert.strictEqual. Original path test/res.location.js renamed."
+
+[[case]]
+id = "cp003-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_axios_local_helper.test.js"
+path = "tests/unit/axios.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/axios.test.js#L24-L48"
+license = "MIT"
+note = "Tests await a describe-scoped arrow helper that asserts on the caught error. Imports trimmed; other tests dropped; describes closed."
+
+[[case]]
+id = "cp003-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_skipped_xit.test.js"
+path = "test/calendar-sync.test.js"
+origin = "authored"
+also = ["CP002"]
+note = "Assertionless but it.skip: not an active test."
+
+[[case]]
+id = "cp003-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_to_throw.test.js"
+path = "test/duration.test.js"
+origin = "authored"
+note = "expect(fn).toThrow(regex) exception expectation."
+
+[[case]]
+id = "cp003-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_inline_snapshot.test.js"
+path = "test/badge.test.js"
+origin = "authored"
+note = "toMatchInlineSnapshot is a snapshot assertion."
+
+[[case]]
+id = "cp003-javascript-n08"
+label = "negative"
+language = "javascript"
+file = "javascript/n08_node_test_assert_rejects.test.js"
+path = "test/registry.test.js"
+origin = "authored"
+note = "node:test with assert.rejects on a promise: exception (rejection) expectation."
+
+# ---------------------------------------------------------------- typescript
+
+[[case]]
+id = "cp003-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_terser_basic.spec.ts"
+path = "packages/vite/src/node/__tests__/plugins/terser.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/__tests__/plugins/terser.spec.ts#L70-L72"
+license = "MIT"
+also = ["CP012"]
+note = "'basic' awaits run({}) and discards the minified code; sibling tests assert on it but this one does not. run helper copied from L37-L68 (it has no assertion); other tests and hasTerserPlugin dropped; imports trimmed."
+
+[[case]]
+id = "cp003-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_ssr_stacktrace_twice.spec.ts"
+path = "packages/vite/src/node/ssr/__tests__/ssrStacktrace.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/ssr/__tests__/ssrStacktrace.spec.ts#L20-L29"
+license = "MIT"
+note = "Calls ssrFixStacktrace twice in a catch; never checks the rewritten stack. createDevServer helper copied from L5-L18; expect import dropped as unused."
+
+[[case]]
+id = "cp003-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_ssr_html_runtime.spec.ts"
+path = "playground/ssr-html/__tests__/ssr-html.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/playground/ssr-html/__tests__/ssr-html.spec.ts#L130-L134"
+license = "MIT"
+note = "Runs a node script and relies only on a non-zero exit rejecting; stdout is not checked (sibling tests do check it). Enclosing describe.runIf (L96) kept, other tests dropped; imports trimmed."
+
+[[case]]
+id = "cp003-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_js_sourcemap_ssr_dev.spec.ts"
+path = "playground/js-sourcemap/__tests__/js-sourcemap.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/playground/js-sourcemap/__tests__/js-sourcemap.spec.ts#L456-L461"
+license = "MIT"
+note = "Title claims a 'correct sourcemap' but the test only spawns a script; no assertion. Enclosing describe.runIf(isBuild) from L350 kept; other tests dropped."
+
+[[case]]
+id = "cp003-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_it_each_typed_no_expect.test.ts"
+path = "src/__tests__/normalize-email.test.ts"
+origin = "authored"
+note = "Typed it.each<Case> table; mismatch only console.warn's, never fails."
+
+[[case]]
+id = "cp003-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_jest_mock_setup_only.test.ts"
+path = "src/__tests__/payment-service.test.ts"
+origin = "authored"
+note = "Mocks are configured but neither the result nor the mock calls are verified."
+
+[[case]]
+id = "cp003-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_expect_literal_tautology.spec.ts"
+path = "e2e/checkout.spec.ts"
+origin = "authored"
+also = ["CP004"]
+note = "Playwright test whose only assertion is expect(1).toBe(1): tautological -> zero non-tautological assertions."
+
+[[case]]
+id = "cp003-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_async_promise_not_checked.test.ts"
+path = "src/__tests__/queue.test.ts"
+origin = "authored"
+note = "test.concurrent; collects processing order into an array that is never compared."
+
+[[case]]
+id = "cp003-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_hmr_helper.spec.ts"
+path = "packages/vite/src/node/server/__tests__/hmr.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/__tests__/hmr.spec.ts#L1-L44"
+license = "MIT"
+note = "Test body only awaits a module-level helper that ends in 'await expect(...).resolves.toBeUndefined()'. Rest of the file dropped."
+
+[[case]]
+id = "cp003-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_client_reload_helper.spec.ts"
+path = "playground/client-reload/__tests__/client-reload.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/playground/client-reload/__tests__/client-reload.spec.ts#L1-L52"
+license = "MIT"
+note = "Test calls testClientReload, which asserts the input is cleared after reload. Other two tests dropped; describe closed."
+
+[[case]]
+id = "cp003-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_config_load_loop.spec.ts"
+path = "packages/vite/src/node/__tests__/config.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/__tests__/config.spec.ts#L2225-L2324"
+license = "MIT"
+note = "Tests generated in a for-loop with a template-literal title; body awaits canLoadConfig, a closure that asserts with expect. cases array trimmed from 12 to 2 entries; outer describe, fixtures const and imports added."
+
+[[case]]
+id = "cp003-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_skip_and_todo.test.ts"
+path = "src/__tests__/export.test.ts"
+origin = "authored"
+also = ["CP002"]
+note = "it.skip (assertionless body) and a body-less it.todo: neither is an active test."
+
+[[case]]
+id = "cp003-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_rejects_tothrow.test.ts"
+path = "src/__tests__/plugins.test.ts"
+origin = "authored"
+note = "await expect(promise).rejects.toThrow(Class): rejection expectation."
+
+[[case]]
+id = "cp003-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_file_snapshot.test.ts"
+path = "src/__tests__/openapi.test.ts"
+origin = "authored"
+note = "Vitest toMatchFileSnapshot golden-file assertion."
+
+[[case]]
+id = "cp003-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_expect_assertions_callback.test.ts"
+path = "src/__tests__/event-bus.test.ts"
+origin = "authored"
+note = "Assertion lives inside a subscriber callback, guarded by expect.assertions(1)."
+
+[[case]]
+id = "cp003-typescript-n08"
+label = "negative"
+language = "typescript"
+file = "typescript/n08_spy_called_with.test.ts"
+path = "src/__tests__/analytics.test.ts"
+origin = "authored"
+note = "vi.spyOn + toHaveBeenCalledWith with an asymmetric matcher."
+
+# ---------------------------------------------------------------- tsx (extra, beyond the typescript quota)
+
+[[case]]
+id = "cp003-tsx-p01"
+label = "positive"
+language = "tsx"
+file = "tsx/p01_render_smoke.test.tsx"
+path = "src/components/__tests__/InvoiceTable.test.tsx"
+origin = "authored"
+note = "React Testing Library 'renders without crashing' smoke test: render only, no assertion."
+
+[[case]]
+id = "cp003-tsx-p02"
+label = "positive"
+language = "tsx"
+file = "tsx/p02_user_event_no_expect.test.tsx"
+path = "src/components/__tests__/SignupForm.test.tsx"
+origin = "authored"
+note = "Hard case: getByLabelText/getByRole throw if the element is missing, but nothing about the submission is asserted; under the definition this is still zero assertions."
+
+[[case]]
+id = "cp003-tsx-n01"
+label = "negative"
+language = "tsx"
+file = "tsx/n01_snapshot_render.test.tsx"
+path = "src/components/__tests__/Badge.test.tsx"
+origin = "authored"
+note = "toMatchSnapshot on rendered DOM."
+
+[[case]]
+id = "cp003-tsx-n02"
+label = "negative"
+language = "tsx"
+file = "tsx/n02_find_by_role_expect.test.tsx"
+path = "src/components/__tests__/SignupForm.test.tsx"
+origin = "authored"
+note = "Same interaction as tsx-p02 but ends with expect(onSubmit).toHaveBeenCalledWith(...)."

@@ -1,0 +1,1337 @@
+rule = "CP007"
+
+# Labelling notes for CP007 (Hardcoded Secret):
+# - Definition: "Embedded private keys, cloud keys, and token literals in
+#   production files". A credential literal (private key material, cloud
+#   access key / account key, API token, bot token, signing secret) in a
+#   production path is positive, whatever its format.
+# - The false_positives field says only PEM private keys and `sk-`, `ghp_`,
+#   `AKIA` tokens are matched and that lines starting with `//` or `#` are
+#   skipped. Those are stated detector limits (known misses), not exclusions
+#   from the defect: a Stripe/Slack/Google/GitLab/SendGrid/npm token, an
+#   Azure account key or a commented-out key in production code is still an
+#   embedded secret, so those cases are positive (they measure recall).
+# - Negatives: secrets read from env/config/secret stores, obvious
+#   placeholders and truncated docs examples, public material (public keys,
+#   certificates, pins, thumbprints, SRI hashes, publishable keys), format
+#   regexes and prefix constants, digests/UUIDs, and dummy values in test
+#   files (the definition is limited to production files).
+# - Every positive is AUTHORED with an obviously fake value (FAKE/bench/0000
+#   filler, base64 of "FAKE-bench-key-not-real..."). No real credential was
+#   copied. fixtures/ is allowlisted in .gitleaks.toml; the values are also
+#   built so they fail any provider checksum/validity check.
+
+# ---------------------------------------------------------------- rust
+[[case]]
+id = "cp007-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_pem_rsa_const.rs"
+path = "src/auth/signing.rs"
+origin = "authored"
+note = "PKCS#1 RSA private key PEM in a pub const string used to sign sessions; fake key body"
+
+[[case]]
+id = "cp007-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_aws_static_credentials.rs"
+path = "src/storage/archive.rs"
+origin = "authored"
+note = "AKIA access key id and secret access key passed inline to aws Credentials::new"
+
+[[case]]
+id = "cp007-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_openai_key_in_header.rs"
+path = "src/llm/summarizer.rs"
+origin = "authored"
+note = "sk-proj- key embedded in a static Authorization header value (`Bearer sk-...`)"
+
+[[case]]
+id = "cp007-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_github_pat_static.rs"
+path = "src/release/publish.rs"
+origin = "authored"
+note = "ghp_ personal access token in a static used by the octocrab builder"
+
+[[case]]
+id = "cp007-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_openssh_raw_string.rs"
+path = "src/deploy/ssh_key.rs"
+origin = "authored"
+note = "OpenSSH private deploy key in a raw string literal written to disk at runtime"
+
+[[case]]
+id = "cp007-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_slack_token_per_env.rs"
+path = "src/notify/slack.rs"
+origin = "authored"
+note = "Slack xoxb- bot tokens returned from match arms; token literal in a format outside the detector's listed ones (known miss, still a secret)"
+
+[[case]]
+id = "cp007-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_commented_out_key.rs"
+path = "src/embedding/config.rs"
+origin = "authored"
+note = "sk- key left in a `//` commented-out line above the env lookup; still embedded in source (rationale), detector skips comment lines by its stated limit"
+
+[[case]]
+id = "cp007-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_ec_key_byte_literal.rs"
+path = "src/devices/attest.rs"
+origin = "authored"
+note = "EC private key PEM as a byte-string literal with line continuations"
+
+[[case]]
+id = "cp007-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_oauth2_example_env_secret.rs"
+path = "oauth2/examples/github.rs"
+origin = "real"
+source = "https://github.com/ramosbugs/oauth2-rs/blob/72ce74401c26eb4dc85dcbfde587bbcfc149e3ae/oauth2/examples/github.rs#L16-L56"
+license = "MIT"
+note = "ClientSecret built from env::var(\"GITHUB_CLIENT_SECRET\"); dropped module doc comment (L1-15) and line 27; added `let _ = (client, http_client);` and closing brace"
+
+[[case]]
+id = "cp007-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_oauth2_test_client_secret_bbb.rs"
+path = "oauth2/src/tests.rs"
+origin = "real"
+source = "https://github.com/ramosbugs/oauth2-rs/blob/72ce74401c26eb4dc85dcbfde587bbcfc149e3ae/oauth2/src/tests.rs#L22-L28"
+license = "MIT"
+note = "ClientSecret::new(\"bbb\") in the crate's test-support module: a dummy, not a credential; the long use lists were replaced by a minimal two-line import"
+
+[[case]]
+id = "cp007-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_jsonwebtoken_hmac_test_secret.rs"
+path = "tests/hmac.rs"
+origin = "real"
+source = "https://github.com/Keats/jsonwebtoken/blob/086698c51620fb4fe113e3e1c0e7825b52108b25/tests/hmac.rs#L22-L45"
+license = "MIT"
+note = "HMAC key b\"secret\" in an integration test file (test path); kept the jsonwebtoken import block (L9-14), added the wasm_bindgen_test import, dropped other imports and the Claims struct"
+
+[[case]]
+id = "cp007-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_public_key_pem.rs"
+path = "src/webhook/verify.rs"
+origin = "authored"
+note = "PEM block is a PUBLIC KEY used to verify vendor webhooks: public material, not a secret"
+
+[[case]]
+id = "cp007-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_token_format_patterns.rs"
+path = "src/hooks/secret_patterns.rs"
+origin = "authored"
+note = "Regexes describing AKIA/ghp_/sk-/PEM formats in a pre-commit scanner; patterns, not credentials"
+
+[[case]]
+id = "cp007-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_tests_dummy_aws_key.rs"
+path = "tests/s3_settings.rs"
+origin = "authored"
+note = "AKIA-shaped dummy key in an integration test (tests/ path); definition covers production files only"
+
+[[case]]
+id = "cp007-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_placeholder_in_help_text.rs"
+path = "src/cli/args.rs"
+origin = "authored"
+note = "ghp_XXXX... placeholder in clap help/default text; real token comes from GITHUB_TOKEN"
+
+[[case]]
+id = "cp007-rust-n08"
+label = "negative"
+language = "rust"
+file = "rust/n08_sha256_artifact_digest.rs"
+path = "build/protoc.rs"
+origin = "authored"
+note = "64-hex SHA-256 checksum constant of a public download; high-entropy but not a credential"
+
+# ---------------------------------------------------------------- go
+[[case]]
+id = "cp007-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_aws_static_provider.go"
+path = "internal/storage/backup.go"
+origin = "authored"
+note = "AKIA access key id and secret in package consts fed to NewStaticCredentialsProvider"
+
+[[case]]
+id = "cp007-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_tls_key_raw_string.go"
+path = "internal/server/tls.go"
+origin = "authored"
+note = "PKCS#8 private key in a backtick raw string next to its certificate, loaded with tls.X509KeyPair"
+
+[[case]]
+id = "cp007-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_github_token_source.go"
+path = "cmd/releaser/main.go"
+origin = "authored"
+note = "ghp_ token in an oauth2.Token struct literal (StaticTokenSource)"
+
+[[case]]
+id = "cp007-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_stripe_key_init.go"
+path = "pkg/billing/stripe.go"
+origin = "authored"
+note = "Stripe sk_live_ secret key assigned in init(); format outside the detector's list (known miss)"
+
+[[case]]
+id = "cp007-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_tenant_key_map.go"
+path = "internal/gateway/keys.go"
+origin = "authored"
+note = "Three sk- keys as values of a package-level map literal"
+
+[[case]]
+id = "cp007-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_jwt_hmac_secret.go"
+path = "internal/auth/jwt.go"
+origin = "authored"
+note = "HS256 signing secret as []byte(\"...\") literal: a signing key embedded in source, though in no listed token format"
+
+[[case]]
+id = "cp007-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_google_maps_api_key.go"
+path = "internal/geo/geocoder.go"
+origin = "authored"
+note = "Google API key (AIza...) passed to maps.WithAPIKey on the server side; cloud key outside the detector's list"
+
+[[case]]
+id = "cp007-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_ssh_signer_inline_key.go"
+path = "internal/mirror/ssh.go"
+origin = "authored"
+note = "OpenSSH private key built by concatenating string literals inside ssh.ParsePrivateKey"
+
+[[case]]
+id = "cp007-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_aws_static_provider_test.go"
+path = "credentials/static_provider_test.go"
+origin = "real"
+source = "https://github.com/aws/aws-sdk-go-v2/blob/1f2d1c43ff57449db87a022447f4e9adc5859158/credentials/static_provider_test.go#L1-L32"
+license = "Apache-2.0"
+note = "\"AKID\"/\"SECRET\" dummies in a _test.go file; verbatim"
+
+[[case]]
+id = "cp007-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_aws_env_var_names.go"
+path = "config/env_config.go"
+origin = "real"
+source = "https://github.com/aws/aws-sdk-go-v2/blob/1f2d1c43ff57449db87a022447f4e9adc5859158/config/env_config.go#L21-L34"
+license = "Apache-2.0"
+note = "Constants naming the AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN env vars; added package clause and closing paren"
+
+[[case]]
+id = "cp007-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_aws_new_env_config.go"
+path = "config/env_config.go"
+origin = "real"
+source = "https://github.com/aws/aws-sdk-go-v2/blob/1f2d1c43ff57449db87a022447f4e9adc5859158/config/env_config.go#L332-L351"
+license = "Apache-2.0"
+note = "Credentials read with os.Getenv; added package/import, truncated after L351 with `return cfg, nil` and closing brace"
+
+[[case]]
+id = "cp007-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_aws_env_doc_comment_placeholders.go"
+path = "config/env_config.go"
+origin = "real"
+source = "https://github.com/aws/aws-sdk-go-v2/blob/1f2d1c43ff57449db87a022447f4e9adc5859158/config/env_config.go#L115-L135"
+license = "Apache-2.0"
+note = "Doc comment shows AWS_SECRET_ACCESS_KEY=SECRET placeholders; added package/import and closed the struct after its first field"
+
+[[case]]
+id = "cp007-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_test_fixture_private_key_test.go"
+path = "internal/server/tls_test.go"
+origin = "authored"
+note = "Throwaway PEM private key in a _test.go file; test path, outside the definition"
+
+[[case]]
+id = "cp007-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_redact_token_prefixes.go"
+path = "internal/logging/redact.go"
+origin = "authored"
+note = "Credential prefixes (AKIA, ghp_, sk-, xoxb-) used to mask log fields; no secret value"
+
+[[case]]
+id = "cp007-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_root_ca_certificate.go"
+path = "internal/pinning/roots.go"
+origin = "authored"
+note = "PEM CERTIFICATE (public) embedded as a trust root"
+
+[[case]]
+id = "cp007-go-n08"
+label = "negative"
+language = "go"
+file = "go/n08_config_template_placeholder.go"
+path = "cmd/tool/initcmd/template.go"
+origin = "authored"
+note = "Starter config template with sk-REPLACE_ME / ghp_REPLACE_ME / AKIA_REPLACE_ME placeholders"
+
+# ---------------------------------------------------------------- python
+[[case]]
+id = "cp007-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_django_settings_aws_keys.py"
+path = "shop/settings/production.py"
+origin = "authored"
+note = "Django settings module with AWS_ACCESS_KEY_ID (AKIA) and AWS_SECRET_ACCESS_KEY literals"
+
+[[case]]
+id = "cp007-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_openai_client_kwarg.py"
+path = "app/services/summarize.py"
+origin = "authored"
+note = "sk-proj- key passed as api_key keyword at module import"
+
+[[case]]
+id = "cp007-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_pem_key_triple_quoted.py"
+path = "licensing/signer.py"
+origin = "authored"
+note = "PKCS#8 private key in a triple-quoted module constant"
+
+[[case]]
+id = "cp007-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_pygithub_token_script.py"
+path = "scripts/cut_release.py"
+origin = "authored"
+note = "ghp_ token inline in Auth.Token(...) in a release script (scripts/ is not a test path)"
+
+[[case]]
+id = "cp007-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_commented_out_key.py"
+path = "support/classifier.py"
+origin = "authored"
+note = "Old sk-ant- key kept in a `#` commented-out assignment above the env lookup: still embedded in source; detector skips `#` lines by its stated limit"
+
+[[case]]
+id = "cp007-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_slack_webclient_token.py"
+path = "deploybot/notify.py"
+origin = "authored"
+note = "Slack xoxb- bot token in WebClient(token=...); unlisted format (known miss)"
+
+[[case]]
+id = "cp007-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_nested_config_stripe.py"
+path = "config/prod.py"
+origin = "authored"
+note = "Stripe sk_live_ secret and whsec_ webhook secret in a nested config dict (the pk_live_ publishable key next to them is not itself a secret)"
+
+[[case]]
+id = "cp007-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_boto3_default_args.py"
+path = "finance/reports/upload.py"
+origin = "authored"
+note = "AKIA key id and secret as default parameter values of a function"
+
+[[case]]
+id = "cp007-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_requests_netrc_test.py"
+path = "tests/test_utils.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_utils.py#L155-L181"
+license = "Apache-2.0"
+note = "netrc 'password bbbb' dummies written to a tmp file in tests; replaced the long import block with one import; triage (v0.36): restored the final `assert auth is None` (L181) the first excerpt dropped"
+
+[[case]]
+id = "cp007-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_requests_basic_auth_class.py"
+path = "src/requests/auth.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/src/requests/auth.py#L85-L113"
+license = "Apache-2.0"
+note = "HTTPBasicAuth stores username/password passed in by the caller; no literal. Dropped the two @overload stubs (L91-95) and replaced the module imports with a minimal set"
+
+[[case]]
+id = "cp007-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_pip_index_url_credentials_test.py"
+path = "tests/unit/test_network_auth.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/tests/unit/test_network_auth.py#L113-L127"
+license = "MIT"
+note = "foo:bar userinfo in an index URL inside a unit test; added the three imports it needs"
+
+[[case]]
+id = "cp007-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_env_settings_secretstr.py"
+path = "app/settings.py"
+origin = "authored"
+note = "pydantic-settings fields typed SecretStr with no literal defaults; values come from env/.env"
+
+[[case]]
+id = "cp007-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_test_stripe_dummy_key.py"
+path = "tests/test_billing.py"
+origin = "authored"
+note = "sk_test_ dummy key used against stripe-mock in a test module"
+
+[[case]]
+id = "cp007-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_digest_and_uuid_constants.py"
+path = "uploads/ids.py"
+origin = "authored"
+note = "UUID namespace and the SHA-256 of the empty string: high-entropy constants that are not credentials"
+
+[[case]]
+id = "cp007-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_docstring_truncated_key.py"
+path = "exampleclient/client.py"
+origin = "authored"
+note = "Docstring example uses api_key=\"sk-...\" (truncated placeholder); no key value"
+
+[[case]]
+id = "cp007-python-n08"
+label = "negative"
+language = "python"
+file = "python/n08_secret_scanner_patterns.py"
+path = "secretscan/rules.py"
+origin = "authored"
+note = "Compiled regexes for AKIA/ghp_/sk-/PEM formats; patterns, not credentials"
+
+# ---------------------------------------------------------------- typescript
+[[case]]
+id = "cp007-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_openai_api_key_literal.ts"
+path = "src/lib/openai.ts"
+origin = "authored"
+note = "sk-proj- key in the OpenAI constructor options object"
+
+[[case]]
+id = "cp007-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_s3_client_credentials.ts"
+path = "src/storage/avatars.ts"
+origin = "authored"
+note = "AKIA access key id and secret in S3Client credentials"
+
+[[case]]
+id = "cp007-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_octokit_template_literal.ts"
+path = "src/github/triage.ts"
+origin = "authored"
+note = "ghp_ token written as a template literal (backticks) in Octokit auth"
+
+[[case]]
+id = "cp007-tsx-p04"
+label = "positive"
+language = "tsx"
+file = "typescript/p04_maps_key_jsx.tsx"
+path = "src/components/StoreLocator.tsx"
+origin = "authored"
+note = "Google Maps API key in a JSX string attribute; cloud key literal in an unlisted format (known miss)"
+
+[[case]]
+id = "cp007-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_pem_template_literal.ts"
+path = "src/webhooks/sign.ts"
+origin = "authored"
+note = "PKCS#8 private key in a multi-line template literal"
+
+[[case]]
+id = "cp007-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_env_fallback_default.ts"
+path = "src/billing/stripe.ts"
+origin = "authored"
+note = "process.env lookup with a hardcoded sk_live_ fallback after `??`: the literal ships in source"
+
+[[case]]
+id = "cp007-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_sendgrid_key_enum.ts"
+path = "src/mail/keys.ts"
+origin = "authored"
+note = "SendGrid SG. API keys as enum member values; unlisted format (known miss)"
+
+[[case]]
+id = "cp007-tsx-p08"
+label = "positive"
+language = "tsx"
+file = "typescript/p08_service_role_jwt.tsx"
+path = "app/admin/users/page.tsx"
+origin = "authored"
+note = "Supabase service-role JWT (bearer token literal) passed to createClient in a server component; fake payload {\"role\":\"service_role\",\"bench\":\"fake\"}"
+
+[[case]]
+id = "cp007-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_octokit_token_prefix_detection.ts"
+path = "src/auth.ts"
+origin = "real"
+source = "https://github.com/octokit/auth-token.js/blob/7265e62635a91994d35e5be6897dd94bf935a81b/src/auth.ts#L1-L21"
+license = "MIT"
+note = "startsWith(\"ghs_\") / (\"ghu_\") / (\"v1.\") token-type detection; prefixes only; verbatim file"
+
+[[case]]
+id = "cp007-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_octokit_test_dummy_ghp.test.ts"
+path = "test/index.test.ts"
+origin = "real"
+source = "https://github.com/octokit/auth-token.js/blob/7265e62635a91994d35e5be6897dd94bf935a81b/test/index.test.ts#L1-L16"
+license = "MIT"
+note = "ghp_PersonalAccessToken0124... dummy in a .test.ts file; verbatim"
+
+[[case]]
+id = "cp007-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_stripe_fake_api_key_test_util.ts"
+path = "test/testUtils.ts"
+origin = "real"
+source = "https://github.com/stripe/stripe-node/blob/82fcffbb9d570af555a919c449a485c17cbbf265/test/testUtils.ts#L26-L28"
+license = "MIT"
+also = ["CP006"]
+note = "'sk_test_123' dummy in the test helper module; not a credential. Path is under test/ but is not matched by the test-file convention, so the FAKE_API_KEY symbol may draw CP006. Added the http import"
+
+[[case]]
+id = "cp007-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_octokit_is_jwt_regex.ts"
+path = "src/is-jwt.ts"
+origin = "real"
+source = "https://github.com/octokit/auth-token.js/blob/7265e62635a91994d35e5be6897dd94bf935a81b/src/is-jwt.ts#L1-L5"
+license = "MIT"
+note = "Regex recognising JWT shape; no token value; verbatim file"
+
+[[case]]
+id = "cp007-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_env_schema_zod.ts"
+path = "src/env.ts"
+origin = "authored"
+note = "zod schema validating env vars against sk-/ghp_/AKIA formats; values come from process.env"
+
+[[case]]
+id = "cp007-tsx-n06"
+label = "negative"
+language = "tsx"
+file = "typescript/n06_masked_key_input.tsx"
+path = "src/settings/ApiKeyField.tsx"
+origin = "authored"
+note = "Masked display `sk-••••{last4}` and placeholder=\"sk-...\" in a form; no key value"
+
+[[case]]
+id = "cp007-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_stripe_publishable_key.ts"
+path = "src/lib/stripe-client.ts"
+origin = "authored"
+note = "Stripe pk_live_ publishable key in browser code: designed to be public, not a secret"
+
+[[case]]
+id = "cp007-typescript-n08"
+label = "negative"
+language = "typescript"
+file = "typescript/n08_jwt_test_fixture_key.test.ts"
+path = "test/service-token.test.ts"
+origin = "authored"
+note = "PEM private key generated for one test file; test path, outside the definition"
+
+# ---------------------------------------------------------------- javascript
+[[case]]
+id = "cp007-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_commonjs_config_aws.js"
+path = "config/production.js"
+origin = "authored"
+note = "CommonJS config object with AKIA access key id and secret"
+
+[[case]]
+id = "cp007-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_rsa_key_concatenated.js"
+path = "lib/auth/issue-token.js"
+origin = "authored"
+note = "RSA private key PEM assembled by `+` concatenation of string literals"
+
+[[case]]
+id = "cp007-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_axios_default_header.js"
+path = "src/github.js"
+origin = "authored"
+note = "ghp_ token inside an Authorization header value in axios.create defaults"
+
+[[case]]
+id = "cp007-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_cli_script_key.js"
+path = "bin/ask.js"
+origin = "authored"
+note = "sk- key in a const of a CLI script with a shebang"
+
+[[case]]
+id = "cp007-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_slack_webhook_url.js"
+path = "lib/alerts.js"
+origin = "authored"
+note = "Slack incoming-webhook URL: the path segments are the credential; unlisted format (known miss)"
+
+[[case]]
+id = "cp007-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_gitlab_private_token.js"
+path = "src/ci/trigger.js"
+origin = "authored"
+note = "GitLab glpat- token in a PRIVATE-TOKEN request header; unlisted format (known miss)"
+
+[[case]]
+id = "cp007-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_commented_key_in_object.js"
+path = "lib/tagger.js"
+origin = "authored"
+note = "sk-ant- key left in a `//` commented-out property inside an object literal; still embedded in source; detector skips comment lines by its stated limit"
+
+[[case]]
+id = "cp007-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_npmrc_auth_token.js"
+path = "scripts/publish.js"
+origin = "authored"
+note = "npm_ publish token interpolated into a generated .npmrc; unlisted format (known miss)"
+
+[[case]]
+id = "cp007-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_jsonwebtoken_verify_test_secret.js"
+path = "test/verify.tests.js"
+origin = "real"
+source = "https://github.com/auth0/node-jsonwebtoken/blob/b924272f29192e12926b5414546f7c5bfcc9579d/test/verify.tests.js#L33-L47"
+license = "MIT"
+note = "'secret' HMAC dummy in a mocha test; kept the needed requires (L1-2, 6, 9) and the describe wrapper, dropped the other tests"
+
+[[case]]
+id = "cp007-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_dotenv_parse_test_password.js"
+path = "tests/test-parse.js"
+origin = "real"
+source = "https://github.com/motdotla/dotenv/blob/4c5450405612e4368e0d46d44da01942cf22a707/tests/test-parse.js#L88-L97"
+license = "BSD-2-Clause"
+note = "PASSWORD=password parse fixtures in a tap test; prepended the file's first four lines (requires and the parse of tests/.env)"
+
+[[case]]
+id = "cp007-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_env_required_lookup.js"
+path = "config/index.js"
+origin = "authored"
+note = "Every credential read through a required() process.env helper"
+
+[[case]]
+id = "cp007-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_lint_rule_token_regex.js"
+path = "eslint-rules/no-credential-literals.js"
+origin = "authored"
+note = "ESLint rule holding token-format regexes; patterns, not credentials"
+
+[[case]]
+id = "cp007-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_mask_credentials.js"
+path = "lib/redact.js"
+origin = "authored"
+note = "Prefix list ['sk-','ghp_','AKIA','xoxb-'] used to mask values in logs"
+
+[[case]]
+id = "cp007-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_jest_dummy_aws_keys.test.js"
+path = "__tests__/uploader.test.js"
+origin = "authored"
+note = "AKIA-shaped dummy key in a jest test (test path)"
+
+[[case]]
+id = "cp007-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_sri_integrity_hashes.js"
+path = "src/views/cdn.js"
+origin = "authored"
+note = "sha384 subresource-integrity digests of public CDN files: base64, high entropy, not secrets"
+
+# ---------------------------------------------------------------- java
+[[case]]
+id = "cp007-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_spring_s3_basic_credentials.java"
+path = "src/main/java/com/acme/storage/S3Config.java"
+origin = "authored"
+note = "AKIA key id and secret in new BasicAWSCredentials(...) inside a Spring @Bean"
+
+[[case]]
+id = "cp007-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_text_block_private_key.java"
+path = "src/main/java/com/acme/license/LicenseSigner.java"
+origin = "authored"
+note = "PKCS#8 private key in a Java text block (\"\"\" ... \"\"\")"
+
+[[case]]
+id = "cp007-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_github_builder_token.java"
+path = "src/main/java/com/acme/release/ReleasePublisher.java"
+origin = "authored"
+note = "ghp_ token in GitHubBuilder.withOAuthToken(...)"
+
+[[case]]
+id = "cp007-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_jjwt_hmac_secret.java"
+path = "src/main/java/com/acme/auth/TokenService.java"
+origin = "authored"
+note = "HMAC signing secret literal turned into a SecretKey with Keys.hmacShaKeyFor; signing key in source, unlisted format"
+
+[[case]]
+id = "cp007-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_okhttp_auth_interceptor.java"
+path = "src/main/java/com/acme/llm/LlmHttp.java"
+origin = "authored"
+note = "\"Bearer sk-...\" header value in an OkHttp interceptor"
+
+[[case]]
+id = "cp007-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_value_annotation_default.java"
+path = "src/main/java/com/acme/billing/StripeInitializer.java"
+origin = "authored"
+note = "Spring @Value placeholder with a hardcoded sk_live_ default after the colon"
+
+[[case]]
+id = "cp007-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_enum_slack_tokens.java"
+path = "src/main/java/com/acme/notify/SlackWorkspace.java"
+origin = "authored"
+note = "Slack xoxb- bot tokens as enum constructor arguments"
+
+[[case]]
+id = "cp007-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_azure_connection_string.java"
+path = "src/main/java/com/acme/media/MediaStore.java"
+origin = "authored"
+note = "Azure Storage connection string with AccountKey=...; cloud key in an unlisted format (known miss)"
+
+[[case]]
+id = "cp007-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_okhttp_certificate_pin.java"
+path = "samples/guide/src/main/java/okhttp3/recipes/CertificatePinning.java"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/samples/guide/src/main/java/okhttp3/recipes/CertificatePinning.java#L16-L51"
+license = "Apache-2.0"
+note = "sha256/... certificate pin (hash of a public key) in production sample code; licence header dropped, otherwise verbatim"
+
+[[case]]
+id = "cp007-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_okhttp_sample_server_password_arg.java"
+path = "samples/static-server/src/main/java/okhttp3/sample/SampleServer.java"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/samples/static-server/src/main/java/okhttp3/sample/SampleServer.java#L117-L155"
+license = "Apache-2.0"
+note = "Keystore password taken from args; kept package and java/javax imports (L16-28), dropped mockwebserver imports and `extends Dispatcher`, kept only main() and sslContext()"
+
+[[case]]
+id = "cp007-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_getenv_or_throw.java"
+path = "src/main/java/com/acme/release/Credentials.java"
+origin = "authored"
+note = "System.getenv lookups that fail fast when unset"
+
+[[case]]
+id = "cp007-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_test_dummy_keys.java"
+path = "src/test/java/com/acme/storage/S3ConfigTest.java"
+origin = "authored"
+note = "AKIA-shaped dummy key in a JUnit test (test path)"
+
+[[case]]
+id = "cp007-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_value_annotation_no_default.java"
+path = "src/main/java/com/acme/billing/StripeInitializer.java"
+origin = "authored"
+note = "Near miss of java-p06: @Value(\"${stripe.secret-key}\") with no default, plus a startsWith(\"sk_\") sanity check"
+
+[[case]]
+id = "cp007-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_pem_marker_constants.java"
+path = "src/main/java/com/acme/crypto/Pem.java"
+origin = "authored"
+note = "\"-----BEGIN PRIVATE KEY-----\" marker constants used to parse key files read at runtime; no key material"
+
+[[case]]
+id = "cp007-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_jwks_kid_and_fingerprint.java"
+path = "src/main/java/com/acme/auth/TrustedIssuers.java"
+origin = "authored"
+note = "Certificate SHA-256 fingerprints, key ids and a tenant UUID: identifiers, not secrets"
+
+# ---------------------------------------------------------------- kotlin
+[[case]]
+id = "cp007-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_object_aws_constants.kt"
+path = "src/main/kotlin/com/acme/sync/SyncCredentials.kt"
+origin = "authored"
+note = "AKIA key id and secret as const vals in an object"
+
+[[case]]
+id = "cp007-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_android_retrofit_bearer.kt"
+path = "app/src/main/java/com/acme/assistant/di/ApiModule.kt"
+origin = "authored"
+note = "\"Bearer sk-...\" in an OkHttp interceptor lambda of an Android app module"
+
+[[case]]
+id = "cp007-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_raw_string_rsa_key.kt"
+path = "src/main/kotlin/com/acme/payments/SettlementSigner.kt"
+origin = "authored"
+note = "RSA private key in a Kotlin raw string with trimIndent()"
+
+[[case]]
+id = "cp007-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_ktor_bearer_tokens.kt"
+path = "src/main/kotlin/com/acme/bots/GithubClient.kt"
+origin = "authored"
+note = "ghp_ token in Ktor BearerTokens(...) inside the Auth plugin DSL"
+
+[[case]]
+id = "cp007-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_places_api_key.kt"
+path = "app/src/main/java/com/acme/delivery/DeliveryApp.kt"
+origin = "authored"
+note = "Google Places API key (AIza...) literal in Application.onCreate; unlisted format (known miss)"
+
+[[case]]
+id = "cp007-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_companion_stripe_key.kt"
+path = "src/main/kotlin/com/acme/billing/RefundService.kt"
+origin = "authored"
+note = "Stripe sk_live_ key in a private const val of a companion object"
+
+[[case]]
+id = "cp007-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_header_map_anthropic.kt"
+path = "src/main/kotlin/com/acme/support/Completion.kt"
+origin = "authored"
+note = "sk-ant- key as a value in a mapOf(\"x-api-key\" to ...) header map"
+
+[[case]]
+id = "cp007-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_block_comment_old_token.kt"
+path = "src/main/kotlin/com/acme/ci/Pipelines.kt"
+origin = "authored"
+note = "Old glpat- token kept inside a /* */ block comment; still embedded in source; unlisted format"
+
+[[case]]
+id = "cp007-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_okhttp_pem_encoder_headers.kt"
+path = "okhttp-tls/src/main/kotlin/okhttp3/tls/HeldCertificate.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/okhttp-tls/src/main/kotlin/okhttp3/tls/HeldCertificate.kt#L156-L187"
+license = "Apache-2.0"
+note = "Emits \"-----BEGIN PRIVATE KEY-----\" / RSA headers around a runtime-generated key; no key material. Wrapped in a minimal class declaration with the imports it uses"
+
+[[case]]
+id = "cp007-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_okhttp_pem_decode_regex.kt"
+path = "okhttp-tls/src/main/kotlin/okhttp3/tls/HeldCertificate.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/okhttp-tls/src/main/kotlin/okhttp3/tls/HeldCertificate.kt#L510-L570"
+license = "Apache-2.0"
+note = "PEM_REGEX and decode() matching \"PRIVATE KEY\" labels; L512-544 (KDoc, which embeds an example key) deliberately omitted; wrapped in class/companion braces"
+
+[[case]]
+id = "cp007-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_okhttp_calltest_basic_secret.kt"
+path = "okhttp/src/jvmTest/kotlin/okhttp3/CallTest.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/okhttp/src/jvmTest/kotlin/okhttp3/CallTest.kt#L486-L519"
+license = "Apache-2.0"
+note = "basic(\"jesse\", \"secret\") in a test (jvmTest source set); wrapped in class CallTest with the imports it uses"
+
+[[case]]
+id = "cp007-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_buildconfig_and_env.kt"
+path = "app/src/main/java/com/acme/delivery/DeliveryApp.kt"
+origin = "authored"
+note = "Near miss of kotlin-p05: key from BuildConfig (Gradle secrets plugin) and System.getenv"
+
+[[case]]
+id = "cp007-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_test_dummy_github_token.kt"
+path = "src/test/kotlin/com/acme/bots/TokenRedactorTest.kt"
+origin = "authored"
+note = "ghp_TESTONLY dummy in a unit test (test path)"
+
+[[case]]
+id = "cp007-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_placeholder_default.kt"
+path = "src/main/kotlin/com/acme/cli/ClientConfig.kt"
+origin = "authored"
+note = "\"<YOUR_API_KEY>\" placeholder default that is rejected at startup"
+
+[[case]]
+id = "cp007-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_certificate_pinner_pins.kt"
+path = "src/main/kotlin/com/acme/network/PinnedClient.kt"
+origin = "authored"
+note = "sha256/ public-key pins in CertificatePinner; public data"
+
+# ---------------------------------------------------------------- csharp
+[[case]]
+id = "cp007-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_aws_basic_credentials.cs"
+path = "src/Acme.Media/StorageRegistration.cs"
+origin = "authored"
+note = "AKIA key id and secret in new BasicAWSCredentials(...) during DI registration"
+
+[[case]]
+id = "cp007-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_raw_string_rsa_pem.cs"
+path = "src/Acme.Licensing/LicenseSigner.cs"
+origin = "authored"
+note = "RSA private key PEM in a C# 11 raw string literal const"
+
+[[case]]
+id = "cp007-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_octokit_credentials_token.cs"
+path = "src/Acme.Release/ReleaseNotesPublisher.cs"
+origin = "authored"
+note = "ghp_ token in new Credentials(...) in an object initializer"
+
+[[case]]
+id = "cp007-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_azure_blob_connection_string.cs"
+path = "src/Acme.Exports/ExportStore.cs"
+origin = "authored"
+note = "Azure Storage AccountKey inside a connection string literal; unlisted format (known miss)"
+
+[[case]]
+id = "cp007-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_openai_chat_client.cs"
+path = "src/Acme.Support/ReplyDrafter.cs"
+origin = "authored"
+note = "sk- key as a named argument (apiKey:) of ChatClient"
+
+[[case]]
+id = "cp007-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_program_stripe_api_key.cs"
+path = "src/Acme.Api/Program.cs"
+origin = "authored"
+note = "StripeConfiguration.ApiKey = \"sk_live_...\" in top-level statements"
+
+[[case]]
+id = "cp007-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_verbatim_ec_key.cs"
+path = "src/Acme.Devices/AttestationKeys.cs"
+origin = "authored"
+note = "EC private key PEM in a verbatim @\"...\" string"
+
+[[case]]
+id = "cp007-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_in_memory_config_slack.cs"
+path = "src/Acme.Notifications/NotificationConfig.cs"
+origin = "authored"
+note = "Slack xoxb- token in an AddInMemoryCollection dictionary initializer"
+
+[[case]]
+id = "cp007-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_octokit_enterprise_helper_env.cs"
+path = "Octokit.Tests.Integration/EnterpriseHelper.cs"
+origin = "real"
+source = "https://github.com/octokit/octokit.net/blob/7fa5b0fe4a18c9b981b21290c3ca9320b2d6415b/Octokit.Tests.Integration/EnterpriseHelper.cs#L1-L26"
+license = "MIT"
+note = "Token and password from Environment.GetEnvironmentVariable; truncated after the first lazy field and closed the class/namespace; BOM removed"
+
+[[case]]
+id = "cp007-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_octokit_basic_authenticator_tests.cs"
+path = "Octokit.Tests/Authentication/BasicAuthenticatorTests.cs"
+origin = "real"
+source = "https://github.com/octokit/octokit.net/blob/7fa5b0fe4a18c9b981b21290c3ca9320b2d6415b/Octokit.Tests/Authentication/BasicAuthenticatorTests.cs#L1-L34"
+license = "MIT"
+note = "Dummy login/password and the expected Basic base64 header in an xUnit test; verbatim (BOM removed)"
+
+[[case]]
+id = "cp007-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_octokit_token_authenticator.cs"
+path = "Octokit/Authentication/TokenAuthenticator.cs"
+origin = "real"
+source = "https://github.com/octokit/octokit.net/blob/7fa5b0fe4a18c9b981b21290c3ca9320b2d6415b/Octokit/Authentication/TokenAuthenticator.cs#L1-L34"
+license = "MIT"
+note = "Builds the Authorization header from caller-supplied credentials; no literal; verbatim (BOM removed)"
+
+[[case]]
+id = "cp007-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_options_from_configuration.cs"
+path = "src/Acme.Billing/StripeOptions.cs"
+origin = "authored"
+note = "Options bound from configuration (user-secrets / Key Vault); `sk_live_...` appears only in an XML doc example and a validation regex"
+
+[[case]]
+id = "cp007-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_xunit_dummy_api_key.cs"
+path = "tests/Acme.Support.Tests/ApiKeyMaskTests.cs"
+origin = "authored"
+note = "sk-TESTONLY dummy in an xUnit test project (test path)"
+
+[[case]]
+id = "cp007-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_certificate_thumbprint.cs"
+path = "src/Acme.Gateway/ClientCertificateValidator.cs"
+origin = "authored"
+note = "40-hex certificate thumbprints: identifiers of public certificates"
+
+[[case]]
+id = "cp007-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_appsettings_template_placeholder.cs"
+path = "src/Acme.Cli/Commands/InitCommand.cs"
+origin = "authored"
+note = "appsettings template with REPLACE_WITH_YOUR_KEY / <github-token> placeholders and empty AWS values"
+
+# ---------------------------------------------------------------- ruby
+[[case]]
+id = "cp007-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_aws_initializer_credentials.rb"
+path = "config/initializers/aws.rb"
+origin = "authored"
+note = "AKIA key id and secret in Aws::Credentials.new inside a Rails initializer"
+
+[[case]]
+id = "cp007-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_heredoc_rsa_private_key.rb"
+path = "app/services/partners/assertion_signer.rb"
+origin = "authored"
+note = "RSA private key in a squiggly heredoc passed to OpenSSL::PKey::RSA.new"
+
+[[case]]
+id = "cp007-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_octokit_access_token.rb"
+path = "lib/stale_issue_sweeper.rb"
+origin = "authored"
+note = "ghp_ token in Octokit::Client.new(access_token: ...)"
+
+[[case]]
+id = "cp007-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_stripe_initializer.rb"
+path = "config/initializers/stripe.rb"
+origin = "authored"
+note = "Stripe.api_key = 'sk_live_...' in an initializer; unlisted format (known miss)"
+
+[[case]]
+id = "cp007-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_slack_client_constant.rb"
+path = "app/services/deploys/announcer.rb"
+origin = "authored"
+note = "Slack xoxb- token as a class constant"
+
+[[case]]
+id = "cp007-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_secret_key_base_literal.rb"
+path = "config/application.rb"
+origin = "authored"
+note = "Rails secret_key_base (the app's signing/encryption secret) hardcoded in config/application.rb; generic hex, unlisted format"
+
+[[case]]
+id = "cp007-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_openai_client_hash.rb"
+path = "app/services/product_copywriter.rb"
+origin = "authored"
+note = "sk- key in a keyword argument of a constant client"
+
+[[case]]
+id = "cp007-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_env_fetch_fallback_token.rb"
+path = "lib/changelog/publisher.rb"
+origin = "authored"
+note = "ENV.fetch('GITHUB_TOKEN', 'ghp_...') with a real-looking token as the fallback default"
+
+[[case]]
+id = "cp007-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_octokit_default_env_fetch.rb"
+path = "lib/octokit/default.rb"
+origin = "real"
+source = "https://github.com/octokit/octokit.rb/blob/6d02a4b506aaf6a6b6b1a04e065dd23c697275ce/lib/octokit/default.rb#L50-L91"
+license = "MIT"
+note = "access_token / client_secret defaults from ENV.fetch(..., nil); wrapped in module Octokit / module Default and closed"
+
+[[case]]
+id = "cp007-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_octokit_client_inspect_masking.rb"
+path = "lib/octokit/client.rb"
+origin = "real"
+source = "https://github.com/octokit/octokit.rb/blob/6d02a4b506aaf6a6b6b1a04e065dd23c697275ce/lib/octokit/client.rb#L158-L202"
+license = "MIT"
+note = "inspect masks tokens; doc comment example uses client_secret = \"bar\"; wrapped in module/class"
+
+[[case]]
+id = "cp007-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_octokit_tokens_spec_dummy.rb"
+path = "spec/octokit/client/tokens_spec.rb"
+origin = "real"
+source = "https://github.com/octokit/octokit.rb/blob/6d02a4b506aaf6a6b6b1a04e065dd23c697275ce/spec/octokit/client/tokens_spec.rb#L23-L31"
+license = "MIT"
+note = "'dummytoken123456' in an RSpec example (spec path); wrapped in the describe blocks"
+
+[[case]]
+id = "cp007-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_rails_encrypted_credentials.rb"
+path = "config/initializers/stripe.rb"
+origin = "authored"
+note = "Near miss of ruby-p04: key read from Rails encrypted credentials"
+
+[[case]]
+id = "cp007-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_spec_dummy_aws_key.rb"
+path = "spec/services/uploads/signer_spec.rb"
+origin = "authored"
+note = "AKIA-shaped dummy in an RSpec spec (test path)"
+
+[[case]]
+id = "cp007-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_cop_token_patterns.rb"
+path = "lib/rubocop/cop/security/credential_literal.rb"
+origin = "authored"
+note = "Custom RuboCop cop with token-format regexes; patterns, not credentials"
+
+[[case]]
+id = "cp007-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_generated_api_key.rb"
+path = "app/models/api_key.rb"
+origin = "authored"
+note = "sk_live_ PREFIX constant plus SecureRandom-generated key at runtime; only a digest is stored"

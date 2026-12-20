@@ -1,0 +1,11 @@
+[project]
+name = "orders"
+test_command = "true"
+
+[[requirements]]
+id = "ORD-04"
+title = "Orders over the credit limit are held for review"
+criticality = "high"
+files = ["src/main/java/com/acme/orders/CreditCheck.java"]
+tests = ["ORD-04"]
+min_assertions = 1

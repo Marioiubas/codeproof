@@ -1010,7 +1010,9 @@ pub fn summarize_requirement_coverage(
     for prod_file in matched_prod_files {
         match coverage_by_file.get(prod_file.as_str()) {
             Some(cov) => {
-                if cov.lines_executed == 0 {
+                // A file with no instrumented line (an empty `__init__.py`)
+                // has nothing to execute; it is not unexecuted code.
+                if cov.lines_executed == 0 && cov.lines_instrumented > 0 {
                     unexecuted_files.push(prod_file.clone());
                 }
             }

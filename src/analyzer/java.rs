@@ -125,11 +125,7 @@ fn walk(
                 // `UnsupportedOperationException` a deliberately unsupported
                 // operation (`Iterator.remove()`).
                 let is_override = annotations.iter().any(|a| a == "@Override");
-                let lower = method_name.to_ascii_lowercase();
-                if lower.starts_with("mock")
-                    || lower.starts_with("fake")
-                    || lower.starts_with("stub")
-                {
+                if super::common::is_mock_name(&method_name) {
                     out.findings.push(make_finding(
                         FindingKind::MockedProduction,
                         Severity::High,

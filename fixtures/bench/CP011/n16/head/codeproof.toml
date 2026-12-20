@@ -1,0 +1,14 @@
+[project]
+name = "delivery-pricing"
+test_command = "true"
+
+[[requirements]]
+id = "DEL-01"
+title = "Parcels are assigned to the correct distance zone"
+criticality = "medium"
+files = ["src/geo/zone.ts"]
+tests = ["DEL-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 75.0

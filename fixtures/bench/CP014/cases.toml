@@ -1,0 +1,287 @@
+rule = "CP014"
+
+[[case]]
+id = "cp014-p01"
+label = "positive"
+language = "typescript"
+project = "p01"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "touch() in mapped session.ts gains a clock-skew guard (lines 13-15); tests pass but the changed lines have 0 hits because no test calls touch"
+
+[[case]]
+id = "cp014-p02"
+label = "positive"
+language = "python"
+project = "p02"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "mapped app/limits.py gains an enterprise branch; coverage hits the changed lines but the test run fails (test_command = false), so there are no passing tests behind the change"
+
+[[case]]
+id = "cp014-p03"
+label = "positive"
+language = "go"
+project = "p03"
+coverage = "lcov.info"
+origin = "authored"
+note = "mapped internal/tenant/scope.go adds a blank-tenant guard; an lcov is supplied but no test_command is configured, so tests were never run for the change"
+
+[[case]]
+id = "cp014-p04"
+label = "positive"
+language = "rust"
+project = "p04"
+coverage = "lcov.info"
+origin = "authored"
+note = "new Wallet::withdraw_all added to mapped src/withdraw.rs; tests pass, but every changed executable line (19-22) has 0 hits"
+
+[[case]]
+id = "cp014-p05"
+label = "positive"
+language = "java"
+project = "p05"
+origin = "authored"
+note = "ambiguous: Converter.convert changes signature and rounding (HALF_UP to HALF_EVEN) and the tests pass, but no coverage report is supplied, so nothing shows the changed lines executed. Labelled positive by the bad example ('changed lines had 0 coverage') and the remediation (re-run tests AND coverage)"
+
+[[case]]
+id = "cp014-p06"
+label = "positive"
+language = "javascript"
+project = "p06"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "verify() in mapped lib/signature.js rewritten (tolerance window, timingSafeEqual); the test run fails and the rewritten body has 0 hits (only the module-level constant and declaration lines ran)"
+
+[[case]]
+id = "cp014-p07"
+label = "positive"
+language = "ruby"
+project = "p07"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "requirement maps directory lib/billing/; proration.rb upgrade_charge_cents changed (lines 11-12) with 0 hits while specs pass"
+
+[[case]]
+id = "cp014-p08"
+label = "positive"
+language = "csharp"
+project = "p08"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "transition rule changed from (_, Cancelled) to (Paid, Cancelled); the changed line is covered, but the test run fails (test_command = false)"
+
+[[case]]
+id = "cp014-p09"
+label = "positive"
+language = "kotlin"
+project = "p09"
+coverage = "build/reports/kover.lcov"
+origin = "authored"
+note = "require(qty > 0) added to mapped Reservations.kt; a Kover report covering it is present but no test_command is configured, so no passing test run backs the change"
+
+[[case]]
+id = "cp014-p10"
+label = "positive"
+language = "typescript"
+project = "p10"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "graduatedTotal rewritten (lines 18-28) in mapped tiers.ts; tests pass and the file has executed lines, but all changed lines have 0 hits"
+
+[[case]]
+id = "cp014-p11"
+label = "positive"
+language = "python"
+project = "p11"
+coverage = "htmlcov/lcov.info"
+origin = "authored"
+also = ["CP010"]
+note = "empty-entry guard added to mapped ledger/journal.py; tests pass but the supplied report comes from a run of the accounts tests only and has no record of journal.py, so the changed lines have no coverage (the mapped file also has 0 executed lines in this report, hence also CP010)"
+
+[[case]]
+id = "cp014-p12"
+label = "positive"
+language = "go"
+project = "p12"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "NeedsRehash gains a cost < 4 guard and CurrentCost rises to 12; tests pass but only LongEnough is exercised, so the changed executable lines 14-16 have 0 hits"
+
+[[case]]
+id = "cp014-p13"
+label = "positive"
+language = "rust"
+project = "p13"
+coverage = "lcov.info"
+origin = "authored"
+note = "two requirements: SCH-02's catchup.rs changed (covered) but the test run fails; SCH-01's cron.rs is unchanged"
+
+[[case]]
+id = "cp014-p14"
+label = "positive"
+language = "java"
+project = "p14"
+coverage = "build/jacoco/lcov.info"
+origin = "authored"
+note = "isExpired in mapped OtpValidator.java now also rejects future issue times; tests pass but isExpired is never called (changed lines 14-15 have 0 hits)"
+
+[[case]]
+id = "cp014-p15"
+label = "positive"
+language = "javascript"
+project = "p15"
+origin = "authored"
+note = "credentials-in-URL check added to mapped validateTarget.js; no test_command and no coverage report, so neither passing tests nor covered lines back the change"
+
+[[case]]
+id = "cp014-p16"
+label = "positive"
+language = "python"
+project = "p16"
+coverage = "reports/coverage.lcov"
+origin = "authored"
+note = "apply_unsubscribe gains a line dropping digest_frequency; tests pass but only may_send is tested, the changed line 14 has 0 hits"
+
+[[case]]
+id = "cp014-n01"
+label = "negative"
+language = "typescript"
+project = "n01"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p01: same change to touch(), now with a passing test that hits every changed line, including the throw"
+
+[[case]]
+id = "cp014-n02"
+label = "negative"
+language = "python"
+project = "n02"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "only scripts/usage_report.py changed, which no requirement maps; it has 0 coverage but mapped app/limits.py is unchanged"
+
+[[case]]
+id = "cp014-n03"
+label = "negative"
+language = "go"
+project = "n03"
+coverage = "lcov.info"
+origin = "authored"
+note = "test run fails (test_command = false), but the diff only touches README.md; the mapped scope.go is unchanged, so its evidence is not stale"
+
+[[case]]
+id = "cp014-n04"
+label = "negative"
+language = "rust"
+project = "n04"
+coverage = "lcov.info"
+origin = "authored"
+note = "hard case: only doc comments were added to mapped src/withdraw.rs; the code lines are all covered and tests pass. Comment lines carry no behaviour, so evidence is not stale (RULES.md lists comment-only changes as a false positive)"
+
+[[case]]
+id = "cp014-n05"
+label = "negative"
+language = "java"
+project = "n05"
+coverage = "build/reports/lcov.info"
+origin = "authored"
+note = "only the test file changed (a new test added); mapped Converter.java is unchanged and fully covered"
+
+[[case]]
+id = "cp014-n06"
+label = "negative"
+language = "javascript"
+project = "n06"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p06: same verify() rewrite, tests pass and every changed line (both hunks) is hit"
+
+[[case]]
+id = "cp014-n07"
+label = "negative"
+language = "ruby"
+project = "n07"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "changed lib/mailers/receipt_mailer.rb is outside the mapped lib/billing/ directory; it is never loaded, but mapped files are unchanged"
+
+[[case]]
+id = "cp014-n08"
+label = "negative"
+language = "csharp"
+project = "n08"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p08: identical change and coverage, but the test run passes"
+
+[[case]]
+id = "cp014-n09"
+label = "negative"
+language = "kotlin"
+project = "n09"
+coverage = "build/reports/kover.lcov"
+origin = "authored"
+note = "only build.gradle.kts plugin versions changed; mapped Reservations.kt is unchanged, tests pass"
+
+[[case]]
+id = "cp014-n10"
+label = "negative"
+language = "typescript"
+project = "n10"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p10: graduatedTotal rewrite is now tested and every changed line hit; the other changed file, src/format/money.ts, is uncovered but not mapped"
+
+[[case]]
+id = "cp014-n11"
+label = "negative"
+language = "python"
+project = "n11"
+coverage = "htmlcov/lcov.info"
+origin = "authored"
+note = "near miss of p11: report includes journal.py and the new empty-entry branch is hit by a passing test"
+
+[[case]]
+id = "cp014-n12"
+label = "negative"
+language = "go"
+project = "n12"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "near miss of p12: the changed NeedsRehash lines are hit by a passing table test; the unchanged LongEnough has 0 hits, and the changed const line has no executable coverage entry"
+
+[[case]]
+id = "cp014-n13"
+label = "negative"
+language = "rust"
+project = "n13"
+coverage = "lcov.info"
+origin = "authored"
+note = "near miss of p13: same change to SCH-02's catchup.rs, now with a passing test run covering it; SCH-01's unchanged cron.rs has an uncovered line"
+
+[[case]]
+id = "cp014-n14"
+label = "negative"
+language = "java"
+project = "n14"
+coverage = "build/jacoco/lcov.info"
+origin = "authored"
+note = "near miss of p14: isExpired change exercised by a new passing test (including the future-issue branch)"
+
+[[case]]
+id = "cp014-n15"
+label = "negative"
+language = "javascript"
+project = "n15"
+origin = "authored"
+note = "near miss of p15: no tests run and no coverage either, but only package.json changed; mapped validateTarget.js is unchanged"
+
+[[case]]
+id = "cp014-n16"
+label = "negative"
+language = "python"
+project = "n16"
+coverage = "reports/coverage.lcov"
+origin = "authored"
+note = "requirement maps the directory svc/notifications/; digest.py gains a muted-event skip whose lines are hit by a passing test"

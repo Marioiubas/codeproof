@@ -1,0 +1,11 @@
+[project]
+name = "notifications"
+test_command = "true"
+
+[[requirements]]
+id = "NOT-04"
+title = "Users who unsubscribed never receive marketing email"
+criticality = "critical"
+files = ["svc/notifications/preferences.py"]
+tests = ["NOT-04"]
+min_assertions = 1

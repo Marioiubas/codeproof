@@ -1,0 +1,11 @@
+[project]
+name = "tax-engine"
+test_command = "true"
+
+[[requirements]]
+id = "TAX-02"
+title = "Reduced VAT rate applies to food items"
+criticality = "high"
+files = ["src/main/java/org/example/tax/VatRates.java"]
+tests = ["TAX-02"]
+min_assertions = 1

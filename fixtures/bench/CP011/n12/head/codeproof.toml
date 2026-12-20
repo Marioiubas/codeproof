@@ -1,0 +1,14 @@
+[project]
+name = "onboarding"
+test_command = "true"
+
+[[requirements]]
+id = "KYC-01"
+title = "Customers must be adults and not in sanctioned countries"
+criticality = "critical"
+files = ["src/main/java/com/acme/kyc/"]
+tests = ["KYC-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 60.0

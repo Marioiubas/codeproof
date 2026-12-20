@@ -35,7 +35,7 @@
     "files": 83,
     "findings": {
       "assertionless_test": 2,
-      "ignored_production_return": 10,
+      "ignored_production_return": 2,
       "swallowed_error": 1
     },
     "tests": 391
@@ -78,7 +78,7 @@
   "requests": {
     "files": 37,
     "findings": {
-      "assertionless_test": 12,
+      "assertionless_test": 10,
       "excessive_mocking": 4,
       "ignored_production_return": 3,
       "skipped_test": 1,

@@ -1,0 +1,14 @@
+[project]
+name = "admission"
+test_command = "true"
+
+[[requirements]]
+id = "RL-01"
+title = "Requests beyond the window limit are refused"
+criticality = "critical"
+files = ["src/rate_limit.rs"]
+tests = ["RL-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 75.0

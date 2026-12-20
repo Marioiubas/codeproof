@@ -1,0 +1,1383 @@
+rule = "CP002"
+
+# Labelling notes for CP002 (Skipped Test):
+# - A test that is statically disabled on the normal test run (#[ignore],
+#   .skip, xit, @Disabled, [Fact(Skip=...)], unconditional t.Skip, ...) is
+#   positive, whatever reason string it carries.
+# - The definition's false_positives field states that skips which depend on
+#   the platform/environment at run time (e.g. pytest.mark.skipif,
+#   cfg_attr(miri, ignore)) are false positives when the test runs on the CI
+#   platform. Such conditional skips, where the test still runs in the normal
+#   configuration, are labelled negative.
+
+# ---------------------------------------------------------------- rust
+[[case]]
+id = "cp002-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_tokio_test_ignore.rs"
+path = "tokio-stream/tests/chunks_timeout.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio-stream/tests/chunks_timeout.rs#L65-L84"
+license = "MIT"
+note = "#[tokio::test] followed by bare #[ignore]; verbatim, imports dropped"
+
+[[case]]
+id = "cp002-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_loom_temporarily_disabled.rs"
+path = "tokio-util/src/sync/tests/loom_cancellation_token.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio-util/src/sync/tests/loom_cancellation_token.rs#L103-L129"
+license = "MIT"
+also = ["CP015"]
+note = "#[ignore] placed before #[test], 'temporarily disabled' comment; verbatim, imports dropped. Only assertions are assert_ok! on joins (possible weak oracle)"
+
+[[case]]
+id = "cp002-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_fixme_reenable_inline_mod.rs"
+path = "crates/regex/src/matcher.rs"
+origin = "real"
+source = "https://github.com/BurntSushi/ripgrep/blob/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f/crates/regex/src/matcher.rs#L658-L692"
+license = "MIT"
+note = "ignored test with FIXME inside #[cfg(test)] mod tests of a src file; prepended the original mod header lines L553-L556 (#[cfg(test)] mod tests { use super::*;) and dropped the other tests in between"
+
+[[case]]
+id = "cp002-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_ignore_with_reason_ci_job.rs"
+path = "tests-build/tests/windows_bindings.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tests-build/tests/windows_bindings.rs#L1-L56"
+license = "MIT"
+note = "hard case: #[ignore = \"...run explicitly in the windows-bindings CI job\"]. Unconditionally ignored on every default run (not a run-time platform condition), so positive by the definition's plain reading even though one CI job runs it with --ignored. Whole file verbatim"
+
+[[case]]
+id = "cp002-rust-p05"
+label = "positive"
+language = "rust"
+file = "rust/p05_ignore_after_doc_comment.rs"
+path = "tests/invoice_vat.rs"
+origin = "authored"
+note = "#[ignore = \"flaky...\"] with a reason string after a doc comment"
+
+[[case]]
+id = "cp002-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_nested_module_ignore.rs"
+path = "src/store.rs"
+origin = "authored"
+note = "bare #[ignore] inside a nested module of an inline #[cfg(test)] mod; sibling test is active"
+
+[[case]]
+id = "cp002-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_ignore_before_test_attr_async.rs"
+path = "tests/rate_limit.rs"
+origin = "authored"
+note = "#[ignore] written before a multi-arg #[tokio::test(...)]"
+
+[[case]]
+id = "cp002-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_cfg_attr_always_true_ignore.rs"
+path = "tests/duration_units.rs"
+origin = "authored"
+note = "cfg_attr(not(feature = \"slow-tests\"), ignore): ignored in the default configuration and opt-in only via a feature, not a run-time platform condition, so the normal run skips it"
+
+[[case]]
+id = "cp002-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_cfg_attr_wasi_ignore.rs"
+path = "tokio/tests/udp.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/udp.rs#L122-L149"
+license = "MIT"
+note = "cfg_attr(target_os = \"wasi\", ignore = ...): platform-conditional, runs on the normal platforms (definition's false_positives). Verbatim, imports/MSG const dropped"
+
+[[case]]
+id = "cp002-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_cfg_attr_not_unwind.rs"
+path = "tokio/tests/task_id.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/task_id.rs#L284-L295"
+license = "MIT"
+note = "cfg_attr(not(panic = \"unwind\"), ignore): only ignored under panic=abort builds; runs under the default unwind profile. Verbatim, helper test_panic dropped"
+
+[[case]]
+id = "cp002-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_stacked_cfg_attr_platform_ignores.rs"
+path = "tokio/tests/tcp_socket.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/tcp_socket.rs#L71-L88"
+license = "MIT"
+note = "three stacked cfg_attr ignores (wasi, emscripten, miri); still runs on Linux/macOS/Windows CI. Verbatim"
+
+[[case]]
+id = "cp002-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_commented_out_ignored_test.rs"
+path = "tokio/tests/sync_mutex.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/sync_mutex.rs#L43-L91"
+license = "MIT"
+note = "the #[test] #[ignore] fn lock() is inside a /* */ block comment, so it is not a test at all; the active test above it is not skipped. Verbatim"
+
+[[case]]
+id = "cp002-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_iterator_skip_in_test.rs"
+path = "tests/reader.rs"
+origin = "authored"
+note = "Iterator::skip(1) inside an active test"
+
+[[case]]
+id = "cp002-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_ignore_named_helpers.rs"
+path = "tests/gitignore_match.rs"
+origin = "authored"
+note = "helper fn named ignore and tests named ignore_*; nothing is skipped"
+
+[[case]]
+id = "cp002-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_should_panic_not_ignore.rs"
+path = "tests/ringbuf.rs"
+origin = "authored"
+note = "#[should_panic] (not a skip) plus cfg_attr ignore only on 16-bit targets; both tests run on normal platforms"
+
+# ---------------------------------------------------------------- python
+[[case]]
+id = "cp002-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_skip_xdist_flaky.py"
+path = "tests/test_testserver.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_testserver.py#L94-L114"
+license = "Apache-2.0"
+note = "@pytest.mark.skip(reason=...) on a flaky method; method copied verbatim; added the enclosing class TestTestServer: header (original L11) so it parses; imports dropped"
+
+[[case]]
+id = "cp002-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_skip_waiting_on_core.py"
+path = "tests/test_computed_fields.py"
+origin = "real"
+source = "https://github.com/pydantic/pydantic/blob/779f9c03144d2732b0d7ec792b6a6507525ae098/tests/test_computed_fields.py#L811-L825"
+license = "MIT"
+note = "module-level test with @pytest.mark.skip(reason='waiting on next pydantic-core version...'); verbatim, imports dropped"
+
+[[case]]
+id = "cp002-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_param_marks_skip.py"
+path = "tests/test_networks.py"
+origin = "real"
+source = "https://github.com/pydantic/pydantic/blob/779f9c03144d2732b0d7ec792b6a6507525ae098/tests/test_networks.py#L123-L164"
+license = "MIT"
+note = "hard case: only one parametrize case is skipped via pytest.param(..., marks=pytest.mark.skip(...)); that test case never runs, so positive. Verbatim"
+
+[[case]]
+id = "cp002-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_skip_multiline_reason.py"
+path = "tests/test_generics.py"
+origin = "real"
+source = "https://github.com/pydantic/pydantic/blob/779f9c03144d2732b0d7ec792b6a6507525ae098/tests/test_generics.py#L1216-L1239"
+license = "MIT"
+note = "@pytest.mark.skip with a multi-line triple-quoted reason ('Documented and skipped for possible fix later'); verbatim"
+
+[[case]]
+id = "cp002-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_unittest_skip_inherited_tests.py"
+path = "tests/sessions_tests/tests.py"
+origin = "real"
+source = "https://github.com/django/django/blob/75c356457b9c742933124e6dc2eb7422135c5c30/tests/sessions_tests/tests.py#L1351-L1375"
+license = "BSD-3-Clause"
+note = "hard case: @unittest.skip overrides of inherited mixin tests that do not apply to the cookie backend. Unconditional static skips, so positive by plain reading. Prepended the class header lines L1309-L1310 and dropped the other methods in between"
+
+[[case]]
+id = "cp002-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_pytest_skip_call_first_line.py"
+path = "tests/test_coupons.py"
+origin = "authored"
+note = "unconditional imperative pytest.skip(...) as the first statement of the test body"
+
+[[case]]
+id = "cp002-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_module_level_pytestmark.py"
+path = "tests/integration/test_s3_upload.py"
+origin = "authored"
+note = "module-level pytestmark = pytest.mark.skip(...) skips every test in the file"
+
+[[case]]
+id = "cp002-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_unittest_skip_class.py"
+path = "tests/test_permissions.py"
+origin = "authored"
+note = "@unittest.skip decorating a whole TestCase class"
+
+[[case]]
+id = "cp002-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_skipif_python_version.py"
+path = "tests/client/test_auth.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/tests/client/test_auth.py#L273-L286"
+license = "BSD-3-Clause"
+note = "pytest.mark.skipif on the interpreter version: run-time environment condition, excluded by the definition's false_positives. Verbatim, imports dropped"
+
+[[case]]
+id = "cp002-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_skip_unless_db_feature.py"
+path = "tests/get_or_create/tests.py"
+origin = "real"
+source = "https://github.com/django/django/blob/75c356457b9c742933124e6dc2eb7422135c5c30/tests/get_or_create/tests.py#L620-L676"
+license = "BSD-3-Clause"
+note = "@skipUnlessDBFeature decorators plus a self.skipTest guarded by a runtime lock-timeout check: both depend on the database backend at run time. Verbatim, imports dropped"
+
+[[case]]
+id = "cp002-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_skipif_cpython_gc_marker.py"
+path = "tests/test_basic.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_basic.py#L1961-L1974"
+license = "BSD-3-Clause"
+note = "reusable skipif marker (python_implementation() != 'CPython') applied by name; runs on CPython CI. Prepended the marker definition from L28-L31 of the same file; imports dropped"
+
+[[case]]
+id = "cp002-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_importorskip_module.py"
+path = "tests/test_async.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/tests/test_async.py#L90-L94"
+license = "BSD-3-Clause"
+note = "module-level pytest.importorskip('asgiref'): skipped only when the optional dependency is absent at run time; installed in CI. File header L1-L11 prepended, fixture and other tests dropped"
+
+[[case]]
+id = "cp002-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_skip_pagination_param.py"
+path = "tests/test_items.py"
+origin = "authored"
+note = "'skip' is a pagination query parameter of the API under test"
+
+[[case]]
+id = "cp002-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_skip_named_helper_under_test.py"
+path = "tests/test_scanner.py"
+origin = "authored"
+note = "production helpers named skip_whitespace/skip_bom exercised by active tests"
+
+[[case]]
+id = "cp002-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_cli_skip_option.py"
+path = "tests/test_cli.py"
+origin = "authored"
+note = "tests of a CLI --skip option; output strings contain 'skipped'"
+
+# ---------------------------------------------------------------- go
+[[case]]
+id = "cp002-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_skip_breaks_assumptions_test.go"
+path = "internal/config/auth_config_test.go"
+origin = "real"
+source = "https://github.com/cli/cli/blob/c74e78b8edd6d50cc41e4db2be4865513e43ee9b/internal/config/auth_config_test.go#L177-L192"
+license = "MIT"
+note = "unconditional t.Skip as first statement; added 'package config' clause so the excerpt parses, imports dropped"
+
+[[case]]
+id = "cp002-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_skip_todo_race_test.go"
+path = "pkg/iostreams/iostreams_test.go"
+origin = "real"
+source = "https://github.com/cli/cli/blob/c74e78b8edd6d50cc41e4db2be4865513e43ee9b/pkg/iostreams/iostreams_test.go#L27-L47"
+license = "MIT"
+note = "t.Skip(\"TODO: fix this test in race detection mode\") unconditionally, in every mode; added package clause, imports dropped"
+
+[[case]]
+id = "cp002-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_skipnow_method_test.go"
+path = "experimental/shared_buffer_pool_test.go"
+origin = "real"
+source = "https://github.com/grpc/grpc-go/blob/80aaccd1c86767b29ba11a7a2486a4c6a5fba51b/experimental/shared_buffer_pool_test.go#L134-L198"
+license = "Apache-2.0"
+note = "t.SkipNow() at the top of a grpctest method-style test func (s) TestX; added package clause, imports and receiver type dropped"
+
+[[case]]
+id = "cp002-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_skip_after_deferred_expectations_test.go"
+path = "mock/mock_test.go"
+origin = "real"
+source = "https://github.com/stretchr/testify/blob/87a7b9d57689f6579db2da795ab8deeab29cb724/mock/mock_test.go#L1701-L1710"
+license = "MIT"
+note = "hard case: testify's own test calls t.Skip at the end to check that a deferred AssertExpectations tolerates skipped tests. The test is still reported as skipped and t.Skip is unconditional, so positive by plain reading; added package clause"
+
+[[case]]
+id = "cp002-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_table_case_skip_test.go"
+path = "internal/slug/slug_test.go"
+origin = "authored"
+note = "one table-driven subtest is always skipped based on its own case name (data, not platform)"
+
+[[case]]
+id = "cp002-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_suite_method_skip_test.go"
+path = "orders/repo_test.go"
+origin = "authored"
+note = "testify suite method calling s.T().Skip unconditionally"
+
+[[case]]
+id = "cp002-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_skipf_issue_number_test.go"
+path = "retry/backoff_test.go"
+origin = "authored"
+note = "unconditional t.Skipf with a formatted issue number"
+
+[[case]]
+id = "cp002-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_skip_through_helper_test.go"
+path = "ledger/transfer_test.go"
+origin = "authored"
+note = "skip is hidden behind a local helper quarantined(t, ...) that calls t.Skip unconditionally"
+
+[[case]]
+id = "cp002-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_short_mode_and_gomaxprocs_test.go"
+path = "path_test.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/path_test.go#L79-L92"
+license = "MIT"
+note = "t.Skip guarded by testing.Short() and GOMAXPROCS: run-time conditions; the test runs in a normal go test. Added package clause"
+
+[[case]]
+id = "cp002-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_goos_windows_skip_test.go"
+path = "cobra_test.go"
+origin = "real"
+source = "https://github.com/spf13/cobra/blob/7e347144575b042e329f09a3d14110197f6d293a/cobra_test.go#L240-L302"
+license = "Apache-2.0"
+note = "t.Skip only when runtime.GOOS == windows; added package clause, imports dropped"
+
+[[case]]
+id = "cp002-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_env_gated_integration_test.go"
+path = "store/postgres_test.go"
+origin = "authored"
+note = "integration test skipped only when an env var is unset: run-time environment condition, treated like the definition's skipif exclusion"
+
+[[case]]
+id = "cp002-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_symlink_unavailable_skipf_test.go"
+path = "internal/safepaths/root_race_test.go"
+origin = "real"
+source = "https://github.com/cli/cli/blob/c74e78b8edd6d50cc41e4db2be4865513e43ee9b/internal/safepaths/root_race_test.go#L1-L41"
+license = "MIT"
+also = ["CP015"]
+note = "t.Skipf only if os.Symlink fails at run time (filesystem capability). Whole file. Assertions are all error/file-existence checks, so CP015 may legitimately apply"
+
+[[case]]
+id = "cp002-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_skip_method_under_test_test.go"
+path = "lexer/lexer_test.go"
+origin = "authored"
+note = "production method named Skip() on the lexer is the subject of the tests"
+
+[[case]]
+id = "cp002-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_skiplist_type_test.go"
+path = "skiplist/skiplist_test.go"
+origin = "authored"
+note = "tests named TestSkipList* for a skip-list data structure"
+
+[[case]]
+id = "cp002-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_goarch_wasm_skip_test.go"
+path = "cache/evict_test.go"
+origin = "authored"
+note = "t.Skip guarded by runtime.GOARCH == wasm only"
+
+# ---------------------------------------------------------------- typescript / tsx
+[[case]]
+id = "cp002-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_test_skip_rolldown_error_message.spec.ts"
+path = "packages/vite/src/node/ssr/__tests__/ssrLoadModule.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/ssr/__tests__/ssrLoadModule.spec.ts#L185-L219"
+license = "MIT"
+note = "test.skip('parse error', ...) with 'skip for now' comment; verbatim, imports and helpers dropped"
+
+[[case]]
+id = "cp002-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_test_skip_oom_on_ci.test.ts"
+path = "test/unit/test/timers-queueMicrotask.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/timers-queueMicrotask.test.ts#L15-L27"
+license = "MIT"
+note = "test.skip with template-literal name, 'might cause a weird OOM on CI'; import line L1 prepended, two active tests in between dropped"
+
+[[case]]
+id = "cp002-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_it_todo_in_describe.test.ts"
+path = "pkgs/utc/src/date/date.test.ts"
+origin = "real"
+source = "https://github.com/date-fns/date-fns/blob/a9739fb3e5384a810e90d7376446f6d84ecc5029/pkgs/utc/src/date/tests.ts#L52-L76"
+license = "MIT"
+note = "it.todo(...) placeholders for getMilliseconds/getSeconds between active tests; import lines L1-L2 prepended, excerpt is top-level describe blocks taken out of the outer describe('UTCDate'). Original file is tests.ts, which is not a recognised test path, so path renamed to date.test.ts"
+
+[[case]]
+id = "cp002-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_remove_skip_to_test_timeout.test.ts"
+path = "test/unit/test/basic.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/basic.test.ts#L51-L58"
+license = "MIT"
+note = "hard case: test.skip kept on purpose ('Remove .skip to test async fail by timeout'); a permanently skipped test is still a skipped test. Verbatim"
+
+[[case]]
+id = "cp002-tsx-p05"
+label = "positive"
+language = "tsx"
+file = "typescript/p05_it_skip_component.test.tsx"
+path = "src/components/CheckoutButton.test.tsx"
+origin = "authored"
+note = "it.skip in a React Testing Library component test next to an active test"
+
+[[case]]
+id = "cp002-tsx-p06"
+label = "positive"
+language = "tsx"
+file = "typescript/p06_describe_skip_tsx_suite.test.tsx"
+path = "src/components/__tests__/DateRangePicker.test.tsx"
+origin = "authored"
+note = "describe.skip disables a whole suite of JSX tests (Jest globals, no imports)"
+
+[[case]]
+id = "cp002-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_xdescribe_jest.test.ts"
+path = "test/csv.test.ts"
+origin = "authored"
+note = "Jest xdescribe around a suite"
+
+[[case]]
+id = "cp002-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_test_skip_each_table.spec.ts"
+path = "src/__tests__/normalize.spec.ts"
+origin = "authored"
+note = "test.skip.each table disables a parametrised group while the sibling test.each runs"
+
+[[case]]
+id = "cp002-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_conditional_it_alias_full_icu.test.ts"
+path = "pkgs/core/src/intlFormat/intlFormat.test.ts"
+origin = "real"
+source = "https://github.com/date-fns/date-fns/blob/a9739fb3e5384a810e90d7376446f6d84ecc5029/pkgs/core/src/intlFormat/test.ts#L1-L35"
+license = "MIT"
+note = "const fullICUOnly = hasFullICU() ? it : it.skip; a run-time capability check, full ICU is present in every supported Node. Appended two closing lines '  });' '});' so the cut-off describe parses. Original test.ts is not a recognised test path, renamed to intlFormat.test.ts"
+
+[[case]]
+id = "cp002-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_browser_only_branch_skip.test.ts"
+path = "pkgs/core/src/isDate/isDate.test.ts"
+origin = "real"
+source = "https://github.com/date-fns/date-fns/blob/a9739fb3e5384a810e90d7376446f6d84ecc5029/pkgs/core/src/isDate/test.ts#L26-L66"
+license = "MIT"
+note = "it.skip only in the else-branch of typeof window !== 'undefined': the real iframe test runs in the browser test run, the placeholder is a run-time environment skip. Prepended file header L1-L5 and the outer describe line L7, appended the closing '});', dropped the other active tests. Path renamed from test.ts to isDate.test.ts"
+
+[[case]]
+id = "cp002-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_skipif_windows.spec.ts"
+path = "packages/vite/src/node/__tests__/plugins/dynamicImportVar/parse.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/__tests__/plugins/dynamicImportVar/parse.spec.ts#L52-L62"
+license = "MIT"
+note = "it.skipIf(isWindows): platform condition at run time; verbatim, excerpt taken out of its describe"
+
+[[case]]
+id = "cp002-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_ctx_skip_when_ipv6_unavailable.spec.ts"
+path = "packages/vite/src/node/__tests__/http.spec.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/__tests__/http.spec.ts#L126-L150"
+license = "MIT"
+note = "ctx.skip() only in the catch path when IPv6 is unavailable on the host; verbatim, taken out of its describe"
+
+[[case]]
+id = "cp002-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_walker_this_skip_production.ts"
+path = "packages/vite/rolldown.dts.config.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/rolldown.dts.config.ts#L352-L381"
+license = "MIT"
+note = "production build code: this.skip() is an AST walker call that skips a subtree; no test involved. Verbatim, imports dropped"
+
+[[case]]
+id = "cp002-tsx-n06"
+label = "negative"
+language = "tsx"
+file = "typescript/n06_query_skip_option.test.tsx"
+path = "src/components/UserBadge.test.tsx"
+origin = "authored"
+note = "a component prop named skip (Apollo-style query skipping) exercised by active tests"
+
+[[case]]
+id = "cp002-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_rxjs_skip_operator.spec.ts"
+path = "test/ticker.spec.ts"
+origin = "authored"
+note = "RxJS skip(2) operator and a test titled 'skips the warm-up ticks'; assertions via TestScheduler/expectObservable"
+
+# ---------------------------------------------------------------- javascript
+[[case]]
+id = "cp002-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_node_test_skip_and_t_skip.test.js"
+path = "test/socks5-proxy-agent.test.js"
+origin = "real"
+source = "https://github.com/nodejs/undici/blob/9d483e88cdae2e02afe1a963aab2e66ddbc18c68/test/socks5-proxy-agent.js#L309-L312"
+license = "MIT"
+note = "node:test test.skip whose body only calls t.skip ('Skip HTTPS test for now'); file header L1-L7 prepended. Original path test/socks5-proxy-agent.js is not a recognised JS test path, renamed with .test.js"
+
+[[case]]
+id = "cp002-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_test_skip_console_log_body.test.js"
+path = "test/util.test.js"
+origin = "real"
+source = "https://github.com/nodejs/undici/blob/9d483e88cdae2e02afe1a963aab2e66ddbc18c68/test/util.js#L157-L161"
+license = "MIT"
+note = "nested test.skip inside describe blocks; header L1-L6 and the outer describe('parseURL') line L102 prepended, closing braces appended, sibling tests dropped. Path renamed to .test.js"
+
+[[case]]
+id = "cp002-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_it_skip_node_fetch_port.test.js"
+path = "test/node-fetch/request.test.js"
+origin = "real"
+source = "https://github.com/nodejs/undici/blob/9d483e88cdae2e02afe1a963aab2e66ddbc18c68/test/node-fetch/request.js#L57-L83"
+license = "MIT"
+note = "it.skip on a ported node-fetch test with full assertions; header and describe opening L1-L11 prepended, closing '})' appended, other tests dropped. Path renamed to .test.js"
+
+[[case]]
+id = "cp002-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_it_skip_foreach_this.test.js"
+path = "test/node-fetch/headers.test.js"
+origin = "real"
+source = "https://github.com/nodejs/undici/blob/9d483e88cdae2e02afe1a963aab2e66ddbc18c68/test/node-fetch/headers.js#L70-L75"
+license = "MIT"
+note = "it.skip with an assertion inside a forEach callback; header and describe opening L1-L8 prepended, closing '})' appended. Path renamed to .test.js"
+
+[[case]]
+id = "cp002-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_mocha_xit_chai.spec.js"
+path = "test/sitemap.spec.js"
+origin = "authored"
+note = "mocha xit next to an active it, chai expect"
+
+[[case]]
+id = "cp002-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_mocha_this_skip_unconditional.spec.js"
+path = "test/rate-limiter.spec.js"
+origin = "authored"
+note = "unconditional this.skip() as the first statement of a mocha test"
+
+[[case]]
+id = "cp002-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_node_test_skip_string_and_todo.test.mjs"
+path = "test/diff.test.mjs"
+origin = "authored"
+note = "node:test options { skip: '<reason string>' } and { todo: true }: both statically disable the test (a string skip is always truthy)"
+
+[[case]]
+id = "cp002-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_jest_test_todo_and_xtest.test.js"
+path = "__tests__/cart.test.js"
+origin = "authored"
+note = "jest test.todo placeholders and an xtest"
+
+[[case]]
+id = "cp002-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_conditional_it_alias_abortcontroller.test.js"
+path = "tests/unit/composeSignals.test.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/tests/unit/composeSignals.test.js#L1-L39"
+license = "MIT"
+note = "const runIfAbortController = typeof AbortController === 'function' ? it : it.skip; run-time capability check, true on every supported Node. Closing '});' appended, later tests dropped"
+
+[[case]]
+id = "cp002-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_ternary_describe_skip_relative_dir.test.js"
+path = "test/express.static.test.js"
+origin = "real"
+source = "https://github.com/expressjs/express/blob/43fca52d28a422c8be48fd489cbd4f2d6152bab6/test/express.static.js#L137-L148"
+license = "MIT"
+note = "(skipRelative ? describe.skip : describe)(...): skipped only when the fixture dir cannot be reached relatively from cwd at run time. File header L1-L16 (defines skipRelative, opens describe) prepended, closing '})' appended. Path renamed to .test.js"
+
+[[case]]
+id = "cp002-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_node_test_skip_option_condition.test.js"
+path = "test/request.test.js"
+origin = "real"
+source = "https://github.com/nodejs/undici/blob/9d483e88cdae2e02afe1a963aab2e66ddbc18c68/test/request.js#L344-L379"
+license = "MIT"
+note = "node:test { skip: !globalThis.Headers } run-time capability condition; header L1-L6 prepended, closing '})' appended. Path renamed to .test.js"
+
+[[case]]
+id = "cp002-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_t_skip_when_ipv6_unavailable.test.js"
+path = "test/interceptors/origin-isolation.test.js"
+origin = "real"
+source = "https://github.com/nodejs/undici/blob/9d483e88cdae2e02afe1a963aab2e66ddbc18c68/test/interceptors/origin-isolation.js#L224-L278"
+license = "MIT"
+note = "t.skip('IPv6 is unavailable') only in the catch of a failed ::1 listen; header L1-L15 prepended. Path renamed to .test.js"
+
+[[case]]
+id = "cp002-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_runnable_skip_method_production.js"
+path = "lib/runnable.js"
+origin = "real"
+source = "https://github.com/mochajs/mocha/blob/7ba3304e7cacc9e34ee28e820fc3c9184c630d4f/lib/runnable.js#L131-L150"
+license = "MIT"
+note = "production code: the test framework's own Runnable#skip() implementation. Prepended the class header line L25 and appended a closing brace; other members dropped"
+
+[[case]]
+id = "cp002-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_morgan_skip_option.test.js"
+path = "test/logging.test.js"
+origin = "authored"
+note = "morgan's skip option and a test titled 'skips successful requests'; nothing is skipped"
+
+[[case]]
+id = "cp002-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_lint_rule_code_strings.test.js"
+path = "tests/lib/rules/no-skipped-tests.test.js"
+origin = "authored"
+note = "it.skip / xdescribe appear only inside string literals given to ESLint's RuleTester"
+
+# ---------------------------------------------------------------- java
+[[case]]
+id = "cp002-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_junit4_ignore_pair.java"
+path = "gson/src/test/java/com/google/gson/functional/CustomTypeAdaptersTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/CustomTypeAdaptersTest.java#L97-L120"
+license = "Apache-2.0"
+note = "two JUnit 4 @Test @Ignore methods named disable_*; wrapped in the original package line (L16) and class header (L52) plus a closing brace, imports and other members dropped"
+
+[[case]]
+id = "cp002-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_ignore_with_reason.java"
+path = "gson/src/test/java/com/google/gson/functional/MapAsArrayTypeAdapterTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/MapAsArrayTypeAdapterTest.java#L62-L73"
+license = "Apache-2.0"
+note = "@Ignore(\"we no longer hash keys at serialization time\"); wrapped in package line L17 and class header L35 plus closing brace"
+
+[[case]]
+id = "cp002-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_ignore_multiline_before_test.java"
+path = "gson/src/test/java/com/google/gson/GsonBuilderTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/GsonBuilderTest.java#L311-L331"
+license = "Apache-2.0"
+note = "@Ignore with a multi-line concatenated reason, placed before @Test; wrapped in package line L17 and class header L39 plus closing brace"
+
+[[case]]
+id = "cp002-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_disabled_todo_junit5.java"
+path = "src/test/java/org/apache/commons/lang3/reflect/TypeUtilsTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/reflect/TypeUtilsTest.java#L1554-L1575"
+license = "Apache-2.0"
+note = "JUnit 5 @Disabled(\"TODO\") on a package-private test method; wrapped in package line L17 and class header L226 plus closing brace"
+
+[[case]]
+id = "cp002-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_ignore_known_failing_javadoc.java"
+path = "gson/src/test/java/com/google/gson/stream/JsonReaderTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/stream/JsonReaderTest.java#L1040-L1052"
+license = "Apache-2.0"
+note = "@Ignore on a test whose Javadoc says 'This test fails because...'; wrapped in package line L17 and class header L46 plus closing brace"
+
+[[case]]
+id = "cp002-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_testng_enabled_false.java"
+path = "src/test/java/com/example/billing/InvoiceCalculatorTest.java"
+origin = "authored"
+note = "TestNG @Test(enabled = false, description = ...) with the attribute not first-only"
+
+[[case]]
+id = "cp002-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_disabled_nested_class.java"
+path = "src/test/java/com/example/auth/PermissionServiceTest.java"
+origin = "authored"
+note = "@Disabled on a JUnit 5 @Nested inner class, disabling the tenant-isolation tests inside it"
+
+[[case]]
+id = "cp002-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_assume_false_constant.java"
+path = "src/test/java/com/example/search/QueryParserTest.java"
+origin = "authored"
+note = "hard case: assumeTrue(false, ...) is an unconditional abort, so the test is always reported skipped; not a run-time platform condition"
+
+[[case]]
+id = "cp002-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_assume_true_runtime_access.java"
+path = "gson/src/test/java/com/google/gson/functional/JavaTimeTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/JavaTimeTest.java#L226-L237"
+license = "Apache-2.0"
+note = "assumeTrue(JAVA_TIME_FIELDS_ARE_ACCESSIBLE): depends on JDK module access at run time; wrapped in package line L16 and class header L58 plus closing brace"
+
+[[case]]
+id = "cp002-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_assume_java_version.java"
+path = "src/test/java/org/apache/commons/lang3/reflect/MethodUtilsTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/reflect/MethodUtilsTest.java#L1431-L1439"
+license = "Apache-2.0"
+note = "assumeTrue(isJavaVersionAtLeast(JAVA_9)): JVM version at run time; wrapped in package line L17 and class header L75 plus closing brace"
+
+[[case]]
+id = "cp002-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_assume_fixture_present.java"
+path = "src/test/java/org/apache/commons/lang3/reflect/FieldUtilsTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/reflect/FieldUtilsTest.java#L650-L655"
+license = "Apache-2.0"
+note = "assumeTrue(nonStaticField != null) is a precondition guard that holds, so the test runs; wrapped in package line L18 and class header L62 plus closing brace"
+
+[[case]]
+id = "cp002-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_disabled_on_os.java"
+path = "src/test/java/com/example/fs/SecureWriterTest.java"
+origin = "authored"
+note = "@DisabledOnOs(WINDOWS): platform condition evaluated at run time"
+
+[[case]]
+id = "cp002-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_inputstream_skip.java"
+path = "src/test/java/com/example/io/FramedInputStreamTest.java"
+origin = "authored"
+note = "InputStream.skip(n) under test"
+
+[[case]]
+id = "cp002-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_reenabled_comment_mentions_disabled.java"
+path = "src/test/java/com/example/cache/TtlCacheTest.java"
+origin = "authored"
+note = "a comment mentions a former @Disabled(\"flaky\"); the test is active"
+
+[[case]]
+id = "cp002-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_feature_flag_disabled_production.java"
+path = "src/main/java/com/example/flags/FeatureFlags.java"
+origin = "authored"
+note = "production code with isDisabled()/skipped() feature-flag methods, no tests"
+
+# ---------------------------------------------------------------- kotlin
+[[case]]
+id = "cp002-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_disabled_flaky_kdoc.kt"
+path = "okio/src/jvmTest/kotlin/okio/AsyncTimeoutTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/AsyncTimeoutTest.kt#L343-L373"
+license = "Apache-2.0"
+note = "@Disabled(\"Flaky\") on a regression test with KDoc; wrapped in package line L16 and class header L38 plus closing brace, imports dropped"
+
+[[case]]
+id = "cp002-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_disabled_not_sure_how_to_test.kt"
+path = "okio/src/jvmTest/kotlin/okio/OkioKotlinTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/OkioKotlinTest.kt#L96-L102"
+license = "Apache-2.0"
+note = "@Disabled(\"Not sure how to test this\") on an unfinished test; wrapped in package line L17 and class header L31 plus closing brace"
+
+[[case]]
+id = "cp002-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_bare_disabled_backtick_names.kt"
+path = "exposed-spring-boot-starter/src/test/kotlin/org/jetbrains/exposed/v1/spring/boot/autoconfigure/ExposedAutoConfigurationTest.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-spring-boot-starter/src/test/kotlin/org/jetbrains/exposed/v1/spring/boot/autoconfigure/ExposedAutoConfigurationTest.kt#L130-L142"
+license = "Apache-2.0"
+note = "bare @Disabled stacked with @Test/@Transactional on backtick-named open funs; wrapped in package line L1 and class header L111 (class annotations and fields dropped) plus closing brace"
+
+[[case]]
+id = "cp002-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_disabled_fails_on_ci.kt"
+path = "exposed-r2dbc-tests/src/test/kotlin/org/jetbrains/exposed/v1/r2dbc/sql/tests/shared/QueryTimeoutTest.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-r2dbc-tests/src/test/kotlin/org/jetbrains/exposed/v1/r2dbc/sql/tests/shared/QueryTimeoutTest.kt#L87-L110"
+license = "Apache-2.0"
+note = "@Disabled(\"MariaDB v2 fails on TC with empty log list\") disables the test for every database, not just MariaDB; wrapped in package line L1 and class header L20 plus closing brace"
+
+[[case]]
+id = "cp002-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_class_level_disabled_pending_strategy.kt"
+path = "exposed-migration-jdbc/src/test/kotlin/org/jetbrains/exposed/v1/migration/jdbc/RedshiftLiveIntegrationTests.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-migration-jdbc/src/test/kotlin/org/jetbrains/exposed/v1/migration/jdbc/RedshiftLiveIntegrationTests.kt#L54-L60"
+license = "Apache-2.0"
+note = "class-level @Disabled(\"Pending a long-term TeamCity testing strategy...\") with a TODO to re-enable; package line L1, the annotated class header L54-L60 and one @Test method L103-L137 kept, other members dropped, closing brace added"
+
+[[case]]
+id = "cp002-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_kotest_xtest_funspec.kt"
+path = "src/test/kotlin/com/example/money/MoneyFormatterSpec.kt"
+origin = "authored"
+note = "Kotest FunSpec xtest(...)"
+
+[[case]]
+id = "cp002-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_kotlin_test_ignore_common.kt"
+path = "src/commonTest/kotlin/com/example/semver/VersionRangeTest.kt"
+origin = "authored"
+note = "kotlin.test @Ignore (multiplatform) in a commonTest source set"
+
+[[case]]
+id = "cp002-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_kotest_config_enabled_false.kt"
+path = "src/test/kotlin/com/example/inventory/StockLedgerSpec.kt"
+origin = "authored"
+note = "Kotest StringSpec test disabled with .config(enabled = false)"
+
+[[case]]
+id = "cp002-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_assume_proc_self_fd_linux.kt"
+path = "okio/src/jvmTest/kotlin/okio/FileLeakTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmTest/kotlin/okio/FileLeakTest.kt#L104-L130"
+license = "Apache-2.0"
+note = "Assumptions.assumeTrue(/proc/self/fd exists): Linux-only run-time condition; wrapped in package line L16 and class header L42 plus closing brace"
+
+[[case]]
+id = "cp002-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_assume_false_true_inside_dialect_check.kt"
+path = "exposed-dao-r2dbc-tests/src/test/kotlin/org/jetbrains/exposed/v1/dao/r2dbc/tests/shared/EntityCacheRefreshTests.kt"
+origin = "real"
+source = "https://github.com/JetBrains/Exposed/blob/6e282810f94495f863b75f51dc0dcd9d56a32573/exposed-dao-r2dbc-tests/src/test/kotlin/org/jetbrains/exposed/v1/dao/r2dbc/tests/shared/EntityCacheRefreshTests.kt#L52-L109"
+license = "Apache-2.0"
+note = "hard case: Assumptions.assumeFalse(true) but only inside 'if (dialect in excludedDbs)', so it skips per database dialect at run time; wrapped in package line L1 and class header L24 plus closing brace"
+
+[[case]]
+id = "cp002-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_buffer_skip_common_test.kt"
+path = "okio/src/commonTest/kotlin/okio/CommonBufferTest.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/commonTest/kotlin/okio/CommonBufferTest.kt#L88-L111"
+license = "Apache-2.0"
+note = "Buffer.skip(n) is the API under test; wrapped in package line L16 and class header L30 plus closing brace"
+
+[[case]]
+id = "cp002-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_enabled_on_os_linux.kt"
+path = "src/test/kotlin/com/example/proc/ProcStatReaderTest.kt"
+origin = "authored"
+note = "@EnabledOnOs(OS.LINUX): platform condition at run time"
+
+[[case]]
+id = "cp002-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_kotest_enabled_if_runtime.kt"
+path = "src/test/kotlin/com/example/crypto/AesGcmSpec.kt"
+origin = "authored"
+note = "Kotest .config(enabledIf = { hasNativeAes }) evaluated from os.arch at run time; true on amd64/aarch64 CI"
+
+[[case]]
+id = "cp002-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_disabled_account_domain.kt"
+path = "src/test/kotlin/com/example/accounts/AccountTest.kt"
+origin = "authored"
+note = "domain vocabulary only: Status.DISABLED, disable(), skipVerification"
+
+[[case]]
+id = "cp002-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_ignore_case_and_comment.kt"
+path = "src/test/kotlin/com/example/text/KeywordMatcherTest.kt"
+origin = "authored"
+note = "a comment mentions a removed @Ignore and the API has ignoreCase/ignoresStopWords; both tests are active"
+
+# ---------------------------------------------------------------- csharp
+[[case]]
+id = "cp002-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_fact_skip_manual_benchmark.cs"
+path = "src/FluentValidation.Tests/AccessorCacheTests.cs"
+origin = "real"
+source = "https://github.com/FluentValidation/FluentValidation/blob/5903fa65863ec66dabf10646b9c09b33130a03e8/src/FluentValidation.Tests/AccessorCacheTests.cs#L122-L133"
+license = "Apache-2.0"
+note = "xUnit [Fact(Skip = \"Manual benchmark\")]; wrapped in the file-scoped namespace L19 and class header/field L30-L31 plus closing brace, other members dropped"
+
+[[case]]
+id = "cp002-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_theory_skip_url_reason.cs"
+path = "test/Polly.RateLimiting.Tests/RateLimiterResiliencePipelineBuilderExtensionsTests.cs"
+origin = "real"
+source = "https://github.com/App-vNext/Polly/blob/2f2627dd1dc7e28d3112aef375ad55f4152c45fb/test/Polly.RateLimiting.Tests/RateLimiterResiliencePipelineBuilderExtensionsTests.cs#L47-L58"
+license = "BSD-3-Clause"
+note = "[Theory(Skip = \"<issue url>\")] with #pragma lines between attributes; wrapped in namespace L8 and class header L10-L11 plus closing brace"
+
+[[case]]
+id = "cp002-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_nunit_ignore_never_tested.cs"
+path = "src/NUnitFramework/tests/Internal/Filters/FullNameFilterTests.cs"
+origin = "real"
+source = "https://github.com/nunit/nunit/blob/194b316b93bb84ae38d2657c6bc764786c21bc38/src/NUnitFramework/tests/Internal/Filters/FullNameFilterTests.cs#L48-L62"
+license = "MIT"
+note = "NUnit [Test] [Ignore(\"Previously this didn't have a Test attribute and hence was never tested\")]; namespace and fixture header L6-L11 prepended, other tests dropped"
+
+[[case]]
+id = "cp002-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_nunit_explicit_nested_fixture.cs"
+path = "src/NUnitFramework/tests/Attributes/TimeoutTests.cs"
+origin = "real"
+source = "https://github.com/nunit/nunit/blob/194b316b93bb84ae38d2657c6bc764786c21bc38/src/NUnitFramework/tests/Attributes/TimeoutTests.cs#L360-L382"
+license = "MIT"
+note = "hard case: NUnit [Explicit(...)] on a nested fixture; explicit tests never run in a normal run (only when selected by name), so they are skipped like #[ignore]. Namespace/class header L16-L20 prepended, the fourth test of the nested class dropped, closing braces appended"
+
+[[case]]
+id = "cp002-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_mstest_ignore.cs"
+path = "tests/Shipping.Tests/RateCardTests.cs"
+origin = "authored"
+note = "MSTest [Ignore(\"...\")] on a [TestMethod]"
+
+[[case]]
+id = "cp002-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_xunit_v3_assert_skip.cs"
+path = "tests/Payments.Tests/RefundServiceTests.cs"
+origin = "authored"
+note = "xUnit v3 unconditional Assert.Skip(...) as the first statement"
+
+[[case]]
+id = "cp002-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_nunit_combined_attribute_ignore.cs"
+path = "tests/Catalog.Tests/SlugGeneratorTests.cs"
+origin = "authored"
+note = "NUnit Ignore in a combined attribute list [Test, Ignore(\"...\")]"
+
+[[case]]
+id = "cp002-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_nunit_fixture_level_ignore.cs"
+path = "tests/Orders.IntegrationTests/OrderPlacedHandlerTests.cs"
+origin = "authored"
+note = "NUnit [Ignore] on the whole [TestFixture]"
+
+[[case]]
+id = "cp002-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_assert_skip_unless_env_gate.cs"
+path = "tests/Humanizer.Tests/CardinalPluralOperandsTests.cs"
+origin = "real"
+source = "https://github.com/Humanizr/Humanizer/blob/2af006adb52d9697a00e5efee4a9a29a3b558a84/tests/Humanizer.Tests/CardinalPluralOperandsTests.cs#L1-L56"
+license = "MIT"
+note = "xUnit v3 Assert.SkipUnless(env var == \"1\", ...): an opt-in performance gate decided by the environment at run time (treated like the definition's skipif exclusion). Closing brace of the class appended, later tests dropped"
+
+[[case]]
+id = "cp002-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_tests_of_assert_ignore_api.cs"
+path = "src/NUnitFramework/tests/Assertions/AssertIgnoreTests.cs"
+origin = "real"
+source = "https://github.com/nunit/nunit/blob/194b316b93bb84ae38d2657c6bc764786c21bc38/src/NUnitFramework/tests/Assertions/AssertIgnoreTests.cs#L18-L28"
+license = "MIT"
+note = "NUnit's own tests of Assert.Ignore: the call is wrapped in Assert.That(..., Throws.TypeOf<IgnoreException>()), so the tests run and assert. Namespace and class header L10-L17 prepended, later tests dropped, braces appended"
+
+[[case]]
+id = "cp002-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_assert_ignore_only_on_mono.cs"
+path = "src/NUnitFramework/windows-tests/SynchronizationContextTests.cs"
+origin = "real"
+source = "https://github.com/nunit/nunit/blob/194b316b93bb84ae38d2657c6bc764786c21bc38/src/NUnitFramework/windows-tests/SynchronizationContextTests.cs#L80-L98"
+license = "MIT"
+note = "Assert.Ignore / Assert.Inconclusive inside a helper only when running on Mono: run-time platform condition. Namespace/class header L15-L18 and one calling test L117-L133 added, braces appended"
+
+[[case]]
+id = "cp002-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_commented_out_ignore_attribute.cs"
+path = "Src/Newtonsoft.Json.Tests/JsonConvertTest.cs"
+origin = "real"
+source = "https://github.com/JamesNK/Newtonsoft.Json/blob/52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa/Src/Newtonsoft.Json.Tests/JsonConvertTest.cs#L1577-L1601"
+license = "MIT"
+note = "an entire [Test][Ignore(...)] method is commented out with //; the only live test is active. Namespace and class header L58-L62 prepended, braces appended"
+
+[[case]]
+id = "cp002-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_skippable_fact_os_check.cs"
+path = "tests/Tooling.Tests/ShellQuoteTests.cs"
+origin = "authored"
+note = "[SkippableFact] with Skip.IfNot(IsOSPlatform(Windows)): run-time platform condition"
+
+[[case]]
+id = "cp002-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_linq_skip_paging.cs"
+path = "tests/Api.Tests/PagingTests.cs"
+origin = "authored"
+note = "LINQ Enumerable.Skip in a paging Theory"
+
+[[case]]
+id = "cp002-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_json_ignore_attribute_dto.cs"
+path = "tests/Profiles.Tests/ProfileSerializationTests.cs"
+origin = "authored"
+note = "[JsonIgnore] attribute on a DTO property inside a test class; the test is active"
+
+# ---------------------------------------------------------------- ruby
+[[case]]
+id = "cp002-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_minitest_skip_heredoc_reason.rb"
+path = "test/helpers_test.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/test/helpers_test.rb#L1991-L2015"
+license = "MIT"
+note = "unconditional Minitest skip with a heredoc reason ('will be helpful after switching...'); class header L5 and describe line L1947 prepended, two closing 'end' lines appended"
+
+[[case]]
+id = "cp002-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_rspec_pending_call.rb"
+path = "spec/rubocop/cop/lint/useless_assignment_spec.rb"
+origin = "real"
+source = "https://github.com/rubocop/rubocop/blob/efb7a0daa072839f743370cdb1626616b7b87d2d/spec/rubocop/cop/lint/useless_assignment_spec.rb#L1579-L1613"
+license = "MIT"
+note = "hard case: RSpec 'pending' call. The example body runs but its result is reported as pending, never as a pass, so it gives no evidence; counted as a skipped test. File header L1-L3 prepended, closing 'end' appended"
+
+[[case]]
+id = "cp002-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_rspec_pending_metadata.rb"
+path = "spec/rubocop/cop/layout/indentation_width_spec.rb"
+origin = "real"
+source = "https://github.com/rubocop/rubocop/blob/efb7a0daa072839f743370cdb1626616b7b87d2d/spec/rubocop/cop/layout/indentation_width_spec.rb#L2603-L2620"
+license = "MIT"
+note = "pending: '...' metadata on an it; same reasoning as p02. File header L1-L3 prepended (enclosing contexts dropped), closing 'end' appended"
+
+[[case]]
+id = "cp002-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_rspec_xit.rb"
+path = "spec/billing/proration_calculator_spec.rb"
+origin = "authored"
+note = "RSpec xit next to an active example"
+
+[[case]]
+id = "cp002-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_rspec_xcontext_nested.rb"
+path = "spec/accounts/password_policy_spec.rb"
+origin = "authored"
+note = "xcontext disables a nested group"
+
+[[case]]
+id = "cp002-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_minitest_skip_first_line.rb"
+path = "test/mailers/invoice_mailer_test.rb"
+origin = "authored"
+note = "Minitest def test_* whose first statement is an unconditional skip"
+
+[[case]]
+id = "cp002-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_rspec_skip_metadata.rb"
+path = "spec/search/tokenizer_spec.rb"
+origin = "authored"
+note = "skip: \"reason\" metadata on an it"
+
+[[case]]
+id = "cp002-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_rspec_example_without_block.rb"
+path = "spec/webhooks/signature_verifier_spec.rb"
+origin = "authored"
+note = "hard case: 'it \"...\"' without a block is reported 'Not yet implemented' (RSpec's equivalent of test.todo)"
+
+[[case]]
+id = "cp002-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_before_skip_on_jruby_version.rb"
+path = "spec/integration/bisect_spec.rb"
+origin = "real"
+source = "https://github.com/rspec/rspec-core/blob/aec5f49485d97908183dbe790a7fefb8baaa8091/spec/integration/bisect_spec.rb#L18-L29"
+license = "MIT"
+note = "skip in a before hook only on one JRuby version: run-time platform condition. Module/describe header L3-L4 prepended, closing 'end' lines appended, later contexts and helper method dropped"
+
+[[case]]
+id = "cp002-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_shoulda_setup_skip_on_jruby.rb"
+path = "test/test_related_posts.rb"
+origin = "real"
+source = "https://github.com/jekyll/jekyll/blob/97c3bdc822df9d5bea4c269b29a28de5a5e29d70/test/test_related_posts.rb#L22-L40"
+license = "MIT"
+note = "shoulda-context setup that skips only under JRuby; header L1-L5 prepended and the last should block plus closing ends L58-L66 appended, other tests dropped"
+
+[[case]]
+id = "cp002-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_mongoid_skip_query.rb"
+path = "spec/queries/articles_query_spec.rb"
+origin = "authored"
+note = "Mongoid/ORM .skip(10) in an active spec, example titled 'skips the first page'"
+
+[[case]]
+id = "cp002-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_xit_inside_heredoc_source.rb"
+path = "spec/rubocop/cop/internal_affairs/example_description_spec.rb"
+origin = "real"
+source = "https://github.com/rubocop/rubocop/blob/efb7a0daa072839f743370cdb1626616b7b87d2d/spec/rubocop/cop/internal_affairs/example_description_spec.rb#L19-L33"
+license = "MIT"
+note = "xit appears only inside heredoc source strings given to expect_offense/expect_correction; the enclosing it runs. File header L1-L4 prepended, closing ends appended"
+
+[[case]]
+id = "cp002-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_skip_if_windows_in_before.rb"
+path = "spec/rubocop/result_cache_spec.rb"
+origin = "real"
+source = "https://github.com/rubocop/rubocop/blob/efb7a0daa072839f743370cdb1626616b7b87d2d/spec/rubocop/result_cache_spec.rb#L342-L356"
+license = "MIT"
+note = "skip ... if RuboCop::Platform.windows? in a before hook; file header L1-L3 prepended, closing 'end' appended"
+
+[[case]]
+id = "cp002-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_skip_before_action_in_spec.rb"
+path = "spec/requests/health_spec.rb"
+origin = "authored"
+note = "Rails skip_before_action in a controller defined inside a request spec; the example runs"
+
+[[case]]
+id = "cp002-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_skip_predicate_production.rb"
+path = "lib/middleware/quiet_logger.rb"
+origin = "authored"
+note = "production Rack middleware with a skip? predicate and SKIPPED_PREFIXES; no tests"

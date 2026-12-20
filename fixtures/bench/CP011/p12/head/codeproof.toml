@@ -1,0 +1,25 @@
+[project]
+name = "proxy-config"
+test_command = "true"
+
+[[requirements]]
+id = "CFG-01"
+title = "Listen ports are validated"
+criticality = "high"
+files = ["src/parse.rs"]
+tests = ["CFG-01"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 50.0
+
+[[requirements]]
+id = "CFG-02"
+title = "Connection count is clamped to the hard maximum"
+criticality = "critical"
+files = ["src/limits.rs"]
+tests = ["CFG-02"]
+min_assertions = 1
+
+[requirements.evidence]
+min_branch_coverage = 80.0

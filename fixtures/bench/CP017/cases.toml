@@ -1,0 +1,339 @@
+rule = "CP017"
+
+# Labels follow the definition: an `expect(p).resolves` / `.rejects` chain that is
+# neither awaited nor returned, so the test can finish before it is checked.
+# docs/RULES.md says the detector also flags promise assertions that are collected
+# into an array and awaited later with Promise.all. Those assertions are awaited,
+# so the defect is absent and such cases are labelled negative (deliberate
+# known-FP cases). Vitest auto-awaits floating `.resolves`/`.rejects` at the end of
+# a test and warns. The definition does not exempt that, so vitest cases are
+# labelled the same way as jest ones.
+
+# ------------------------------------------------------------ typescript
+
+[[case]]
+id = "cp017-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_catch_handler_rejects.spec.ts"
+path = "src/Router.spec.ts"
+origin = "real"
+source = "https://github.com/kwhitley/itty-router/blob/ec4264f429c04e5f2a40a5b5466b9414254601d1/src/Router.spec.ts#L38-L47"
+license = "MIT"
+note = "async bun:test test awaits router1 but leaves `expect(router2.fetch(...)).rejects.toThrow()` floating as its last line. Edits: prepended import lines L1-L3; the test is lifted out of its enclosing describe."
+
+[[case]]
+id = "cp017-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_decoy_rejects_sync_it.spec.ts"
+path = "src/common.spec.ts"
+origin = "real"
+source = "https://github.com/Meeco/sd-jwt/blob/182e1ec27d9e731add9e7a27eaf481a2fcd3e30a/src/common.spec.ts#L512-L524"
+license = "Apache-2.0"
+note = "Two synchronous `it` bodies, each ending in an unawaited `.rejects.toThrow()`. Edits: prepended import lines L2 and L15, wrapped in a new describe('packSDJWT decoys'). testHasher and uniqueGenerateSalt are defined elsewhere in the original file."
+
+[[case]]
+id = "cp017-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_vitest_auto_queued.test.ts"
+path = "test/unit/test/jest-expect.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/jest-expect.test.ts#L1431-L1450"
+license = "MIT"
+note = "Hard case. Vitest's own test of 'promise auto queuing': two `it.fails` tests leave `.resolves.toBe(...)` unawaited on purpose, relying on vitest auto-awaiting them. The definition has no runner exemption, so it is labelled positive. Edits: added a vitest import line and the closing `})` of the describe."
+
+[[case]]
+id = "cp017-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_rejects_in_for_of.test.ts"
+path = "test/users.test.ts"
+origin = "authored"
+note = "Unawaited `.rejects` inside a for-of loop in an async test; the test is async but never awaits."
+
+[[case]]
+id = "cp017-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_block_body_arrow.test.ts"
+path = "test/config.test.ts"
+origin = "authored"
+note = "Near miss of an implicit return: the inner arrow has a block body, so the `.resolves` chain is a dropped expression statement, and check() itself is not returned."
+
+[[case]]
+id = "cp017-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_helper_result_dropped.test.ts"
+path = "test/manifest.test.ts"
+origin = "authored"
+note = "Ambiguous; decided by the plain reading. The helper returns the `.resolves` promise, but both tests call expectValid() without await or return, so the assertion is never awaited by the test and the test ends first. Labelled positive. A detector that treats any `return expect(...)` as safe would miss it."
+
+[[case]]
+id = "cp017-typescript-p07"
+label = "positive"
+language = "typescript"
+file = "typescript/p07_promise_all_dropped.spec.ts"
+path = "src/rate-limiter.spec.ts"
+origin = "authored"
+note = "The assertions are grouped in Promise.all, but the Promise.all itself is neither awaited nor returned. Contrast with typescript-n03 and typescript-n07."
+
+[[case]]
+id = "cp017-typescript-p08"
+label = "positive"
+language = "typescript"
+file = "typescript/p08_inside_then_with_done.test.ts"
+path = "test/queue.test.ts"
+origin = "authored"
+note = "Done-callback test: inside .then, `.resolves` is not awaited and done() is called synchronously right after it, so the test completes before drain() settles."
+
+[[case]]
+id = "cp017-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_implicit_arrow_return.test.ts"
+path = "packages/jest-haste-map/src/watchers/__tests__/ChangeQueue.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-haste-map/src/watchers/__tests__/ChangeQueue.test.ts#L193-L230"
+license = "MIT"
+note = "Every `.resolves` is the expression body of an arrow, so it is returned to the runner. The `expect(...)` on its own line inside `() =>` is still an implicit return. Verbatim; makeCallbacks, STAT, ROOT and INTERVAL are defined earlier in the original file."
+
+[[case]]
+id = "cp017-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_return_expect.test.ts"
+path = "packages/jest-mock/src/__tests__/index.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-mock/src/__tests__/index.test.ts#L685-L694"
+license = "MIT"
+note = "Synchronous test that explicitly returns `expect(promise).resolves.toBe(...)`. Verbatim; moduleMocker and mockGlobals come from the enclosing file."
+
+[[case]]
+id = "cp017-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_return_promise_all.test.ts"
+path = "packages/jest-mock/src/__tests__/index.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/packages/jest-mock/src/__tests__/index.test.ts#L696-L705"
+license = "MIT"
+note = "Two `.resolves` assertions inside `return Promise.all([...])`; the combined promise is returned, so both are checked. Verbatim."
+
+[[case]]
+id = "cp017-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_pattern_in_template_string.test.ts"
+path = "e2e/__tests__/toMatchInlineSnapshot.test.ts"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/__tests__/toMatchInlineSnapshot.test.ts#L201-L216"
+license = "MIT"
+note = "The unawaited `.resolves`/`.rejects` lines are inside a template literal that is written to a fixture file, not code that runs in this test. Verbatim; writeFiles, runJest, readFile, DIR and TESTS_DIR are defined elsewhere in the original file."
+
+[[case]]
+id = "cp017-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_non_promise_sync_throw.test.ts"
+path = "test/unit/test/jest-expect.test.ts"
+origin = "real"
+source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/jest-expect.test.ts#L1289-L1302"
+license = "MIT"
+note = "Hard negative. `expect(1).resolves.toEqual(2)` gets a non-promise, so it throws a TypeError synchronously and the catch block checks it. There is no pending promise for the test to outrun. Edit: added a vitest import line."
+
+[[case]]
+id = "cp017-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_awaited_rejects.spec.ts"
+path = "src/common.spec.ts"
+origin = "real"
+source = "https://github.com/Meeco/sd-jwt/blob/182e1ec27d9e731add9e7a27eaf481a2fcd3e30a/src/common.spec.ts#L411-L429"
+license = "Apache-2.0"
+note = "Same file and function as typescript-p02, but every `.rejects` here is awaited. Edit: prepended import line L2. testHasher is defined elsewhere in the original file."
+
+[[case]]
+id = "cp017-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_collected_then_awaited.test.ts"
+path = "test/dns.test.ts"
+origin = "authored"
+note = "Known-FP shape from docs/RULES.md: `.resolves` promises are pushed into an array and later awaited with `await Promise.all(checks)`. Every assertion is awaited, so the defect is absent and the case is labelled negative, although the detector is documented to flag it."
+
+[[case]]
+id = "cp017-typescript-n08"
+label = "negative"
+language = "typescript"
+file = "typescript/n08_await_value_first.test.ts"
+path = "test/settings.test.ts"
+origin = "authored"
+note = "First test awaits the value and then uses a plain synchronous matcher; the `.resolves` text appears only in a comment. Second test awaits `.rejects`."
+
+# ------------------------------------------------------------ javascript
+
+[[case]]
+id = "cp017-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_bare_resolves.spec.js"
+path = "src/utils.spec.js"
+origin = "real"
+source = "https://github.com/snapshot-labs/snapshot.js/blob/2c1198f5ead59cff427f2bd63cdb56336cdf351d/src/utils.spec.js#L101-L118"
+license = "MIT"
+also = ["CP013"]
+note = "`expect(_validate({})).resolves;` has no matcher and is not awaited. Counted as an unawaited `.resolves` by the plain reading (it is also inert). The only completed assertion is on the fetch mock (CP013). Edit: prepended the vitest import line L1. fetch, _validate and payload are set up elsewhere in the original file."
+
+[[case]]
+id = "cp017-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_rejects_sync_test.spec.js"
+path = "src/utils.spec.js"
+origin = "real"
+source = "https://github.com/snapshot-labs/snapshot.js/blob/2c1198f5ead59cff427f2bd63cdb56336cdf351d/src/utils.spec.js#L168-L177"
+license = "MIT"
+note = "Synchronous test ends with `expect(_validate({})).rejects.toEqual(result.error);`, which is not returned. Edit: prepended the vitest import line L1."
+
+[[case]]
+id = "cp017-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_async_test_unawaited.spec.js"
+path = "src/client/client.spec.js"
+origin = "real"
+source = "https://github.com/amazon-connect/amazon-connect-chatjs/blob/6e586ea84cfec41bfe1b250f2646a8015e376f4c/src/client/client.spec.js#L98-L109"
+license = "Apache-2.0"
+note = "Both tests are declared async but neither awaits its `.resolves`/`.rejects`. Edits: prepended import line L1 and added the closing `});` of describe('DescribeView')."
+
+[[case]]
+id = "cp017-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_rejects_after_destroy.js"
+path = "__tests__/chimee/life.js"
+origin = "real"
+source = "https://github.com/Chimeejs/chimee/blob/0f04e52355e9ba2316705a0982b134377f3b3729/__tests__/chimee/life.js#L37-L56"
+license = "MIT"
+note = "Synchronous test whose last line is `expect(player.pause()).rejects.toThrow();`, neither awaited nor returned. The test path is recognised through `__tests__/`. Edit: prepended lines L1-L3 (import and describe opening)."
+
+[[case]]
+id = "cp017-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_resolves_to_match_object.spec.js"
+path = "backend/src/schema/resolvers/posts.spec.js"
+origin = "real"
+source = "https://github.com/Human-Connection/Human-Connection/blob/72a8f3d7f567442ca5e191672abfb47ea1b825a6/backend/src/schema/resolvers/posts.spec.js#L384-L392"
+license = "MIT"
+note = "Async test with an unawaited multi-line `.resolves.toMatchObject({...})`. Verbatim; mutate, updatePostMutation, variables and authenticatedUser are declared elsewhere in the original file."
+
+[[case]]
+id = "cp017-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_rejects_in_foreach.test.js"
+path = "test/invoice.test.js"
+origin = "authored"
+note = "`.rejects` inside a forEach callback with a block body. Nothing collects or awaits the promises."
+
+[[case]]
+id = "cp017-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_test_each_block_body.test.js"
+path = "test/slugify.test.js"
+origin = "authored"
+note = "test.each callback with a block body that leaves `.resolves.toBe` as a bare statement."
+
+[[case]]
+id = "cp017-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_void_expect.test.js"
+path = "test/session.test.js"
+origin = "authored"
+note = "`void expect(...).resolves...` explicitly discards the promise. It is neither awaited nor returned, so it is positive even though it looks deliberate."
+
+[[case]]
+id = "cp017-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_awaited_resolves.spec.js"
+path = "src/utils.spec.js"
+origin = "real"
+source = "https://github.com/snapshot-labs/snapshot.js/blob/2c1198f5ead59cff427f2bd63cdb56336cdf351d/src/utils.spec.js#L90-L99"
+license = "MIT"
+note = "Same file as javascript-p01 and javascript-p02. Here the multi-line `expect(...)\\n).resolves.toBe(true)` is awaited. Edit: prepended the vitest import line L1."
+
+[[case]]
+id = "cp017-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_implicit_arrow_return.spec.js"
+path = "__tests__/lib/dev-environment/docker-utils.spec.js"
+origin = "real"
+source = "https://github.com/Automattic/vip-cli/blob/818a0eb918da7e1dcedf9477a706390204b0be31/__tests__/lib/dev-environment/docker-utils.spec.js#L41-L54"
+license = "MIT"
+note = "Each `it` body is an expression-bodied arrow on the next line (`() =>\\n expect(...).rejects.toThrow()`), so the promise is returned. Edit: prepended import lines L1-L10. emptyFile and the other fixtures are defined elsewhere in the original file."
+
+[[case]]
+id = "cp017-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_return_in_each.spec.js"
+path = "__tests__/lib/dev-environment/docker-utils.spec.js"
+origin = "real"
+source = "https://github.com/Automattic/vip-cli/blob/818a0eb918da7e1dcedf9477a706390204b0be31/__tests__/lib/dev-environment/docker-utils.spec.js#L136-L159"
+license = "MIT"
+note = "it.each with an explicit `return expect(...).resolves.toEqual(...)`, followed by an implicit-return `.rejects`. Edit: prepended import lines L1-L10."
+
+[[case]]
+id = "cp017-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_implicit_return_failing.test.js"
+path = "e2e/failures/__tests__/asyncFailures.test.js"
+origin = "real"
+source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/failures/__tests__/asyncFailures.test.js#L1-L20"
+license = "MIT"
+note = "jest e2e fixture whose assertions are meant to fail. They are all implicitly returned, so jest does check them. Being wrong on purpose is not this rule's defect. Verbatim (the trailing done-callback timeout test is left out)."
+
+[[case]]
+id = "cp017-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_awaited_promise_all_map.test.js"
+path = "test/health.test.js"
+origin = "authored"
+note = "`.resolves` is produced inside an expression-bodied map callback and the resulting array is awaited with Promise.all. This is close to the RULES.md known-FP shape; labelled negative because every assertion is awaited."
+
+[[case]]
+id = "cp017-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_pattern_in_comment.test.js"
+path = "test/plugins.test.js"
+origin = "authored"
+note = "The unawaited `.resolves` form appears only in a comment. The test awaits the value and uses synchronous matchers."
+
+[[case]]
+id = "cp017-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_returned_then_chain.test.js"
+path = "test/db.test.js"
+origin = "authored"
+note = "`.rejects` is the expression body of a .then callback, and the whole chain is returned from the test, so the runner waits for it."
+
+[[case]]
+id = "cp017-javascript-n08"
+label = "negative"
+language = "javascript"
+file = "javascript/n08_awaited_helper.test.js"
+path = "test/auth.test.js"
+origin = "authored"
+note = "The `.rejects` is awaited inside an async helper, and the test awaits every helper call. Mirror image of typescript-p06."

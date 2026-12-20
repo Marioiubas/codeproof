@@ -358,6 +358,17 @@ pub(super) fn analyze_test_body<'a>(
         ignored_prod_calls: Vec::new(),
     };
 
+    // A local written inside a nested callback (`server.on('x', () => { got = v })`,
+    // `items.forEach(i => seen.push(i))`) takes values the callback receives
+    // from whatever calls it, at a time the statement order does not show:
+    // never a pure local, wherever it is asserted.
+    collect_callback_written_locals(
+        body,
+        source,
+        false,
+        &mut state.tainted_by_callback_or_receiver,
+    );
+
     // Function parameters in a test callback (e.g. Playwright fixtures `{ page }`) start Unknown.
     if let Some(params) = callback.child_by_field_name("parameters") {
         let mut param_ids = Vec::new();
@@ -572,8 +583,14 @@ pub(super) fn handle_expression_statement<'a>(
         let rhs_origin = eval_expr(right, source, symbols, state);
         let mut lhs_ids = Vec::new();
         collect_pattern_identifiers(left, source, &mut lhs_ids);
+        // `obj.k = v` changes one part of `obj`: the rest keeps its origin.
+        let partial = matches!(left.kind(), "member_expression" | "subscript_expression");
         for id in lhs_ids {
-            state.env.insert(id, rhs_origin);
+            let origin = match (partial, state.env.get(&id)) {
+                (true, Some(prev)) => prev.join(rhs_origin),
+                _ => rhs_origin,
+            };
+            state.env.insert(id, origin);
         }
         collect_assertions_in_node(right, source, symbols, state);
         return;
@@ -606,6 +623,91 @@ pub(super) fn handle_expression_statement<'a>(
     }
 
     collect_assertions_in_node(inner, source, symbols, state);
+}
+
+/// Methods that change the receiver in place (arrays, maps, sets, dates).
+const MUTATORS: &[&str] = &[
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "set",
+    "add",
+    "delete",
+    "clear",
+    "append",
+    "assign",
+    "setTime",
+    "setFullYear",
+    "setMonth",
+    "setDate",
+    "setHours",
+    "setMinutes",
+    "setSeconds",
+    "setMilliseconds",
+    "resolve",
+    "reject",
+    "next",
+    "write",
+    "emit",
+];
+
+/// Identifiers assigned, updated or mutated (`x.push(..)`, `x.k = ..`)
+/// inside a function nested in `node`.
+fn collect_callback_written_locals(
+    node: Node<'_>,
+    source: &str,
+    in_callback: bool,
+    out: &mut BTreeSet<String>,
+) {
+    let nested = in_callback
+        || matches!(
+            node.kind(),
+            "arrow_function" | "function_expression" | "function_declaration" | "method_definition"
+        );
+    if nested {
+        let target = match node.kind() {
+            "assignment_expression" | "augmented_assignment_expression" => {
+                node.child_by_field_name("left")
+            }
+            "update_expression" => node.child_by_field_name("argument"),
+            // Only a mutating method writes: `want.join(",")` or
+            // `n.toFixed()` inside a callback leaves the local as it was.
+            "call_expression" => node
+                .child_by_field_name("function")
+                .filter(|f| f.kind() == "member_expression")
+                .filter(|f| {
+                    f.child_by_field_name("property")
+                        .is_some_and(|p| MUTATORS.contains(&node_text(p, source)))
+                })
+                .and_then(|f| f.child_by_field_name("object")),
+            _ => None,
+        };
+        if let Some(mut t) = target {
+            while matches!(t.kind(), "member_expression" | "subscript_expression") {
+                match t.child_by_field_name("object") {
+                    Some(o) => t = o,
+                    None => break,
+                }
+            }
+            if t.kind() == "identifier" {
+                out.insert(node_text(t, source).to_string());
+            } else if node.kind() == "assignment_expression" {
+                let mut ids = Vec::new();
+                collect_pattern_identifiers(t, source, &mut ids);
+                out.extend(ids);
+            }
+        }
+    }
+    let mut w = node.walk();
+    for c in node.children(&mut w) {
+        collect_callback_written_locals(c, source, nested, out);
+    }
 }
 
 pub(super) fn mark_callback_captures(node: Node<'_>, source: &str, state: &mut DataflowState<'_>) {

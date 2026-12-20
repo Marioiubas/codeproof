@@ -331,7 +331,11 @@ fn count_test_assertions_and_tautologies(
                 | "debug_assert_eq"
                 | "debug_assert_ne"
         );
-        if !is_assert && h.asserting_macros.contains(macro_name) {
+        // A path-qualified or library assertion macro (`insta::assert_snapshot!`,
+        // `assert_matches!`, `prop_assert_eq!`): its last segment says so.
+        let last = macro_name.rsplit("::").next().unwrap_or(macro_name);
+        let library_assert = last.starts_with("assert") || last.starts_with("prop_assert");
+        if !is_assert && (h.asserting_macros.contains(macro_name) || library_assert) {
             count += 1;
         }
         if is_assert {

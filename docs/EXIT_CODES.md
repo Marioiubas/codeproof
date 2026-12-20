@@ -36,7 +36,7 @@ them.
 | `rules` | `0` listed, or `--sync-docs --check` found the docs current · `1` `--check` found a generated file edited or stale |
 | `schema` | `0` printed, or `--write --check` found the schemas current · `1` `--check` found a schema file stale or missing |
 | `doctor` | `0` every check ready · `1` a check not ready |
-| `bench` | `0` a measurement · `1` the run is not a measurement (or `--perf` analyses differed) |
+| `bench` | `0` a measurement · `1` the run is not a measurement (or `--perf` analyses differed), the accuracy suite is below a minimum case count, or `--check` found the output file out of date |
 | `index` | `0` index shown |
 | `impact` | `0` selection shown |
 | `evidence` | `0` acceptance report written |

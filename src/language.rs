@@ -97,6 +97,8 @@ impl Language {
             || file_name.ends_with("_test.py")
             || file_name.ends_with("_test.go")
             || file_name.starts_with("test_") && file_name.ends_with(".py")
+            // pytest's fixture and hook module: test support, never shipped.
+            || file_name == "conftest.py"
             || file_name.contains(".test.")
             || file_name.contains(".spec.")
             || (is_java_test_class_file(path) && !normalized.contains("src/main/"))

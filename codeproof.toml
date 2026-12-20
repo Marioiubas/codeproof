@@ -521,3 +521,11 @@ criticality = "critical"
 files = ["src/rules.rs", "src/schemas.rs", "src/accept/intelos.rs", "src/accept/policy.rs", "src/accept/pack.rs", "src/sarif.rs", "src/doctor.rs"]
 tests = ["CP-63"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-64"
+title = "Every rule measured: bench --suite accuracy scores the built-in suites and the on-disk corpus (file cases, and project cases for the coverage and diff rules), counts near-miss negatives per rule and per (rule, language), refuses cases without trustworthy labels or provenance, fails when a rule or applicable pair is below its minimum case count, and generates docs/ACCURACY.md, which CI checks for drift"
+criticality = "critical"
+files = ["src/bench.rs", "src/bench/cases.rs"]
+tests = ["CP-64"]
+min_assertions = 10

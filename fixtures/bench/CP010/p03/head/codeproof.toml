@@ -1,0 +1,11 @@
+[project]
+name = "quota"
+test_command = "true"
+
+[[requirements]]
+id = "QUOTA-02"
+title = "Per-tenant request limits are enforced"
+criticality = "critical"
+files = ["internal/quota/"]
+tests = ["QUOTA-02"]
+min_assertions = 1

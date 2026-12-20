@@ -1,0 +1,11 @@
+[project]
+name = "uploads"
+test_command = "true"
+
+[[requirements]]
+id = "UP-01"
+title = "Uploads larger than the plan limit are rejected"
+criticality = "high"
+files = ["src/limits.js"]
+tests = ["UP-01"]
+min_assertions = 1

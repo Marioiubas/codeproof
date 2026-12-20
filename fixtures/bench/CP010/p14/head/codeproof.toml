@@ -1,0 +1,11 @@
+[project]
+name = "notifier"
+test_command = "true"
+
+[[requirements]]
+id = "NOTIF-02"
+title = "Quiet hours suppress non-urgent notifications"
+criticality = "medium"
+files = ["src/notify/quietHours.mjs"]
+tests = ["NOTIF-02"]
+min_assertions = 1

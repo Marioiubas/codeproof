@@ -1,0 +1,11 @@
+[project]
+name = "ledger"
+test_command = "true"
+
+[[requirements]]
+id = "LEDG-01"
+title = "Transfers never overdraw an account"
+criticality = "critical"
+files = ["src/transfer.rs"]
+tests = ["LEDG-01"]
+min_assertions = 1

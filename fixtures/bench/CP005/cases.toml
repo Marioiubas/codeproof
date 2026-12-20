@@ -1,0 +1,1526 @@
+rule = "CP005"
+
+# ---------------------------------------------------------------- rust
+
+[[case]]
+id = "cp005-rust-p01"
+label = "positive"
+language = "rust"
+file = "rust/p01_theme_parse_dropped.rs"
+path = "zellij-utils/src/setup.rs"
+origin = "real"
+source = "https://github.com/zellij-org/zellij/blob/ffc52e2e4ddb7896b264f5b4b91566d6d7e6fbd9/zellij-utils/src/setup.rs#L24-L37"
+license = "MIT"
+note = "Themes::from_string failure arm is `Err(_) => {}`: a broken bundled theme silently disappears. Verbatim function."
+
+[[case]]
+id = "cp005-rust-p02"
+label = "positive"
+language = "rust"
+file = "rust/p02_preview_error_dropped.rs"
+path = "default-plugins/configuration/src/themes_screen.rs"
+origin = "real"
+source = "https://github.com/zellij-org/zellij/blob/ffc52e2e4ddb7896b264f5b4b91566d6d7e6fbd9/default-plugins/configuration/src/themes_screen.rs#L607-L625"
+license = "MIT"
+note = "Live-preview error is matched with `Err(_) => {},` and dropped. Method copied verbatim; added an `impl ThemesScreen {}` wrapper to parse."
+
+[[case]]
+id = "cp005-rust-p03"
+label = "positive"
+language = "rust"
+file = "rust/p03_noop_comment_arm.rs"
+path = "zellij-utils/src/web_server_commands.rs"
+origin = "real"
+source = "https://github.com/zellij-org/zellij/blob/ffc52e2e4ddb7896b264f5b4b91566d6d7e6fbd9/zellij-utils/src/web_server_commands.rs#L14-L43"
+license = "MIT"
+note = "Err arm whose body is only a `// no-op` comment that gives no reason: a live server whose socket refuses the connection is silently not shut down and the function still returns Ok. Verbatim."
+
+[[case]]
+id = "cp005-rust-p04"
+label = "positive"
+language = "rust"
+file = "rust/p04_read_entry_error_dropped.rs"
+path = "zellij-utils/src/desktop_integration/desktop_entry.rs"
+origin = "real"
+source = "https://github.com/zellij-org/zellij/blob/ffc52e2e4ddb7896b264f5b4b91566d6d7e6fbd9/zellij-utils/src/desktop_integration/desktop_entry.rs#L107-L126"
+license = "MIT"
+note = "read_to_string error (including permission errors, not only NotFound) dropped with `Err(_) => {},`. Function was inside a cfg'd inline module; dedented by 4 spaces."
+
+[[case]]
+id = "cp005-rust-p06"
+label = "positive"
+language = "rust"
+file = "rust/p06_utf8_error_dropped.rs"
+path = "crates/cargo-util/src/process_error.rs"
+origin = "real"
+source = "https://github.com/rust-lang/cargo/blob/6467ce41c65e55eaef372dbd8bb1ad48fc1988c0/crates/cargo-util/src/process_error.rs#L63-L98"
+license = "MIT OR Apache-2.0"
+note = "Combined `Ok(..) | Err(..) => {}` arm silently drops from_utf8 errors, so non-UTF-8 process output vanishes from the error message with no indication. Undocumented; hard because Err is or-patterned with Ok. Could be argued deliberate. Added `impl ProcessError {}` wrapper."
+
+[[case]]
+id = "cp005-rust-p07"
+label = "positive"
+language = "rust"
+file = "rust/p07_if_let_err_empty.rs"
+path = "src/storage/snapshot.rs"
+origin = "authored"
+note = "`if let Err(_) = fs::write(..) {}` with an empty block; the write failure is counted as success."
+
+[[case]]
+id = "cp005-rust-p08"
+label = "positive"
+language = "rust"
+file = "rust/p08_wildcard_arm_after_ok.rs"
+path = "src/pricing/rates.rs"
+origin = "authored"
+note = "The Err case of a Result match is caught by a wildcard `_ => {}` arm rather than a literal `Err(_)`; parse errors vanish."
+
+[[case]]
+id = "cp005-rust-p09"
+label = "positive"
+language = "rust"
+file = "rust/p09_unit_arm_in_closure.rs"
+path = "src/audit/forward.rs"
+origin = "authored"
+note = "`Err(_e) => ()` unit arm inside a closure passed to for_each; audit records sent to a dead sink are silently lost."
+
+[[case]]
+id = "cp005-rust-n01"
+label = "negative"
+language = "rust"
+file = "rust/n01_no_permits_falls_through.rs"
+path = "tokio-util/src/sync/poll_semaphore.rs"
+origin = "real"
+source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio-util/src/sync/poll_semaphore.rs#L75-L119"
+license = "MIT"
+note = "`Err(TryAcquireError::NoPermits) => {}` is an expected try-acquire outcome, not a failure: control falls through to awaiting the permit, and Closed is handled. Decided negative: no failure becomes silent success. Ambiguous against a literal reading of `Err(..) => {}`. Added `impl PollSemaphore {}` wrapper."
+
+[[case]]
+id = "cp005-rust-n02"
+label = "negative"
+language = "rust"
+file = "rust/n02_test_expects_err_variant.rs"
+path = "src/util/network/retry.rs"
+origin = "real"
+source = "https://github.com/rust-lang/cargo/blob/6467ce41c65e55eaef372dbd8bb1ad48fc1988c0/src/util/network/retry.rs#L355-L392"
+license = "MIT OR Apache-2.0"
+note = "Inline #[test]: `RetryResult::Err(_) => {}` is the expected outcome and every other arm panics, so this is an assertion, not a swallowed error. RetryResult::Err is a domain enum variant, not Result::Err."
+
+[[case]]
+id = "cp005-rust-n03"
+label = "negative"
+language = "rust"
+file = "rust/n03_parse_error_logged_none.rs"
+path = "src/modules/pulumi.rs"
+origin = "real"
+source = "https://github.com/starship/starship/blob/0b9c6b0643738603475aed2a887e0be8e620d217/src/modules/pulumi.rs#L149-L178"
+license = "ISC"
+note = "Err arm logs the parse error and returns None; `.ok()?` converts to Option. Errors are handled, no empty handler."
+
+[[case]]
+id = "cp005-rust-n04"
+label = "negative"
+language = "rust"
+file = "rust/n04_fallback_logged.rs"
+path = "src/modules/memory_usage.rs"
+origin = "real"
+source = "https://github.com/starship/starship/blob/0b9c6b0643738603475aed2a887e0be8e620d217/src/modules/memory_usage.rs#L44-L83"
+license = "ISC"
+note = "Nested Err arms log (debug/warn) and fall back or return None. Trimmed the trailing formatter code and closed the function with `Some(module)`."
+
+[[case]]
+id = "cp005-rust-n05"
+label = "negative"
+language = "rust"
+file = "rust/n05_err_propagated_with_context.rs"
+path = "src/config/loader.rs"
+origin = "authored"
+note = "Err arm wraps and returns the error; the empty-looking match on a bool is not an error handler."
+
+[[case]]
+id = "cp005-rust-n06"
+label = "negative"
+language = "rust"
+file = "rust/n06_empty_ok_arm_err_logged.rs"
+path = "src/net/heartbeat.rs"
+origin = "authored"
+note = "The empty arm is `Ok(()) => {}`; the Err arm logs and returns false."
+
+[[case]]
+id = "cp005-rust-n07"
+label = "negative"
+language = "rust"
+file = "rust/n07_option_none_arm_empty.rs"
+path = "src/inventory.rs"
+origin = "authored"
+note = "`None => {}` on an Option lookup: absence is not an error."
+
+[[case]]
+id = "cp005-rust-n08"
+label = "negative"
+language = "rust"
+file = "rust/n08_suppressed_best_effort_cleanup.rs"
+path = "src/workspace/temp.rs"
+origin = "authored"
+note = "Empty Err arm in Drop, carrying `codeproof:ignore[swallowed_error]` with a reason on the line above, which the definition names as the way to accept it."
+
+[[case]]
+id = "cp005-rust-n09"
+label = "negative"
+language = "rust"
+file = "rust/n09_documented_skip_unreachable_socket.rs"
+path = "alacritty/src/polling/ipc.rs"
+origin = "real"
+source = "https://github.com/alacritty/alacritty/blob/3eb15387addf2861e07fbc02c3aa628725199333/alacritty/src/polling/ipc.rs#L169-L216"
+license = "Apache-2.0"
+note = "`Err(_) => (),` is documented ('Ignore other errors like permission issues') and deliberate: the loop tries the next candidate socket and the function still returns NotFound if none connect, so no failure becomes silent success. The definition's false_positives text treats on-purpose empty handlers as false positives; labelled negative. Verbatim."
+
+# ---------------------------------------------------------------- python
+
+[[case]]
+id = "cp005-python-p01"
+label = "positive"
+language = "python"
+file = "python/p01_seek_failure_ignored.py"
+path = "httpx/_multipart.py"
+origin = "real"
+source = "https://github.com/encode/httpx/blob/e347fb5e93b91f7cf63a575f595f33db8d90fe20/httpx/_multipart.py#L203-L217"
+license = "BSD-3-Clause"
+note = "`except io.UnsupportedOperation: pass` around the rewind: if the file cannot seek, a re-render silently streams from the current position (possibly truncated body). Undocumented; arguably deliberate, decided positive by plain reading. Method verbatim inside a bare `class FileField:` header."
+
+[[case]]
+id = "cp005-python-p02"
+label = "positive"
+language = "python"
+file = "python/p02_unprintable_result_skipped.py"
+path = "src/pip/_internal/commands/search.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/src/pip/_internal/commands/search.py#L134-L170"
+license = "MIT"
+note = "`except UnicodeEncodeError: pass` silently drops a search result line and its install info from the output, with no reason given. Verbatim function (imports omitted)."
+
+[[case]]
+id = "cp005-python-p03"
+label = "positive"
+language = "python"
+file = "python/p03_bare_except_commit.py"
+path = "orders/services.py"
+origin = "authored"
+note = "Bare `except: pass` around a transactional order save; the caller receives an unsaved order as if it succeeded."
+
+[[case]]
+id = "cp005-python-p04"
+label = "positive"
+language = "python"
+file = "python/p04_ellipsis_body_async.py"
+path = "app/webhooks/delivery.py"
+origin = "authored"
+note = "Handler body is `...` (Ellipsis) instead of `pass`, in an async function; delivery failure is reported as success (returns True)."
+
+[[case]]
+id = "cp005-python-p05"
+label = "positive"
+language = "python"
+file = "python/p05_test_swallows_failure.py"
+path = "tests/test_invoices.py"
+origin = "authored"
+note = "Test path: `except Exception: pass` around the code under test, so a crash in apply_discount passes the test. The test keeps a real assertion so CP003 does not apply."
+
+[[case]]
+id = "cp005-python-p06"
+label = "positive"
+language = "python"
+file = "python/p06_except_as_unused_in_loop.py"
+path = "app/plugins/loader.py"
+origin = "authored"
+note = "Exception bound with `as exc` but never used; tuple of exception types; body `pass` inside a loop. Broken plugin manifests vanish silently."
+
+[[case]]
+id = "cp005-python-p07"
+label = "positive"
+language = "python"
+file = "python/p07_comment_without_reason.py"
+path = "app/storage/atomic.py"
+origin = "authored"
+note = "Handler is a `# ignore` comment plus `pass`: the comment states no reason and the failed os.replace leaves the target unwritten while write() returns normally."
+
+[[case]]
+id = "cp005-python-p08"
+label = "positive"
+language = "python"
+file = "python/p08_nested_handler_in_method.py"
+path = "accounts/mailers.py"
+origin = "authored"
+note = "Single-line `except smtplib.SMTPException: pass` nested in a `with` inside a method; a password-reset mail that fails to send is reported as sent."
+
+[[case]]
+id = "cp005-python-n01"
+label = "negative"
+language = "python"
+file = "python/n01_expected_timeout_test.py"
+path = "tests/test_requests.py"
+origin = "real"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_requests.py#L2568-L2597"
+license = "Apache-2.0"
+note = "Expected-exception test idiom: `pytest.fail` in the try, `except ReadTimeout: pass`. The empty handler is the success path of an assertion, not a swallowed error. Added imports, TARPIT constant and `class TestTimeout:` header."
+
+[[case]]
+id = "cp005-python-n02"
+label = "negative"
+language = "python"
+file = "python/n02_documented_silent_probe.py"
+path = "src/pip/_internal/network/session.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/src/pip/_internal/network/session.py#L154-L167"
+license = "MIT"
+note = "Comment states the intent ('If for any reason `rustc --version` fails, silently ignore it'): an optional user-agent probe. On-purpose empty handler = the definition's false-positive case. Lines came from inside user_agent(); wrapped in a new `_add_rustc_version(data)` function with imports."
+
+[[case]]
+id = "cp005-python-n03"
+label = "negative"
+language = "python"
+file = "python/n03_retry_then_chain_original_error.py"
+path = "src/pip/_internal/utils/misc.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/src/pip/_internal/utils/misc.py#L183-L226"
+license = "MIT"
+note = "Two `except OSError: pass` blocks, but both fall through to `onexc(func, path, exc_info)`, which re-raises the original error by default: nothing is silently dropped. Added imports and stand-in ExcInfo/OnExc aliases."
+
+[[case]]
+id = "cp005-python-n04"
+label = "negative"
+language = "python"
+file = "python/n04_valueerror_selects_match_order.py"
+path = "src/flask/cli.py"
+origin = "real"
+source = "https://github.com/pallets/flask/blob/49943b5a94413a530761350f04e896f76e8d620e/src/flask/cli.py#L1047-L1106"
+license = "BSD-3-Clause"
+note = "`except ValueError: pass` is control flow: `--sort match` (a valid click.Choice) is not in `sorts`, and leaving rows unsorted IS the match order. No failure is hidden. Hard: undocumented at the except site. Added imports."
+
+[[case]]
+id = "cp005-python-n05"
+label = "negative"
+language = "python"
+file = "python/n05_del_best_effort_detach.py"
+path = "src/click/_compat.py"
+origin = "real"
+source = "https://github.com/pallets/click/blob/656c391b60c93f2cb052967f7e9c66a8d678900d/src/click/_compat.py#L44-L83"
+license = "BSD-3-Clause"
+note = "`except Exception: pass` in `__del__` around detach(): best-effort cleanup in a finaliser where raising is not possible, exactly the definition's false-positive example. Also contains `except LookupError: return False` (non-empty). Added imports."
+
+[[case]]
+id = "cp005-python-n06"
+label = "negative"
+language = "python"
+file = "python/n06_documented_ignore_server_events.py"
+path = "scrapy/core/_http2/protocol.py"
+origin = "real"
+source = "https://github.com/scrapy/scrapy/blob/585bfeca02fe6a089d431439958ff8b7c7ac610c/scrapy/core/_http2/protocol.py#L458-L500"
+license = "BSD-3-Clause"
+note = "Each `except KeyError: pass  # We ignore server-initiated events` is documented and is a dict-miss lookup, not a failure. Added `class H2ClientProtocol:` header."
+
+[[case]]
+id = "cp005-python-n07"
+label = "negative"
+language = "python"
+file = "python/n07_documented_cache_skip.py"
+path = "src/pip/_internal/network/cache.py"
+origin = "real"
+source = "https://github.com/pypa/pip/blob/4a58567566995695d5b3ca5c7699316cc92a30c0/src/pip/_internal/network/cache.py#L28-L36"
+license = "MIT"
+note = "Context manager whose docstring states the purpose: cache I/O errors degrade to 'no caching'. On-purpose, documented. Added imports."
+
+[[case]]
+id = "cp005-python-n08"
+label = "negative"
+language = "python"
+file = "python/n08_index_error_resurfaces_as_valueerror.py"
+path = "scrapy/http/request/form.py"
+origin = "real"
+source = "https://github.com/scrapy/scrapy/blob/585bfeca02fe6a089d431439958ff8b7c7ac610c/scrapy/http/request/form.py#L274-L322"
+license = "BSD-3-Clause"
+note = "`except IndexError: pass` with an else-branch: an out-of-range `nr` falls through to the XPath search, which raises ValueError('No clickable element matching clickdata') when nothing matches, so the failure is not silent. Hard near miss."
+
+[[case]]
+id = "cp005-python-n09"
+label = "negative"
+language = "python"
+file = "python/n09_logged_and_reraised.py"
+path = "app/fx/rates.py"
+origin = "authored"
+note = "Handler logs with logger.exception and re-raises."
+
+[[case]]
+id = "cp005-python-n10"
+label = "negative"
+language = "python"
+file = "python/n10_returns_default_not_empty.py"
+path = "app/config/ports.py"
+origin = "authored"
+note = "Handler returns a documented default parameter; not an empty handler (the definition's forms are empty bodies)."
+
+[[case]]
+id = "cp005-python-n11"
+label = "negative"
+language = "python"
+file = "python/n11_suppressed_best_effort.py"
+path = "app/daemon/pidfile.py"
+origin = "authored"
+note = "Empty FileNotFoundError handler carrying `codeproof:ignore[swallowed_error]` with a reason on the line above, as the definition prescribes."
+
+# ---------------------------------------------------------------- typescript / tsx
+
+[[case]]
+id = "cp005-typescript-p01"
+label = "positive"
+language = "typescript"
+file = "typescript/p01_malformed_message_dropped.ts"
+path = "packages/vite/src/node/server/ws.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/ws.ts#L307-L316"
+license = "MIT"
+note = "Bare `catch {}` around JSON.parse of a client message: malformed custom events are dropped with no log or reply. Undocumented; could be argued deliberate. Excerpt wrapped in an authored listenForCustomEvents(wss, customListeners, emitCustomEvent) function plus closing `})` for wss.on."
+
+[[case]]
+id = "cp005-typescript-p02"
+label = "positive"
+language = "typescript"
+file = "typescript/p02_stat_errors_ignored.ts"
+path = "packages/vite/src/node/utils.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/utils.ts#L407-L414"
+license = "MIT"
+note = "`catch { // Ignore errors }`: with throwIfNoEntry:false the only remaining errors are real ones (EACCES, ELOOP...), which are silently reported as 'no file'. The comment states no reason. Added fs import."
+
+[[case]]
+id = "cp005-typescript-p03"
+label = "positive"
+language = "typescript"
+file = "typescript/p03_empty_catch_binding.ts"
+path = "src/payments/capture.ts"
+origin = "authored"
+note = "Empty `catch (err) {}` with an unused binding; payment marked captured even when the DB update failed."
+
+[[case]]
+id = "cp005-typescript-p04"
+label = "positive"
+language = "typescript"
+file = "typescript/p04_promise_catch_noop.ts"
+path = "src/routes/accounts.ts"
+origin = "authored"
+note = "Promise `.catch(() => {})` on an audit-log write: the rejection is discarded. Promise-style handler rather than try/catch."
+
+[[case]]
+id = "cp005-typescript-p05"
+label = "positive"
+language = "typescript"
+file = "typescript/p05_then_rejection_handler_empty.ts"
+path = "src/settings/store.ts"
+origin = "authored"
+note = "Rejection handler passed as the second argument of `.then`, a named empty function expression; failed persistence is invisible."
+
+[[case]]
+id = "cp005-typescript-p06"
+label = "positive"
+language = "typescript"
+file = "typescript/p06_finally_with_empty_catch.ts"
+path = "src/reports/export.ts"
+origin = "authored"
+note = "Empty catch between try and finally, silenced for the linter (no-empty) but with no reason; a failed export returns a partial count as success. The eslint comment is not a codeproof suppression."
+
+[[case]]
+id = "cp005-typescript-p07"
+label = "positive"
+language = "tsx"
+file = "typescript/p07_component_effect.tsx"
+path = "src/components/ProfileCard.tsx"
+origin = "authored"
+note = "TSX: `catch (e) {}` inside an async function in useEffect; a failed fetch leaves the card on 'Loading…' forever."
+
+[[case]]
+id = "cp005-typescript-p08"
+label = "positive"
+language = "tsx"
+file = "typescript/p08_form_submit_handler.tsx"
+path = "src/components/EmailForm.tsx"
+origin = "authored"
+note = "TSX: `catch {}` in an arrow-function submit handler, then onSaved() is called anyway: a failure is reported to the UI as success."
+
+[[case]]
+id = "cp005-typescript-n01"
+label = "negative"
+language = "typescript"
+file = "typescript/n01_best_effort_origin_parse.ts"
+path = "packages/vite/src/node/server/middlewares/hostCheck.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/middlewares/hostCheck.ts#L1-L44"
+license = "MIT"
+note = "Empty `catch {}` preceded by a comment giving the reason (origin may be a placeholder, 'use a try-catch here as a best effort'). On-purpose handler = the definition's false-positive case. Verbatim."
+
+[[case]]
+id = "cp005-typescript-n02"
+label = "negative"
+language = "typescript"
+file = "typescript/n02_default_entry_failure_tolerated.ts"
+path = "packages/vite/src/node/server/environment.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/environment.ts#L234-L273"
+license = "MIT"
+note = "`.catch(() => {})` only for the implicit default entry (index.html may not exist); when the user configured `input`, the same call is awaited and errors propagate. Deliberate by construction. Hard: undocumented. Wrapped in a minimal class with declared fields."
+
+[[case]]
+id = "cp005-typescript-n03"
+label = "negative"
+language = "typescript"
+file = "typescript/n03_documented_realpath_fallback.ts"
+path = "packages/vite/src/node/server/sourcemap.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/sourcemap.ts#L53-L68"
+license = "MIT"
+note = "Comment in the try states why failure is expected ('undefined for virtual modules and permission errors'); returning undefined is the documented contract. Added imports."
+
+[[case]]
+id = "cp005-typescript-n04"
+label = "negative"
+language = "typescript"
+file = "typescript/n04_documented_length_mismatch.ts"
+path = "packages/vite/src/node/server/ws.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/ws.ts#L104-L116"
+license = "MIT"
+note = "`} catch {} // an error is thrown when the length is incorrect` followed by `return false`: a token of the wrong length is correctly rejected; the throw is the expected signal, not a lost failure. Added imports."
+
+[[case]]
+id = "cp005-typescript-n05"
+label = "negative"
+language = "typescript"
+file = "typescript/n05_generated_try_catch_text.ts"
+path = "packages/vite/src/node/ssr/ssrTransform.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/ssr/ssrTransform.ts#L137-L143"
+license = "MIT"
+note = "`catch {}` occurs only inside a template literal of generated code; this file contains no error handler. Added the ssrExportNameKey constant (L30) and an authored createDefineExport wrapper."
+
+[[case]]
+id = "cp005-typescript-n06"
+label = "negative"
+language = "typescript"
+file = "typescript/n06_documented_rebuild_error_deferred.ts"
+path = "packages/vite/src/node/server/bundledDev.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/server/bundledDev.ts#L402-L432"
+license = "MIT"
+note = "`.catch(() => {})` with a comment explaining the build error is delivered to the page when it connects: the failure is surfaced elsewhere, on purpose. Wrapped in a minimal class with declared members."
+
+[[case]]
+id = "cp005-typescript-n07"
+label = "negative"
+language = "typescript"
+file = "typescript/n07_documented_lockfile_removal.ts"
+path = "packages/vite/src/node/commandLock.ts"
+origin = "real"
+source = "https://github.com/vitejs/vite/blob/e89f649086e1fe3b5a8fa73185bffafdae01ed41/packages/vite/src/node/commandLock.ts#L87-L93"
+license = "MIT"
+note = "Best-effort cleanup with the reason in the handler ('Failure to remove a lock file must not affect the Vite command'). Added fs import."
+
+[[case]]
+id = "cp005-typescript-n08"
+label = "negative"
+language = "tsx"
+file = "typescript/n08_error_state_in_component.tsx"
+path = "src/components/ExportButton.tsx"
+origin = "authored"
+note = "TSX: catch block stores the message in state and renders it; handled, not swallowed."
+
+[[case]]
+id = "cp005-typescript-n09"
+label = "negative"
+language = "typescript"
+file = "typescript/n09_catch_rethrows_typed.ts"
+path = "src/config/parse.ts"
+origin = "authored"
+note = "catch wraps the error in a typed error with cause and rethrows."
+
+[[case]]
+id = "cp005-typescript-n10"
+label = "negative"
+language = "typescript"
+file = "typescript/n10_suppressed_unsubscribe.ts"
+path = "src/feed/live.ts"
+origin = "authored"
+note = "Empty catch on teardown with `codeproof:ignore[swallowed_error]` and a reason on the line above the catch."
+
+# ---------------------------------------------------------------- javascript
+
+[[case]]
+id = "cp005-javascript-p01"
+label = "positive"
+language = "javascript"
+file = "javascript/p01_stat_rejection_discarded.js"
+path = "lib/eslint/eslint-helpers.js"
+origin = "real"
+source = "https://github.com/eslint/eslint/blob/096cd5280cfc64702fa606af6e5b35eaebdacae5/lib/eslint/eslint-helpers.js#L572-L575"
+license = "MIT"
+note = "`fsp.stat(filePath).catch(() => {})`: every stat failure (EACCES, ELOOP, not only ENOENT) becomes `undefined` with no trace. In the full upstream function the pattern then falls back to globbing; in this excerpt nothing reports it. The four lines are verbatim; the statPatterns wrapper, requires and return are authored."
+
+[[case]]
+id = "cp005-javascript-p02"
+label = "positive"
+language = "javascript"
+file = "javascript/p02_fire_and_forget_rpc.js"
+path = "lib/worker/WorkerPool.js"
+origin = "real"
+source = "https://github.com/webpack/webpack/blob/7e590ab50845f3e91620bb67e5578a348cb57625/lib/worker/WorkerPool.js#L812-L824"
+license = "MIT"
+note = "`callMainNoWait` discards the RPC rejection with `.catch(() => {})`; the caller cannot learn the call failed and nothing logs it. Undocumented. Object members copied with tokens verbatim but re-indented; enclosing createInlineWorkerContext function authored."
+
+[[case]]
+id = "cp005-javascript-p03"
+label = "positive"
+language = "javascript"
+file = "javascript/p03_block_comment_only_catch.js"
+path = "src/middleware/requireSignedWebhook.js"
+origin = "authored"
+note = "Catch body is only a `/* ignore */` block comment; an invalid webhook signature still reaches next()."
+
+[[case]]
+id = "cp005-javascript-p04"
+label = "positive"
+language = "javascript"
+file = "javascript/p04_node_callback_error_ignored.js"
+path = "src/uploads/store.js"
+origin = "authored"
+note = "Error-first Node callback `(err) => {}` ignores the write error and reports success. Not a catch block: the JS analogue of Go's empty `if err != nil {}`. Decided positive by the rationale (error caught and dropped); a strictly syntactic reading of 'empty catch' might exclude it."
+
+[[case]]
+id = "cp005-javascript-p05"
+label = "positive"
+language = "javascript"
+file = "javascript/p05_promise_catch_function_expression.js"
+path = "src/queue/OrderQueue.js"
+origin = "authored"
+note = "`.catch(function () {})` with an anonymous function expression; failed publishes of new orders are lost while enqueue returns the id."
+
+[[case]]
+id = "cp005-javascript-p06"
+label = "positive"
+language = "javascript"
+file = "javascript/p06_optional_binding_in_loop.mjs"
+path = "src/i18n/loadLocales.mjs"
+origin = "authored"
+note = "ES module; optional-catch-binding `catch {}` inside a for...of with await; unreadable or invalid locale files disappear silently."
+
+[[case]]
+id = "cp005-javascript-p07"
+label = "positive"
+language = "javascript"
+file = "javascript/p07_test_swallows_rejection.test.js"
+path = "test/ledger.test.js"
+origin = "authored"
+note = "Jest test path: `catch (e) {}` around the awaited call under test, so a rejection cannot fail the test. Has a real expect so CP003 does not apply."
+
+[[case]]
+id = "cp005-javascript-p08"
+label = "positive"
+language = "javascript"
+file = "javascript/p08_empty_error_listener.js"
+path = "src/logging/accessLog.js"
+origin = "authored"
+note = "`stream.on('error', () => {})`: an empty 'error' event listener swallows every write-stream failure (disk full, EACCES) and log entries are lost. Event-listener form of an empty handler; decided positive by the rationale."
+
+[[case]]
+id = "cp005-javascript-n01"
+label = "negative"
+language = "javascript"
+file = "javascript/n01_documented_stack_decoration.js"
+path = "lib/core/AxiosError.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/lib/core/AxiosError.js#L255-L295"
+license = "MIT"
+note = "Comment-only catch that states the reason (custom stack hooks / unwritable stack; the doc block says normalising an error must not throw). Best-effort decoration on purpose. Added the two constants from L244-L245."
+
+[[case]]
+id = "cp005-javascript-n02"
+label = "negative"
+language = "javascript"
+file = "javascript/n02_cleanup_catch_then_rethrow.js"
+path = "lib/helpers/trackStream.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/lib/helpers/trackStream.js#L45-L94"
+license = "MIT"
+note = "`iterator.return().catch(() => {})` sits inside a catch that then calls `_onFinish(err)` and `throw err`: the original error propagates, the empty handler is documented secondary cleanup. Added an import for readBytes (defined in the same file upstream)."
+
+[[case]]
+id = "cp005-javascript-n03"
+label = "negative"
+language = "javascript"
+file = "javascript/n03_consume_rejection_then_throw.js"
+path = "lib/define/DefinePlugin.js"
+origin = "real"
+source = "https://github.com/webpack/webpack/blob/7e590ab50845f3e91620bb67e5578a348cb57625/lib/define/DefinePlugin.js#L174-L199"
+license = "MIT"
+note = "`.catch(() => {})` is documented ('Consume a rejection even though the synchronous parser cannot await it') and is immediately followed by throwing UndeclaredAsyncRuntimeValueError. Method verbatim; class shell, helper stand-ins and export authored."
+
+[[case]]
+id = "cp005-javascript-n04"
+label = "negative"
+language = "javascript"
+file = "javascript/n04_generated_optional_require.js"
+path = "lib/library/UmdLibraryPlugin.js"
+origin = "real"
+source = "https://github.com/webpack/webpack/blob/7e590ab50845f3e91620bb67e5578a348cb57625/lib/library/UmdLibraryPlugin.js#L255-L283"
+license = "MIT"
+note = "`catch(e) {}` appears only inside a template literal of generated bundle code for optional externals; no handler exists in this file's own code. Dedented one level; wrapper function, require and export authored."
+
+[[case]]
+id = "cp005-javascript-n05"
+label = "negative"
+language = "javascript"
+file = "javascript/n05_noop_then_rethrow_if_unrecovered.js"
+path = "src/language-json/parse/json.js"
+origin = "real"
+source = "https://github.com/prettier/prettier/blob/505faaa05e184559a406a2adc8597c838d64c2d1/src/language-json/parse/json.js#L1-L71"
+license = "MIT"
+note = "Inner `catch { // No op }` is a recovery attempt; if it did not recover (`!comments`) the original parse error is thrown. Nothing is silently lost. createJsonError/assertJsonNode are defined later in the upstream file and left undefined here; added an export line."
+
+[[case]]
+id = "cp005-javascript-n06"
+label = "negative"
+language = "javascript"
+file = "javascript/n06_catch_returns_false.js"
+path = "lib/utils.js"
+origin = "real"
+source = "https://github.com/axios/axios/blob/d0b4227ce75fd93ff069aecda4b45361db4371cb/lib/utils.js#L330-L349"
+license = "MIT"
+note = "Catch is not empty: it returns false for objects whose keys cannot be enumerated, with a comment. Added stand-in isObject/isBuffer helpers."
+
+[[case]]
+id = "cp005-javascript-n07"
+label = "negative"
+language = "javascript"
+file = "javascript/n07_promise_catch_logs_and_responds.js"
+path = "src/routes/users.js"
+origin = "authored"
+note = "Promise .catch logs the error and sends a 500."
+
+[[case]]
+id = "cp005-javascript-n08"
+label = "negative"
+language = "javascript"
+file = "javascript/n08_callback_error_forwarded.js"
+path = "src/manifest.js"
+origin = "authored"
+note = "Error-first callback forwards err; the inner catch wraps and forwards the parse error."
+
+[[case]]
+id = "cp005-javascript-n09"
+label = "negative"
+language = "javascript"
+file = "javascript/n09_suppressed_unlink.js"
+path = "src/lock.js"
+origin = "authored"
+note = "Empty `catch (_) {}` with `codeproof:ignore[swallowed_error]` and a reason on the line above."
+
+# ---------------------------------------------------------------- go
+
+[[case]]
+id = "cp005-go-p01"
+label = "positive"
+language = "go"
+file = "go/p01_example_error_left_unhandled_test.go"
+path = "context_test.go"
+origin = "real"
+source = "https://github.com/caddyserver/caddy/blob/e3716ae16d2b12a0a797f2d40e5e0d1b2411dc9f/context_test.go#L115-L145"
+license = "Apache-2.0"
+note = "Example function: `if err != nil { // you'd want to actually handle the error here }`, the comment itself says the error is not handled; mod is then type-asserted anyway. Test path. Added package clause and imports."
+
+[[case]]
+id = "cp005-go-p02"
+label = "positive"
+language = "go"
+file = "go/p02_goroutine_handshake_error_dropped_test.go"
+path = "src/crypto/tls/handshake_test.go"
+origin = "real"
+source = "https://github.com/golang/go/blob/203c30e5a71d9c7be4c271af79364a1120c6c541/src/crypto/tls/handshake_test.go#L666-L721"
+license = "BSD-3-Clause"
+note = "In a test goroutine, `if err := client.Handshake(); err != nil {}` is empty: a client handshake failure is invisible to the test. Undocumented. Test path. Added package clause and imports; helpers (localPipe, testConfigClient...) are defined elsewhere upstream."
+
+[[case]]
+id = "cp005-go-p03"
+label = "positive"
+language = "go"
+file = "go/p03_commit_error_dropped.go"
+path = "internal/store/transfer.go"
+origin = "authored"
+note = "`err = tx.Commit(); if err != nil {}` then `return nil`: a failed commit is reported as a successful transfer."
+
+[[case]]
+id = "cp005-go-p04"
+label = "positive"
+language = "go"
+file = "go/p04_init_stmt_unmarshal.go"
+path = "internal/config/limits.go"
+origin = "authored"
+note = "Init-statement form `if err := json.Unmarshal(..); err != nil { }` with a whitespace-only body; a corrupt limits file silently yields partially decoded limits."
+
+[[case]]
+id = "cp005-go-p05"
+label = "positive"
+language = "go"
+file = "go/p05_comment_ignore_in_handler.go"
+path = "internal/api/subscribe.go"
+origin = "authored"
+note = "`if err != nil { // ignore }` with no reason, in an HTTP handler that then answers 201 Created."
+
+[[case]]
+id = "cp005-go-p06"
+label = "positive"
+language = "go"
+file = "go/p06_write_error_in_loop.go"
+path = "internal/export/csv.go"
+origin = "authored"
+note = "Empty `if err := cw.Write(header); err != nil {}` on the header write. The loop's `continue` on row errors is a separate, non-empty drop and is not what this case is about."
+
+[[case]]
+id = "cp005-go-p07"
+label = "positive"
+language = "go"
+file = "go/p07_empty_then_with_else.go"
+path = "internal/cache/ttl.go"
+origin = "authored"
+note = "`if err != nil { } else { ... }`: empty then-branch with the success path in else; an invalid TTL silently becomes the 1h default."
+
+[[case]]
+id = "cp005-go-p08"
+label = "positive"
+language = "go"
+file = "go/p08_test_setup_error_ignored_test.go"
+path = "internal/inventory/load_test.go"
+origin = "authored"
+note = "Test path: a fixture write error is dropped with an empty `if err != nil {}`, so a setup failure shows up as a confusing later failure. Test keeps real assertions."
+
+[[case]]
+id = "cp005-go-n01"
+label = "negative"
+language = "go"
+file = "go/n01_err_check_only_in_doc_comment.go"
+path = "context.go"
+origin = "real"
+source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/context.go#L871-L897"
+license = "MIT"
+note = "The only `if err != nil {` is inside a godoc example comment (and it is not empty there). No handler in code. Added package clause and import."
+
+[[case]]
+id = "cp005-go-n02"
+label = "negative"
+language = "go"
+file = "go/n02_package_doc_example_and_fallback.go"
+path = "pkg/middlewares/capture/capture.go"
+origin = "real"
+source = "https://github.com/traefik/traefik/blob/65afa7ef5788e1bbbb4f2185d05ab6d473f06ee5/pkg/middlewares/capture/capture.go#L1-L70"
+license = "MIT"
+note = "Package doc shows `if err != nil { ... }` in a comment; in code, the err branch of Wrap builds a fresh Capture and serves the request (not-found signal handled). Verbatim."
+
+[[case]]
+id = "cp005-go-n03"
+label = "negative"
+language = "go"
+file = "go/n03_comment_heavy_err_block_with_code.go"
+path = "src/html/template/js.go"
+origin = "real"
+source = "https://github.com/golang/go/blob/203c30e5a71d9c7be4c271af79364a1120c6c541/src/html/template/js.go#L153-L207"
+license = "BSD-3-Clause"
+note = "The err block opens with 18 comment lines but then sanitises the error and returns it embedded in the output: not empty. Also an empty `case json.Marshaler:` (not an error). Truncated after the err block and closed with an authored `return string(b)`; added package clause and imports."
+
+[[case]]
+id = "cp005-go-n04"
+label = "negative"
+language = "go"
+file = "go/n04_example_expected_failure_test.go"
+path = "src/os/exec/example_test.go"
+origin = "real"
+source = "https://github.com/golang/go/blob/203c30e5a71d9c7be4c271af79364a1120c6c541/src/os/exec/example_test.go#L161-L171"
+license = "BSD-3-Clause"
+note = "Comment-only err block whose comment explains the failure is the expected, demonstrated outcome (the context timeout interrupts the sleep). On purpose, documented. Added package clause and imports."
+
+[[case]]
+id = "cp005-go-n05"
+label = "negative"
+language = "go"
+file = "go/n05_documented_keep_first_error.go"
+path = "src/cmd/go/internal/load/pkg.go"
+origin = "real"
+source = "https://github.com/golang/go/blob/203c30e5a71d9c7be4c271af79364a1120c6c541/src/cmd/go/internal/load/pkg.go#L962-L982"
+license = "BSD-3-Clause"
+note = "Two comment-only branches, each explaining why the module-loader error is not recorded (ImportDir's error is kept; ErrNoGo special case). The package still carries an error in the first branch. Documented, deliberate. Hard: second branch has a TODO admitting it is a hack. Lines dedented two tabs and wrapped in an authored function with stand-in types."
+
+[[case]]
+id = "cp005-go-n06"
+label = "negative"
+language = "go"
+file = "go/n06_wrapped_and_returned.go"
+path = "internal/billing/charge.go"
+origin = "authored"
+note = "err wrapped with %w and returned."
+
+[[case]]
+id = "cp005-go-n07"
+label = "negative"
+language = "go"
+file = "go/n07_not_exist_tolerated_others_returned.go"
+path = "internal/settings/load.go"
+origin = "authored"
+note = "Only fs.ErrNotExist is turned into defaults (explicit, non-empty branch); every other error is returned."
+
+[[case]]
+id = "cp005-go-n08"
+label = "negative"
+language = "go"
+file = "go/n08_suppressed_close_on_read.go"
+path = "internal/fetch/body.go"
+origin = "authored"
+note = "Empty `if err != nil {}` on Body.Close, carrying `codeproof:ignore[swallowed_error]` with a reason on the line above."
+
+# ---------------------------------------------------------------- java
+
+[[case]]
+id = "cp005-java-p01"
+label = "positive"
+language = "java"
+file = "java/p01_thread_interrupt_ignored_Test.java"
+path = "src/test/java/org/apache/commons/lang3/concurrent/AbstractConcurrentInitializerTest.java"
+origin = "real"
+also = ["CP015"]
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/concurrent/AbstractConcurrentInitializerTest.java#L17-L113"
+license = "Apache-2.0"
+note = "Worker thread: `catch (final InterruptedException iex) { // ignore }`: no reason, interrupt status not restored, and the thread's result silently stays null. Test path. Truncated after testGetConcurrent and closed the class.; triage (v0.36): CP015 added to also after the first measurement; the defect is present by its RULES.md definition"
+
+[[case]]
+id = "cp005-java-p02"
+label = "positive"
+language = "java"
+file = "java/p02_reflective_failure_ignored.java"
+path = "src/main/java/org/apache/commons/lang3/exception/ExceptionUtils.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/main/java/org/apache/commons/lang3/exception/ExceptionUtils.java#L250-L270"
+license = "Apache-2.0"
+note = "`catch (final ReflectiveOperationException ignored) { // exception ignored }`: the comment restates the code; an InvocationTargetException thrown by the cause getter is reported as 'not found' (null). Decided positive; arguably deliberate. Method verbatim inside a class shell with imports."
+
+[[case]]
+id = "cp005-java-p03"
+label = "positive"
+language = "java"
+file = "java/p03_empty_catch_exception.java"
+path = "src/main/java/com/example/orders/OrderRepository.java"
+origin = "authored"
+note = "Empty `catch (SQLException e) {}` after try-with-resources; a failed status update returns normally."
+
+[[case]]
+id = "cp005-java-p04"
+label = "positive"
+language = "java"
+file = "java/p04_multicatch_ignored.java"
+path = "src/main/java/com/example/reports/ReportArchiver.java"
+origin = "authored"
+note = "Multi-catch `IOException | UncheckedIOException ignored` with a '// ignored' comment that gives no reason; failed moves are silently left behind."
+
+[[case]]
+id = "cp005-java-p05"
+label = "positive"
+language = "java"
+file = "java/p05_lambda_runnable_catch.java"
+path = "src/main/java/com/example/notify/NotificationDispatcher.java"
+origin = "authored"
+note = "Single-line `catch (SmsException e) {}` inside a lambda submitted to an executor; a one-time code that fails to send is lost."
+
+[[case]]
+id = "cp005-java-p06"
+label = "positive"
+language = "java"
+file = "java/p06_catch_throwable_in_finally_path.java"
+path = "src/main/java/com/example/cache/WriteThroughCache.java"
+origin = "authored"
+note = "`catch (Throwable t) { /* swallow */ }`: block comment only, no reason; a write-through cache that does not write through reports success."
+
+[[case]]
+id = "cp005-java-p07"
+label = "positive"
+language = "java"
+file = "java/p07_interrupted_swallowed_in_loop.java"
+path = "src/main/java/com/example/jobs/JobWorker.java"
+origin = "authored"
+note = "Empty InterruptedException handler in a worker loop: the interrupt (a shutdown request) is swallowed and the loop keeps running."
+
+[[case]]
+id = "cp005-java-p08"
+label = "positive"
+language = "java"
+file = "java/p08_junit_catch_hides_failure_Test.java"
+path = "src/test/java/com/example/pricing/DiscountCalculatorTest.java"
+origin = "authored"
+note = "JUnit 5 test: an exception from the code under test is caught and dropped, so a failure after the audit entry is written goes unnoticed. Has a real assertion so CP003 does not apply."
+
+[[case]]
+id = "cp005-java-n01"
+label = "negative"
+language = "java"
+file = "java/n01_expected_exception_fail_idiom_Test.java"
+path = "src/test/java/org/apache/commons/lang3/util/FluentBitSetTest.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/util/FluentBitSetTest.java#L1185-L1241"
+license = "Apache-2.0"
+note = "Classic `try { ...; fail(..) } catch (IndexOutOfBoundsException e) { // correct behavior }`: the empty catch is the pass branch of an assertion. Added package, the imports used, newInstance(int) (L66-L68) and a class shell."
+
+[[case]]
+id = "cp005-java-n02"
+label = "negative"
+language = "java"
+file = "java/n02_documented_capability_probe_Test.java"
+path = "gson/src/test/java/com/google/gson/functional/JdkOptionalTest.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/test/java/com/google/gson/functional/JdkOptionalTest.java#L200-L222"
+license = "Apache-2.0"
+note = "Static-initialiser capability probe: `catch (InaccessibleObjectException e) { // OK: we can't reflect on java.util.Optional fields }` records the answer in a flag; the other exception is rethrown. Documented, on purpose. Class made abstract with a gson field and an abstract stand-in for checkReflectiveTypeAdapterFactory; imports trimmed."
+
+[[case]]
+id = "cp005-java-n03"
+label = "negative"
+language = "java"
+file = "java/n03_documented_fallback_to_later_exception.java"
+path = "src/main/java/org/apache/commons/lang3/reflect/MemberUtils.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/main/java/org/apache/commons/lang3/reflect/MemberUtils.java#L317-L346"
+license = "Apache-2.0"
+note = "`catch (final SecurityException ignored) { // Ignore in favor of subsequent IllegalAccessException }`: documented; the caller's later reflective access will raise the meaningful error. Added isPackage/isPublic (L286-L304), ACCESS_TEST (L71), imports and class shell."
+
+[[case]]
+id = "cp005-java-n04"
+label = "negative"
+language = "java"
+file = "java/n04_try_next_format_then_throw.java"
+path = "gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java"
+origin = "real"
+source = "https://github.com/google/gson/blob/e44a74aa314719656369f5f6773fe0d358f8a8cd/gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java#L164-L187"
+license = "Apache-2.0"
+note = "Per-format ParseException is ignored ('OK: try the next format') and, if every format and ISO8601 fail, a JsonSyntaxException is thrown. Failure is not silent. Method in an authored class shell with imports and a dateFormats field."
+
+[[case]]
+id = "cp005-java-n05"
+label = "negative"
+language = "java"
+file = "java/n05_best_effort_close.java"
+path = "samples/slack/src/main/java/okhttp3/slack/OAuthSessionFactory.java"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/samples/slack/src/main/java/okhttp3/slack/OAuthSessionFactory.java#L16-L126"
+license = "Apache-2.0"
+also = ["CP006"]
+note = "Empty `catch (IOException ignored) {}` inside Closeable.close() of a local server: best-effort cleanup, the definition's named false-positive case. Undocumented, so hard. Kept L16-L55 and L119-L126; dropped the dispatch/authorize methods. Field `mockWebServer` in a non-test path matches CP006's name-based definition, hence also."
+
+[[case]]
+id = "cp005-java-n06"
+label = "negative"
+language = "java"
+file = "java/n06_ignore_then_search_compatible.java"
+path = "src/main/java/org/apache/commons/lang3/reflect/ConstructorUtils.java"
+origin = "real"
+source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/main/java/org/apache/commons/lang3/reflect/ConstructorUtils.java#L99-L158"
+license = "Apache-2.0"
+note = "`catch (NoSuchMethodException ignored) { // ignore }` is the documented two-step algorithm in the Javadoc (exact match first, else search compatible constructors); a miss is not a failure and null is the documented 'not found' result. Hard: the inline comment gives no reason. Added package/imports and class shell."
+
+[[case]]
+id = "cp005-java-n07"
+label = "negative"
+language = "java"
+file = "java/n07_logged_and_rethrown_wrapped.java"
+path = "src/main/java/com/example/payments/RefundService.java"
+origin = "authored"
+note = "Catch logs and rethrows a wrapped runtime exception with the cause."
+
+[[case]]
+id = "cp005-java-n08"
+label = "negative"
+language = "java"
+file = "java/n08_suppressed_close_quietly.java"
+path = "src/main/java/com/example/io/Streams.java"
+origin = "authored"
+note = "closeQuietly with `codeproof:ignore[swallowed_error]` and a reason on the line above the empty catch."
+
+# ---------------------------------------------------------------- kotlin
+
+[[case]]
+id = "cp005-kotlin-p01"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p01_unsupported_charset_ignored.kt"
+path = "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Challenge.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/okhttp/src/commonJvmAndroid/kotlin/okhttp3/Challenge.kt#L46-L58"
+license = "Apache-2.0"
+note = "`catch (ignore: Exception) {}`: a server-specified charset that is unsupported or malformed is replaced by ISO-8859-1 with no signal. Undocumented; arguably a deliberate fallback. Getter verbatim; class header simplified (constructor params, other members and the unmodifiable import dropped)."
+
+[[case]]
+id = "cp005-kotlin-p02"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p02_watchdog_interrupt_swallowed.kt"
+path = "okio/src/jvmMain/kotlin/okio/AsyncTimeout.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmMain/kotlin/okio/AsyncTimeout.kt#L225-L251"
+license = "Apache-2.0"
+note = "Watchdog thread loop with an empty `catch (_: InterruptedException) {}`: the interrupt is swallowed and the loop continues. Undocumented. Nested class dedented to top level; imports rewritten to the companion members it uses."
+
+[[case]]
+id = "cp005-kotlin-p03"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p03_empty_catch_exception.kt"
+path = "src/main/kotlin/com/example/ledger/LedgerWriter.kt"
+origin = "authored"
+note = "Empty `catch (e: SQLException) {}` followed by `return true`."
+
+[[case]]
+id = "cp005-kotlin-p04"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p04_try_as_expression_unit.kt"
+path = "src/main/kotlin/com/example/sync/ProfileSync.kt"
+origin = "authored"
+note = "Underscore-named catch parameter with a single-space body `{ }` in a for loop; failed uploads stay pending forever without a trace."
+
+[[case]]
+id = "cp005-kotlin-p05"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p05_coroutine_launch_catch.kt"
+path = "src/main/kotlin/com/example/checkout/ReceiptMailer.kt"
+origin = "authored"
+note = "Inside a coroutine launched with scope.launch: `catch (e: Exception) { // nothing to do }`, a comment with no reason. Also swallows CancellationException."
+
+[[case]]
+id = "cp005-kotlin-p06"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p06_runcatching_onfailure_empty.kt"
+path = "src/main/kotlin/com/example/backup/BackupJob.kt"
+origin = "authored"
+note = "Idiomatic-Kotlin form: `runCatching { .. }.onFailure { }` with an empty lambda, then `return true`. Not a catch block syntactically; decided positive by the rationale (error caught and dropped)."
+
+[[case]]
+id = "cp005-kotlin-p07"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p07_throwable_in_init.kt"
+path = "src/main/kotlin/com/example/config/FeatureFlags.kt"
+origin = "authored"
+note = "`catch (t: Throwable) {}` in an object's init block; an unreadable flags file silently disables every feature."
+
+[[case]]
+id = "cp005-kotlin-p08"
+label = "positive"
+language = "kotlin"
+file = "kotlin/p08_junit_test_catch_hides_failure_Test.kt"
+path = "src/test/kotlin/com/example/cart/CartServiceTest.kt"
+origin = "authored"
+note = "kotlin.test test with a backtick name: an IllegalStateException from the call under test is dropped and the assertion still passes. Has a real assertion so CP003 does not apply."
+
+[[case]]
+id = "cp005-kotlin-n01"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n01_try_unlink_then_rmdir.kt"
+path = "okio-nodefilesystem/src/commonMain/kotlin/okio/NodeJsFileSystem.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio-nodefilesystem/src/commonMain/kotlin/okio/NodeJsFileSystem.kt#L198-L222"
+license = "Apache-2.0"
+note = "First `catch (e: Throwable) {}` is documented in the KDoc ('we don't know if path is a file or a directory... Just try each in sequence'); the second attempt's failure is mapped to FileNotFoundException or rethrown. Nothing is lost. Added package/object shell."
+
+[[case]]
+id = "cp005-kotlin-n02"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n02_documented_unrecognised_attribute.kt"
+path = "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cookie.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cookie.kt#L490-L533"
+license = "Apache-2.0"
+note = "Comment-only catches with explicit reasons ('Ignore this attribute, it isn't recognizable as a date'): RFC 6265 says unparseable attributes are ignored. The when-block is verbatim (dedented); the CookieAttributes class with fields and the apply() wrapper are authored."
+
+[[case]]
+id = "cp005-kotlin-n03"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n03_abort_quietly_documented.kt"
+path = "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cache.kt"
+origin = "real"
+source = "https://github.com/square/okhttp/blob/eaf0ced0d2ee4b50ac3312bff1df82cfb3f6ed51/okhttp/src/commonJvmAndroid/kotlin/okhttp3/Cache.kt#L274-L280"
+license = "Apache-2.0"
+note = "abortQuietly: best-effort cleanup with the reason stated ('Give up because the cache cannot be written'). Added imports and class shell."
+
+[[case]]
+id = "cp005-kotlin-n04"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n04_expected_exception_fail_idiom.kt"
+path = "okio-testing-support/src/commonMain/kotlin/okio/CommonFileSystemTests.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio-testing-support/src/commonMain/kotlin/okio/CommonFileSystemTests.kt#L2047-L2088"
+license = "Apache-2.0"
+note = "testBalloon tests using `try { ...; fail() } catch (_: IllegalStateException) {}`: empty catches are the pass branch of expected-exception assertions. Shared test-suite code under commonMain (not a recognised test path). Dedented; wrapped in an authored TestSuiteScope extension function."
+
+[[case]]
+id = "cp005-kotlin-n05"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n05_close_ignores_io_with_rethrow.kt"
+path = "okio/src/jvmMain/kotlin/okio/internal/DefaultSocket.kt"
+origin = "real"
+source = "https://github.com/square/okio/blob/73e3bffab444dcc46751816eb2bc012c5850209e/okio/src/jvmMain/kotlin/okio/internal/DefaultSocket.kt#L44-L56"
+license = "Apache-2.0"
+note = "cancel() closes the socket: RuntimeExceptions are rethrown except a documented Conscrypt bug, and the trailing empty IOException catch is best-effort cleanup on cancel. Hard: that last catch is undocumented. Wrapped in an authored class shell."
+
+[[case]]
+id = "cp005-kotlin-n06"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n06_runcatching_getorelse_logs.kt"
+path = "src/main/kotlin/com/example/geo/GeoLookup.kt"
+origin = "authored"
+note = "runCatching/getOrElse logs and rethrows a wrapped exception; looks like the p06 idiom but handles the error."
+
+[[case]]
+id = "cp005-kotlin-n07"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n07_catch_returns_result_failure.kt"
+path = "src/main/kotlin/com/example/upload/Uploader.kt"
+origin = "authored"
+note = "try/catch as an expression converting the exception into a typed Failed result."
+
+[[case]]
+id = "cp005-kotlin-n08"
+label = "negative"
+language = "kotlin"
+file = "kotlin/n08_suppressed_temp_cleanup.kt"
+path = "src/main/kotlin/com/example/render/ThumbnailRenderer.kt"
+origin = "authored"
+note = "Empty catch in a finally block on temp-file cleanup, with `codeproof:ignore[swallowed_error]` and a reason on the line above."
+
+[[case]]
+id = "cp005-csharp-p01"
+label = "positive"
+language = "csharp"
+file = "csharp/p01_catch_all_eats_assert_fail_Tests.cs"
+path = "Src/Newtonsoft.Json.Tests/JsonTextWriterTest.cs"
+origin = "real"
+source = "https://github.com/JamesNK/Newtonsoft.Json/blob/52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa/Src/Newtonsoft.Json.Tests/JsonTextWriterTest.cs#L103-L137"
+license = "MIT"
+note = "Test method with an Assert.Fail() inside try followed by a bare empty catch: the catch also swallows the assertion exception, so the test cannot fail. Wrapped in authored usings and a class shell."
+
+[[case]]
+id = "cp005-csharp-p02"
+label = "positive"
+language = "csharp"
+file = "csharp/p02_response_file_read_error_ignored.cs"
+path = "src/xunit.v3.runner.common/Parsers/CommandLineParserBase.cs"
+origin = "real"
+source = "https://github.com/xunit/xunit/blob/30bd3c420ef211e9f928f0a0337e76a987cd123b/src/xunit.v3.runner.common/Parsers/CommandLineParserBase.cs#L324-L343"
+license = "Apache-2.0"
+note = "Reading an @response file: any exception is dropped by an empty catch and the user's arguments are silently lost. Authored partial class shell and ParseWarnings property added for context."
+
+[[case]]
+id = "cp005-csharp-p03"
+label = "positive"
+language = "csharp"
+file = "csharp/p03_malformed_runsettings_ignored.cs"
+path = "src/xunit.v3.runner.common/Utility/RunSettingsUtility.cs"
+origin = "real"
+source = "https://github.com/xunit/xunit/blob/30bd3c420ef211e9f928f0a0337e76a987cd123b/src/xunit.v3.runner.common/Utility/RunSettingsUtility.cs#L1-L36"
+license = "Apache-2.0"
+note = "Malformed runsettings XML is swallowed by an empty catch with no comment; the user's settings are ignored without notice. Verbatim whole file."
+
+[[case]]
+id = "cp005-csharp-p04"
+label = "positive"
+language = "csharp"
+file = "csharp/p04_controller_catch_exception.cs"
+path = "src/Shop.Api/Controllers/OrdersController.cs"
+origin = "authored"
+note = "Controller swallows catch (Exception) {} and still returns 204, so a failed cancellation looks successful."
+
+[[case]]
+id = "cp005-csharp-p05"
+label = "positive"
+language = "csharp"
+file = "csharp/p05_async_catch_all.cs"
+path = "src/Shop.Media/ImageMirror.cs"
+origin = "authored"
+note = "Single-line catch { } around an async download, then returns true regardless."
+
+[[case]]
+id = "cp005-csharp-p06"
+label = "positive"
+language = "csharp"
+file = "csharp/p06_exception_filter_empty_body.cs"
+path = "src/Shop.Inventory/StockClient.cs"
+origin = "authored"
+note = "Filtered catch (when Conflict) with an empty body: a failed reservation looks like success to callers. Hard: the filter narrows it but the failure is still dropped."
+
+[[case]]
+id = "cp005-csharp-p07"
+label = "positive"
+language = "csharp"
+file = "csharp/p07_faulted_continuation_empty.cs"
+path = "src/Shop.Analytics/EventPublisher.cs"
+origin = "authored"
+note = "ContinueWith(t => { }, OnlyOnFaulted): the faulted-task handler is an empty lambda, so publish failures vanish. Hard: no catch keyword."
+
+[[case]]
+id = "cp005-csharp-p08"
+label = "positive"
+language = "csharp"
+file = "csharp/p08_xunit_catch_hides_failure_Tests.cs"
+path = "tests/Shop.Billing.Tests/InvoiceNumberGeneratorTests.cs"
+origin = "authored"
+note = "Test path. The variable is pre-seeded with the expected value and the exception is swallowed, so the Assert.Equal passes even when Next() throws."
+
+[[case]]
+id = "cp005-csharp-n01"
+label = "negative"
+language = "csharp"
+file = "csharp/n01_safe_dispose_helpers.cs"
+path = "src/common/DisposableExtensions.cs"
+origin = "real"
+source = "https://github.com/xunit/xunit/blob/30bd3c420ef211e9f928f0a0337e76a987cd123b/src/common/DisposableExtensions.cs#L1-L30"
+license = "Apache-2.0"
+note = "SafeDispose helpers: empty catches are best-effort dispose by design, named as such. Verbatim whole file."
+
+[[case]]
+id = "cp005-csharp-n02"
+label = "negative"
+language = "csharp"
+file = "csharp/n02_documented_reflection_probe.cs"
+path = "src/xunit.v3.runner.common/Frameworks/StackFrameInfo.cs"
+origin = "real"
+source = "https://github.com/xunit/xunit/blob/30bd3c420ef211e9f928f0a0337e76a987cd123b/src/xunit.v3.runner.common/Frameworks/StackFrameInfo.cs#L87-L115"
+license = "Apache-2.0"
+note = "Empty catch with a stated reason (non-public reflection may fail) and a fallback result. Usings from L1-L5 and an authored struct shell added."
+
+[[case]]
+id = "cp005-csharp-n03"
+label = "negative"
+language = "csharp"
+file = "csharp/n03_documented_cheaper_than_exists.cs"
+path = "src/Serilog.Sinks.File/Sinks/File/SharedFileSink.AtomicAppend.cs"
+origin = "real"
+source = "https://github.com/serilog/serilog/blob/f951c20cbccf2154eb09920437bd95e8b37f75c0/src/Serilog.Sinks.File/Sinks/File/SharedFileSink.AtomicAppend.cs#L93-L147"
+license = "Apache-2.0"
+note = "catch (FileNotFoundException) { } documented as cheaper than an existence check; the outer catch rethrows. Authored partial class shell; the original is inside #if ATOMIC_APPEND, omitted."
+
+[[case]]
+id = "cp005-csharp-n04"
+label = "negative"
+language = "csharp"
+file = "csharp/n04_cancellation_not_failure.cs"
+path = "src/xunit.v3.core/Runners/Core/CoreTestCaseRunner.cs"
+origin = "real"
+source = "https://github.com/xunit/xunit/blob/30bd3c420ef211e9f928f0a0337e76a987cd123b/src/xunit.v3.core/Runners/Core/CoreTestCaseRunner.cs#L50-L102"
+license = "Apache-2.0"
+note = "catch (TaskCanceledException) { } after cancellation: cancellation is not a failure. Usings and declaration lines L1-L3 and L11-L15 also copied; the gap is elided."
+
+[[case]]
+id = "cp005-csharp-n05"
+label = "negative"
+language = "csharp"
+file = "csharp/n05_logged_and_rethrown.cs"
+path = "src/Shop.Payments/RefundProcessor.cs"
+origin = "authored"
+note = "catch logs with the exception and rethrows with throw;."
+
+[[case]]
+id = "cp005-csharp-n06"
+label = "negative"
+language = "csharp"
+file = "csharp/n06_empty_catch_after_callee_logged.cs"
+path = "src/xunit.v3.runner.common/Utility/AppVeyorClient.cs"
+origin = "real"
+source = "https://github.com/xunit/xunit/blob/30bd3c420ef211e9f928f0a0337e76a987cd123b/src/xunit.v3.runner.common/Utility/AppVeyorClient.cs#L50-L129"
+license = "Apache-2.0"
+note = "Hard: the outer catch { } is empty, but SendRequest already logs the error and rethrows, so the failure is reported. Lines L1-L20 also copied; the gap is elided."
+
+[[case]]
+id = "cp005-csharp-n07"
+label = "negative"
+language = "csharp"
+file = "csharp/n07_filter_logs_returns_false.cs"
+path = "src/Shop.Jobs/NightlyExport.cs"
+origin = "authored"
+note = "Hard: catch body is empty, but the exception filter logs and returns false, so the catch never runs and the exception propagates."
+
+[[case]]
+id = "cp005-csharp-n08"
+label = "negative"
+language = "csharp"
+file = "csharp/n08_suppressed_temp_delete.cs"
+path = "src/Shop.Media/TempFiles.cs"
+origin = "authored"
+note = "Empty catch (IOException) on temp-file delete with `codeproof:ignore[swallowed_error]` and a reason on the line above."
+
+[[case]]
+id = "cp005-ruby-p01"
+label = "positive"
+language = "ruby"
+file = "ruby/p01_info_property_rescue_exception.rb"
+path = "railties/lib/rails/info.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/railties/lib/rails/info.rb#L1-L29"
+license = "MIT"
+note = "Info.property has an empty `rescue Exception` with no reason given: any error computing a property, even a non-StandardError, makes that property silently disappear. Lines L1-L29 are verbatim; three closing `end` lines were added."
+
+[[case]]
+id = "cp005-ruby-p02"
+label = "positive"
+language = "ruby"
+file = "ruby/p02_secret_chmod_failure_ignored.rb"
+path = "railties/lib/rails/application/configuration.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/railties/lib/rails/application/configuration.rb#L729-L753"
+license = "MIT"
+note = "An empty `rescue SystemCallError` hides a failure to tighten the permissions on the generated local secret file, and nothing records why. Hard: the first rescue in the method returns nil explicitly and is fine. Wrapped in an authored module/class shell."
+
+[[case]]
+id = "cp005-ruby-p03"
+label = "positive"
+language = "ruby"
+file = "ruby/p03_schema_version_rescue_nil.rb"
+path = "activerecord/lib/active_record/schema_dumper.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activerecord/lib/active_record/schema_dumper.rb#L88-L112"
+license = "MIT"
+note = "`current_version rescue nil` swallows any StandardError, such as a connection error. The dumped schema then quietly drops its version. Hard: this is the inline modifier form. Wrapped in an authored module/class shell."
+
+[[case]]
+id = "cp005-ruby-p04"
+label = "positive"
+language = "ruby"
+file = "ruby/p04_job_rescue_standard_error_empty.rb"
+path = "app/jobs/invoice_mailer_job.rb"
+origin = "authored"
+note = "Background job has an empty `rescue StandardError`: delivery failures are dropped and the job reports success, so it is never retried."
+
+[[case]]
+id = "cp005-ruby-p05"
+label = "positive"
+language = "ruby"
+file = "ruby/p05_rescue_e_unused_comment_only.rb"
+path = "app/services/billing/webhook_processor.rb"
+origin = "authored"
+note = "`rescue ... => e` binds the exception but never uses it. The body holds only `# ignore`, which gives no reason, and the method still returns true."
+
+[[case]]
+id = "cp005-ruby-p06"
+label = "positive"
+language = "ruby"
+file = "ruby/p06_inline_rescue_nil_on_save.rb"
+path = "app/controllers/profiles_controller.rb"
+origin = "authored"
+note = "`save! rescue nil` turns a validation or database failure into a success flash."
+
+[[case]]
+id = "cp005-ruby-p07"
+label = "positive"
+language = "ruby"
+file = "ruby/p07_bare_rescue_in_block.rb"
+path = "app/services/imports/contacts_importer.rb"
+origin = "authored"
+note = "A bare empty `rescue` inside a CSV loop: bad rows vanish with no count or log."
+
+[[case]]
+id = "cp005-ruby-p08"
+label = "positive"
+language = "ruby"
+file = "ruby/p08_spec_rescue_hides_failure_spec.rb"
+path = "spec/services/coupons/redeemer_spec.rb"
+origin = "authored"
+note = "Spec on a test path for the happy path. The empty rescue swallows a redeem error, and the loose `<= 1` expectation still passes, so the failure is hidden. It has an expectation, so CP003 does not apply."
+
+[[case]]
+id = "cp005-ruby-n01"
+label = "negative"
+language = "ruby"
+file = "ruby/n01_expected_raise_then_assert_test.rb"
+path = "activerecord/test/cases/associations/has_many_associations_test.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activerecord/test/cases/associations/has_many_associations_test.rb#L1304-L1314"
+license = "MIT"
+note = "Expected-exception test idiom: the raise is provoked on purpose, swallowed, and then the rollback is asserted. An authored require line and class shell were added."
+
+[[case]]
+id = "cp005-ruby-n02"
+label = "negative"
+language = "ruby"
+file = "ruby/n02_unparseable_date_becomes_nil.rb"
+path = "activemodel/lib/active_model/type/date.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activemodel/lib/active_model/type/date.rb#L61-L79"
+license = "MIT"
+note = "Hard: an empty `rescue ArgumentError` inside a begin expression yields nil. The very next line checks `if parts`, so an unparseable date becomes a nil cast, which is the type's contract. Wrapped in an authored module/class shell."
+
+[[case]]
+id = "cp005-ruby-n03"
+label = "negative"
+language = "ruby"
+file = "ruby/n03_kill_already_dead_process.rb"
+path = "sinatra-contrib/lib/sinatra/runner.rb"
+origin = "real"
+source = "https://github.com/sinatra/sinatra/blob/2e3f79139154b8bfdaad7ad516f35dcb0e70446a/sinatra-contrib/lib/sinatra/runner.rb#L63-L70"
+license = "MIT"
+note = "`rescue Errno::ESRCH` with an empty body in kill: the process is already gone, so the goal is met and this is not a failure. The NotImplementedError rescue has a fallback. Wrapped in an authored module/class shell."
+
+[[case]]
+id = "cp005-ruby-n04"
+label = "negative"
+language = "ruby"
+file = "ruby/n04_best_effort_statement_dealloc.rb"
+path = "activerecord/lib/active_record/connection_adapters/postgresql_adapter.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/activerecord/lib/active_record/connection_adapters/postgresql_adapter.rb#L430-L456"
+license = "MIT"
+note = "Best-effort cleanup: an empty `rescue PG::Error` while deallocating a prepared statement, which is safe to lose. Hard: the rescue itself is not commented. Wrapped in an authored module/class shell."
+
+[[case]]
+id = "cp005-ruby-n05"
+label = "negative"
+language = "ruby"
+file = "ruby/n05_unparseable_message_id_regenerated.rb"
+path = "actionmailbox/app/models/action_mailbox/inbound_email/message_id.rb"
+origin = "real"
+source = "https://github.com/rails/rails/blob/5b9b7c2586ceab4a45a42d5a41706025004c1064/actionmailbox/app/models/action_mailbox/inbound_email/message_id.rb#L1-L42"
+license = "MIT"
+note = "Hard: `message_id rescue nil` looks like a swallow, but a nil result falls through to generate_missing_message_id, which logs a warning. The failure is handled and reported, as the header comment documents. Verbatim whole file."
+
+[[case]]
+id = "cp005-ruby-n06"
+label = "negative"
+language = "ruby"
+file = "ruby/n06_rescue_logs_and_reraises.rb"
+path = "app/services/payments/refund_service.rb"
+origin = "authored"
+note = "The rescue logs and re-raises."
+
+[[case]]
+id = "cp005-ruby-n07"
+label = "negative"
+language = "ruby"
+file = "ruby/n07_rescue_returns_failure_result.rb"
+path = "app/services/geo/lookup.rb"
+origin = "authored"
+note = "The rescue converts the exception into a failed Result that carries the error."
+
+[[case]]
+id = "cp005-ruby-n08"
+label = "negative"
+language = "ruby"
+file = "ruby/n08_suppressed_lock_release.rb"
+path = "app/services/reports/export_lock.rb"
+origin = "authored"
+note = "An empty rescue on releasing a Redis lock, with `codeproof:ignore[swallowed_error]` and a reason on the line above."

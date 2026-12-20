@@ -1,0 +1,289 @@
+rule = "CP011"
+
+[[case]]
+id = "cp011-p01"
+label = "positive"
+language = "typescript"
+project = "p01"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "AUTH-02 requires min_branch_coverage 80; token.ts has 6 of 8 branches taken (75%): the NaN-expiry and revoked branches are never exercised"
+
+[[case]]
+id = "cp011-p02"
+label = "positive"
+language = "python"
+project = "p02"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "coverage.py --branch: passwords.py 2/4 branches (50%) against a 70% minimum; only the happy path is tested"
+
+[[case]]
+id = "cp011-p03"
+label = "positive"
+language = "java"
+project = "p03"
+coverage = "build/reports/jacoco/lcov.info"
+origin = "authored"
+note = "JaCoCo: DiscountPolicy 6/8 branches (75%) against min 80; the quantity<20 else-if fall-through and member&&pct<20 false outcome are missed"
+
+[[case]]
+id = "cp011-p04"
+label = "positive"
+language = "rust"
+project = "p04"
+coverage = "lcov.info"
+origin = "authored"
+note = "llvm-cov branch data: admit() 2/4 branches (50%) against min 75; the zero-cost and over-limit refusal paths are never taken"
+
+[[case]]
+id = "cp011-p05"
+label = "positive"
+language = "javascript"
+project = "p05"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "requirement maps two files: validate.js 6/6, coupon.js 1/6; requirement branch coverage 7/12 = 58.3% < 60"
+
+[[case]]
+id = "cp011-p06"
+label = "positive"
+language = "ruby"
+project = "p06"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "SimpleCov branch coverage: grading.rb 8/10 (80%) against min 90; the out-of-range raise and the F grade are untested"
+
+[[case]]
+id = "cp011-p07"
+label = "positive"
+language = "csharp"
+project = "p07"
+coverage = "coverage/coverage.info"
+origin = "authored"
+note = "coverlet: the class is constructed (7 lines hit) but RequiresForm, holding all 6 branches, is never called: 0% branch coverage against min 70"
+
+[[case]]
+id = "cp011-p08"
+label = "positive"
+language = "kotlin"
+project = "p08"
+coverage = "build/reports/kover/report.lcov"
+origin = "authored"
+note = "boundary: 4/6 branches = 66.67% against min_branch_coverage 66.7; just below the minimum"
+
+[[case]]
+id = "cp011-p09"
+label = "positive"
+language = "typescript"
+project = "p09"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "istanbul counts 4 switch cases, two ifs and the ?? operator: 4/10 branches (40%) against min 50; remove and non-positive qty paths untested"
+
+[[case]]
+id = "cp011-p10"
+label = "positive"
+language = "python"
+project = "p10"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "line coverage 11/12 meets min_line_coverage 80, but branch coverage 6/8 = 75% is below min_branch_coverage 80 (empty-order raise and paid domestic standard shipping untested)"
+
+[[case]]
+id = "cp011-p11"
+label = "positive"
+language = "java"
+project = "p11"
+coverage = "target/site/lcov.info"
+origin = "authored"
+note = "requirement maps the directory com/acme/kyc/: AgeCheck 1/2 + SanctionsCheck 3/6 = 4/8 (50%) against min 60; minor and sanctioned-country paths untested"
+
+[[case]]
+id = "cp011-p12"
+label = "positive"
+language = "rust"
+project = "p12"
+coverage = "lcov.info"
+origin = "authored"
+note = "two requirements: CFG-01 (parse.rs 4/4, min 50) is fine, CFG-02 (limits.rs 1/2 = 50%, min 80) is below: the clamp branch is never taken"
+
+[[case]]
+id = "cp011-p13"
+label = "positive"
+language = "javascript"
+project = "p13"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "very low minimum (1%) still violated: isPurgeable's branch was never evaluated (BRDA hits '-'), 0/2 branches, though the file's other lines ran"
+
+[[case]]
+id = "cp011-p14"
+label = "positive"
+language = "typescript"
+project = "p14"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "two mapped files: zone.ts 3/4 (75%, equal to the minimum on its own) and surcharge.ts 2/4; requirement total 5/8 = 62.5% < 75"
+
+[[case]]
+id = "cp011-p15"
+label = "positive"
+language = "csharp"
+project = "p15"
+coverage = "TestResults/coverage.info"
+origin = "authored"
+note = "min_branch_coverage 100 with 7/8 branches; the length > 34 outcome is never exercised"
+
+[[case]]
+id = "cp011-p16"
+label = "positive"
+language = "python"
+project = "p16"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "runtime_required with min_branch_coverage 60: Throttle has 2/4 branches (50%); the invalid-rate raise and throttled return are untested"
+
+[[case]]
+id = "cp011-n01"
+label = "negative"
+language = "typescript"
+project = "n01"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p01: identical coverage (6/8 = 75%) but the minimum is 75, so coverage is at, not below, the minimum"
+
+[[case]]
+id = "cp011-n02"
+label = "negative"
+language = "python"
+project = "n02"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "near miss of p02: same 2/4 branch coverage, but the requirement sets only runtime_required and min_line_coverage (met at 4/6), no min_branch_coverage"
+
+[[case]]
+id = "cp011-n03"
+label = "negative"
+language = "java"
+project = "n03"
+coverage = "build/reports/jacoco/lcov.info"
+origin = "authored"
+note = "near miss of p03: parameterized test brings DiscountPolicy to 7/8 (87.5%) >= 80; the remaining branch (pct < 20 false) is unreachable"
+
+[[case]]
+id = "cp011-n04"
+label = "negative"
+language = "rust"
+project = "n04"
+coverage = "lcov.info"
+origin = "authored"
+note = "mapped rate_limit.rs has 4/4 branches; the 0/2-branch file metrics.rs is not mapped to any requirement"
+
+[[case]]
+id = "cp011-n05"
+label = "negative"
+language = "javascript"
+project = "n05"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "hard case: coupon.js alone is 3/6 (50%) but the requirement maps validate.js (6/6) too; requirement branch coverage 9/12 = 75% >= 70. Labelled by the definition's 'requirement branch coverage' (aggregate over the requirement's files)"
+
+[[case]]
+id = "cp011-n06"
+label = "negative"
+language = "ruby"
+project = "n06"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "near miss of p06: every grade band and the out-of-range raise are tested, 10/10 branches against min 90"
+
+[[case]]
+id = "cp011-n07"
+label = "negative"
+language = "csharp"
+project = "n07"
+coverage = "coverage/coverage.info"
+origin = "authored"
+note = "line coverage 14/16 (87.5%) is below min_line_coverage 90, but branch coverage 4/6 (66.7%) meets min_branch_coverage 50; a line-coverage shortfall is not this rule"
+
+[[case]]
+id = "cp011-n08"
+label = "negative"
+language = "kotlin"
+project = "n08"
+coverage = "build/reports/kover/report.lcov"
+origin = "authored"
+note = "near miss of p08: same 4/6 = 66.67% but the minimum is 66.6, so coverage is above it"
+
+[[case]]
+id = "cp011-n09"
+label = "negative"
+language = "go"
+project = "n09"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "ambiguous: Go's cover tool records no branch data, so the report has no BRDA/BRF for velocity.go even though the requirement sets min 80. There is no measured branch coverage to be below the minimum; both outcomes of the if are in fact exercised by the test. Labelled negative"
+
+[[case]]
+id = "cp011-n10"
+label = "negative"
+language = "typescript"
+project = "n10"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "INV-01 has min 60 and 3/4 branches; INV-02 has 2/4 branches but declares no min_branch_coverage, so neither requirement is below its own minimum"
+
+[[case]]
+id = "cp011-n11"
+label = "negative"
+language = "python"
+project = "n11"
+coverage = "coverage.lcov"
+origin = "authored"
+note = "near miss of p10: parametrized tests cover all 8 branches of shipping_fee"
+
+[[case]]
+id = "cp011-n12"
+label = "negative"
+language = "java"
+project = "n12"
+coverage = "target/site/lcov.info"
+origin = "authored"
+note = "near miss of p11: same mapped directory now at 7/8 branches (87.5%) >= 60; the name == null outcome is not exercised"
+
+[[case]]
+id = "cp011-n13"
+label = "negative"
+language = "rust"
+project = "n13"
+coverage = "lcov.info"
+origin = "authored"
+note = "near miss of p12: identical code and coverage (limits.rs 1/2) but neither requirement has an [requirements.evidence] section, so there is no minimum"
+
+[[case]]
+id = "cp011-n14"
+label = "negative"
+language = "javascript"
+project = "n14"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "ambiguous: requirement sets min 80 but convert.js has no conditional branches (BRF:0); there is no unexercised branch, so labelled negative"
+
+[[case]]
+id = "cp011-n15"
+label = "negative"
+language = "kotlin"
+project = "n15"
+coverage = "build/lcov.info"
+origin = "authored"
+note = "runtime_required with min 50: conflicts() at 4/6 branches (66.7%), above the minimum though not complete"
+
+[[case]]
+id = "cp011-n16"
+label = "negative"
+language = "typescript"
+project = "n16"
+coverage = "coverage/lcov.info"
+origin = "authored"
+note = "mapped zone.ts has 4/4 branches; the poorly covered file (1/4) is a test helper under test/helpers/, not requirement code"

@@ -27,7 +27,7 @@ curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/inst
 
 The installer picks the archive for your platform, verifies it against the release's
 `SHA256SUMS.txt`, and installs `codeproof` to `~/.local/bin` (override with
-`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.35.0`.
+`CODEPROOF_INSTALL_DIR`). Pass a tag to pin a version: `sh install.sh v0.36.0`.
 
 Release archives are published for:
 
@@ -44,7 +44,7 @@ To verify one by hand:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS.txt
-gh attestation verify codeproof-v0.35.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
+gh attestation verify codeproof-v0.36.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
 ### From crates.io (Rust 1.90+)
@@ -56,7 +56,7 @@ cargo install --locked codeproof
 ### From source
 
 ```bash
-cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.35.0
+cargo install --locked --git https://github.com/Marioiubas/codeproof --tag v0.36.0
 ```
 
 or from a checkout:
@@ -93,7 +93,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.35.0`)
+## Core Capabilities (`v0.36.0`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, Java, Kotlin (JUnit 5, Kotest, MockK), C# (xUnit, NUnit, MSTest, FluentAssertions, Shouldly, Moq, NSubstitute) and Ruby (RSpec, Minitest) (`codeproof:ignore` supported). Kotlin, C# and Ruby are cargo features (`lang-kotlin`, `lang-csharp`, `lang-ruby`), on by default; `--no-default-features` builds a binary about 44% smaller without them.
@@ -136,6 +136,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - Keys and trust anchors (0.33): `--sign-key` also takes `command:<program>` (cloud KMS CLIs) and `pkcs11:<uri>` (HSMs). `--keyring keys.toml` gives each key roles and a validity window. Revocations are log entries, so earlier signatures keep their standing. Policy layers carry a `serial` and an older one is refused once a newer one is logged; `--layer-key-for NAME=PATH` binds a key to each layer. `audit cosign` and `verify-log --witnesses N` add checkpoint witnesses.
   - Service hardening (0.34): the HTTP server schedules tenants fairly by weight, answers an analysis past `--analysis-timeout` with 504 INCONCLUSIVE, accepts OIDC JWTs checked against a pinned JWKS (`--oidc-issuer/--oidc-audience/--oidc-jwks`), and writes OpenTelemetry spans (`--otel-file`; the gate records the trace id in its decision). `fleet report --log|--evidence-key` orders reports by log position or signed time, never by a self-reported time. A Backstage plugin reads the fleet report. The language server survives malformed frames and debounces edits.
   - Frozen contracts (0.35): one rule registry (`src/rules.rs`) generates the rule table below, `explain`, [docs/RULES.md](docs/RULES.md) and SARIF rule metadata; `codeproof rules --sync-docs . --check` fails on drift. `codeproof schema` prints the JSON Schema of every artifact (committed under [`schemas/`](schemas/)). Artifacts from every release since 0.23 load, or are refused with a message naming their version. The Intelligence OS envelope defaults to detail v1. Exit codes are a tested contract ([docs/EXIT_CODES.md](docs/EXIT_CODES.md)), and [DEPRECATION.md](DEPRECATION.md) says how anything may change.
+  - Every rule measured (0.36): `codeproof bench --suite accuracy` scores 1,849 labelled cases, at least 15 per rule and per language a rule applies to, 40% of the on-disk ones excerpted from real repositories with commit-pinned sources. [docs/ACCURACY.md](docs/ACCURACY.md) gives each rule's recall, specificity and precision with 95% intervals, as estimates rather than pass bars, and lists every error. CI fails when it drifts.
   - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
   - `eval judge --judge judge.jsonl --human human.jsonl --min-agreement 0.6 --queue review.jsonl` calibrates an LLM judge against human labels (Cohen's κ, rubric and prompt digests recorded). A judge also needs 30 calibration items (`--min-calibration-n`) in which the reviewers used both labels. Repeated labels from one reviewer count once, and the pass rate is reported with a Wilson interval. A judge below the threshold is inconclusive and its items go to the review queue, together with every item where the judge and the reviewers, or the reviewers themselves, disagree.
 
@@ -301,7 +302,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.35.0
+- uses: Marioiubas/codeproof@v0.36.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

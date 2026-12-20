@@ -1,0 +1,19 @@
+[project]
+name = "inventory"
+test_command = "true"
+
+[[requirements]]
+id = "INV-01"
+title = "Stock levels never go negative"
+criticality = "critical"
+files = ["src/stock.rs"]
+tests = ["INV-01"]
+min_assertions = 1
+
+[[requirements]]
+id = "INV-02"
+title = "Reorder alerts fire below the safety level"
+criticality = "medium"
+files = ["src/reorder.rs"]
+tests = ["INV-02"]
+min_assertions = 1

@@ -1,0 +1,11 @@
+[project]
+name = "payroll"
+test_command = "true"
+
+[[requirements]]
+id = "PAY-02"
+title = "Overtime is paid at 1.5x beyond 40 hours"
+criticality = "high"
+files = ["src/Payroll/OvertimeCalculator.cs"]
+tests = ["PAY-02"]
+min_assertions = 1

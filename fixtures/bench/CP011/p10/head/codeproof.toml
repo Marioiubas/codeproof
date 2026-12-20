@@ -1,0 +1,15 @@
+[project]
+name = "checkout"
+test_command = "true"
+
+[[requirements]]
+id = "SHIP-04"
+title = "Shipping is free above 50 EUR except for express"
+criticality = "medium"
+files = ["app/shipping_fee.py"]
+tests = ["SHIP-04"]
+min_assertions = 1
+
+[requirements.evidence]
+min_line_coverage = 80.0
+min_branch_coverage = 80.0

@@ -1,0 +1,11 @@
+[project]
+name = "sessions"
+test_command = "true"
+
+[[requirements]]
+id = "SESS-02"
+title = "Sessions idle for 30 minutes are no longer fresh"
+criticality = "critical"
+files = ["src/auth/session.ts"]
+tests = ["SESS-02"]
+min_assertions = 1
