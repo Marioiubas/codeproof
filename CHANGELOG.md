@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **Brokered execution:** a `failed` broker result is a failing test only when the command itself failed (`nonzero_exit`, `signalled`, `output_invalid`). A session the broker killed at its memory limit, or a `failed` result with no reason or an unknown one, is an error and no longer a test result. A broker refusal, including `executable_missing`, remains an error. Because CodeProof runs `sh -c <command>`, the broker checks only that `sh` exists: a tool missing inside the command still exits 127 and is reported as the command failing, as in the other execution modes.
+
+- **Brokered execution:** the broker's `evidence_digest` (Sandbox `exec_evidence/v1`) is read and checked; a malformed one is an error. It is not yet written to the verification report, because a new `TestRunSummary` field is a breaking library-API change (cargo-semver-checks), so that waits for the next breaking release.
+
 ## [0.36.0] - 2026-12-20
 
 Accuracy I: every rule measured. Every rule, and every language a rule applies to, now has at least 15 labelled cases, and [docs/ACCURACY.md](docs/ACCURACY.md) reports each rule's recall, specificity and precision with Wilson 95% intervals. The numbers are estimates on this corpus, not pass bars, and several are low: they are published as measured.
