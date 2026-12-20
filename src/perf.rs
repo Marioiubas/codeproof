@@ -4,10 +4,12 @@
 //! The generator writes a deterministic repository (the same file count
 //! always gives the same bytes) with production and test files in all seven
 //! supported languages. The harness times a cold scan with one worker, a
-//! cold scan with N workers, a cache-filling scan, and a warm re-scan after
-//! one file changed. It reports wall times, the speed-up, the cache hit rate
-//! and peak resident memory, and checks that every run produced
-//! byte-identical analyses.
+//! cold scan with N workers, a cache-filling scan, and three warm re-scans:
+//! with no change, after a comment changed (the symbol index is replayed),
+//! and after one file's definitions changed (the index is rebuilt). It
+//! reports wall times, the time spent on the symbol index, the speed-up, the
+//! cache hit rate and peak resident memory, and checks that every run
+//! produced byte-identical analyses.
 
 use crate::analyzer::{AnalysisOptions, AnalysisStats, analyze_repo_with};
 use crate::config::CodeProofConfig;
@@ -151,6 +153,10 @@ pub struct PerfRun {
     pub files: usize,
     pub cache_hits: usize,
     pub cache_misses: usize,
+    /// Time spent on the symbol index, in milliseconds.
+    pub index_ms: f64,
+    /// True when the symbol index was replayed from the cache.
+    pub index_reused: bool,
 }
 
 /// The result of `bench --perf`.
@@ -201,9 +207,23 @@ pub fn run_perf(files: usize, jobs: usize) -> Result<PerfReport> {
         "cache fill",
         AnalysisOptions::new(jobs, Some(cache.path().to_path_buf())),
     )?;
-    // Touch one production file, then re-scan with the warm cache.
+    // Nothing changed: the symbol index is replayed.
+    timed(
+        "warm, no change",
+        AnalysisOptions::new(jobs, Some(cache.path().to_path_buf())),
+    )?;
+    // A comment changes one file but not what it contributes to the index.
     let changed = repo.path().join("pkg000").join("mod0.py");
     let mut body = fs::read_to_string(&changed)?;
+    body.push_str("\n# a comment\n");
+    fs::write(&changed, &body)?;
+    timed(
+        "warm, comment changed",
+        AnalysisOptions::new(jobs, Some(cache.path().to_path_buf())),
+    )?;
+    let fresh_comment = analyze_repo_with(repo.path(), &config, &AnalysisOptions::new(jobs, None))?;
+    // Touch one production file's definitions, then re-scan with the warm
+    // cache: the index is rebuilt.
     body.push_str("\n\ndef extra0():\n    return 0\n");
     fs::write(&changed, body)?;
     timed(
@@ -211,16 +231,18 @@ pub fn run_perf(files: usize, jobs: usize) -> Result<PerfReport> {
         AnalysisOptions::new(jobs, Some(cache.path().to_path_buf())),
     )?;
 
-    // The first three runs saw the same tree; the warm run saw one change,
-    // so it must equal a fresh uncached scan of the changed tree.
+    // The first four runs saw the same tree; each later warm run must equal
+    // a fresh uncached scan of its tree.
     let fresh = analyze_repo_with(repo.path(), &config, &AnalysisOptions::new(1, None))?;
     let identical = outputs[0] == outputs[1]
         && outputs[1] == outputs[2]
-        && outputs[3] == serde_json::to_vec(&fresh.1)?;
+        && outputs[2] == outputs[3]
+        && outputs[4] == serde_json::to_vec(&fresh_comment.1)?
+        && outputs[5] == serde_json::to_vec(&fresh.1)?;
 
     let cold1 = runs[0].wall_ms.max(1) as f64;
     let coldn = runs[1].wall_ms.max(1) as f64;
-    let warm = &runs[3];
+    let warm = &runs[5];
     Ok(PerfReport {
         files: runs[0].files,
         lines,
@@ -249,6 +271,8 @@ fn run_of(
         files,
         cache_hits: stats.cache_hits,
         cache_misses: stats.cache_misses,
+        index_ms: stats.index_micros as f64 / 1000.0,
+        index_reused: stats.index_reused,
     }
 }
 
@@ -267,17 +291,21 @@ pub fn render_perf(report: &PerfReport) -> String {
         "Synthetic repository: {} files, {} lines, 7 languages; {} workers\n\n",
         report.files, report.lines, report.jobs
     ));
-    out.push_str("| Run | Workers | Cache | Wall (ms) | Hits | Misses |\n");
-    out.push_str("|---|---:|---|---:|---:|---:|\n");
+    out.push_str(
+        "| Run | Workers | Cache | Wall (ms) | Hits | Misses | Index (ms) | Index reused |\n",
+    );
+    out.push_str("|---|---:|---|---:|---:|---:|---:|---|\n");
     for r in &report.runs {
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {:.1} | {} |\n",
             r.name,
             r.jobs,
             if r.cache { "yes" } else { "no" },
             r.wall_ms,
             r.cache_hits,
-            r.cache_misses
+            r.cache_misses,
+            r.index_ms,
+            if r.index_reused { "yes" } else { "no" }
         ));
     }
     out.push_str(&format!(

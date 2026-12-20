@@ -91,8 +91,39 @@ pub fn run_mutation_testing(
     } else {
         opts.max_mutants
     };
-    let generated =
-        operators::generate_mutants(scanned_files, opts.filter, gen_limit, opts.diff_scope);
+    // `--diff`: only the changed functions the impact-selected tests reach.
+    let reach = opts.diff_scope.map(|d| {
+        crate::index::reach::DiffReach::compute(
+            scanned_files,
+            d,
+            crate::analyzer::effective_jobs(opts.jobs),
+        )
+    });
+    let skipped = std::sync::Mutex::new(Vec::new());
+    let keep = |m: &Mutant| match reach.as_ref().and_then(|r| r.out_of_scope(m)) {
+        None => true,
+        Some(o) => {
+            let mut list = skipped.lock().unwrap_or_else(|e| e.into_inner());
+            list.push(crate::model::SkippedMutant {
+                id: m.id.clone(),
+                file: m.file.clone(),
+                line: m.line,
+                operator: m.operator.clone(),
+                function: o.function,
+                reason: o.reason,
+            });
+            false
+        }
+    };
+    let generated = operators::generate_mutants_scoped(
+        scanned_files,
+        opts.filter,
+        gen_limit,
+        opts.diff_scope,
+        &keep,
+    );
+    let impact_scoped = reach.is_some();
+    let out_of_scope = skipped.into_inner().unwrap_or_else(|e| e.into_inner());
     let eligible_candidates = generated.eligible_candidates;
     let mut mutants = generated.selected;
     let mut coverage_guided = false;
@@ -137,6 +168,8 @@ pub fn run_mutation_testing(
             prioritized_covered_candidates: 0,
             fast_fail_kills: 0,
             results: Vec::new(),
+            impact_scoped,
+            out_of_scope,
         });
     }
 
@@ -242,6 +275,8 @@ pub fn run_mutation_testing(
     summary.coverage_guided = coverage_guided;
     summary.prioritized_covered_candidates = prioritized_covered_candidates;
     summary.fast_fail_kills = fast_fail_kills;
+    summary.impact_scoped = impact_scoped;
+    summary.out_of_scope = out_of_scope;
     Ok(summary)
 }
 
@@ -297,6 +332,8 @@ pub fn summarize_results(
         prioritized_covered_candidates: 0,
         fast_fail_kills: 0,
         results,
+        impact_scoped: false,
+        out_of_scope: Vec::new(),
     }
 }
 
