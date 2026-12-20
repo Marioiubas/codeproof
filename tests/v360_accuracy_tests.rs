@@ -612,12 +612,24 @@ fn a_local_written_inside_a_callback_is_not_a_pure_constant() {
             "import { on } from '../src/bus';\n\ntest('delivers', () => {\n  let got = 0;\n  on('e', (v) => { got = v; });\n  expect(got).toBe(1);\n});\n",
         ),
         (
+            "tests/seen.test.ts",
+            "import { ids } from '../src/ids';\n\ntest('collects', () => {\n  const seen: number[] = [];\n  ids().forEach((x) => seen.push(x));\n  expect(seen).toEqual([1]);\n});\n",
+        ),
+        (
+            "src/ids.ts",
+            "export function ids(): number[] { return [1]; }\n",
+        ),
+        (
             "tests/pure.test.ts",
             "import { on } from '../src/bus';\n\ntest('pure', () => {\n  const got = 1;\n  on('e', () => {});\n  expect(got).toBe(1);\n});\n",
         ),
     ]);
     assert!(
         !has(&k, "tests/bus.test.ts", "disconnected_assertion"),
+        "{k:?}"
+    );
+    assert!(
+        !has(&k, "tests/seen.test.ts", "disconnected_assertion"),
         "{k:?}"
     );
     assert!(
@@ -766,8 +778,13 @@ fn project_cases_never_touch_the_callers_repository_config_or_ignores() {
     let global = t.path().join("gitconfig");
     write(
         &global,
-        &format!("[core]\n\thooksPath = {}\n", hook_dir.display()),
+        &format!(
+            "[core]\n\thooksPath = {}\n\texcludesFile = {}\n",
+            hook_dir.display(),
+            t.path().join("global-ignore").display()
+        ),
     );
+    write(&t.path().join("global-ignore"), "*.ts\n");
     let host = t.path().join("host");
     write(&host.join(".gitignore"), "*.ts\n*.toml\n");
     git_in(&host, &["init", "-q"]);
@@ -850,6 +867,8 @@ fn the_loader_reads_only_the_corpus_and_ids_are_plain() {
     for src in [
         format!("https://github.com/o/r/blob/main/a.py#{SHA}"),
         format!("https://github.com/o/r/blob/main/a.py?ref={SHA}"),
+        format!("https://github.com/o/r/blob/main/a.py#x/{SHA}"),
+        format!("https://github.com/o/r/blob/main/a.py?ref=/{SHA}"),
     ] {
         let err = load_err(
             "CP001",
