@@ -5,6 +5,7 @@
 One rule registry, frozen contracts. Everything CodeProof promises other programs is now written down once, versioned and tested for compatibility. See [DEPRECATION.md](DEPRECATION.md) for how these contracts may change.
 
 ### Added
+- **`--exec-mode brokered`** (`ExecutionMode::Brokered`, `broker_exec`): repository commands run through the Sandbox broker's `broker.exec/v1` contract on a copy of the tree without `.git`, with egress only to the egress ids in `CODEPROOF_BROKER_NETWORK`. Fails closed: a missing broker, a missing sandbox layer, a refusal or an unreadable result is an error, never a test result or a fallback. Per-test `NODE_V8_COVERAGE` collection is refused in this mode. See `docs/BROKERED_EXECUTION.md`.
 - **Rule registry** (`src/rules.rs`): one entry per rule holds its id, slug, name, severity, evidence kind, languages, what it detects, why it matters, the fix, bad and good examples, and known false positives.
   - The README rule table, `explain`, the new [docs/RULES.md](docs/RULES.md) and SARIF rule metadata are all generated from it.
   - `codeproof rules` lists the rules (`--format json|markdown`); `codeproof rules --sync-docs . --check` exits 1 when a generated file was edited by hand or is stale, and the test suite runs it.
@@ -20,6 +21,7 @@ One rule registry, frozen contracts. Everything CodeProof promises other program
 - 12 tests (CP-63). Of 16 mutants of the new checks and fixes, all are caught; two were caught only after the tests were strengthened (the library default envelope version, and a newer approval in a log).
 
 ### Changed
+- The verification report format is `0.8.1`: `execution_mode` may be `brokered`. Under the new versioning rule a new value is a new version; 0.8.0 reports still load.
 - `export intelos` writes envelope detail **v1** (`intelligence.os/evidence/v1`) by default. `--detail v1beta1` and `--detail v1alpha1` still work, with a deprecation warning on stderr; both may be removed in 0.37 at the earliest.
   - v1 validates each check's evidence, so a report with a passing statistical check that has no `n`, interval and method (or a non-formal check claiming "proven") is now refused with exit 2 where the old default exported it. CodeProof's own evaluators always record these; a hand-written or imported report may not. Fix the report, or pass `--detail v1alpha1` meanwhile.
 - **Library:** `accept::intelos::ExportOptions::v1beta1: bool` is replaced by `detail: DetailVersion`, and `ExportOptions::default()` now means v1.
@@ -41,6 +43,7 @@ One rule registry, frozen contracts. Everything CodeProof promises other program
 ### Fixed
 - `explain` with an unknown rule listed `CP001`..`CP014`; it now names the real range.
 - A v0.34 deadline test used a one-file project that could finish inside its 1 ms deadline under load, failing CI intermittently; it uses a larger project.
+- The first 0.35 CI run failed on Linux, macOS and the GitHub Action self-check: `.gitignore` ignores `*.pem`, so the compatibility fixtures' public verification keys never reached the repository and the 0.23 artifacts could not be verified. The original public keys that made those signatures are now tracked (`!/fixtures/compat/*/*.pub.pem`; private keys stay ignored); no signature was regenerated. A new test fails if git ignores any compat fixture or if a fixture holds a private key.
 
 ### Deviations
 - Version fields keep their frozen names (`schema`, `version`, `detail.spec`) rather than all being renamed `schema_version`: renaming would break every existing reader. `codeproof schema --list` and each schema's `x-codeproof-version-field` name the field.

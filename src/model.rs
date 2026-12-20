@@ -661,6 +661,9 @@ pub enum ExecutionMode {
     #[default]
     TrustedLocal,
     Isolated,
+    /// Through the Sandbox broker's `broker.exec/v1` contract (OS sandbox,
+    /// broker-controlled egress, audited); fails closed without it.
+    Brokered,
 }
 
 impl ExecutionMode {
@@ -669,6 +672,7 @@ impl ExecutionMode {
             Self::StaticOnly => "static_only",
             Self::TrustedLocal => "trusted_local",
             Self::Isolated => "isolated",
+            Self::Brokered => "brokered",
         }
     }
 }
@@ -758,7 +762,7 @@ pub struct ArtifactSignature {
 /// Version of the serialized [`VerificationReport`] format. Bumped when fields
 /// are added or change meaning; readers should accept older versions (new
 /// fields have serde defaults).
-pub const REPORT_SCHEMA_VERSION: &str = "0.8.0";
+pub const REPORT_SCHEMA_VERSION: &str = "0.8.1";
 
 /// Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

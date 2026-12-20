@@ -103,6 +103,8 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - `CP014` **Stale Requirement Evidence**: Flags modified requirement-mapped files under `--diff <REF>` when tests did not execute/pass or changed lines have zero runtime coverage hits, surfacing `invalidated_requirements` in `codeproof compare`.
 - **Hardened `ExecutionMode::Isolated` Container Backend**:
   - `--exec-mode isolated --container-image <IMAGE>` executes tests and mutations inside Docker/Podman (`--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges:true`, `--pids-limit 256`, stripped host secrets/paths, timeout cleanup, fail-closed daemon check).
+- **Optional `ExecutionMode::Brokered` (Sandbox broker) Backend**:
+  - `--exec-mode brokered` runs each command through the [Sandbox broker](https://github.com/Marioiubas/sandbox)'s `broker.exec/v1` contract: OS sandbox (Seatbelt / bubblewrap + seccomp + Landlock), egress only to the broker's named grants, an audited session per command, on a copy of the tree without `.git`. Fails closed when the broker is missing or refuses. See [docs/BROKERED_EXECUTION.md](docs/BROKERED_EXECUTION.md).
 - **Coverage-Guided & Two-Stage Fast-Fail Mutation Testing**:
   - Prioritizes mutants on runtime-executed lines before `max_mutants` truncation, runs Stage 1 per-test fast-fail kills when `PerTest` edges exist (`--full-suite` to bypass), and separates kills from infra errors.
 - **6-State Evidence, 3-State Verdict & Behavioral Contracts (`http`, `cli`, `sqlite`)**:

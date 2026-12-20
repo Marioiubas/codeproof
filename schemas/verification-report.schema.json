@@ -285,12 +285,21 @@
     },
     "ExecutionMode": {
       "description": "Execution mode governing whether repository commands may run.",
-      "enum": [
-        "static_only",
-        "trusted_local",
-        "isolated"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "static_only",
+            "trusted_local",
+            "isolated"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "brokered",
+          "description": "Through the Sandbox broker's `broker.exec/v1` contract (OS sandbox,\nbroker-controlled egress, audited); fails closed without it.",
+          "type": "string"
+        }
+      ]
     },
     "FileCoverage": {
       "description": "Per-file runtime line & branch coverage parsed from LCOV or Istanbul JSON.",
@@ -1360,6 +1369,6 @@
   ],
   "title": "VerificationReport",
   "type": "object",
-  "x-codeproof-version": "0.8.0",
+  "x-codeproof-version": "0.8.1",
   "x-codeproof-version-field": "schema_version"
 }

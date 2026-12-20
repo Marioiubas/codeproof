@@ -59,7 +59,55 @@ pub fn run_command_with_policy(
     let start = Instant::now();
 
     let mut container_cleanup: Option<(&'static str, String)> = None;
-    let mut cmd = if policy.mode == ExecutionMode::Isolated {
+    // Brokered: the staged workspace and the request/result files live
+    // until the result is read.
+    let mut brokered: Option<(tempfile::TempDir, std::path::PathBuf)> = None;
+    let mut wait_for = timeout;
+    let mut cmd = if policy.mode == ExecutionMode::Brokered {
+        let cfg = policy
+            .broker
+            .as_ref()
+            .context("ExecutionMode::Brokered missing its broker configuration")?;
+        if !extra_env.is_empty() {
+            anyhow::bail!(
+                "ExecutionMode::Brokered does not pass host paths into the sandbox (needed for {}); per-test coverage is unsupported in this mode",
+                extra_env
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        let digest = crate::broker_exec::probe(cfg)?;
+        let io = tempfile::tempdir().context("Failed to create broker request dir")?;
+        let ws = io.path().join("workspace");
+        std::fs::create_dir(&ws)?;
+        crate::broker_exec::stage_workspace(working_dir, &ws)?;
+        // The broker requires the workspace, canonical, as its working directory.
+        let ws = ws.canonicalize()?;
+        let env: Vec<(String, String)> = policy
+            .allow_env_passthrough
+            .iter()
+            .filter_map(|k| std::env::var(k).ok().map(|v| (k.clone(), v)))
+            .collect();
+        let req = crate::broker_exec::build_request(cfg, command, &ws, &env, timeout, &digest);
+        let req_path = io.path().join("request.json");
+        let res_path = io.path().join("result.json");
+        std::fs::write(&req_path, serde_json::to_vec(&req)?)?;
+        // The broker enforces the deadline itself; ours is a backstop.
+        wait_for = timeout + Duration::from_secs(15);
+        let mut c = Command::new(&cfg.binary);
+        c.current_dir(&ws)
+            .arg("exec")
+            .arg("--request")
+            .arg(&req_path)
+            .arg("--result")
+            .arg(&res_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        brokered = Some((io, res_path));
+        c
+    } else if policy.mode == ExecutionMode::Isolated {
         let cfg = policy
             .isolation
             .as_ref()
@@ -117,7 +165,7 @@ pub fn run_command_with_policy(
     });
 
     let wait_res = child
-        .wait_timeout(timeout)
+        .wait_timeout(wait_for)
         .with_context(|| format!("Failed waiting on test command: {command}"))?;
 
     let (mut timed_out, exit_code) = match wait_res {
@@ -141,7 +189,7 @@ pub fn run_command_with_policy(
     // Reader joins are bounded by what is left of the deadline (plus a short
     // grace for buffered output): a pipe still held open is a timeout, never
     // a pass.
-    let deadline = start + timeout + Duration::from_secs(2);
+    let deadline = start + wait_for + Duration::from_secs(2);
     let mut recv = |rx: std::sync::mpsc::Receiver<(String, bool)>| {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
@@ -154,7 +202,19 @@ pub fn run_command_with_policy(
     };
     let (stdout, out_trunc) = recv(out_rx);
     let (stderr, err_trunc) = recv(err_rx);
-    let exit_code = if timed_out { -1 } else { exit_code };
+    let mut exit_code = if timed_out { -1 } else { exit_code };
+    if let Some((_io, res_path)) = &brokered {
+        if timed_out {
+            anyhow::bail!("ExecutionMode::Brokered: `broker exec` did not finish by its deadline");
+        }
+        let raw = std::fs::read(res_path)
+            .context("ExecutionMode::Brokered: `broker exec` wrote no result")?;
+        let result: serde_json::Value = serde_json::from_slice(&raw)
+            .context("ExecutionMode::Brokered: unparseable `broker exec` result")?;
+        let outcome = crate::broker_exec::interpret_result(&result)?;
+        timed_out = outcome.timed_out;
+        exit_code = outcome.exit_code;
+    }
     let duration_ms = start.elapsed().as_millis() as u64;
     let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
 

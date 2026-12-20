@@ -876,6 +876,60 @@ fn artifacts_from_every_release_since_0_23_load_and_validate() {
     }
 }
 
+// The 0.35 PR passed locally and failed in CI because `.gitignore` held
+// back the fixtures' public keys: a fixture that exists only on one
+// machine proves nothing. Every fixture file must be committable, and no
+// fixture may hold a private key.
+// @req(CP-63)
+#[test]
+fn compat_fixtures_are_all_committed_and_hold_only_public_keys() {
+    let root = repo();
+    for ver in RELEASES {
+        let dir = fixture(ver);
+        for key in ["gate.pub.pem", "reviewer.pub.pem"] {
+            let p = dir.join(key);
+            let text = std::fs::read_to_string(&p)
+                .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            assert!(
+                text.starts_with("-----BEGIN PUBLIC KEY-----"),
+                "{} is not a public key",
+                p.display()
+            );
+        }
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let p = entry.unwrap().path();
+            let text = std::fs::read(&p).unwrap();
+            assert!(
+                !String::from_utf8_lossy(&text).contains("PRIVATE KEY"),
+                "{} holds a private key",
+                p.display()
+            );
+        }
+    }
+    // Outside a git checkout (a published crate) there is nothing to
+    // compare against; inside one, nothing under fixtures/compat may be
+    // ignored.
+    let out = Command::new("git")
+        .current_dir(&root)
+        .args([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "fixtures/compat",
+        ])
+        .output();
+    if let Ok(out) = out
+        && out.status.success()
+    {
+        let ignored = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            ignored.trim().is_empty(),
+            "git ignores compat fixtures, so CI would not see them:\n{ignored}"
+        );
+    }
+}
+
 // @req(CP-63)
 #[test]
 fn old_artifacts_work_through_the_commands_that_read_them() {
@@ -942,7 +996,7 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
         (
             "verification-report.json",
             "0.8",
-            ["0.9.0", "1.0.0", "0.8.1", "x"],
+            ["0.9.0", "1.0.0", "0.8.2", "x"],
         ),
         (
             "acceptance-report.json",
