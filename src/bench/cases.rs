@@ -365,13 +365,16 @@ fn load_with(dir: &Path, heldout_authors: Option<&[String]>) -> Result<Vec<DiskC
     Ok(out)
 }
 
+/// A held-out case's contributor and its labellers' (handle, positive).
+type Provenance = (Option<String>, Vec<(String, bool)>);
+
 /// Checks a case's held-out fields: refused in the accuracy corpus,
 /// required and independent of the authors in the held-out one.
 fn independent_labels(
     e: &Entry,
     heldout_authors: Option<&[String]>,
     at: &str,
-) -> Result<(Option<String>, Vec<(String, bool)>)> {
+) -> Result<Provenance> {
     let Some(authors) = heldout_authors else {
         if e.contributor.is_some() || !e.labels.is_empty() || e.adjudicated_by.is_some() {
             bail!(

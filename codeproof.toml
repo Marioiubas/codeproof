@@ -529,3 +529,11 @@ criticality = "critical"
 files = ["src/bench.rs", "src/bench/cases.rs"]
 tests = ["CP-64"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-65"
+title = "Accuracy II: CP009, CP012 and CP013 for Kotlin, C# and Ruby with those languages, Rust mod/use and tsconfig paths in the symbol index; the 0.27 assertion gaps; skip and focus vocabularies in framework packs; returns-receiver, void and throws helper summaries; warm index reuse; verify --diff mutation scoped by impact; and bench --suite heldout, which scores an external corpus with two independent non-author labels per case and is INCONCLUSIVE when Cohen's kappa is undefined or below 0.6"
+criticality = "critical"
+files = ["src/bench.rs", "src/bench/cases.rs", "src/dataflow/kotlin.rs", "src/dataflow/csharp.rs", "src/dataflow/ruby.rs", "src/index/mod.rs", "src/index/rust_mod.rs", "src/index/tsconfig.rs", "src/index/cache.rs", "src/index/reach.rs", "src/packs.rs", "src/dataflow/helpers.rs"]
+tests = ["CP-65"]
+min_assertions = 10
