@@ -1,6 +1,6 @@
 use crate::model::ExecutionMode;
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -105,11 +105,64 @@ impl ContainerIsolationConfig {
     }
 
     /// Builds hardened `<docker|podman> run ...` CLI arguments without shell interpolation.
+    ///
+    /// `working_dir` is bind-mounted read-write at `workdir_mount` exactly as
+    /// given, with its `.git` (if any) mounted read-only over it. Since 0.38
+    /// CodeProof itself never passes the live repository here: the runner
+    /// copies the tree into an [`IsolatedWorkspace`] and uses
+    /// [`Self::build_isolated_run_args`].
     pub fn build_run_args(
         &self,
         container_name: &str,
         command: &str,
         working_dir: &Path,
+        extra_env: &[(&str, &Path)],
+        allow_passthrough: &[String],
+    ) -> Result<Vec<String>> {
+        let git_dir = working_dir.join(".git");
+        let git_dir = git_dir.exists().then_some(git_dir);
+        self.build_args(
+            container_name,
+            command,
+            working_dir,
+            git_dir.as_deref(),
+            extra_env,
+            allow_passthrough,
+        )
+    }
+
+    /// Builds `<docker|podman> run ...` arguments for a command that runs on
+    /// `workspace`, a private copy of the repository: the copy is mounted
+    /// read-write at `workdir_mount`, and the original repository's `.git`
+    /// is mounted read-only over it, so nothing the container does can reach
+    /// the original tree. `extra_env` paths inside the copy are mapped under
+    /// `workdir_mount`; directories outside it (CodeProof's own private
+    /// output directories, such as a coverage directory) are mounted
+    /// read-write at `/codeproof-env/<n>`.
+    pub fn build_isolated_run_args(
+        &self,
+        container_name: &str,
+        command: &str,
+        workspace: &IsolatedWorkspace,
+        extra_env: &[(&str, &Path)],
+        allow_passthrough: &[String],
+    ) -> Result<Vec<String>> {
+        self.build_args(
+            container_name,
+            command,
+            workspace.path(),
+            workspace.source_git_dir(),
+            extra_env,
+            allow_passthrough,
+        )
+    }
+
+    fn build_args(
+        &self,
+        container_name: &str,
+        command: &str,
+        working_dir: &Path,
+        git_dir: Option<&Path>,
         extra_env: &[(&str, &Path)],
         allow_passthrough: &[String],
     ) -> Result<Vec<String>> {
@@ -147,8 +200,7 @@ impl ContainerIsolationConfig {
         ]);
         // The repository's git metadata is never writable from the
         // container: hooks, config and refs cannot be planted or rewritten.
-        let git_dir = working_dir.join(".git");
-        if git_dir.exists() {
+        if let Some(git_dir) = git_dir {
             args.extend([
                 "-v".to_string(),
                 format!(
@@ -210,7 +262,8 @@ impl ContainerIsolationConfig {
         }
 
         let mount_base = self.workdir_mount.trim_end_matches('/');
-        for (k, p) in extra_env {
+        let mut env_args = Vec::new();
+        for (i, (k, p)) in extra_env.iter().enumerate() {
             let val = if let Ok(rel) = p.strip_prefix(working_dir) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 if rel_str.is_empty() {
@@ -218,12 +271,21 @@ impl ContainerIsolationConfig {
                 } else {
                     format!("{mount_base}/{rel_str}")
                 }
+            } else if p.is_dir() {
+                // A host directory CodeProof created for the run's output
+                // (a coverage directory, a cargo target directory): without
+                // a mount the container would write into its own tmpfs and
+                // the output would be lost.
+                let target = format!("/codeproof-env/{i}");
+                args.extend(["-v".to_string(), format!("{}:{target}", p.display())]);
+                target
             } else {
                 p.to_string_lossy().into_owned()
             };
-            args.push("-e".to_string());
-            args.push(format!("{k}={val}"));
+            env_args.push("-e".to_string());
+            env_args.push(format!("{k}={val}"));
         }
+        args.extend(env_args);
 
         // `--` ends option parsing so nothing after it can be read as a `run` flag.
         args.push("--".to_string());
@@ -234,6 +296,225 @@ impl ContainerIsolationConfig {
 
         Ok(args)
     }
+}
+
+/// A private copy of a work tree that one isolated (container) run works on.
+///
+/// The container gets the copy read-write, so a test suite can build and
+/// write its outputs, while the original tree is never mounted writable:
+/// whatever the container writes, deletes or plants stays in the copy and
+/// is removed with it. The original `.git` is not copied; it is mounted
+/// read-only over the copy (see [`ContainerIsolationConfig::build_isolated_run_args`]).
+#[derive(Debug)]
+pub struct IsolatedWorkspace {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    git_dir: Option<PathBuf>,
+}
+
+impl IsolatedWorkspace {
+    /// Copies `src` into a fresh private temporary directory (under the
+    /// system temp dir, `TMPDIR` on Unix). See [`copy_tree_for_isolation`]
+    /// for what is copied and how.
+    pub fn copy_of(src: &Path) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("codeproof-isolated-")
+            .tempdir()
+            .context("Failed to create the isolated-mode workspace directory")?;
+        let root = dir.path().join("workspace");
+        copy_tree_for_isolation(src, &root).with_context(|| {
+            format!(
+                "Failed to copy {} into the isolated-mode workspace",
+                src.display()
+            )
+        })?;
+        let git = src.join(".git");
+        let git_dir = match std::fs::symlink_metadata(&git) {
+            Ok(meta) => {
+                // The mount point for the read-only `.git`: created here, as
+                // the invoking user, rather than by the container runtime.
+                if meta.is_dir() {
+                    std::fs::create_dir(root.join(".git"))?;
+                } else {
+                    std::fs::write(root.join(".git"), b"")?;
+                }
+                Some(git)
+            }
+            Err(_) => None,
+        };
+        Ok(Self { dir, root, git_dir })
+    }
+
+    /// The copy's root: the directory mounted at the container's workdir.
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    /// The original repository's `.git`, if it has one.
+    pub fn source_git_dir(&self) -> Option<&Path> {
+        self.git_dir.as_deref()
+    }
+}
+
+impl Drop for IsolatedWorkspace {
+    fn drop(&mut self) {
+        // A faithful copy keeps read-only directories read-only, and so might
+        // the container; give the owner write access back so the removal of
+        // the temporary directory does not stop at them. Links are never
+        // followed.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut stack = vec![self.dir.path().to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                    continue;
+                };
+                if !meta.is_dir() {
+                    continue;
+                }
+                let mode = meta.permissions().mode();
+                if mode & 0o700 != 0o700 {
+                    let _ = std::fs::set_permissions(
+                        &dir,
+                        std::fs::Permissions::from_mode(mode | 0o700),
+                    );
+                }
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for e in entries.flatten() {
+                        if e.file_type().is_ok_and(|t| t.is_dir()) {
+                            stack.push(e.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Copies the tree at `src` into `dst` (which must not exist) for an
+/// isolated run, faithfully, so that the test suite finds what it would find
+/// in the original:
+///
+/// - every directory and regular file, at any depth, including ignored and
+///   build directories (`target/`, `node_modules/`): nothing is skipped
+///   except the top-level `.git`, which is mounted read-only instead;
+/// - file contents, permission bits (the executable bit included) and
+///   modification times (so build tools do not see every file as changed);
+/// - symbolic links as links, with their target text unchanged. A link is
+///   never followed while copying, so a link that points out of the tree
+///   cannot pull host files into the copy; inside the container it resolves
+///   in the container's own filesystem;
+/// - sockets, FIFOs and device files are skipped.
+///
+/// The walk is iterative, so the depth of the tree is not bounded by the
+/// stack. Anything that cannot be read fails the copy rather than leaving
+/// it incomplete.
+pub fn copy_tree_for_isolation(src: &Path, dst: &Path) -> Result<()> {
+    let meta = std::fs::metadata(src).with_context(|| format!("reading {}", src.display()))?;
+    if !meta.is_dir() {
+        anyhow::bail!("{} is not a directory", src.display());
+    }
+    std::fs::create_dir(dst).with_context(|| format!("creating {}", dst.display()))?;
+    // The copy may be made inside the tree (a `TMPDIR` under the
+    // repository): never copy it into itself.
+    let dst_canon = dst.canonicalize()?;
+    // Directory permissions are applied once their contents are copied, so
+    // a read-only source directory does not block the copy into it.
+    let mut dir_perms = vec![(dst.to_path_buf(), meta.permissions())];
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), true)];
+    while let Some((from_dir, to_dir, top)) = stack.pop() {
+        let entries = std::fs::read_dir(&from_dir)
+            .with_context(|| format!("reading {}", from_dir.display()))?;
+        for entry in entries {
+            let entry = entry.with_context(|| format!("reading {}", from_dir.display()))?;
+            let name = entry.file_name();
+            if top && name == ".git" {
+                continue;
+            }
+            let from = entry.path();
+            let to = to_dir.join(&name);
+            // `DirEntry::file_type` does not follow symbolic links.
+            let ty = entry
+                .file_type()
+                .with_context(|| format!("reading {}", from.display()))?;
+            if ty.is_symlink() {
+                copy_symlink(&from, &to)?;
+            } else if ty.is_dir() {
+                if from.canonicalize().is_ok_and(|c| c == dst_canon) {
+                    continue;
+                }
+                std::fs::create_dir(&to).with_context(|| format!("creating {}", to.display()))?;
+                let perms = std::fs::symlink_metadata(&from)?.permissions();
+                dir_perms.push((to.clone(), perms));
+                stack.push((from, to, false));
+            } else if ty.is_file() {
+                copy_file_faithfully(&from, &to)?;
+            }
+        }
+    }
+    // Deepest first, so a read-only parent is restricted after its children.
+    for (dir, perms) in dir_perms.into_iter().rev() {
+        std::fs::set_permissions(&dir, perms)
+            .with_context(|| format!("setting permissions on {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn copy_file_faithfully(from: &Path, to: &Path) -> Result<()> {
+    // `fs::copy` copies the permission bits; on Linux it may share extents
+    // (reflink) where the filesystem allows, which makes large trees cheap.
+    std::fs::copy(from, to).with_context(|| format!("copying {}", from.display()))?;
+    let meta = std::fs::symlink_metadata(from)?;
+    let mut times = std::fs::FileTimes::new();
+    if let Ok(m) = meta.modified() {
+        times = times.set_modified(m);
+    }
+    if let Ok(a) = meta.accessed() {
+        times = times.set_accessed(a);
+    }
+    // Opened read-only: setting times needs ownership, not write access,
+    // on Unix (`futimens`). Windows needs a handle opened for writing; a
+    // read-only file there keeps the time of the copy.
+    #[cfg(unix)]
+    let file = std::fs::File::open(to);
+    #[cfg(not(unix))]
+    let file = std::fs::OpenOptions::new().write(true).open(to);
+    if let Ok(f) = file {
+        let _ = f.set_times(times);
+    }
+    Ok(())
+}
+
+fn copy_symlink(from: &Path, to: &Path) -> Result<()> {
+    let target =
+        std::fs::read_link(from).with_context(|| format!("reading link {}", from.display()))?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, to)
+            .with_context(|| format!("recreating link {}", from.display()))?;
+    }
+    #[cfg(windows)]
+    {
+        let is_dir = std::fs::metadata(from).is_ok_and(|m| m.is_dir());
+        let made = if is_dir {
+            std::os::windows::fs::symlink_dir(&target, to)
+        } else {
+            std::os::windows::fs::symlink_file(&target, to)
+        };
+        made.with_context(|| {
+            format!(
+                "recreating link {} (Windows needs Developer Mode or the symlink privilege for isolated mode on a tree with links)",
+                from.display()
+            )
+        })?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, to);
+        anyhow::bail!("cannot recreate link {} on this platform", from.display());
+    }
+    Ok(())
 }
 
 fn validate_safe_arg(label: &str, value: &str) -> Result<()> {

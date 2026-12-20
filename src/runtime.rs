@@ -5,7 +5,7 @@ use crate::model::{
     CoverageAttribution, ExecutionEdge, ExecutionGraph, FileCoverage, RequirementCoverageEvidence,
     RuntimeEvidenceSummary, TestCase,
 };
-use crate::runner::run_command_with_policy;
+use crate::runner::{run_command_keeping_workspace, run_command_with_policy};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,7 +160,10 @@ pub fn collect_runtime_coverage(
     policy.ensure_can_execute()?;
 
     if let Some(ref cov_cmd) = config.project.coverage_command {
-        let exec = run_command_with_policy(cov_cmd, root, policy, None, &[])?;
+        // Isolated mode runs on a copy of the tree: the coverage output is
+        // read from the copy, as that is where the command wrote it.
+        let (exec, workspace) = run_command_keeping_workspace(cov_cmd, root, policy, None, &[])?;
+        let out_root = workspace.as_ref().map_or(root, |w| w.path());
         if exec.timed_out {
             anyhow::bail!("Coverage command timed out: `{cov_cmd}`");
         }
@@ -193,7 +196,7 @@ pub fn collect_runtime_coverage(
             CANDIDATES
                 .iter()
                 .map(Path::new)
-                .find(|rel| root.join(rel).exists())
+                .find(|rel| out_root.join(rel).exists())
                 .map(Path::to_path_buf)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
@@ -201,7 +204,18 @@ pub fn collect_runtime_coverage(
                     )
                 })?
         };
-        return load_runtime_coverage(root, &cov_rel);
+        let Some(ws) = workspace else {
+            return load_runtime_coverage(root, &cov_rel);
+        };
+        // Paths in the output are relative to the copy (or the container's
+        // workdir); load against the copy, then name the report by where it
+        // would be in the tree, as the copy is deleted.
+        let mut loaded = load_runtime_coverage(ws.path(), &cov_rel)?;
+        let in_copy = ws.path().join(&cov_rel).display().to_string();
+        if loaded.summary.report_path == in_copy {
+            loaded.summary.report_path = root.join(&cov_rel).display().to_string();
+        }
+        return Ok(loaded);
     }
 
     collect_node_per_test_v8_coverage(root, tests, policy)

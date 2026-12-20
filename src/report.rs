@@ -40,13 +40,23 @@ pub fn render_terminal(report: &VerificationReport) -> String {
     out.push_str(&format!("╚{header_bar}╝\n\n"));
 
     let test_status = match &report.test_run {
-        Some(tr) if tr.timed_out => "TIMEOUT (inconclusive)".yellow().bold().to_string(),
-        Some(tr) if tr.zero_tests_detected => "ZERO TESTS EXECUTED (inconclusive)"
+        // Every outcome carries the run's duration, so a slow suite shows
+        // in the output whether it passed or not.
+        Some(tr) if tr.timed_out => format!("TIMEOUT after {} ms (inconclusive)", tr.duration_ms)
             .yellow()
             .bold()
             .to_string(),
+        Some(tr) if tr.zero_tests_detected => format!(
+            "ZERO TESTS EXECUTED in {} ms (inconclusive)",
+            tr.duration_ms
+        )
+        .yellow()
+        .bold()
+        .to_string(),
         Some(tr) if tr.passed => format!("PASS ({} ms)", tr.duration_ms).green().to_string(),
-        Some(tr) => format!("FAIL (exit {})", tr.exit_code).red().to_string(),
+        Some(tr) => format!("FAIL (exit {}, {} ms)", tr.exit_code, tr.duration_ms)
+            .red()
+            .to_string(),
         None => "NOT EXECUTED".yellow().to_string(),
     };
     let mut_status = match &report.mutation {

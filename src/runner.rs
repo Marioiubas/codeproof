@@ -1,4 +1,6 @@
-use crate::exec::{ExecutionPolicy, probe_container_runtime, redact_secrets, sanitized_env};
+use crate::exec::{
+    ExecutionPolicy, IsolatedWorkspace, probe_container_runtime, redact_secrets, sanitized_env,
+};
 use crate::model::{ExecutionMode, TestRunSummary};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
@@ -51,6 +53,11 @@ impl CommandExecution {
 /// Runs `command` in `working_dir` via [`shell_command`] (`sh -c` on Unix) under `policy`, using hardened container
 /// isolation (for `ExecutionMode::Isolated`) or sanitized host env with process-group kill
 /// and bounded pipe buffers (for `ExecutionMode::TrustedLocal`).
+///
+/// In `ExecutionMode::Isolated` the container works on a private copy of
+/// `working_dir` (see [`IsolatedWorkspace`]), which is removed when this
+/// returns: use [`run_command_keeping_workspace`] to read what the command
+/// wrote (coverage, results files).
 pub fn run_command_with_policy(
     command: &str,
     working_dir: &Path,
@@ -58,6 +65,21 @@ pub fn run_command_with_policy(
     timeout_override: Option<Duration>,
     extra_env: &[(&str, &Path)],
 ) -> Result<CommandExecution> {
+    run_command_keeping_workspace(command, working_dir, policy, timeout_override, extra_env)
+        .map(|(exec, _workspace)| exec)
+}
+
+/// [`run_command_with_policy`], also returning the copy the command ran on
+/// in `ExecutionMode::Isolated` (`None` in the other modes, where it ran in
+/// `working_dir` itself), so that outputs it wrote can be read from there.
+/// The copy is deleted when the returned workspace is dropped.
+pub fn run_command_keeping_workspace(
+    command: &str,
+    working_dir: &Path,
+    policy: &ExecutionPolicy,
+    timeout_override: Option<Duration>,
+    extra_env: &[(&str, &Path)],
+) -> Result<(CommandExecution, Option<IsolatedWorkspace>)> {
     policy.ensure_can_execute()?;
 
     let timeout = timeout_override.unwrap_or(policy.timeout);
@@ -65,6 +87,7 @@ pub fn run_command_with_policy(
     let start = Instant::now();
 
     let mut container_cleanup: Option<(&'static str, String)> = None;
+    let mut isolated_workspace: Option<IsolatedWorkspace> = None;
     // Brokered: the staged workspace and the request/result files live
     // until the result is read.
     let mut brokered: Option<(tempfile::TempDir, std::path::PathBuf)> = None;
@@ -124,13 +147,26 @@ pub fn run_command_with_policy(
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let container_name = format!("codeproof-{}-{nanos}", std::process::id());
-        let args = cfg.build_run_args(
+        // The container never sees the original tree writable: it works on
+        // a private copy (S11). Paths the caller gave inside the tree are
+        // moved into the copy.
+        let ws = IsolatedWorkspace::copy_of(working_dir)?;
+        let rebased: Vec<(&str, std::path::PathBuf)> = extra_env
+            .iter()
+            .map(|(k, p)| match p.strip_prefix(working_dir) {
+                Ok(rel) => (*k, ws.path().join(rel)),
+                Err(_) => (*k, p.to_path_buf()),
+            })
+            .collect();
+        let rebased: Vec<(&str, &Path)> = rebased.iter().map(|(k, p)| (*k, p.as_path())).collect();
+        let args = cfg.build_isolated_run_args(
             &container_name,
             command,
-            working_dir,
-            extra_env,
+            &ws,
+            &rebased,
             &policy.allow_env_passthrough,
         )?;
+        isolated_workspace = Some(ws);
         container_cleanup = Some((rt.binary(), container_name));
         let mut c = Command::new(rt.binary());
         c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -154,6 +190,9 @@ pub fn run_command_with_policy(
         cmd.process_group(0);
     }
 
+    // The deadline runs from the spawn: copying or staging a workspace
+    // before it must not eat into the command's time.
+    let spawned_at = Instant::now();
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Failed to spawn test command: {command}"))?;
@@ -197,14 +236,19 @@ pub fn run_command_with_policy(
         job.kill();
     }
     let _ = child_pid;
-    if timed_out && let Some((bin, name)) = container_cleanup {
+    // `--rm` removes a container that exits; one whose client was killed
+    // (timeout) or that is still being torn down is removed here, before
+    // its workspace copy is deleted.
+    if let Some((bin, name)) = container_cleanup
+        && (timed_out || exit_code != 0)
+    {
         let _ = Command::new(bin).args(["rm", "-f", &name]).output();
     }
 
     // Reader joins are bounded by what is left of the deadline (plus a short
     // grace for buffered output): a pipe still held open is a timeout, never
     // a pass.
-    let deadline = start + wait_for + Duration::from_secs(2);
+    let deadline = spawned_at + wait_for + Duration::from_secs(2);
     let mut recv = |rx: std::sync::mpsc::Receiver<(String, bool)>| {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
@@ -235,17 +279,20 @@ pub fn run_command_with_policy(
     let duration_ms = start.elapsed().as_millis() as u64;
     let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
 
-    Ok(CommandExecution {
-        exit_code,
-        passed: !timed_out && exit_code == 0,
-        timed_out,
-        zero_tests_detected,
-        output_truncated: out_trunc || err_trunc,
-        duration_ms,
-        stdout,
-        stderr,
-        broker_evidence,
-    })
+    Ok((
+        CommandExecution {
+            exit_code,
+            passed: !timed_out && exit_code == 0,
+            timed_out,
+            zero_tests_detected,
+            output_truncated: out_trunc || err_trunc,
+            duration_ms,
+            stdout,
+            stderr,
+            broker_evidence,
+        },
+        isolated_workspace,
+    ))
 }
 
 /// The command that runs a shell `command` line: `sh -c COMMAND` on Unix.
