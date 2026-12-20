@@ -110,3 +110,5 @@ pub mod sched;
 pub mod telemetry;
 #[doc(hidden)]
 pub mod term;
+/// Iterative syntax-tree traversal (heap, not call stack).
+pub mod walk;
