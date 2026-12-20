@@ -1,0 +1,6 @@
+# RSpec examples: `xit`, `skip`, `pending` skip one; `fit`, `focus` focus one.
+# Group prefixes (`xdescribe`, `fcontext`) and metadata are read in code.
+name = "rspec"
+language = "ruby"
+skips = ["xit", "xspecify", "xexample", "xscenario", "skip", "pending"]
+focus = ["fit", "fspecify", "fexample", "fscenario", "focus"]

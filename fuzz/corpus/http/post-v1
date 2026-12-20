@@ -1,0 +1,7 @@
+POST /v1 HTTP/1.1
+Host: 127.0.0.1:8787
+Content-Type: application/json
+Authorization: Bearer fuzz-token
+Content-Length: 48
+
+{"id":1,"method":"scan","params":{"path":"src"}}

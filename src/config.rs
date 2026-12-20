@@ -312,41 +312,10 @@ impl CodeProofConfig {
         let mut cfg = if let Some(ref path) = candidate {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read config file {}", path.display()))?;
-            let (parsed, unknown) = parse_with_unknown_keys(&raw)
-                .with_context(|| format!("Failed to parse TOML in {}", path.display()))?;
-            // A misspelt key silently disables the setting it meant (a
-            // threshold, a requirement's tests), so it is an error (v0.23).
-            if !unknown.is_empty() {
-                anyhow::bail!(
-                    "{}: unknown key(s) {}: a typo would silently disable the setting it meant; fix or remove them",
-                    path.display(),
-                    unknown
-                        .iter()
-                        .map(|k| format!("`{k}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-            }
-            if let Some(t) = parsed.project.test_timeout_secs
-                && !(1..=MAX_TEST_TIMEOUT_SECS).contains(&t)
-            {
-                anyhow::bail!(
-                    "{}: project.test_timeout_secs = {t} is out of range (1 to {MAX_TEST_TIMEOUT_SECS})",
-                    path.display()
-                );
-            }
-            parsed
+            Self::from_toml_str(&raw, path)?
         } else {
             CodeProofConfig::default()
         };
-
-        // Text from the repository is shown in reports and terminals: it
-        // must not carry control characters (escape sequences, newlines).
-        cfg.project.name = crate::term::sanitize(&cfg.project.name);
-        for r in &mut cfg.requirements {
-            r.id = crate::term::sanitize(&r.id);
-            r.title = crate::term::sanitize(&r.title);
-        }
 
         if cfg.project.name == default_project_name()
             && let Some(dir_name) = root.file_name().and_then(|s| s.to_str())
@@ -359,6 +328,44 @@ impl CodeProofConfig {
         }
 
         Ok((cfg, candidate))
+    }
+
+    /// Parses and checks the text of a `codeproof.toml` read from `path`
+    /// (named in errors only): unknown keys and out-of-range settings are
+    /// errors. The reading half of [`CodeProofConfig::load`].
+    #[doc(hidden)]
+    pub fn from_toml_str(raw: &str, path: &Path) -> Result<Self> {
+        let (mut parsed, unknown) = parse_with_unknown_keys(raw)
+            .with_context(|| format!("Failed to parse TOML in {}", path.display()))?;
+        // A misspelt key silently disables the setting it meant (a
+        // threshold, a requirement's tests), so it is an error (v0.23).
+        if !unknown.is_empty() {
+            anyhow::bail!(
+                "{}: unknown key(s) {}: a typo would silently disable the setting it meant; fix or remove them",
+                path.display(),
+                unknown
+                    .iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        if let Some(t) = parsed.project.test_timeout_secs
+            && !(1..=MAX_TEST_TIMEOUT_SECS).contains(&t)
+        {
+            anyhow::bail!(
+                "{}: project.test_timeout_secs = {t} is out of range (1 to {MAX_TEST_TIMEOUT_SECS})",
+                path.display()
+            );
+        }
+        // Text from the repository is shown in reports and terminals: it
+        // must not carry control characters (escape sequences, newlines).
+        parsed.project.name = crate::term::sanitize(&parsed.project.name);
+        for r in &mut parsed.requirements {
+            r.id = crate::term::sanitize(&r.id);
+            r.title = crate::term::sanitize(&r.title);
+        }
+        Ok(parsed)
     }
 }
 

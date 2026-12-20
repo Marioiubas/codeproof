@@ -94,9 +94,14 @@ pub fn serve_stdio() -> Result<()> {
 pub fn serve_stdio_with_config(cfg: &McpConfig) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
+    serve_lines(stdin.lock(), io::BufWriter::new(stdout.lock()), cfg)
+}
 
-    for line_res in stdin.lock().lines() {
+/// Serves line-delimited JSON-RPC from `input` to `out` until end of input:
+/// the loop of [`serve_stdio_with_config`], over any reader and writer.
+#[doc(hidden)]
+pub fn serve_lines(input: impl BufRead, mut out: impl Write, cfg: &McpConfig) -> Result<()> {
+    for line_res in input.lines() {
         let line = line_res.context("Failed reading MCP stdin line")?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
