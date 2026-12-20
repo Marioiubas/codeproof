@@ -1,0 +1,7 @@
+# The external held-out corpus. See docs/HELDOUT_LABELLING.md.
+#
+# `authors` are the people (and agents) who build CodeProof. A case they
+# contributed, labelled or adjudicated is not held out, and the loader
+# refuses it. Add a handle here when someone starts working on the
+# detectors; never remove one.
+authors = ["marioiubas", "claude"]

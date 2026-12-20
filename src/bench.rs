@@ -151,6 +151,56 @@ pub struct BenchReport {
     /// Rules or cells below the accuracy suite's minimums ([`MIN_RULE_POSITIVES`],
     /// [`MIN_RULE_NEGATIVES`], [`MIN_CELL_CASES`]); empty for other suites.
     pub coverage_gaps: Vec<String>,
+    /// The held-out suite read from a directory only: who contributed and
+    /// labelled the cases, their agreement, and whether the run measures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heldout: Option<HeldoutSummary>,
+}
+
+/// Agreement between the two independent labels on every held-out case.
+#[derive(Debug, Clone, Serialize)]
+pub struct HeldoutSummary {
+    /// Cases with two independent labels.
+    pub cases: usize,
+    /// Distinct labellers and contributors, sorted (handles, lower case).
+    pub labellers: Vec<String>,
+    pub contributors: Vec<String>,
+    /// Share of cases where the two labels agree; `None` with no cases.
+    pub raw_agreement: Option<f64>,
+    /// Cohen's kappa over the two label slots (the labellers of a case
+    /// ordered by handle). `None` when undefined: no cases, or chance
+    /// agreement of 1 (every label the same).
+    pub cohens_kappa: Option<f64>,
+    /// Cases where the labellers disagreed and a third person settled it.
+    pub disputed: usize,
+    /// `MEASURED` or `INCONCLUSIVE`.
+    pub verdict: String,
+    /// Why the run is INCONCLUSIVE; `None` when it measures.
+    pub reason: Option<String>,
+}
+
+/// Below this Cohen's kappa the labels are too unreliable to score against.
+pub const MIN_HELDOUT_KAPPA: f64 = 0.6;
+
+/// Where `bench --suite heldout` finds its corpus without `--corpus`.
+pub const DEFAULT_HELDOUT_DIR: &str = "fixtures/heldout";
+
+/// Cohen's kappa for two raters over binary labels given as (rater 1,
+/// rater 2) pairs. `None` when there are no pairs or chance agreement is 1.
+pub fn cohens_kappa(pairs: &[(bool, bool)]) -> Option<f64> {
+    if pairs.is_empty() {
+        return None;
+    }
+    let n = pairs.len() as f64;
+    let agree = pairs.iter().filter(|(a, b)| a == b).count() as f64;
+    let a1 = pairs.iter().filter(|(a, _)| *a).count() as f64 / n;
+    let b1 = pairs.iter().filter(|(_, b)| *b).count() as f64 / n;
+    let po = agree / n;
+    let pe = a1 * b1 + (1.0 - a1) * (1.0 - b1);
+    if (1.0 - pe).abs() < 1e-12 {
+        return None;
+    }
+    Some((po - pe) / (1.0 - pe))
 }
 
 /// The accuracy suite's minimum positives and negatives per rule, and cases
@@ -203,12 +253,10 @@ pub fn run_benchmark_suite(suite: BenchSuite, corpus_path: Option<&Path>) -> Res
     let cases = match suite {
         BenchSuite::Regression => build_corpus(),
         BenchSuite::Dev => build_dev_corpus(),
-        BenchSuite::Heldout => {
-            let p = corpus_path.ok_or_else(|| {
-                anyhow::anyhow!("`--corpus <FILE.json>` is required when using `--suite heldout`")
-            })?;
-            load_external_corpus(p)?
-        }
+        BenchSuite::Heldout => match corpus_path {
+            Some(p) if !p.is_dir() => load_external_corpus(p)?,
+            p => return run_heldout_suite(p.unwrap_or(Path::new(DEFAULT_HELDOUT_DIR))),
+        },
         BenchSuite::Accuracy => {
             return run_accuracy_suite(corpus_path.unwrap_or(Path::new(DEFAULT_CASES_DIR)));
         }
@@ -717,6 +765,7 @@ fn score(suite_label: &str, cases: &[Scored], start: Instant, gate: bool) -> Ben
         ],
         per_rule_language,
         coverage_gaps,
+        heldout: None,
     }
 }
 
@@ -730,6 +779,77 @@ pub fn run_accuracy_suite(cases_dir: &Path) -> Result<BenchReport> {
     let mut scored = score_embedded(&embedded);
     scored.extend(score_disk(&disk)?);
     Ok(score(BenchSuite::Accuracy.label(), &scored, start, true))
+}
+
+/// Runs the external held-out corpus in `dir` (see `docs/HELDOUT_LABELLING.md`):
+/// cases contributed and labelled twice by people who are not CodeProof
+/// authors. Its verdict is INCONCLUSIVE when there are no cases, the corpus is
+/// one-sided, or the labellers' Cohen's kappa is undefined or below
+/// [`MIN_HELDOUT_KAPPA`].
+pub fn run_heldout_suite(dir: &Path) -> Result<BenchReport> {
+    let start = Instant::now();
+    let disk = cases::load_heldout(dir)?;
+    let scored = score_disk(&disk)?;
+    let mut report = score(BenchSuite::Heldout.label(), &scored, start, false);
+    report.heldout = Some(summarize_heldout(&disk, &report));
+    Ok(report)
+}
+
+fn summarize_heldout(disk: &[cases::DiskCase], report: &BenchReport) -> HeldoutSummary {
+    use std::collections::BTreeSet;
+    let mut labellers = BTreeSet::new();
+    let mut contributors = BTreeSet::new();
+    let mut pairs = Vec::new();
+    for c in disk {
+        if let Some(who) = &c.contributor {
+            contributors.insert(who.to_ascii_lowercase());
+        }
+        let mut ls: Vec<(String, bool)> = c
+            .labels
+            .iter()
+            .map(|(by, pos)| (by.to_ascii_lowercase(), *pos))
+            .collect();
+        ls.sort();
+        for (by, _) in &ls {
+            labellers.insert(by.clone());
+        }
+        if let [a, b] = ls.as_slice() {
+            pairs.push((a.1, b.1));
+        }
+    }
+    let disputed = pairs.iter().filter(|(a, b)| a != b).count();
+    let raw_agreement =
+        (!pairs.is_empty()).then(|| round2((pairs.len() - disputed) as f64 / pairs.len() as f64));
+    let kappa = cohens_kappa(&pairs);
+    let reason = if pairs.is_empty() {
+        Some("the held-out corpus has no cases yet".to_string())
+    } else if let Some(why) = report.unusable() {
+        Some(why)
+    } else {
+        match kappa {
+            None => Some("Cohen's kappa is undefined (every label is the same)".to_string()),
+            Some(k) if k < MIN_HELDOUT_KAPPA => Some(format!(
+                "the labellers' Cohen's kappa is {:.2}, below {MIN_HELDOUT_KAPPA}",
+                k
+            )),
+            Some(_) => None,
+        }
+    };
+    HeldoutSummary {
+        cases: pairs.len(),
+        labellers: labellers.into_iter().collect(),
+        contributors: contributors.into_iter().collect(),
+        raw_agreement,
+        cohens_kappa: kappa.map(round2),
+        disputed,
+        verdict: if reason.is_some() {
+            "INCONCLUSIVE"
+        } else {
+            "MEASURED"
+        }
+        .to_string(),
+        reason,
+    }
 }
 
 impl BenchReport {
@@ -761,7 +881,7 @@ fn round2(v: f64) -> f64 {
 
 /// Printed with every bench result so the numbers are not read as field accuracy.
 /// Scope note for an external corpus the user supplied (`--suite heldout`).
-pub const HELDOUT_SCOPE_NOTE: &str = "  Scope: an external corpus supplied with --corpus. Its labels and provenance are the\n  corpus author's; the numbers hold for that corpus only.\n\n";
+pub const HELDOUT_SCOPE_NOTE: &str = "  Scope: an external corpus (fixtures/heldout, or the one supplied with --corpus). Its\n  labels and provenance are its contributors'; the numbers hold for that corpus only.\n\n";
 
 fn scope_note(suite: &str) -> &'static str {
     if suite == "heldout" {
@@ -810,6 +930,18 @@ pub fn render_bench_terminal(report: &BenchReport) -> String {
         report.elapsed_ms
     );
     out.push_str(scope_note(&report.suite));
+    if let Some(h) = &report.heldout {
+        out.push_str(&format!(
+            "  Held-out verdict: {}{}\n  Labellers: {}  Contributors: {}  Raw agreement: {}  Cohen's kappa: {}  Disputed: {}\n\n",
+            h.verdict,
+            h.reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default(),
+            h.labellers.len(),
+            h.contributors.len(),
+            ratio_pct(h.raw_agreement),
+            h.cohens_kappa.map_or_else(|| "undefined".to_string(), |k| format!("{k:.2}")),
+            h.disputed,
+        ));
+    }
     out.push_str(&format!(
         "  TP: {}  FP: {} (wrong-rule: {})  TN: {}  FN: {}\n",
         report.tp, report.fp, report.wrong_rule_detections, report.tn, report.fn_count,
@@ -3158,6 +3290,84 @@ How to read these numbers:\n\n\
                 } else {
                     m.observed.join(", ")
                 }
+            ));
+        }
+    }
+    out
+}
+
+/// Renders the held-out suite as `docs/HELDOUT.md`: deterministic (no
+/// timings), so CI can check the committed file is current.
+pub fn render_heldout_markdown(report: &BenchReport) -> String {
+    let mut out = String::from(
+        "# CodeProof held-out accuracy\n\n\
+<!-- GENERATED by `codeproof bench --suite heldout --format markdown --output docs/HELDOUT.md`; CI fails if it drifts. Do not edit by hand. -->\n\n\
+The held-out corpus in `fixtures/heldout` holds cases contributed by people who are not CodeProof authors, each labelled independently by two of them (see [HELDOUT_LABELLING.md](HELDOUT_LABELLING.md) and the \"Contributing held-out cases\" section of CONTRIBUTING.md). The detectors are never tuned on it. Unlike [ACCURACY.md](ACCURACY.md), whose corpus the authors built, these numbers are meant to be read as an estimate of accuracy on code the authors did not choose.\n\n\
+The run is **INCONCLUSIVE** while the corpus is empty or one-sided, or when the two labellers' Cohen's kappa is undefined or below 0.6: labels people cannot agree on are not a reference to score a tool against.\n\n",
+    );
+    let Some(h) = &report.heldout else {
+        out.push_str("No held-out summary: this report was not read from a held-out directory.\n");
+        return out;
+    };
+    out.push_str(&format!("**Verdict: {}**", h.verdict));
+    if let Some(why) = &h.reason {
+        out.push_str(&format!(" ({why})"));
+    }
+    out.push_str("\n\n");
+    out.push_str(&format!(
+        "| Cases | Positive | Negative | Contributors | Labellers | Raw agreement | Cohen's kappa | Disputed (adjudicated) |\n| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n| {} | {} | {} | {} | {} | {} | {} | {} |\n\n",
+        h.cases,
+        report.defective_cases,
+        report.clean_cases,
+        h.contributors.len(),
+        h.labellers.len(),
+        ratio_pct(h.raw_agreement),
+        h.cohens_kappa.map_or_else(|| "undefined".to_string(), |k| format!("{k:.2}")),
+        h.disputed,
+    ));
+    if h.cases == 0 {
+        out.push_str("No case has been contributed yet. Until one is, CodeProof's only accuracy figures are the author-built ones in ACCURACY.md.\n");
+        return out;
+    }
+    out.push_str(&format!(
+        "Overall: TP {}, FP {}, TN {}, FN {}.\n\n## Per rule\n\n| Rule | Pos | TP | Recall (95% CI) | Neg | TN | Specificity (95% CI) | FP | Precision (95% CI) |\n| --- | ---: | ---: | --- | ---: | ---: | --- | ---: | --- |\n",
+        report.tp, report.fp, report.tn, report.fn_count
+    ));
+    for r in &report.per_rule {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} {} | {} | {} | {} {} | {} | {} {} |\n",
+            r.rule_id,
+            r.expected,
+            r.tp,
+            ratio_pct(r.recall),
+            ci_text(&r.recall_ci_95),
+            r.negatives,
+            r.tn,
+            ratio_pct(r.specificity),
+            ci_text(&r.specificity_ci_95),
+            r.fp,
+            ratio_pct(r.precision),
+            ci_text(&r.precision_ci_95),
+        ));
+    }
+    out.push_str("\n## Every error\n\n");
+    if report.misclassified.is_empty() {
+        out.push_str("None.\n");
+    } else {
+        out.push_str("| Case | Kind | Expected | Fired |\n| --- | --- | --- | --- |\n");
+        let mut rows: Vec<&BenchFailureDetail> = report.misclassified.iter().collect();
+        rows.sort_by(|a, b| a.case_id.cmp(&b.case_id).then(a.kind.cmp(&b.kind)));
+        for m in rows {
+            out.push_str(&format!(
+                "| `{}` | {} | {} | {} |\n",
+                m.case_id,
+                m.kind.replace('_', " "),
+                m.expected.as_deref().unwrap_or("none"),
+                if m.observed.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    m.observed.join(", ")
+                },
             ));
         }
     }

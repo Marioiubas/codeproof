@@ -64,6 +64,22 @@ jobs:
           cargo run --locked -- bench --suite dev
           cargo run --locked -- bench --suite accuracy --format markdown --output docs/ACCURACY.md --check
 
+      - name: Run the external held-out suite
+        # Cases contributed and labelled twice by non-authors. Exit 3 is
+        # INCONCLUSIVE (no cases yet, one-sided, or labellers' kappa below
+        # 0.6) and is reported, not hidden; exit 1 (docs/HELDOUT.md stale) or
+        # 2 (a case breaks the held-out rules) fails the job.
+        run: |
+          set +e
+          cargo run --locked -- bench --suite heldout --format markdown --output docs/HELDOUT.md --check
+          code=$?
+          set -e
+          if [ "$code" -eq 3 ]; then
+            echo "::notice title=Held-out suite::INCONCLUSIVE (see docs/HELDOUT.md)"
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+
       - name: Self-verify CodeProof with CodeProof
         run: cargo run --locked -- verify .
 

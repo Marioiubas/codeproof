@@ -25,6 +25,30 @@ Thank you for your interest in contributing to **CodeProof**!
 4. Add mutant operators in `src/mutation/operators.rs`, complexity nodes in `src/metrics.rs`, and symbol extraction in `src/discover.rs`.
 5. Add `@req(...)` tests in `tests/`, labeled cases in `src/bench.rs` (`dev`), and register requirements in `codeproof.toml`. Do not tune detectors against external held-out corpora.
 
+## Contributing Held-out Cases
+
+If you are not a CodeProof author, you can add to the external held-out
+corpus in `fixtures/heldout`, the only accuracy measurement CodeProof's
+authors do not build themselves.
+
+1. Read [docs/HELDOUT_LABELLING.md](docs/HELDOUT_LABELLING.md). Pick a rule
+   from [docs/RULES.md](docs/RULES.md) and find excerpts of public code that
+   do, and that look like but do not, contain its defect. Do not run
+   CodeProof on them.
+2. Add each case under `fixtures/heldout/<RULE>/` in the format of
+   `fixtures/bench` with `contributor`, two `labels`, and `adjudicated_by`
+   if the labels disagree. Each labeller labels without seeing the other's
+   label.
+3. Open a pull request from your own account. Each labeller confirms their
+   labels in a review comment from theirs.
+4. Run `cargo run -- bench --suite heldout --format markdown --output docs/HELDOUT.md`
+   and commit the regenerated file. Expect exit `3` (INCONCLUSIVE) until the
+   corpus has both positives and negatives and the labellers' kappa reaches
+   0.6.
+
+Authors review these pull requests for format, licence and the identity
+trail only; they never write or relabel held-out cases.
+
 ## Verification Before Opening a PR
 
 CodeProof dogfoods itself in CI. Every PR must pass:

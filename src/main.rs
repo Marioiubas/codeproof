@@ -1422,9 +1422,11 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let suite: BenchSuite = suite.into();
             // Only the accuracy markdown is free of timings; any other
             // output differs on every run, so a check of it could never pass.
-            if check && !(suite == BenchSuite::Accuracy && matches!(format, TextFormat::Markdown)) {
+            let documented = matches!(suite, BenchSuite::Accuracy | BenchSuite::Heldout)
+                && matches!(format, TextFormat::Markdown);
+            if check && !documented {
                 eprintln!(
-                    "error: --check compares a generated document; use it with --suite accuracy --format markdown"
+                    "error: --check compares a generated document; use it with --suite accuracy or heldout and --format markdown"
                 );
                 return Ok(ExitCode::from(2));
             }
@@ -1434,10 +1436,14 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 TextFormat::Markdown if suite == BenchSuite::Accuracy => {
                     codeproof::bench::render_accuracy_markdown(&report)
                 }
+                TextFormat::Markdown if report.heldout.is_some() => {
+                    codeproof::bench::render_heldout_markdown(&report)
+                }
                 TextFormat::Markdown => render_bench_markdown(&report),
                 TextFormat::Terminal => render_bench_terminal(&report),
             };
             let mut code = ExitCode::SUCCESS;
+            let mut stale = false;
             match (check, output.as_deref()) {
                 (true, Some(path)) => {
                     let committed = match std::fs::read_to_string(path) {
@@ -1452,10 +1458,20 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                             "error: {} is out of date; regenerate it without --check",
                             path.display()
                         );
+                        stale = true;
                         code = ExitCode::from(1);
                     }
                 }
                 _ => emit_output(rendered, output.as_deref())?,
+            }
+            if let Some(h) = &report.heldout {
+                if let Some(why) = &h.reason {
+                    eprintln!("INCONCLUSIVE: the held-out suite does not measure: {why}");
+                    if !stale {
+                        return Ok(ExitCode::from(3));
+                    }
+                }
+                return Ok(code);
             }
             if let Some(why) = report.unusable() {
                 eprintln!("error: the bench run is not a measurement: {why}");
