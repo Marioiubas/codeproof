@@ -718,3 +718,49 @@ fn verify_diff_reports_mutants_outside_the_impact_scope() {
     assert_eq!(m["tested"], 0, "{m}");
     assert_eq!(m["out_of_scope"][0]["function"], "unused", "{m}");
 }
+
+// @req(CP-65)
+#[test]
+fn diff_mutation_treats_entry_points_as_reached() {
+    // A Rust change selects every test (`impact` does not scope Rust).
+    // The integration test only runs the binary, so it names no function:
+    // `main` is an entry point, and what it calls is reached; a function
+    // nothing calls is not.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let main = "fn main() {\n    compute();\n}\n\nfn compute() -> i32 {\n    1 + 2\n}\n\nfn orphan() -> i32 {\n    3 * 4\n}\n";
+    write(
+        root,
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"cli\"\nversion = \"0.1.0\"\n",
+            ),
+            ("src/main.rs", main),
+            (
+                "tests/cli.rs",
+                "#[test]\nfn runs() {\n    let ok = std::process::Command::new(env!(\"CARGO_BIN_EXE_cli\"))\n        .status()\n        .unwrap()\n        .success();\n    assert!(ok);\n}\n",
+            ),
+            (
+                "codeproof.toml",
+                "[project]\nname = \"cli\"\ntest_command = \"true\"\n",
+            ),
+        ],
+    );
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "init"]);
+    fs::write(
+        root.join("src/main.rs"),
+        main.replace("1 + 2", "2 + 1").replace("3 * 4", "4 * 3"),
+    )
+    .unwrap();
+    let s = mutate_diff(root);
+    assert_eq!(
+        mutated(&s),
+        BTreeSet::from([("src/main.rs".to_string(), 6)]),
+        "{s}"
+    );
+    assert_eq!(s["out_of_scope"][0]["function"], "orphan", "{s}");
+    assert_eq!(s["out_of_scope"].as_array().unwrap().len(), 1, "{s}");
+}

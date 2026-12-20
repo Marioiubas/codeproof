@@ -11,7 +11,10 @@
 //!   tests import, directly or transitively;
 //! - a function whose name is among the reached identifiers is reached,
 //!   and its body's identifiers, and its file's top level, are reached in
-//!   turn, to a fixpoint.
+//!   turn, to a fixpoint;
+//! - entry points that run without their name being written (below) are
+//!   reached from the start, so a test that runs the program (`main`) or
+//!   a framework callback reaches what they call.
 //!
 //! Names stand for any function so named, in any file, and identifiers are
 //! read from the raw text (strings and comments included), so the closure
@@ -117,7 +120,9 @@ const IMPLICIT: &[&str] = &[
     "poll",
     "serialize",
     "deserialize",
+    // Entry points (Rust, Go, C), and Go's package initialisers.
     "main",
+    "init",
     // Java, Kotlin, C#.
     "toString",
     "equals",
@@ -470,6 +475,24 @@ impl DiffReach {
                     add(s, &mut reached, &mut work);
                 }
                 let mut visited: BTreeSet<(usize, usize)> = BTreeSet::new();
+                // Entry points the runtime or a framework calls without
+                // writing their names (`main`, trait and dunder methods,
+                // decorated handlers) are roots too: a test that runs the
+                // program, formats a value or sends a request reaches them.
+                for (fi, spans) in all_spans.iter().enumerate() {
+                    for (si, sp) in spans.iter().enumerate() {
+                        if sp.implicit {
+                            visited.insert((fi, si));
+                            let body = files[fi].source.get(sp.start_byte..sp.end_byte);
+                            add(body.unwrap_or(""), &mut reached, &mut work);
+                            open.push(fi);
+                        }
+                    }
+                    // A script's top level (`if __name__ == "__main__":`).
+                    if files[fi].source.contains("__main__") {
+                        open.push(fi);
+                    }
+                }
                 loop {
                     while let Some(fi) = open.pop() {
                         if opened.insert(fi) {
