@@ -26,18 +26,44 @@ pub fn analyze_kotlin_tests(
         return;
     }
     let cx = Kt::new(root, source, h);
+    let in_test = |pos: usize, body: &Node<'_>| (body.start_byte()..body.end_byte()).contains(&pos);
+    // Stubbing outside every test (set-up, property initialisers) applies
+    // to all of them: decided once per stub, not once per test.
+    let outside = |list: &[(String, usize)]| -> Vec<bool> {
+        list.iter()
+            .map(|(_, pos)| !tests.iter().any(|o| in_test(*pos, &o.body)))
+            .collect()
+    };
+    let (stubs_outside, real_outside) = (outside(&cx.stubs), outside(&cx.real));
+    let members_outside: Vec<bool> = cx
+        .members
+        .iter()
+        .map(|(_, _, pos)| !tests.iter().any(|o| in_test(*pos, &o.body)))
+        .collect();
     for t in tests {
         let mut st = St::default();
-        let in_test =
-            |pos: usize, body: &Node<'_>| (body.start_byte()..body.end_byte()).contains(&pos);
-        st.stubbed = cx
-            .stubs
-            .iter()
-            .filter(|(_, pos)| {
-                in_test(*pos, &t.body) || !tests.iter().any(|o| in_test(*pos, &o.body))
-            })
-            .map(|(m, _)| m.clone())
+        let applies = |list: &[(String, usize)], out: &[bool]| -> BTreeSet<String> {
+            list.iter()
+                .zip(out)
+                .filter(|((_, pos), o)| **o || in_test(*pos, &t.body))
+                .map(|((m, _), _)| m.clone())
+                .collect()
+        };
+        let real = applies(&cx.real, &real_outside);
+        st.stubbed = applies(&cx.stubs, &stubs_outside)
+            .into_iter()
+            .filter(|m| !real.contains(m))
             .collect();
+        for r in &real {
+            st.spies.insert(r.clone(), BTreeSet::new());
+        }
+        for ((m, member, pos), o) in cx.members.iter().zip(&members_outside) {
+            if (*o || in_test(*pos, &t.body))
+                && let Some(set) = st.spies.get_mut(m)
+            {
+                set.insert(member.clone());
+            }
+        }
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
@@ -74,7 +100,23 @@ struct Kt<'a> {
     /// Mocks given behaviour (`every { m.f() } returns x`,
     /// `whenever(m.f()).thenReturn(x)`) anywhere in the file.
     stubs: Vec<(String, usize)>,
+    /// Mocks made to run their real code (`thenCallRealMethod()`,
+    /// `answers { callOriginal() }`) anywhere in the file: where that
+    /// applies, nothing they return is a stubbed value.
+    real: Vec<(String, usize)>,
+    /// The members those stubs give behaviour: (mock, member, position).
+    members: Vec<(String, String, usize)>,
+    /// What [`Kt::seed_enclosing`] found (the environment and the mocks),
+    /// by the scopes around the test and the mocks stubbed where it runs.
+    seeds: std::cell::RefCell<BTreeMap<SeedKey, Seed>>,
 }
+
+/// The scopes around a test, and the mocks and spy members stubbed where
+/// it runs.
+type SeedKey = (Vec<usize>, BTreeSet<String>);
+
+/// The environment and the mocks a test starts from.
+type Seed = (BTreeMap<String, ValueOrigin>, BTreeSet<String>);
 
 #[derive(Default)]
 struct St<'a> {
@@ -87,6 +129,9 @@ struct St<'a> {
     /// Mocks given behaviour where this test runs: in its own body, or
     /// outside every test (set-up methods, property initialisers).
     stubbed: BTreeSet<String>,
+    /// Mocks running their real code where this test runs, with the
+    /// members stubbed there: only those return stubbed values.
+    spies: BTreeMap<String, BTreeSet<String>>,
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
     flow: Flow<'a>,
@@ -419,6 +464,10 @@ const STUBBING: &[&str] = &[
 
 /// Calls creating a mock (not a spy: a spy runs the real code).
 fn is_mock_creation(n: Node<'_>, source: &str) -> bool {
+    // `mock(T::class.java, CALLS_REAL_METHODS)` runs the real code.
+    if n.kind() == "call_expression" && node_text(n, source).contains("CALLS_REAL_METHODS") {
+        return false;
+    }
     match call_parts(n, source) {
         Some((name, None)) => matches!(name, "mockk" | "mock" | "mockkClass"),
         Some((name, Some(recv))) => {
@@ -502,6 +551,49 @@ fn statements(n: Node<'_>) -> Vec<Node<'_>> {
     }
 }
 
+/// The parts of a statement that run as code: the statements of a block,
+/// every branch of an `if` (a block or a single statement), the body of a
+/// loop, the body of each `when` entry, and the blocks of a `try`.
+/// Conditions, subjects and loop variables are left out.
+fn named_after<'t>(tok: &str, kids: &[Node<'t>]) -> Vec<Node<'t>> {
+    kids.iter()
+        .skip_while(|c| c.kind() != tok)
+        .filter(|c| c.is_named() && c.kind() != "comment")
+        .copied()
+        .collect()
+}
+
+fn branch_parts(n: Node<'_>) -> Vec<Node<'_>> {
+    let mut w = n.walk();
+    let kids: Vec<Node<'_>> = n.children(&mut w).collect();
+    match n.kind() {
+        "block" => kids.into_iter().filter(|c| c.is_named()).collect(),
+        "try_expression" => kids
+            .into_iter()
+            .filter(|c| matches!(c.kind(), "block" | "catch_block" | "finally_block"))
+            .collect(),
+        "if_expression" | "for_statement" | "while_statement" => named_after(")", &kids)
+            .into_iter()
+            .filter(|c| n.child_by_field_name("condition") != Some(*c))
+            .collect(),
+        "do_while_statement" => kids
+            .into_iter()
+            .take_while(|c| c.kind() != "while")
+            .filter(|c| c.is_named() && c.kind() != "comment")
+            .collect(),
+        "when_expression" => kids
+            .into_iter()
+            .filter(|c| c.kind() == "when_entry")
+            .flat_map(|e| {
+                let mut w2 = e.walk();
+                let parts: Vec<Node<'_>> = e.children(&mut w2).collect();
+                named_after("->", &parts)
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The declared names and the initial value of a `val`/`var`.
 fn property_parts<'t>(p: Node<'t>, source: &str) -> (Vec<String>, Option<Node<'t>>) {
     let mut names = Vec::new();
@@ -575,6 +667,8 @@ impl<'a> Kt<'a> {
         let mut declared = BTreeSet::new();
         let mut production = BTreeSet::new();
         let mut stubs = Vec::new();
+        let mut real = Vec::new();
+        let mut members = Vec::new();
         let all = crate::analyzer::common::descendants(root);
         for n in &all {
             match n.kind() {
@@ -631,7 +725,19 @@ impl<'a> Kt<'a> {
                     }
                     let mut names = BTreeSet::new();
                     collect_stubbed(*n, source, &mut names);
-                    stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
+                    // `thenCallRealMethod()`, `answers { callOriginal() }`,
+                    // `doCallRealMethod()`: the mock runs real code, so
+                    // nothing it returns is known to be stubbed.
+                    if calls_real_method(*n, source) {
+                        real.extend(names.into_iter().map(|m| (m, n.start_byte())));
+                    } else if !names.is_empty() {
+                        stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
+                        members.extend(
+                            stubbed_members(*n, source)
+                                .into_iter()
+                                .map(|(r, m)| (r, m, n.start_byte())),
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -646,6 +752,9 @@ impl<'a> Kt<'a> {
             declared,
             production,
             stubs,
+            real,
+            members,
+            seeds: Default::default(),
         }
     }
 
@@ -662,7 +771,27 @@ impl<'a> Kt<'a> {
             }
             cur = p.parent();
         }
-        for scope in scopes.into_iter().rev() {
+        // The seed depends only on the scopes and on which mocks are
+        // stubbed: computed once per class, not once per test.
+        let mut behaviour = st.stubbed.clone();
+        for (spy, members) in &st.spies {
+            behaviour.insert(format!("\0{spy}"));
+            behaviour.extend(members.iter().map(|m| format!("\0{spy}.{m}")));
+        }
+        let key = (scopes.iter().map(|c| c.id()).collect::<Vec<_>>(), behaviour);
+        if let Some((env, mocks)) = self.seeds.borrow().get(&key) {
+            st.env = env.clone();
+            st.mocks = mocks.clone();
+            return;
+        }
+        self.seed_scopes(&scopes, st);
+        self.seeds
+            .borrow_mut()
+            .insert(key, (st.env.clone(), st.mocks.clone()));
+    }
+
+    fn seed_scopes(&self, scopes: &[Node<'_>], st: &mut St<'_>) {
+        for &scope in scopes.iter().rev() {
             let mut w = scope.walk();
             for p in scope.named_children(&mut w) {
                 if p.kind() != "property_declaration" {
@@ -801,39 +930,25 @@ impl<'a> Kt<'a> {
                     n.named_children(&mut w).any(|c| c.kind() == "catch_block")
                 };
                 let mut first_block = true;
-                let mut w = n.walk();
-                for c in n.named_children(&mut w) {
+                for c in branch_parts(n) {
                     match c.kind() {
-                        "block"
-                        | "control_structure_body"
-                        | "catch_block"
-                        | "finally_block"
-                        | "when_entry" => {
-                            let target = if c.kind() == "when_entry" {
-                                let mut w2 = c.walk();
-                                c.named_children(&mut w2)
-                                    .filter(|x| x.kind() == "control_structure_body")
-                                    .last()
-                            } else if matches!(c.kind(), "catch_block" | "finally_block") {
-                                let mut w2 = c.walk();
-                                c.named_children(&mut w2).find(|x| x.kind() == "block")
-                            } else {
-                                Some(c)
-                            };
-                            if let Some(t) = target {
-                                self.body(t, st);
-                            }
-                            // `try { call(); fail() } catch (e: E) { }`
-                            // expects `call` to throw.
-                            if has_catch && first_block && c.kind() == "block" {
-                                st.flow.ignored.truncate(ignored_before);
-                            }
-                            if c.kind() == "block" {
-                                first_block = false;
+                        "block" => self.body(c, st),
+                        "catch_block" | "finally_block" => {
+                            let mut w2 = c.walk();
+                            let b = c.named_children(&mut w2).find(|x| x.kind() == "block");
+                            if let Some(b) = b {
+                                self.body(b, st);
                             }
                         }
-                        _ if n.kind() == "block" => self.stmt(c, st),
-                        _ => {}
+                        _ => self.stmt(c, st),
+                    }
+                    // `try { call(); fail() } catch (e: E) { }`
+                    // expects `call` to throw.
+                    if has_catch && first_block && c.kind() == "block" {
+                        st.flow.ignored.truncate(ignored_before);
+                    }
+                    if c.kind() == "block" {
+                        first_block = false;
                     }
                 }
                 // A name bound under a condition, a loop or a `try` holds a
@@ -1052,7 +1167,16 @@ impl<'a> Kt<'a> {
                 let mut w = n.walk();
                 let kids: Vec<Node<'_>> = n.named_children(&mut w).collect();
                 match kids.as_slice() {
-                    [l, _, r] => join_strict(self.eval_operand(*l, st), self.eval_operand(*r, st)),
+                    // `x shouldBe beGreaterThan(3)`: only the right side of
+                    // a `should…` matcher is a matcher.
+                    [l, op, r] => {
+                        let right = if node_text(*op, source).trim().starts_with("should") {
+                            self.eval_operand(*r, st)
+                        } else {
+                            self.eval(*r, st)
+                        };
+                        join_strict(self.eval(*l, st), right)
+                    }
                     _ => ValueOrigin::Unknown,
                 }
             }
@@ -1075,9 +1199,27 @@ impl<'a> Kt<'a> {
                     if lambda.is_some() {
                         return ValueOrigin::Unknown;
                     }
-                    for a in args {
+                    // Matcher position: the last argument of
+                    // `assertThat(x, is(3))`, the arguments of `x.shouldBe(…)`.
+                    // Elsewhere a call is a value, even one named like a
+                    // matcher (`haversine(…)`, `best(xs)`).
+                    let matcher_at = if name.starts_with("should") {
+                        Some(0)
+                    } else if matches!(name, "assertThat" | "expectThat" | "assumeThat")
+                        && args.len() >= 2
+                    {
+                        Some(args.len() - 1)
+                    } else {
+                        None
+                    };
+                    for (i, a) in args.into_iter().enumerate() {
                         saw = true;
-                        out = join_strict(out, self.eval_operand(a, st));
+                        let o = if matcher_at.is_some_and(|m| i >= m) {
+                            self.eval_operand(a, st)
+                        } else {
+                            self.eval(a, st)
+                        };
+                        out = join_strict(out, o);
                     }
                     let callee = cur.child(0);
                     match callee.filter(|c| c.kind() == "navigation_expression") {
@@ -1087,7 +1229,7 @@ impl<'a> Kt<'a> {
                                 Some(r) if r.kind() == "call_expression" => cur = r,
                                 Some(r) => {
                                     saw = true;
-                                    out = join_strict(out, self.eval_operand(r, st));
+                                    out = join_strict(out, self.eval(r, st));
                                     break;
                                 }
                                 None => break,
@@ -1123,22 +1265,26 @@ impl<'a> Kt<'a> {
     fn eval(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
         let source = self.source;
         match n.kind() {
-            "number_literal"
-            | "float_literal"
-            | "character_literal"
-            | "multiline_string_literal"
-            | "boolean_literal"
+            "number_literal" | "float_literal" | "character_literal" | "boolean_literal"
             | "null_literal" => ValueOrigin::LocalPure,
-            "string_literal" => {
+            "string_literal" | "multiline_string_literal" => {
                 let mut out = ValueOrigin::LocalPure;
+                let mut spans = Vec::new();
                 let mut w = n.walk();
                 for c in n.named_children(&mut w) {
                     if c.kind() == "interpolation" {
+                        spans.push(c.start_byte()..c.end_byte());
                         let mut w2 = c.walk();
                         for e in c.named_children(&mut w2) {
                             out = join_strict(out, self.eval(e, st));
                         }
                     }
+                }
+                // A template the grammar did not parse as an interpolation
+                // (`"v=$n"` comes out as plain content): its value is
+                // unknown.
+                if has_unparsed_template(n, source, &spans) {
+                    return ValueOrigin::Unknown;
                 }
                 out
             }
@@ -1277,6 +1423,14 @@ impl<'a> Kt<'a> {
             && let Some(root) = root_ident(recv_node, source)
             && st.mocks.contains(&root)
         {
+            // A mock running its real code except where a member is stubbed.
+            if let Some(members) = st.spies.get(&root) {
+                return if members.contains(name) {
+                    ValueOrigin::MockedProduction
+                } else {
+                    ValueOrigin::Unknown
+                };
+            }
             return if st.stubbed.contains(&root) {
                 ValueOrigin::MockedProduction
             } else {
@@ -1292,6 +1446,105 @@ impl<'a> Kt<'a> {
             _ => ValueOrigin::Unknown,
         }
     }
+}
+
+/// True when the string literal `n` holds a `$name` or `${…}` template
+/// outside the interpolations the grammar parsed (`spans`). An escaped
+/// `\$` in a plain string is text.
+fn has_unparsed_template(n: Node<'_>, source: &str, spans: &[std::ops::Range<usize>]) -> bool {
+    let start = n.start_byte();
+    let bytes = node_text(n, source).as_bytes();
+    let raw = n.kind() == "multiline_string_literal";
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if !raw => i += 2,
+            b'$' => {
+                let next = bytes.get(i + 1).copied().unwrap_or(b' ');
+                if (next == b'{'
+                    || next == b'_'
+                    || next == b'`'
+                    || next.is_ascii_alphabetic()
+                    || next >= 0x80)
+                    && !spans.iter().any(|r| r.contains(&(start + i)))
+                {
+                    return true;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// The members a stubbing call gives behaviour, with the mock they belong
+/// to: `every { m.f() }`, `whenever(m.f())`, `doReturn(x).whenever(m).f()`.
+fn stubbed_members(n: Node<'_>, source: &str) -> Vec<(String, String)> {
+    let Some((name, recv)) = call_parts(n, source) else {
+        return Vec::new();
+    };
+    let member_of = |c: Node<'_>| -> Option<(String, String)> {
+        let (f, _) = call_parts(c, source)?;
+        let r = c
+            .child(0)
+            .filter(|x| x.kind() == "navigation_expression")?
+            .child(0)?;
+        Some((root_ident(r, source)?, f.trim_matches('`').to_string()))
+    };
+    let (args, lambda) = call_args(n);
+    let mut out = Vec::new();
+    match name.trim_matches('`') {
+        "every" | "coEvery" if recv.is_none() => {
+            if let Some(l) = lambda {
+                out.extend(
+                    crate::analyzer::common::descendants(l)
+                        .into_iter()
+                        .filter(|d| d.kind() == "call_expression")
+                        .filter_map(member_of),
+                );
+            }
+        }
+        "whenever" | "when" | "given" => {
+            for a in args {
+                if let Some(m) = member_of(a) {
+                    out.push(m);
+                } else if let Some(root) = root_ident(a, source)
+                    // `doReturn(x).whenever(m).f()`: the call made on it.
+                    && let Some(c) = n
+                        .parent()
+                        .filter(|p| p.kind() == "navigation_expression")
+                        .and_then(|p| p.parent())
+                        .filter(|p| p.kind() == "call_expression")
+                    && let Some((f, _)) = call_parts(c, source)
+                {
+                    out.push((root, f.to_string()));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// True when the stubbing statement around `n` calls the real method
+/// (`whenever(m.f()).thenCallRealMethod()`,
+/// `every { m.f() } answers { callOriginal() }`, `doCallRealMethod()`).
+fn calls_real_method(n: Node<'_>, source: &str) -> bool {
+    let mut top = n;
+    while let Some(p) = top.parent() {
+        if STATEMENT_PARENTS.contains(&p.kind())
+            || matches!(p.kind(), "source_file" | "class_body" | "statements")
+        {
+            break;
+        }
+        top = p;
+        if p.kind() == "property_declaration" {
+            break;
+        }
+    }
+    let t = node_text(top, source);
+    t.contains("CallRealMethod") || t.contains("callOriginal") || t.contains("CALLS_REAL_METHODS")
 }
 
 /// Mocks given behaviour by this call: `every { m.f() }`, `coEvery`,
@@ -1405,7 +1658,10 @@ fn collect_escaped(cx: &Kt<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                     .child_by_field_name("operator")
                     .map(|o| node_text(o, source).trim())
                     .unwrap_or("=");
-                if (op != "=" || in_lambda)
+                // An assignment the statement walk does not follow: in a
+                // local or anonymous function, an object expression, or
+                // inside an expression (`ok || run { hit = true }`).
+                if (op != "=" || in_lambda || !assigned_in_place(n, body, source))
                     && let Some(r) = n
                         .child_by_field_name("left")
                         .and_then(|l| root_ident(l, source))
@@ -1441,6 +1697,60 @@ fn collect_escaped(cx: &Kt<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
             stack.push((c, nested, assert));
         }
     }
+}
+
+/// True when the assignment `n` is a statement the statement walk of
+/// `body` reaches: every node between them is a block, a branch or loop
+/// statement, a `when` entry, a `try` part, or the lambda of a scope
+/// function called as a statement.
+/// Nodes whose children in code position are statements.
+const STATEMENT_PARENTS: &[&str] = &[
+    "block",
+    "lambda_literal",
+    "function_body",
+    "when_entry",
+    "if_expression",
+    "for_statement",
+    "while_statement",
+    "do_while_statement",
+];
+
+fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
+    let mut cur = n;
+    while let Some(p) = cur.parent() {
+        if cur.id() == body.id() {
+            return true;
+        }
+        let ok = match p.kind() {
+            "block" | "function_body" | "catch_block" | "finally_block" | "when_entry" => true,
+            "if_expression" | "while_statement" | "for_statement" | "do_while_statement" => {
+                p.child_by_field_name("condition") != Some(cur)
+            }
+            "when_expression" | "try_expression" => cur.kind() != "when_subject",
+            "lambda_literal" => p.id() == body.id() || runs_in_place(p, source),
+            "annotated_lambda" => true,
+            // The call owning an in-place lambda, itself a statement.
+            "call_expression" => {
+                cur.kind() == "annotated_lambda"
+                    && p.parent()
+                        .is_some_and(|g| STATEMENT_PARENTS.contains(&g.kind()))
+            }
+            _ => false,
+        };
+        // A statement-level `if`/`when`/`try` (not one whose value is used).
+        let ok = ok
+            && (!matches!(
+                p.kind(),
+                "if_expression" | "when_expression" | "try_expression"
+            ) || p
+                .parent()
+                .is_some_and(|g| STATEMENT_PARENTS.contains(&g.kind())));
+        if !ok {
+            return false;
+        }
+        cur = p;
+    }
+    false
 }
 
 /// A lambda passed to a scope function (`runTest { … }`, `x.apply { … }`)

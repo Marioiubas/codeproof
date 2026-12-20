@@ -61,6 +61,18 @@ struct Rb<'a> {
     production: BTreeSet<String>,
     /// The constants the file's example groups describe.
     described: Vec<String>,
+    /// What [`Rb::seed_enclosing`] found for the groups around an example,
+    /// by those groups.
+    seeds: std::cell::RefCell<BTreeMap<Vec<usize>, Seed>>,
+}
+
+/// The bindings an example starts from (see [`Rb::seed_enclosing`]).
+#[derive(Clone)]
+struct Seed {
+    env: BTreeMap<String, ValueOrigin>,
+    mocks: BTreeMap<String, bool>,
+    partial: BTreeSet<(String, String)>,
+    hook_asserts: bool,
 }
 
 #[derive(Default)]
@@ -352,6 +364,39 @@ const BEHAVIOUR_MATCHERS: &[&str] = &[
     "perform_under",
 ];
 
+/// Names of RSpec matchers and argument matchers, as they appear nested
+/// inside another matcher.
+fn is_matcher_like(m: &str) -> bool {
+    m == "be"
+        || m.starts_with("be_")
+        || m.starts_with("a_")
+        || m.starts_with("an_")
+        || m.starts_with("have_")
+        || m.starts_with("contain_")
+        || matches!(
+            m,
+            "eq" | "eql"
+                | "equal"
+                | "include"
+                | "match"
+                | "match_array"
+                | "start_with"
+                | "end_with"
+                | "hash_including"
+                | "array_including"
+                | "including"
+                | "anything"
+                | "cover"
+                | "all"
+                | "exist"
+                | "kind_of"
+                | "instance_of"
+                | "respond_to"
+                | "and"
+                | "or"
+        )
+}
+
 /// Discarded calls whose result is the point: predicates, conversions and
 /// computations. Ruby methods all return something, so any other name may
 /// be a command run for its effect.
@@ -395,14 +440,16 @@ fn block_of(call: Node<'_>) -> Option<Node<'_>> {
 /// The statements of a body, a block or a method.
 fn statements(n: Node<'_>) -> Vec<Node<'_>> {
     match n.kind() {
-        "do_block" | "block" => n
-            .child_by_field_name("body")
-            .map(statements)
-            .unwrap_or_default(),
-        "method" | "singleton_method" => match n.child_by_field_name("body") {
-            Some(b) => statements(b),
-            None => Vec::new(),
-        },
+        "do_block" | "block" | "method" | "singleton_method" => {
+            match n.child_by_field_name("body") {
+                // `do … rescue … ensure … end`: the body is walked as a
+                // `begin`, its rescue clauses as code that may run.
+                Some(b) if has_rescue(b) => vec![b],
+                Some(b) => statements(b),
+                None => Vec::new(),
+            }
+        }
+        "body_statement" if has_rescue(n) => vec![n],
         _ => {
             let mut w = n.walk();
             n.named_children(&mut w)
@@ -415,6 +462,13 @@ fn statements(n: Node<'_>) -> Vec<Node<'_>> {
                 .collect()
         }
     }
+}
+
+/// A body with `rescue` or `ensure` clauses.
+fn has_rescue(n: Node<'_>) -> bool {
+    let mut w = n.walk();
+    n.named_children(&mut w)
+        .any(|c| matches!(c.kind(), "rescue" | "ensure"))
 }
 
 /// The local, instance variable or constant a receiver chain starts from.
@@ -531,6 +585,7 @@ impl<'a> Rb<'a> {
             h,
             production,
             described,
+            seeds: Default::default(),
         }
     }
 
@@ -546,7 +601,6 @@ impl<'a> Rb<'a> {
     /// the groups around an example: production objects and doubles it
     /// can use. Anything else stays unknown.
     fn seed_enclosing(&self, test: Node<'_>, st: &mut St<'_>) {
-        let source = self.source;
         let mut bodies = Vec::new();
         let mut cur = test.parent();
         while let Some(p) = cur {
@@ -556,9 +610,33 @@ impl<'a> Rb<'a> {
             cur = p.parent();
         }
         bodies.reverse();
+        // The seed depends only on the groups around the example: computed
+        // once per group, not once per example.
+        let key: Vec<usize> = bodies.iter().map(|b| b.id()).collect();
+        if let Some(seed) = self.seeds.borrow().get(&key) {
+            st.env = seed.env.clone();
+            st.mocks = seed.mocks.clone();
+            st.partial = seed.partial.clone();
+            st.hook_asserts = seed.hook_asserts;
+            return;
+        }
+        self.seed_groups(&bodies, st);
+        self.seeds.borrow_mut().insert(
+            key,
+            Seed {
+                env: st.env.clone(),
+                mocks: st.mocks.clone(),
+                partial: st.partial.clone(),
+                hook_asserts: st.hook_asserts,
+            },
+        );
+    }
+
+    fn seed_groups(&self, bodies: &[Node<'_>], st: &mut St<'_>) {
+        let source = self.source;
         // Lets are lazy and may name each other: two passes.
         for _ in 0..2 {
-            for body in &bodies {
+            for body in bodies {
                 let mut w = body.walk();
                 for c in body.named_children(&mut w) {
                     let Some((m, None)) = call_parts(c, source) else {
@@ -599,7 +677,7 @@ impl<'a> Rb<'a> {
         }
         // `before { allow(x).to receive(:m) }`, `before { @calc = … }`,
         // and Minitest's `def setup`.
-        for body in &bodies {
+        for body in bodies {
             let mut w = body.walk();
             for c in body.named_children(&mut w) {
                 let hook = match c.kind() {
@@ -694,6 +772,12 @@ impl<'a> Rb<'a> {
                 let Some(("allow", None)) = call_parts(r, source) else {
                     return false;
                 };
+                // `receive(:m).and_call_original`, `.and_wrap_original`:
+                // the real method still runs, nothing is stubbed.
+                let t = text(n, source);
+                if t.contains("and_call_original") || t.contains("and_wrap_original") {
+                    return true;
+                }
                 let Some(target) = args_of(r).first().copied() else {
                     return true;
                 };
@@ -811,7 +895,7 @@ impl<'a> Rb<'a> {
                 let before = st.env.clone();
                 let bound_mark = st.bound.len();
                 let ignored_before = st.flow.ignored.len();
-                let rescues = n.kind() == "begin" && {
+                let rescues = matches!(n.kind(), "begin" | "body_statement") && {
                     let mut w = n.walk();
                     n.named_children(&mut w).any(|c| c.kind() == "rescue")
                 };
@@ -820,8 +904,22 @@ impl<'a> Rb<'a> {
                     match c.kind() {
                         "then" | "else" | "when" | "if" | "unless" | "elsif" | "begin"
                         | "body_statement" => self.stmt(c, st),
-                        "ensure" => self.body(c, st),
-                        "rescue" => {}
+                        // Runs after any part of the body: what the body
+                        // bound may or may not have been bound.
+                        "ensure" => {
+                            for name in &st.bound[bound_mark..] {
+                                if let Some(cur) = st.env.get_mut(name) {
+                                    *cur = join_strict(*cur, ValueOrigin::Unknown);
+                                }
+                            }
+                            self.body(c, st)
+                        }
+                        // Runs only when the code under test raises.
+                        "rescue" => {
+                            if let Some(b) = c.child_by_field_name("body") {
+                                self.body_conditionally(b, st);
+                            }
+                        }
                         _ if matches!(
                             n.kind(),
                             "begin"
@@ -1130,7 +1228,7 @@ impl<'a> Rb<'a> {
                 }
                 let mut out = match recv {
                     // `eq(1).and eq(2)`, `be_within(1).of(3)`.
-                    Some(r) => self.eval_matcher(r, st),
+                    Some(r) => self.eval_matcher_part(r, st),
                     None => ValueOrigin::LocalPure,
                 };
                 for a in args_of(n) {
@@ -1138,10 +1236,10 @@ impl<'a> Rb<'a> {
                         out,
                         if a.kind() == "pair" {
                             a.child_by_field_name("value")
-                                .map(|v| self.eval_matcher(v, st))
+                                .map(|v| self.eval_matcher_part(v, st))
                                 .unwrap_or(ValueOrigin::Unknown)
                         } else {
-                            self.eval_matcher(a, st)
+                            self.eval_matcher_part(a, st)
                         },
                     );
                 }
@@ -1151,12 +1249,45 @@ impl<'a> Rb<'a> {
                 let mut out = ValueOrigin::LocalPure;
                 for side in ["left", "right"] {
                     if let Some(c) = n.child_by_field_name(side) {
-                        out = join_strict(out, self.eval_matcher(c, st));
+                        out = join_strict(out, self.eval_matcher_part(c, st));
                     }
                 }
                 out
             }
             _ => self.eval(n, st),
+        }
+    }
+
+    /// A receiver or argument inside a matcher: a nested matcher
+    /// (`eq(1).and eq(2)`, `include(a_hash_including(a: 1))`, `be > 3`) is
+    /// built from its arguments; anything else is a value, evaluated as
+    /// one (`eq(helper.compute)` reads `helper`, unknown when unknown).
+    fn eval_matcher_part(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        let source = self.source;
+        // A matcher's name: not a local, a `let` or a double.
+        let matcher =
+            |m: &str| is_matcher_like(m) && !st.env.contains_key(m) && !st.mocks.contains_key(m);
+        let nested = match n.kind() {
+            "identifier" => {
+                if matcher(text(n, source)) {
+                    return ValueOrigin::LocalPure;
+                }
+                false
+            }
+            "call" => match call_parts(n, source) {
+                Some((m, None)) => matcher(m),
+                // A chained matcher: `be_within(1).of(3)`.
+                Some((_, Some(r))) => {
+                    call_parts(r, source).is_some_and(|(rm, rr)| rr.is_none() && matcher(rm))
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if nested {
+            self.eval_matcher(n, st)
+        } else {
+            self.eval(n, st)
         }
     }
 
@@ -1300,6 +1431,43 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                     out.insert(r);
                 }
             }
+            "assignment" => {
+                let (left, right) = (
+                    n.child_by_field_name("left"),
+                    n.child_by_field_name("right"),
+                );
+                // `a, b = …`: a multiple assignment; and an assignment the
+                // statement walk does not follow (`ok and called = true`).
+                if let Some(l) = left
+                    && (l.kind() == "left_assignment_list" || !assigned_in_place(n, body, source))
+                {
+                    for d in std::iter::once(l).chain(crate::analyzer::common::descendants(l)) {
+                        if matches!(d.kind(), "identifier" | "instance_variable") {
+                            out.insert(text(d, source).to_string());
+                        }
+                    }
+                }
+                // `b = a`: `a` is now reachable through `b`.
+                if let Some(r) = right
+                    && matches!(r.kind(), "identifier" | "instance_variable")
+                {
+                    out.insert(text(r, source).to_string());
+                }
+            }
+            // `{ list: a }`, `[a]`: `a` is reachable through the container.
+            "array" | "hash" if !in_assert => {
+                for d in crate::analyzer::common::descendants(n) {
+                    if matches!(d.kind(), "identifier" | "instance_variable")
+                        && d.parent().is_none_or(|p| {
+                            p.kind() != "call"
+                                || p.child_by_field_name("method")
+                                    .is_none_or(|m| m.id() != d.id())
+                        })
+                    {
+                        out.insert(text(d, source).to_string());
+                    }
+                }
+            }
             "binary" => {
                 if n.child_by_field_name("operator")
                     .is_some_and(|o| text(o, source) == "<<")
@@ -1356,6 +1524,59 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
             stack.push((c, nested, assert));
         }
     }
+}
+
+/// True when the assignment `n` is a statement the statement walk of
+/// `body` reaches: every node between them is a body, a branch, loop,
+/// `begin`/`rescue`/`ensure` clause or modifier (as its body, not its
+/// condition), or the block of an in-place call made as a statement.
+fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
+    let mut cur = n;
+    while let Some(p) = cur.parent() {
+        if cur.id() == body.id() {
+            return true;
+        }
+        let ok = match p.kind() {
+            "body_statement"
+            | "then"
+            | "else"
+            | "ensure"
+            | "begin"
+            | "block_body"
+            | "do"
+            | "parenthesized_statements"
+            | "elsif"
+            | "case"
+            | "when" => {
+                !matches!(cur.kind(), "pattern")
+                    && p.child_by_field_name("value") != Some(cur)
+                    && p.child_by_field_name("condition") != Some(cur)
+            }
+            "rescue" => p.child_by_field_name("body") == Some(cur),
+            "if" | "unless" | "while" | "until" | "for" | "if_modifier" | "unless_modifier"
+            | "while_modifier" | "until_modifier" => {
+                p.child_by_field_name("condition") != Some(cur)
+                    && p.child_by_field_name("value") != Some(cur)
+            }
+            "do_block" | "block" => p.id() == body.id() || runs_in_place(p, source),
+            // The call owning an in-place block, itself a statement.
+            "call" => {
+                p.child_by_field_name("block") == Some(cur)
+                    && p.parent().is_some_and(|g| {
+                        matches!(
+                            g.kind(),
+                            "body_statement" | "then" | "else" | "ensure" | "begin" | "block_body"
+                        )
+                    })
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        cur = p;
+    }
+    false
 }
 
 /// The block of `aggregate_failures`, `travel_to`, `each`, …: run in place.

@@ -26,18 +26,44 @@ pub fn analyze_csharp_tests(
         return;
     }
     let cx = Cs::new(root, source, h);
+    let in_test = |pos: usize, body: &Node<'_>| (body.start_byte()..body.end_byte()).contains(&pos);
+    // Stubbing outside every test (set-up, field initialisers) applies to
+    // all of them: decided once per stub, not once per test.
+    let outside = |list: &[(String, usize)]| -> Vec<bool> {
+        list.iter()
+            .map(|(_, pos)| !tests.iter().any(|o| in_test(*pos, &o.body)))
+            .collect()
+    };
+    let (stubs_outside, real_outside) = (outside(&cx.stubs), outside(&cx.real));
+    let members_outside: Vec<bool> = cx
+        .members
+        .iter()
+        .map(|(_, _, pos)| !tests.iter().any(|o| in_test(*pos, &o.body)))
+        .collect();
     for t in tests {
         let mut st = St::default();
-        let in_test =
-            |pos: usize, body: &Node<'_>| (body.start_byte()..body.end_byte()).contains(&pos);
-        st.stubbed = cx
-            .stubs
-            .iter()
-            .filter(|(_, pos)| {
-                in_test(*pos, &t.body) || !tests.iter().any(|o| in_test(*pos, &o.body))
-            })
-            .map(|(m, _)| m.clone())
+        let applies = |list: &[(String, usize)], out: &[bool]| -> BTreeSet<String> {
+            list.iter()
+                .zip(out)
+                .filter(|((_, pos), o)| **o || in_test(*pos, &t.body))
+                .map(|((m, _), _)| m.clone())
+                .collect()
+        };
+        let real = applies(&cx.real, &real_outside);
+        st.stubbed = applies(&cx.stubs, &stubs_outside)
+            .into_iter()
+            .filter(|m| !real.contains(m))
             .collect();
+        for r in &real {
+            st.spies.insert(r.clone(), BTreeSet::new());
+        }
+        for ((m, member, pos), o) in cx.members.iter().zip(&members_outside) {
+            if (*o || in_test(*pos, &t.body))
+                && let Some(set) = st.spies.get_mut(m)
+            {
+                set.insert(member.clone());
+            }
+        }
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
@@ -75,6 +101,28 @@ struct Cs<'a> {
     /// file: `m.Setup(…)`, `sub.Find(1).Returns(x)`,
     /// `A.CallTo(() => fake.Find(1)).Returns(x)`, `Mock.Of<T>(x => …)`.
     stubs: Vec<(String, usize)>,
+    /// Mocks made to run their real code (see [`collect_real`]) anywhere
+    /// in the file: where that applies, nothing they return is a stubbed
+    /// value.
+    real: Vec<(String, usize)>,
+    /// The members those stubs give behaviour: (mock, member, position).
+    members: Vec<(String, String, usize)>,
+    /// What [`Cs::seed_enclosing`] found for a class, by the class bodies
+    /// around the test and the mocks stubbed where it runs: computed once
+    /// per class, not once per test.
+    seeds: std::cell::RefCell<BTreeMap<SeedKey, Seed>>,
+}
+
+/// The class bodies around a test, and the mocks and spy members stubbed
+/// where it runs.
+type SeedKey = (Vec<usize>, BTreeSet<String>);
+
+/// The bindings a test starts from (see [`Cs::seed_enclosing`]).
+#[derive(Clone)]
+struct Seed {
+    env: BTreeMap<String, ValueOrigin>,
+    mocks: BTreeMap<String, String>,
+    holders: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -90,6 +138,9 @@ struct St<'a> {
     /// Mocks given behaviour where this test runs: in its own body, or
     /// outside every test (set-up methods, property initialisers).
     stubbed: BTreeSet<String>,
+    /// Spies (partial mocks running their real code) where this test runs,
+    /// with the members stubbed there: only those return stubbed values.
+    spies: BTreeMap<String, BTreeSet<String>>,
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
     flow: Flow<'a>,
@@ -460,6 +511,8 @@ impl<'a> Cs<'a> {
         let mut declared = BTreeSet::new();
         let mut production = BTreeSet::new();
         let mut stubs = Vec::new();
+        let mut real = Vec::new();
+        let mut members = Vec::new();
         for n in crate::analyzer::common::descendants(root) {
             match n.kind() {
                 "class_declaration"
@@ -501,10 +554,22 @@ impl<'a> Cs<'a> {
                 "invocation_expression" => {
                     let mut names = BTreeSet::new();
                     collect_stubbed(n, source, &mut names);
-                    stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
+                    // `m.Setup(…).CallBase()`: the stub runs the real
+                    // method; it gives no stubbed value.
+                    if !names.is_empty() && !chain_calls_base(n, source) {
+                        stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
+                        members.extend(
+                            stubbed_members(n, source)
+                                .into_iter()
+                                .map(|(r, m)| (r, m, n.start_byte())),
+                        );
+                    }
                 }
                 _ => {}
             }
+            let mut names = BTreeSet::new();
+            collect_real(n, source, &mut names);
+            real.extend(names.into_iter().map(|m| (m, n.start_byte())));
         }
         if h.production_indexed {
             production = h.production.clone();
@@ -515,6 +580,9 @@ impl<'a> Cs<'a> {
             h,
             production,
             stubs,
+            real,
+            members,
+            seeds: Default::default(),
         }
     }
 
@@ -522,7 +590,6 @@ impl<'a> Cs<'a> {
     /// methods assign to them: production objects and mocks the test can
     /// use. Anything else stays unknown.
     fn seed_enclosing(&self, test: Node<'_>, st: &mut St<'_>) {
-        let source = self.source;
         let mut classes = Vec::new();
         let mut cur = test.parent();
         while let Some(p) = cur {
@@ -531,7 +598,38 @@ impl<'a> Cs<'a> {
             }
             cur = p.parent();
         }
-        for list in classes.into_iter().rev() {
+        // The seed depends only on the classes and on which mocks and spy
+        // members are stubbed (a field read from a stubbed mock is a
+        // mocked value).
+        let mut behaviour = st.stubbed.clone();
+        for (spy, members) in &st.spies {
+            behaviour.insert(format!("\0{spy}"));
+            behaviour.extend(members.iter().map(|m| format!("\0{spy}.{m}")));
+        }
+        let key = (
+            classes.iter().map(|c| c.id()).collect::<Vec<_>>(),
+            behaviour,
+        );
+        if let Some(seed) = self.seeds.borrow().get(&key) {
+            st.env = seed.env.clone();
+            st.mocks = seed.mocks.clone();
+            st.holders = seed.holders.clone();
+            return;
+        }
+        self.seed_classes(&classes, st);
+        self.seeds.borrow_mut().insert(
+            key,
+            Seed {
+                env: st.env.clone(),
+                mocks: st.mocks.clone(),
+                holders: st.holders.clone(),
+            },
+        );
+    }
+
+    fn seed_classes(&self, classes: &[Node<'_>], st: &mut St<'_>) {
+        let source = self.source;
+        for &list in classes.iter().rev() {
             let mut w = list.walk();
             let members: Vec<Node<'_>> = list.named_children(&mut w).collect();
             for m in &members {
@@ -950,7 +1048,7 @@ impl<'a> Cs<'a> {
             return None;
         }
         (self.eval(r, st) == ValueOrigin::ProductionDerived)
-            .then(|| format!("{}.{name}", helpers::as_written(text(r, self.source))))
+            .then(|| format!("{}.{name}", receiver_as_written(text(r, self.source))))
     }
 
     fn record_unknown_assertion<'t>(&self, n: Node<'t>, st: &mut St<'t>)
@@ -1252,6 +1350,14 @@ impl<'a> Cs<'a> {
             } else {
                 target
             };
+            // A spy runs its real code except where a member is stubbed.
+            if let Some(members) = st.spies.get(&target) {
+                return if members.contains(name) {
+                    ValueOrigin::MockedProduction
+                } else {
+                    ValueOrigin::Unknown
+                };
+            }
             return if st.stubbed.contains(&target) {
                 ValueOrigin::MockedProduction
             } else {
@@ -1270,6 +1376,26 @@ impl<'a> Cs<'a> {
             _ => ValueOrigin::Unknown,
         }
     }
+}
+
+/// A receiver as written, on one line: whitespace dropped except the one
+/// space between two words (`new Calc()`, `await client`).
+fn receiver_as_written(t: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '@';
+    let mut out = String::new();
+    let mut gap = false;
+    for c in t.chars() {
+        if c.is_whitespace() {
+            gap = true;
+            continue;
+        }
+        if gap && out.chars().last().is_some_and(word) && word(c) {
+            out.push(' ');
+        }
+        gap = false;
+        out.push(c);
+    }
+    out.replace("?.", ".")
 }
 
 fn is_library_type(name: &str) -> bool {
@@ -1323,26 +1449,187 @@ fn collect_stubbed(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
         }
         "Of" if recv.is_some_and(|r| text(r, source) == "Mock") && !args_of(n).is_empty() => {
             // `var repo = Mock.Of<IRepo>(r => r.Find(1) == user)`.
-            let mut p = n.parent();
-            while let Some(x) = p {
-                if x.kind() == "variable_declarator" {
-                    if let Some(name) = x.child_by_field_name("name") {
-                        out.insert(text(name, source).to_string());
+            out.extend(bound_name(n, source));
+        }
+        _ => {}
+    }
+}
+
+/// True when the stubbing chain around `n` makes the stub run the real
+/// method (`m.Setup(…).CallBase()`, `A.CallTo(…).CallsBaseMethod()`).
+fn chain_calls_base(n: Node<'_>, source: &str) -> bool {
+    let mut top = n;
+    while let Some(p) = top.parent().filter(|p| {
+        matches!(
+            p.kind(),
+            "member_access_expression" | "invocation_expression"
+        )
+    }) {
+        top = p;
+    }
+    crate::analyzer::common::descendants(top)
+        .into_iter()
+        .any(|d| {
+            matches!(
+                inv_parts(d, source),
+                Some((
+                    "CallBase" | "CallsBaseMethod" | "CallsWrappedMethod",
+                    Some(_)
+                ))
+            )
+        })
+}
+
+/// The members a stubbing call gives behaviour, with the mock they belong
+/// to: `m.Setup(x => x.Find(1))`, `sub.Find(1).Returns(x)`,
+/// `A.CallTo(() => fake.Find(1)).Returns(x)`.
+fn stubbed_members(n: Node<'_>, source: &str) -> Vec<(String, String)> {
+    let Some((name, Some(recv))) = inv_parts(n, source) else {
+        return Vec::new();
+    };
+    // The member a lambda (`x => x.Find(1)`) or an expression reaches.
+    let member_of = |e: Node<'_>| -> Option<String> {
+        match e.kind() {
+            "invocation_expression" => inv_parts(e, source).map(|(m, _)| m.to_string()),
+            "member_access_expression" => e
+                .child_by_field_name("name")
+                .map(|x| simple_name(x, source).to_string()),
+            _ => None,
+        }
+    };
+    let mut out = Vec::new();
+    match name {
+        "Setup" | "SetupGet" | "SetupSequence" | "SetupProperty" => {
+            if let Some(root) = root_ident(recv, source) {
+                for a in args_of(n) {
+                    if let Some(b) = a.child_by_field_name("body").and_then(member_of) {
+                        out.push((root.clone(), b));
                     }
-                    break;
                 }
-                if x.kind() == "assignment_expression" {
-                    if let Some(name) = x
-                        .child_by_field_name("left")
-                        .and_then(|l| plain_name(l, source))
-                    {
-                        out.insert(name);
-                    }
-                    break;
-                }
-                p = x.parent();
             }
         }
+        "Returns" | "ReturnsAsync" | "ReturnsForAnyArgs" | "ReturnsLazily" => {
+            if let Some(("CallTo", Some(a))) = inv_parts(recv, source)
+                && text(a, source) == "A"
+            {
+                for l in args_of(recv) {
+                    if let Some(b) = l.child_by_field_name("body")
+                        && let Some(m) = member_of(b)
+                        && let Some(root) = b
+                            .child_by_field_name("function")
+                            .or_else(|| b.child_by_field_name("expression"))
+                            .and_then(|f| f.child_by_field_name("expression").or(Some(f)))
+                            .and_then(|r| root_ident(r, source))
+                    {
+                        out.push((root, m));
+                    }
+                }
+            } else if let (Some(m), Some(root)) = (member_of(recv), root_ident(recv, source)) {
+                out.push((root, m));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The local, field or property the value around `n` is bound to.
+fn bound_name(n: Node<'_>, source: &str) -> Option<String> {
+    let mut p = n.parent();
+    while let Some(x) = p {
+        match x.kind() {
+            "variable_declarator" => {
+                return x
+                    .child_by_field_name("name")
+                    .map(|name| text(name, source).to_string());
+            }
+            "assignment_expression" => {
+                return x
+                    .child_by_field_name("left")
+                    .and_then(|l| plain_name(l, source));
+            }
+            "expression_statement" | "block" | "declaration_list" => return None,
+            _ => p = x.parent(),
+        }
+    }
+    None
+}
+
+/// Mocks made to run the real code of the class they stand in for:
+/// `Substitute.ForPartsOf<T>()`, `Substitute.ForTypeForwardingTo<I, T>()`,
+/// `new Mock<T> { CallBase = true }`, `m.CallBase = true`,
+/// `m.Setup(…).CallBase()`, `A.CallTo(…).CallsBaseMethod()`,
+/// `A.Fake<T>(o => o.CallsBaseMethods())`. They are spies: what they return
+/// is not a stubbed value.
+fn collect_real(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+    match n.kind() {
+        "object_creation_expression" => {
+            if is_holder_creation(n, source)
+                && n.child_by_field_name("initializer")
+                    .is_some_and(|i| text(i, source).contains("CallBase"))
+            {
+                out.extend(bound_name(n, source));
+            }
+        }
+        "assignment_expression" => {
+            if let Some(l) = n.child_by_field_name("left")
+                && l.kind() == "member_access_expression"
+                && l.child_by_field_name("name")
+                    .is_some_and(|x| text(x, source) == "CallBase")
+                && let Some(r) = l
+                    .child_by_field_name("expression")
+                    .and_then(|e| root_ident(e, source))
+            {
+                out.insert(r);
+            }
+        }
+        "invocation_expression" => match inv_parts(n, source) {
+            Some(("ForPartsOf" | "ForTypeForwardingTo", Some(r)))
+                if text(r, source) == "Substitute" =>
+            {
+                out.extend(bound_name(n, source));
+            }
+            Some(("CallsBaseMethods", _)) => {
+                // `A.Fake<T>(o => o.CallsBaseMethods())`.
+                let mut p = n.parent();
+                while let Some(x) = p {
+                    if matches!(inv_parts(x, source), Some(("Fake", Some(_)))) {
+                        out.extend(bound_name(x, source));
+                        break;
+                    }
+                    p = x.parent();
+                }
+            }
+            Some(("CallBase" | "CallsBaseMethod" | "CallsWrappedMethod", Some(r))) => {
+                let mut names = BTreeSet::new();
+                // The receiver chain's stubbing: `m.Setup(…)`,
+                // `A.CallTo(() => fake.F())`, `sub.When(…)`.
+                let mut cur = Some(r);
+                while let Some(c) = cur.filter(|c| c.kind() == "invocation_expression") {
+                    if let Some(("CallTo", Some(a))) = inv_parts(c, source)
+                        && text(a, source) == "A"
+                    {
+                        for l in args_of(c) {
+                            for d in crate::analyzer::common::descendants(l) {
+                                if let Some((_, Some(rr))) = inv_parts(d, source)
+                                    && let Some(root) = root_ident(rr, source)
+                                {
+                                    names.insert(root);
+                                }
+                            }
+                        }
+                    }
+                    cur = inv_parts(c, source).and_then(|(_, r)| r);
+                }
+                if names.is_empty()
+                    && let Some(root) = root_ident(r, source)
+                {
+                    names.insert(root);
+                }
+                out.extend(names);
+            }
+            _ => {}
+        },
         _ => {}
     }
 }
@@ -1374,10 +1661,19 @@ fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                     .child_by_field_name("operator")
                     .map(|o| text(o, source))
                     .unwrap_or("=");
-                if (op != "=" || in_lambda)
-                    && let Some(r) = n
-                        .child_by_field_name("left")
-                        .and_then(|l| root_ident(l, source))
+                // An assignment the statement walk does not follow: in a
+                // local function, inside an expression
+                // (`_ = ok || (hit = true)`), or to a tuple (`(a, b) = …`).
+                let left = n.child_by_field_name("left");
+                if left.is_some_and(|l| l.kind() == "tuple_expression") {
+                    for d in crate::analyzer::common::descendants(left.unwrap()) {
+                        if d.kind() == "identifier" {
+                            out.insert(text(d, source).to_string());
+                        }
+                    }
+                }
+                if (op != "=" || in_lambda || !assigned_in_place(n, body, source))
+                    && let Some(r) = left.and_then(|l| root_ident(l, source))
                 {
                     out.insert(r);
                 }
@@ -1419,6 +1715,57 @@ fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
         for c in n.children(&mut w) {
             stack.push((c, nested, assert));
         }
+    }
+}
+
+/// True when the assignment `n` is an expression statement the statement
+/// walk of `body` reaches: every node between them is a block, a branch,
+/// loop, `try`, `using` or `switch` statement, or the in-place lambda of an
+/// `Assert.Multiple` statement. A local function, any other lambda and any
+/// enclosing expression are not followed.
+fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
+    let Some(mut cur) = n.parent().filter(|p| p.kind() == "expression_statement") else {
+        return false;
+    };
+    loop {
+        if cur.id() == body.id() {
+            return true;
+        }
+        let Some(p) = cur.parent() else {
+            return false;
+        };
+        let ok = match p.kind() {
+            "block"
+            | "if_statement"
+            | "for_statement"
+            | "foreach_statement"
+            | "while_statement"
+            | "do_statement"
+            | "lock_statement"
+            | "checked_statement"
+            | "unsafe_statement"
+            | "fixed_statement"
+            | "using_statement"
+            | "switch_section"
+            | "switch_body"
+            | "switch_statement"
+            | "try_statement"
+            | "catch_clause"
+            | "finally_clause"
+            | "expression_statement" => true,
+            "lambda_expression" | "anonymous_method_expression" => runs_in_place(p, source),
+            "argument" | "argument_list" => is_lambda(cur) || cur.kind() == "argument",
+            "invocation_expression" => {
+                cur.kind() == "argument_list"
+                    && p.parent()
+                        .is_some_and(|g| g.kind() == "expression_statement")
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        cur = p;
     }
 }
 

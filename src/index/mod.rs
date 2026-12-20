@@ -1961,6 +1961,8 @@ fn is_test_support(input: &IndexInput<'_>) -> bool {
                 | "testdata"
                 | "testlib"
                 | "testsupport"
+                // Gradle's `src/testFixtures/…`.
+                | "testfixtures"
         )
     }) {
         return true;

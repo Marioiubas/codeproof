@@ -72,9 +72,33 @@ pub fn parse_guarded(
     parser
         .set_language(&language.ts_language())
         .map_err(|e| format!("cannot load the {} grammar: {e}", language.display_name()))?;
-    let tree = parser
-        .parse(source, None)
-        .ok_or_else(|| "the parser gave up on this file".to_string())?;
+    // A grammar's external scanner can stop making progress on malformed
+    // input (tree-sitter-kotlin-ng on some files with U+FFFD) while its
+    // memory grows without bound: the parse gets a time budget, generous
+    // for any real file, and a file that exceeds it is reported unanalysed.
+    let budget = parse_budget(source.len());
+    let started = std::time::Instant::now();
+    let mut over_budget = false;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        over_budget = started.elapsed() > budget;
+        over_budget
+    };
+    let bytes = source.as_bytes();
+    let tree = parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
+    );
+    let tree = match tree {
+        Some(t) => t,
+        None if over_budget => {
+            return Err(format!(
+                "the parser did not finish within {} s (malformed input the grammar cannot recover from)",
+                budget.as_secs()
+            ));
+        }
+        None => return Err("the parser gave up on this file".to_string()),
+    };
     let depth = tree_depth(tree.root_node(), MAX_TREE_DEPTH);
     if depth > MAX_TREE_DEPTH {
         return Err(format!(
@@ -82,6 +106,12 @@ pub fn parse_guarded(
         ));
     }
     Ok(tree)
+}
+
+/// The time a file of `len` bytes may take to parse: a few seconds, and a
+/// second more per 100 KB (real files parse at several MB/s).
+pub fn parse_budget(len: usize) -> std::time::Duration {
+    std::time::Duration::from_millis(3_000 + (len / 100) as u64)
 }
 
 /// Stack size for threads that run the analyzers (virtual memory; only the
