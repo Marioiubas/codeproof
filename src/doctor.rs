@@ -1,6 +1,5 @@
 use crate::config::CodeProofConfig;
 use crate::language::Language;
-use crate::model::FindingKind;
 use anyhow::Result;
 use owo_colors::OwoColorize;
 use serde::Serialize;
@@ -281,50 +280,54 @@ pub fn render_doctor_terminal(report: &DoctorReport) -> String {
     out
 }
 
-/// Renders detailed documentation and examples for a rule ID (`CP001`..`CP014`, `CP101`) or `all`.
+/// Renders the documentation and examples of one rule (by id or slug) or
+/// of `all`, from the rule registry.
 pub fn render_rule_explanation(rule: &str) -> Result<String> {
-    let key = rule.trim().to_ascii_lowercase();
-    if key == "all" {
+    if rule.trim().eq_ignore_ascii_case("all") {
         let mut out = format!("{}\n\n", "CodeProof Rules Reference".bold());
-        for kind in FindingKind::all() {
-            out.push_str(&format_single_rule(*kind));
+        for r in crate::rules::RULES {
+            out.push_str(&format_rule(r));
             out.push('\n');
         }
-        out.push_str(&format_mutant_rule());
         return Ok(out);
     }
-
-    if key == "cp101" || key == "surviving_mutant" {
-        return Ok(format_mutant_rule());
+    match crate::rules::lookup(rule) {
+        Some(r) => Ok(format_rule(r)),
+        None => anyhow::bail!(
+            "Unknown rule `{rule}`. Try {}, or `all`.",
+            crate::rules::id_summary()
+        ),
     }
-
-    for kind in FindingKind::all() {
-        if key == kind.rule_id().to_ascii_lowercase() || key == kind.slug() {
-            return Ok(format_single_rule(*kind));
-        }
-    }
-
-    anyhow::bail!("Unknown rule `{rule}`. Try `CP001`..`CP014`, `CP101`, or `all`.")
 }
 
-fn format_single_rule(kind: FindingKind) -> String {
-    format!(
-        "{} {}  [{}]\n  Slug       : {}\n  Suppress   : // codeproof:ignore[{}]\n  Fix        : {}\n\n  Bad:\n    {}\n\n  Good:\n    {}\n",
-        kind.rule_id().cyan().bold(),
-        kind.label().bold(),
-        kind.default_severity().label(),
-        kind.slug(),
-        kind.slug(),
-        kind.remediation(),
-        kind.example_bad().replace('\n', "\n    "),
-        kind.example_good().replace('\n', "\n    "),
-    )
+fn indent(s: &str) -> String {
+    s.replace('\n', "\n    ")
 }
 
-fn format_mutant_rule() -> String {
-    format!(
-        "{} {}  [WARNING]\n  Meaning    : An AST-guided mutation in production code was not killed by any test.\n  Fix        : Add a boundary or behavioral test asserting the exact condition or branch.\n\n  Example:\n    `password.len() >= 8` mutated to `password.len() > 8` survives if no test passes an 8-char password.\n",
-        "CP101".cyan().bold(),
-        "Surviving Mutant".bold()
-    )
+fn format_rule(r: &crate::rules::Rule) -> String {
+    let mut out = format!(
+        "{} {}  [{}]\n  Slug       : {}\n  Evidence   : {}\n  Languages  : {}\n",
+        r.id.cyan().bold(),
+        r.name.bold(),
+        r.severity.label().to_ascii_uppercase(),
+        r.slug,
+        r.evidence.label(),
+        r.languages_text(),
+    );
+    if r.suppressible() {
+        out.push_str(&format!(
+            "  Suppress   : // codeproof:ignore[{}] (on the line or the line above)\n",
+            r.slug
+        ));
+    }
+    out.push_str(&format!(
+        "  Detects    : {}\n  Meaning    : {}\n  Fix        : {}\n  Limits     : {}\n\n  Bad:\n    {}\n\n  Good:\n    {}\n",
+        r.detects,
+        r.rationale,
+        r.remediation,
+        r.false_positives,
+        indent(r.example_bad),
+        indent(r.example_good),
+    ));
+    out
 }

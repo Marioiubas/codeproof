@@ -1,0 +1,53 @@
+{
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/approval.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A signed approval for changes to protected paths.\n\nVersion 2 (v0.23) binds the approval to the content of every protected\nfile it covers, to the approver's name and to an expiry, so it can be\nreplayed neither for different bytes at the same paths nor after it\nlapses. Version 1 approvals bind path names only and are refused unless\nthe policy sets `[protect] accept_v1_approvals = true`.",
+  "properties": {
+    "approved_by": {
+      "type": "string"
+    },
+    "changes_digest": {
+      "description": "v1: `sha256:` over the sorted protected paths. v2: `sha256:` over one\n`path<TAB>sha256:<hex>` (or `path<TAB>deleted`) line per protected path.",
+      "type": "string"
+    },
+    "expires_at": {
+      "description": "The approval is void after this instant (v2 only; required there).",
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "key_id": {
+      "type": "string"
+    },
+    "policy_digest": {
+      "type": "string"
+    },
+    "signature_hex": {
+      "type": "string"
+    },
+    "version": {
+      "default": 1,
+      "description": "Format version; approvals written before v0.23 carry none and are v1.",
+      "enum": [
+        1,
+        2
+      ],
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "policy_digest",
+    "changes_digest",
+    "approved_by",
+    "key_id",
+    "signature_hex"
+  ],
+  "title": "Approval",
+  "type": "object",
+  "x-codeproof-version": "2",
+  "x-codeproof-version-field": "version"
+}

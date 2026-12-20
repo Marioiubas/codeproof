@@ -15,7 +15,9 @@ use globset::{Glob, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum OnInconclusive {
     /// Hand the decision to a person (exit 3).
@@ -28,7 +30,9 @@ pub enum OnInconclusive {
 /// How the statistical checks of one decision are corrected for being
 /// many: without a correction, the chance that some null check passes by
 /// luck grows with the number of checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Multiplicity {
     /// Each check is judged at its own interval's level.
@@ -53,9 +57,16 @@ impl Multiplicity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The policy format version this release reads and writes.
+pub const POLICY_SCHEMA_VERSION: &str = "1";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyMeta {
+    /// The policy format's version (0.35). Absent means 1; any other major
+    /// version is refused by name rather than read with a guessed meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<String>,
     pub name: String,
     #[serde(default = "default_version")]
     pub version: String,
@@ -95,7 +106,7 @@ fn one() -> usize {
     1
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub id: String,
@@ -137,7 +148,7 @@ pub struct Rule {
 }
 
 /// Paths a change under evaluation may not modify without separate approval.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Protect {
     #[serde(default)]
@@ -148,7 +159,7 @@ pub struct Protect {
     pub accept_v1_approvals: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub policy: PolicyMeta,
@@ -188,6 +199,14 @@ impl Policy {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(v) = &self.policy.schema_version {
+            let major = v.trim().split('.').next().unwrap_or_default();
+            if major != POLICY_SCHEMA_VERSION {
+                anyhow::bail!(
+                    "[policy].schema_version {v:?} is not supported: this CodeProof reads policy schema version {POLICY_SCHEMA_VERSION}"
+                );
+            }
+        }
         if self.policy.name.trim().is_empty() {
             anyhow::bail!("[policy].name must not be empty");
         }
@@ -244,7 +263,7 @@ impl Policy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RuleOutcome {
     Satisfied,
@@ -252,7 +271,7 @@ pub enum RuleOutcome {
     Unresolved,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuleResult {
     pub rule: String,
     pub outcome: RuleOutcome,
@@ -265,7 +284,7 @@ pub struct RuleResult {
 }
 
 /// One statistical comparison after the decision-wide correction.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Adjustment {
     pub check: String,
     pub metric: String,

@@ -1,0 +1,38 @@
+{
+  "schema": "codeproof-fleet/1",
+  "generated_at": "2026-12-20T03:36:47.272865979Z",
+  "repositories": [
+    {
+      "name": "r1",
+      "directory": "/tmp/tmp.bAf0fNjC6u/fleet/r1",
+      "latest": {
+        "generated_at": "2026-12-20T03:36:47.163070234Z",
+        "file": "/tmp/tmp.bAf0fNjC6u/fleet/r1/acceptance-report.json",
+        "verdict": "fail",
+        "checks": 8,
+        "passed": 3,
+        "pass_rate": 0.375,
+        "integrity": "unverified"
+      },
+      "trend": [
+        "fail"
+      ],
+      "pass_rate_change": null,
+      "history": [
+        {
+          "generated_at": "2026-12-20T03:36:47.163070234Z",
+          "file": "/tmp/tmp.bAf0fNjC6u/fleet/r1/acceptance-report.json",
+          "verdict": "fail",
+          "checks": 8,
+          "passed": 3,
+          "pass_rate": 0.375,
+          "integrity": "unverified"
+        }
+      ],
+      "skipped": []
+    }
+  ],
+  "summary": {
+    "fail": 1
+  }
+}

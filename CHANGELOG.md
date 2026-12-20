@@ -1,9 +1,53 @@
 # Changelog
 
-## [0.35.0] - Unreleased
+## [0.35.0] - 2026-12-20
+
+One rule registry, frozen contracts. Everything CodeProof promises other programs is now written down once, versioned and tested for compatibility. See [DEPRECATION.md](DEPRECATION.md) for how these contracts may change.
 
 ### Added
 - **`--exec-mode brokered`** (`ExecutionMode::Brokered`, `broker_exec`): repository commands run through the Sandbox broker's `broker.exec/v1` contract on a copy of the tree without `.git`, with egress only to the egress ids in `CODEPROOF_BROKER_NETWORK`. Fails closed: a missing broker, a missing sandbox layer, a refusal or an unreadable result is an error, never a test result or a fallback. Per-test `NODE_V8_COVERAGE` collection is refused in this mode. See `docs/BROKERED_EXECUTION.md`.
+- **Rule registry** (`src/rules.rs`): one entry per rule holds its id, slug, name, severity, evidence kind, languages, what it detects, why it matters, the fix, bad and good examples, and known false positives.
+  - The README rule table, `explain`, the new [docs/RULES.md](docs/RULES.md) and SARIF rule metadata are all generated from it.
+  - `codeproof rules` lists the rules (`--format json|markdown`); `codeproof rules --sync-docs . --check` exits 1 when a generated file was edited by hand or is stale, and the test suite runs it.
+  - `explain` shows languages, evidence kind and limits, and accepts a slug as well as an id.
+- **JSON Schemas** (draft 2020-12) for every artifact, generated from the Rust types and committed under [`schemas/`](schemas/):
+  - verification report, acceptance report, decision, policy, approval v2, pack manifest, pack bundle, transparency-log entry and checkpoint, fleet report, Intelligence OS envelope.
+  - `codeproof schema --list` names each artifact, the field carrying its version and the current version; `codeproof schema <NAME>` prints one; `codeproof schema --write schemas --check` exits 1 when a committed schema no longer matches its type.
+- **Version checks on load.** A verification report, acceptance report or decision whose `schema_version` has a different major (or `0.minor` before 1.0), or is newer than this release writes, is refused with a message naming that version, instead of being read with guessed meanings or reported as tampered. Policies and pack manifests may state `schema_version = "1"` (in `[policy]` and `[pack]`); another major is refused. An envelope with an unknown `detail.spec` fails validation by name.
+  - A transparency log holding a decision or approval in a newer format is refused by name by every reader (`gate --log`, `check-decision --log`, `fleet report --log`, `audit verify-log`, `audit export`), instead of the record being skipped with its layer floors, anchors and revocations.
+- **Compatibility fixtures** (`fixtures/compat/<release>/`): one artifact of every kind written by releases 0.23, 0.27, 0.31, 0.32, 0.33, 0.34 and 0.35, with the public keys that signed them. The suite loads each through the real loaders and commands, verifies old decision signatures, and validates each against the current schema.
+- **Exit codes** are a contract: [docs/EXIT_CODES.md](docs/EXIT_CODES.md) has a row for every command. The suite checks that every command has a row and exits 2 on a bad argument, and runs scenarios for most listed codes.
+- [DEPRECATION.md](DEPRECATION.md): anything deprecated keeps working, with a warning, for at least two minor releases, and is removed only at a release the changelog names.
+- 12 tests (CP-63). Of 16 mutants of the new checks and fixes, all are caught; two were caught only after the tests were strengthened (the library default envelope version, and a newer approval in a log).
+
+### Changed
+- The verification report format is `0.8.1`: `execution_mode` may be `brokered`. Under the new versioning rule a new value is a new version; 0.8.0 reports still load.
+- `export intelos` writes envelope detail **v1** (`intelligence.os/evidence/v1`) by default. `--detail v1beta1` and `--detail v1alpha1` still work, with a deprecation warning on stderr; both may be removed in 0.37 at the earliest.
+  - v1 validates each check's evidence, so a report with a passing statistical check that has no `n`, interval and method (or a non-formal check claiming "proven") is now refused with exit 2 where the old default exported it. CodeProof's own evaluators always record these; a hand-written or imported report may not. Fix the report, or pass `--detail v1alpha1` meanwhile.
+- **Library:** `accept::intelos::ExportOptions::v1beta1: bool` is replaced by `detail: DetailVersion`, and `ExportOptions::default()` now means v1.
+- A policy or pack manifest that states the new `schema_version` cannot be read by 0.34 or earlier (they reject unknown fields). Leave it out while older releases must read the file.
+- SARIF rule metadata comes from the registry: it now lists `CP016` and `CP017`, which were missing, and every rule's `name` is its slug (previously `CP100` and `CP101` were named `UnanalysedFile` and `SurvivingMutant`). Rules carry `fullDescription`, `help` with the fix, and `properties` (slug, evidence kind, tags).
+- `codeproof::index`, `codeproof::signer` and `codeproof::workspace` are `#[doc(hidden)]`: they are internals, not part of the supported library surface. The crate documentation lists the supported modules, now including `rules` and `schemas`.
+- CI's semver job compares a pull request with the latest release tag instead of the base commit.
+
+### Fixed (debug pass, before release)
+- A log holding a decision in a newer format was read with that decision silently skipped, so `gate --log` lost its layer-rollback floor, `fleet --log` its anchors, and `audit export` guessed the record's meaning. Logs are now refused by name (above).
+- A newer minor format version (1.1.0) was accepted, but readers recompute digests from the fields they know, so an intact record with a new field would have been reported as tampered. Newer versions are now refused by name; DEPRECATION.md rule 4 says why.
+- Schemas said less than the loaders check: version fields now carry the versions each reader accepts (a pattern, a constant or an enum), the envelope requires `detail`, a non-blank subject and a known `detail.spec`, and the policy schema accepts `min_level = "proven"`, the alias the loader reads as `confirmed`.
+- The Backstage plugin's fleet schema required fields that 0.32 and 0.33 fleet reports lack; they are optional there now, as in the Rust type and in `schemas/fleet-report.schema.json`.
+- `explain` and docs/RULES.md offered `codeproof:ignore[...]` for CP010, CP011 and CP014, whose findings are never suppressed inline; they no longer do, and the others say a suppression may sit on the line or the line above.
+- `schema --write DIR` with a stray `*.schema.json` printed "Wrote" without changing it, while `--check` kept failing; both now exit 2 naming the file. `rules --sync-docs` reads a CRLF README (and keeps its line endings) and refuses a README with two generated blocks instead of checking only the first.
+- A panic exited 101; it now exits 2, the documented code for an internal error.
+- `schema --list` titles named commands that do not exist (`accept`, `export --to`).
+
+### Fixed
+- `explain` with an unknown rule listed `CP001`..`CP014`; it now names the real range.
+- A v0.34 deadline test used a one-file project that could finish inside its 1 ms deadline under load, failing CI intermittently; it uses a larger project.
+- The first 0.35 CI run failed on Linux, macOS and the GitHub Action self-check: `.gitignore` ignores `*.pem`, so the compatibility fixtures' public verification keys never reached the repository and the 0.23 artifacts could not be verified. The original public keys that made those signatures are now tracked (`!/fixtures/compat/*/*.pub.pem`; private keys stay ignored); no signature was regenerated. A new test fails if git ignores any compat fixture or if a fixture holds a private key.
+
+### Deviations
+- Version fields keep their frozen names (`schema`, `version`, `detail.spec`) rather than all being renamed `schema_version`: renaming would break every existing reader. `codeproof schema --list` and each schema's `x-codeproof-version-field` name the field.
+- v1alpha1 is deprecated, not removed: under the new policy it must warn for two minor releases first.
 
 ## [0.34.0] - 2026-12-18
 

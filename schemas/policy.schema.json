@@ -1,0 +1,330 @@
+{
+  "$defs": {
+    "EvidenceKind": {
+      "description": "What kind of evidence a check is. See `ROADMAP.md` §1.",
+      "oneOf": [
+        {
+          "const": "static",
+          "description": "A pattern is present or absent in code or configuration as written.",
+          "type": "string"
+        },
+        {
+          "const": "observed",
+          "description": "These specific executions behaved this way.",
+          "type": "string"
+        },
+        {
+          "const": "statistical",
+          "description": "An estimate over samples, with a confidence interval.",
+          "type": "string"
+        },
+        {
+          "const": "judgment",
+          "description": "An assessment by human reviewers or a calibrated judge.",
+          "type": "string"
+        },
+        {
+          "const": "formal",
+          "description": "A property holds for all inputs within a stated model. Only formal\nverification adapters produce it.",
+          "type": "string"
+        }
+      ]
+    },
+    "EvidenceLevel": {
+      "description": "How strong the evidence behind a requirement is, weakest to strongest.\n\n* `traced`: mapped tests exist and the suite passed, but individual tests\n  were not observed (the runner's output names no tests).\n* `tested`: every mapped test was observed running and passing.\n* `confirmed`: tested, and an oracle check confirmed the tests can fail:\n  mutants in the mapped code were killed with none surviving, or the\n  requirement's behavioural contracts all passed.\n\nEvery level is empirical evidence from observed executions. None of them is\na proof of correctness; the name `proven` is reserved for future formal\nverification adapters. `proven` in old configs and reports is read as\n`confirmed`.",
+      "enum": [
+        "none",
+        "traced",
+        "tested",
+        "confirmed",
+        "proven"
+      ],
+      "type": "string"
+    },
+    "Multiplicity": {
+      "description": "How the statistical checks of one decision are corrected for being\nmany: without a correction, the chance that some null check passes by\nluck grows with the number of checks.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Each check is judged at its own interval's level.",
+          "type": "string"
+        },
+        {
+          "const": "holm",
+          "description": "Holm's step-down procedure: the family-wise error rate (the chance\nthat any null check passes) stays at or below `family_alpha`.",
+          "type": "string"
+        },
+        {
+          "const": "by",
+          "description": "Benjamini–Yekutieli: the false discovery rate stays at or below\n`family_alpha` under any dependence between checks. Weaker than\nHolm: some null checks may pass.",
+          "type": "string"
+        }
+      ]
+    },
+    "OnInconclusive": {
+      "oneOf": [
+        {
+          "const": "escalate",
+          "description": "Hand the decision to a person (exit 3).",
+          "type": "string"
+        },
+        {
+          "const": "block",
+          "description": "Treat unresolved evidence as a block (exit 1).",
+          "type": "string"
+        }
+      ]
+    },
+    "PolicyMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "family_alpha": {
+          "default": null,
+          "description": "Family error rate for `multiplicity` (default 0.05).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "multiplicity": {
+          "$ref": "#/$defs/Multiplicity",
+          "default": "none",
+          "description": "Correction across every statistical threshold comparison in one\ndecision (`none`, `holm` or `by`)."
+        },
+        "name": {
+          "type": "string"
+        },
+        "on_inconclusive": {
+          "$ref": "#/$defs/OnInconclusive",
+          "default": "escalate"
+        },
+        "require_all_checks_pass": {
+          "default": false,
+          "description": "Also require every check in the reports to pass, not only those the\nrules select.",
+          "type": "boolean"
+        },
+        "require_signed_evidence": {
+          "default": false,
+          "description": "Every evidence report must carry a seal signed by the key the gate\nis given with `--evidence-key`; anything else blocks.",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "description": "The policy format's version (0.35). Absent means 1; any other major\nversion is refused by name rather than read with a guessed meaning.",
+          "pattern": "^\\s*1(\\.[0-9]+)*\\s*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "serial": {
+          "description": "Monotonic release number of a policy layer (v0.33). The gate refuses\na layer older than `--min-layer-version` or than the highest serial\nits transparency log has recorded for that layer, so an old signed\nlayer cannot be replayed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subjects": {
+          "default": [],
+          "description": "Subject kinds this policy accepts; empty accepts any.",
+          "items": {
+            "$ref": "#/$defs/SubjectKind"
+          },
+          "type": "array"
+        },
+        "version": {
+          "default": "1",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Protect": {
+      "additionalProperties": false,
+      "description": "Paths a change under evaluation may not modify without separate approval.",
+      "properties": {
+        "accept_v1_approvals": {
+          "default": false,
+          "description": "Accept pre-v0.23 approvals, which bind path names but not content,\napprover or expiry. Off by default.",
+          "type": "boolean"
+        },
+        "paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Rule": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "description": "Glob over check ids, e.g. `requirement.*` or `model.accuracy`.",
+          "type": "string"
+        },
+        "description": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kinds": {
+          "default": [],
+          "description": "Evidence kinds this rule accepts; empty accepts any kind.",
+          "items": {
+            "$ref": "#/$defs/EvidenceKind"
+          },
+          "type": "array"
+        },
+        "max": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "metric": {
+          "default": null,
+          "description": "Measurement or estimate metric to compare. Without it the rule\nrequires each matched check's verdict to be PASS.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "min": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min_agreement": {
+          "default": null,
+          "description": "Judgment evidence from an LLM judge needs at least this agreement\n(Cohen's kappa) with human labels.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min_checks": {
+          "default": 1,
+          "description": "At least this many checks must match (missing evidence is unresolved).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_confidence": {
+          "default": null,
+          "description": "Statistical evidence must use at least this confidence level.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum software evidence level (`traced`, `tested`, `confirmed`)."
+        },
+        "min_n": {
+          "default": null,
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "min_trials": {
+          "default": null,
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubjectKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only consider checks from reports about this kind of subject."
+        }
+      },
+      "required": [
+        "id",
+        "checks"
+      ],
+      "type": "object"
+    },
+    "SubjectKind": {
+      "description": "What is being accepted.",
+      "enum": [
+        "software",
+        "model",
+        "agent",
+        "dataset",
+        "infrastructure"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/policy.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "policy": {
+      "$ref": "#/$defs/PolicyMeta"
+    },
+    "protect": {
+      "$ref": "#/$defs/Protect",
+      "default": {
+        "accept_v1_approvals": false,
+        "paths": []
+      }
+    },
+    "rules": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Rule"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "policy"
+  ],
+  "title": "Policy",
+  "type": "object",
+  "x-codeproof-version": "1",
+  "x-codeproof-version-field": "policy.schema_version"
+}

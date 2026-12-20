@@ -1,0 +1,69 @@
+{
+  "source": "codeproof",
+  "subject": "release:demo-auth@8d34ed4f160b5a7de218db6e6eeb101d6364fe26",
+  "kind": "release_policy",
+  "status": "inconclusive",
+  "title": "CodeProof gate: ACCEPT under policy compat v1.0.0 (exported as inconclusive: policy digest not pinned)",
+  "detail": {
+    "binds": {
+      "files": {
+        "/tmp/cpcompat/0.23.0/acceptance-report.json": "1b0c15a98ebbfac30f6ae81e48d616e328fb2e2e617eab603356578f5cae9630",
+        "/tmp/cpcompat/0.23.0/policy.toml": "27e4e4834a0a8c140d0e60d80a6e36036f30676999d2c9adba3d1e3dd95590a7",
+        "/tmp/cpcompat/0.23.0/verification-report.json": "0c5c6151d3879911b880cd1c75761705669e192cf5f83acbc7f0adc75582b066"
+      }
+    },
+    "checks": [
+      {
+        "evidence": [
+          "tests.suite"
+        ],
+        "reasons": [],
+        "requirement": "suite",
+        "status": "pass"
+      }
+    ],
+    "decision": "ACCEPT",
+    "decision_sha256": "4d67cc52fd36b97c2579b0a314410c287c1a77f3c31e5cb11a9d562c5cfba80e",
+    "generated_at": "2026-12-20T03:36:44.80136186Z",
+    "limitations": [
+      "policy digest was not pinned (--policy-digest): the policy file is trusted as found",
+      "/tmp/cpcompat/0.23.0/acceptance-report.json is unverified: the acceptance report carries no seal (`codeproof accept seal`)",
+      "not bound to a git commit (no --repo): Intelligence OS cannot mark this record stale when the code changes",
+      "the decision signature was not verified at export (no --verify-key); Intelligence OS does not verify it"
+    ],
+    "policy": {
+      "id": "compat",
+      "sha256": "27e4e4834a0a8c140d0e60d80a6e36036f30676999d2c9adba3d1e3dd95590a7",
+      "version": "1.0.0"
+    },
+    "protection": {
+      "approved_by": "reviewer",
+      "approver_key_id": "4f792051e1ab50d1",
+      "changed_paths_checked": true,
+      "changed_paths_from": "diff:HEAD~1",
+      "outcome": "satisfied",
+      "policy_digest_pinned": false,
+      "protected_changes": [
+        "golden/data.txt"
+      ]
+    },
+    "run_id": "4d67cc52fd36b97c2579b0a314410c287c1a77f3c31e5cb11a9d562c5cfba80e",
+    "schema_version": "1.0.0",
+    "signature": {
+      "algorithm": "ed25519",
+      "key_id": "86c45790964c1fee",
+      "signature_hex": "60e60cb02c8fd2e385d8e793659149068e9a77c3df11be13f2b7930895cb75703cba06db452270252ad7141f2f34316a08825c694a86eafe113eeaa0c3d20903",
+      "verified_at_export": false
+    },
+    "spec": "intelligence.os/evidence/v1alpha1",
+    "subjects": [
+      {
+        "kind": "software",
+        "name": "demo-auth",
+        "sha256": "1ff285423ae0176780d5f58976c3e5636eb4bed053d7c8deb85137b28bdf61a8",
+        "version": "8d34ed4f160b5a7de218db6e6eeb101d6364fe26"
+      }
+    ],
+    "tool_version": "0.23.0"
+  }
+}

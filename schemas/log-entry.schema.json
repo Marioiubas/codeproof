@@ -1,0 +1,51 @@
+{
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/log-entry.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "appended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "hash": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "prev": {
+      "type": "string"
+    },
+    "record": {
+      "description": "The record exactly as given to `append` (JSON text), so its digest\ncan be recomputed byte for byte.",
+      "type": "string"
+    },
+    "record_sha256": {
+      "description": "SHA-256 of `record`.",
+      "type": "string"
+    },
+    "schema": {
+      "const": "codeproof-log/1",
+      "type": "string"
+    },
+    "seq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "seq",
+    "appended_at",
+    "kind",
+    "record_sha256",
+    "record",
+    "prev",
+    "hash"
+  ],
+  "title": "Entry",
+  "type": "object",
+  "x-codeproof-version": "codeproof-log/1",
+  "x-codeproof-version-field": "schema"
+}

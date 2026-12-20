@@ -228,12 +228,24 @@ jobs:
         run: cargo install cargo-semver-checks --locked --version 0.52.0
 
       # Compares the supported library API (items not marked #[doc(hidden)])
-      # with the pull request's base. A breaking change fails unless the
+      # with the latest release tag reachable from the pull request's base
+      # (0.35 adds this), so changes add up across a release cycle instead of
+      # being judged one pull request at a time. It is only as current as the
+      # tags: an untagged release is not a baseline. A breaking change fails unless the
       # version in Cargo.toml is bumped accordingly (a minor bump before 1.0).
-      - name: Check the library API against the base branch
+      # Without a reachable tag it falls back to the base commit.
+      - name: Check the library API against the latest release
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: cargo semver-checks check-release --baseline-rev "$BASE_SHA"
+        run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$BASE_SHA" 2>/dev/null || true)
+          if [ -n "$tag" ]; then
+            echo "Baseline: release $tag"
+            cargo semver-checks check-release --baseline-rev "$tag"
+          else
+            echo "Baseline: no release tag reachable; using the base commit"
+            cargo semver-checks check-release --baseline-rev "$BASE_SHA"
+          fi
 
   supply-chain:
     name: dependencies (cargo-deny)

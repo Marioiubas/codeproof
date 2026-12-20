@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "policy_digest": "sha256:27e4e4834a0a8c140d0e60d80a6e36036f30676999d2c9adba3d1e3dd95590a7",
+  "changes_digest": "sha256:f83cedc734fe93dc26256c687ab19d748b460752db321800c17d2b20fff8e13a",
+  "approved_by": "reviewer",
+  "expires_at": "2026-12-27T03:36:47.952588208Z",
+  "key_id": "ce36b66dcd590167",
+  "signature_hex": "13777ef813b487aeb3ffa0aa5970ed0728d08b359195392050e22cb1c1a278a081727431e867c8db6e9f25dbd3802cd221f3589c2ebff6ab8807fa1cc4233407"
+}

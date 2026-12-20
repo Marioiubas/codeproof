@@ -1,0 +1,9 @@
+[pack]
+name = "compat-pack"
+version = "1.0.0"
+kinds = ["benchmark"]
+licence = "CC-BY-4.0"
+summary = "compatibility fixture"
+
+[provenance]
+source = "generated"

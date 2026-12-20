@@ -37,7 +37,7 @@ pub const GENESIS: &str = "00000000000000000000000000000000000000000000000000000
 /// Kinds of record the log accepts.
 pub const KINDS: &[&str] = &["decision", "approval", "revocation", "policy"];
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub schema: String,
@@ -57,6 +57,31 @@ fn entry_hash(seq: u64, prev: &str, kind: &str, record_sha256: &str, at: &Timest
     sha256_hex(format!("{SCHEMA}\n{seq}\n{prev}\n{kind}\n{record_sha256}\n{at}\n").as_bytes())
 }
 
+/// Whether a logged decision or approval is in a format this release
+/// reads. A newer one is refused by name rather than skipped: skipping it
+/// would silently drop the floors, anchors and revocations it carries.
+fn record_format_supported(e: &Entry) -> std::result::Result<(), String> {
+    let field = match e.kind.as_str() {
+        "decision" => "schema_version",
+        "approval" => "version",
+        _ => return Ok(()),
+    };
+    let Ok(r) = serde_json::from_str::<Value>(&e.record) else {
+        return Ok(());
+    };
+    match (e.kind.as_str(), r.get(field)) {
+        ("decision", Some(Value::String(v))) => crate::schemas::check_version(
+            "decision",
+            v,
+            crate::accept::gate::DECISION_SCHEMA_VERSION,
+        ),
+        ("approval", Some(v)) if !matches!(v.as_u64(), Some(1 | 2)) => {
+            Err(format!("approval format version {v} is not supported"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Reads every entry; a line that does not parse is an error naming it.
 pub fn read(path: &Path) -> Result<Vec<Entry>> {
     if !path.exists() {
@@ -71,6 +96,13 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
         }
         let e: Entry = serde_json::from_str(line)
             .with_context(|| format!("{}:{}: not a log entry", path.display(), i + 1))?;
+        if let Err(why) = record_format_supported(&e) {
+            bail!(
+                "{}:{}: {why}; upgrade CodeProof to read this log",
+                path.display(),
+                i + 1
+            );
+        }
         out.push(e);
     }
     Ok(out)
@@ -308,7 +340,7 @@ pub fn verify_entries(entries: &[Entry]) -> std::result::Result<usize, String> {
     Ok(entries.len())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     pub schema: String,
@@ -325,7 +357,7 @@ pub struct Checkpoint {
     pub witnesses: Vec<WitnessSignature>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WitnessSignature {
     pub key_id: String,

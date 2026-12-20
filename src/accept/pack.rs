@@ -34,6 +34,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 pub const BUNDLE_SCHEMA: &str = "codeproof-pack/1";
+/// The `pack.toml` format version (`[pack].schema_version`, optional).
+pub const MANIFEST_SCHEMA_VERSION: &str = "1";
 pub const INDEX_SCHEMA: &str = "codeproof-pack-index/1";
 pub const LOCK_SCHEMA: &str = "codeproof-packs-lock/1";
 pub const PURPOSE: &str = "pack";
@@ -51,9 +53,13 @@ pub const KINDS: &[&str] = &[
 /// Largest bundle or index accepted.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackMeta {
+    /// The manifest format's version (0.35). Absent means 1; any other
+    /// major version is refused by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<String>,
     pub name: String,
     pub version: String,
     pub kinds: Vec<String>,
@@ -67,7 +73,7 @@ pub struct PackMeta {
     pub homepage: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Provenance {
     /// Where the content came from.
@@ -83,7 +89,7 @@ pub struct Provenance {
     pub exclusions: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub pack: PackMeta,
@@ -91,7 +97,7 @@ pub struct Manifest {
     pub provenance: Provenance,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PackFile {
     pub path: String,
@@ -100,7 +106,7 @@ pub struct PackFile {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub schema: String,
@@ -198,6 +204,13 @@ fn safe_rel(p: &str) -> bool {
 impl Manifest {
     pub fn validate(&self) -> Result<()> {
         let m = &self.pack;
+        if let Some(v) = &m.schema_version
+            && v.trim().split('.').next() != Some(MANIFEST_SCHEMA_VERSION)
+        {
+            bail!(
+                "[pack].schema_version {v:?} is not supported: this CodeProof reads pack manifest schema version {MANIFEST_SCHEMA_VERSION}"
+            );
+        }
         if !valid_name(&m.name) {
             bail!(
                 "pack name {:?} must be lowercase letters, digits and '-'",

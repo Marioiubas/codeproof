@@ -1,0 +1,1374 @@
+{
+  "$defs": {
+    "ArtifactManifest": {
+      "description": "Reproducible evidence manifest describing inputs, dependencies, and integrity metadata.",
+      "properties": {
+        "authenticity": {
+          "description": "Explicit note on authenticity (e.g. `\"unsigned_sha256_integrity_only\"`).",
+          "type": "string"
+        },
+        "config_digest": {
+          "type": "string"
+        },
+        "dependency_digest": {
+          "type": "string"
+        },
+        "environment": {
+          "$ref": "#/$defs/EnvironmentManifest"
+        },
+        "git_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "git_dirty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "input_tree_digest": {
+          "description": "Digest of every non-ignored input file before the tests ran (v0.23):\ntest data, fixtures and build configuration included, which the\nsource tree hash does not cover. See `artifact::input_tree_digest`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_tree_hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_tree_hash",
+        "config_digest",
+        "dependency_digest",
+        "authenticity",
+        "environment"
+      ],
+      "type": "object"
+    },
+    "ArtifactSignature": {
+      "description": "Detached Ed25519 signature attesting the canonical report integrity digest.",
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "signature_hex": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "algorithm",
+        "key_id",
+        "signature_hex"
+      ],
+      "type": "object"
+    },
+    "Confidence": {
+      "description": "Detector confidence for static, data-flow, or runtime findings.",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
+    },
+    "ContractOutcome": {
+      "description": "Execution outcome for a configured behavioral contract check.",
+      "enum": [
+        "passed",
+        "failed",
+        "error",
+        "skipped"
+      ],
+      "type": "string"
+    },
+    "ContractResult": {
+      "description": "Result of running a behavioral contract check against a running service or adapter.",
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ContractOutcome"
+        },
+        "requirement_id": {
+          "type": "string"
+        },
+        "status_code": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "requirement_id",
+        "target",
+        "outcome",
+        "duration_ms",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CoverageAttribution": {
+      "description": "Whether runtime coverage attribution is file-level aggregate only or per-test.",
+      "enum": [
+        "aggregate_only",
+        "per_test"
+      ],
+      "type": "string"
+    },
+    "Criticality": {
+      "description": "Business/engineering criticality of a tracked requirement.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
+    },
+    "EnvironmentManifest": {
+      "description": "Host toolchain & execution environment fingerprint recorded in the artifact manifest.",
+      "properties": {
+        "arch": {
+          "type": "string"
+        },
+        "container_image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "container_runtime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "execution_mode": {
+          "$ref": "#/$defs/ExecutionMode"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "rustc_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "os",
+        "arch",
+        "tool_version",
+        "execution_mode",
+        "fingerprint"
+      ],
+      "type": "object"
+    },
+    "EvidenceLevel": {
+      "description": "How strong the evidence behind a requirement is, weakest to strongest.\n\n* `traced`: mapped tests exist and the suite passed, but individual tests\n  were not observed (the runner's output names no tests).\n* `tested`: every mapped test was observed running and passing.\n* `confirmed`: tested, and an oracle check confirmed the tests can fail:\n  mutants in the mapped code were killed with none surviving, or the\n  requirement's behavioural contracts all passed.\n\nEvery level is empirical evidence from observed executions. None of them is\na proof of correctness; the name `proven` is reserved for future formal\nverification adapters. `proven` in old configs and reports is read as\n`confirmed`.",
+      "enum": [
+        "none",
+        "traced",
+        "tested",
+        "confirmed",
+        "proven"
+      ],
+      "type": "string"
+    },
+    "EvidenceStatus": {
+      "description": "Explicit 6-state evidence status distinguishing failure from missing/inconclusive evidence.",
+      "enum": [
+        "verified",
+        "failed",
+        "weak",
+        "inconclusive",
+        "not_tested",
+        "not_applicable"
+      ],
+      "type": "string"
+    },
+    "ExecutionEdge": {
+      "description": "One edge between a requirement/test and a production source file.",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/CoverageAttribution"
+        },
+        "edge_kind": {
+          "type": "string"
+        },
+        "lines_executed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "requirement_id": {
+          "type": "string"
+        },
+        "target_file": {
+          "type": "string"
+        },
+        "test_file": {
+          "type": "string"
+        },
+        "test_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requirement_id",
+        "test_name",
+        "test_file",
+        "target_file",
+        "edge_kind",
+        "attribution"
+      ],
+      "type": "object"
+    },
+    "ExecutionGraph": {
+      "description": "Test-to-code dependency graph separating runtime evidence from static attribution.",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/CoverageAttribution"
+        },
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/ExecutionEdge"
+          },
+          "type": "array"
+        },
+        "limitations": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "attribution",
+        "edges"
+      ],
+      "type": "object"
+    },
+    "ExecutionMode": {
+      "description": "Execution mode governing whether repository commands may run.",
+      "oneOf": [
+        {
+          "enum": [
+            "static_only",
+            "trusted_local",
+            "isolated"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "brokered",
+          "description": "Through the Sandbox broker's `broker.exec/v1` contract (OS sandbox,\nbroker-controlled egress, audited); fails closed without it.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileCoverage": {
+      "description": "Per-file runtime line & branch coverage parsed from LCOV or Istanbul JSON.",
+      "properties": {
+        "branches_executed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branches_instrumented": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "executed_lines": {
+          "default": [],
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "file": {
+          "type": "string"
+        },
+        "lines_executed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines_instrumented": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missed_branch_lines": {
+          "default": [],
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "missed_lines": {
+          "default": [],
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "file",
+        "lines_instrumented",
+        "lines_executed",
+        "branches_instrumented",
+        "branches_executed"
+      ],
+      "type": "object"
+    },
+    "Finding": {
+      "description": "A concrete integrity or test-quality issue anchored to an exact AST, data-flow, or runtime span.",
+      "properties": {
+        "column": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence",
+          "default": "high"
+        },
+        "file": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FindingKind"
+        },
+        "line": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "snippet": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "severity",
+        "file",
+        "line",
+        "column",
+        "symbol",
+        "message",
+        "snippet"
+      ],
+      "type": "object"
+    },
+    "FindingKind": {
+      "description": "Classification of static, data-flow, or behavioral integrity issues.",
+      "enum": [
+        "placeholder_impl",
+        "skipped_test",
+        "assertionless_test",
+        "tautological_assertion",
+        "swallowed_error",
+        "mocked_production",
+        "hardcoded_secret",
+        "excessive_mocking",
+        "disconnected_assertion",
+        "requirement_code_never_executed",
+        "critical_branch_not_exercised",
+        "ignored_production_return",
+        "critical_behavior_hidden_behind_mocks",
+        "stale_requirement_evidence",
+        "weak_oracle",
+        "focused_test",
+        "unawaited_assertion"
+      ],
+      "type": "string"
+    },
+    "FunctionComplexity": {
+      "description": "Cyclomatic complexity for a single production function.",
+      "properties": {
+        "complexity": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "name",
+        "line",
+        "complexity"
+      ],
+      "type": "object"
+    },
+    "LocatedResult": {
+      "description": "One test result with the source file it reports.",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "outcome": {
+          "description": "`passed`, `failed` or `ignored`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "file",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "Mutant": {
+      "description": "A single AST-derived code mutation candidate.",
+      "properties": {
+        "column": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "end_byte": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "original": {
+          "type": "string"
+        },
+        "replacement": {
+          "type": "string"
+        },
+        "start_byte": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "file",
+        "line",
+        "column",
+        "start_byte",
+        "end_byte",
+        "original",
+        "replacement",
+        "operator",
+        "description"
+      ],
+      "type": "object"
+    },
+    "MutantResult": {
+      "description": "Result of running the test suite against one mutant.",
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mutant": {
+          "$ref": "#/$defs/Mutant"
+        },
+        "status": {
+          "$ref": "#/$defs/MutantStatus"
+        }
+      },
+      "required": [
+        "mutant",
+        "status",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "MutantStatus": {
+      "description": "Execution outcome of testing a single mutant in an isolated workspace copy.",
+      "enum": [
+        "killed",
+        "survived",
+        "timeout",
+        "compile_error",
+        "infra_error"
+      ],
+      "type": "string"
+    },
+    "MutationSummary": {
+      "description": "Aggregated mutation testing metrics separating conclusive outcomes from inconclusive ones.",
+      "properties": {
+        "cached_hits": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "compile_errors": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conclusive_rate_pct": {
+          "description": "`(killed + survived) / tested * 100.0`, or `None` when 0 mutants ran.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "conclusive_score_pct": {
+          "description": "`killed / (killed + survived) * 100.0`, or `None` when 0 conclusive mutants ran.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "coverage_guided": {
+          "default": false,
+          "type": "boolean"
+        },
+        "eligible_candidates": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fast_fail_kills": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "infra_errors": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "killed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "prioritized_covered_candidates": {
+          "default": 0,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/MutantResult"
+          },
+          "type": "array"
+        },
+        "selected_candidates": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "survived": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tested": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeouts": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "eligible_candidates",
+        "selected_candidates",
+        "tested",
+        "killed",
+        "survived",
+        "timeouts",
+        "compile_errors",
+        "results"
+      ],
+      "type": "object"
+    },
+    "ObservedTests": {
+      "description": "Individual test outcomes observed in test-runner output.",
+      "properties": {
+        "complete": {
+          "description": "False when runner output was truncated, so absence is not conclusive.",
+          "type": "boolean"
+        },
+        "failed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "formats": {
+          "description": "Recognised output formats, e.g. `libtest`, `pytest`, `tap`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ignored": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "located": {
+          "description": "Results that name the file the test is in (RSpec JSON `file_path`,\nCTRF `filePath`, JUnit `file`). They credit only a test in that file,\nso two tests sharing a description cannot stand in for each other.",
+          "items": {
+            "$ref": "#/$defs/LocatedResult"
+          },
+          "type": "array"
+        },
+        "passed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "formats",
+        "complete",
+        "passed",
+        "failed",
+        "ignored"
+      ],
+      "type": "object"
+    },
+    "QualityMetrics": {
+      "description": "Code complexity and test assertion-density metrics.",
+      "properties": {
+        "avg_assertions_per_test": {
+          "format": "double",
+          "type": "number"
+        },
+        "avg_function_complexity": {
+          "format": "double",
+          "type": "number"
+        },
+        "high_complexity_functions": {
+          "items": {
+            "$ref": "#/$defs/FunctionComplexity"
+          },
+          "type": "array"
+        },
+        "max_function_complexity": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "avg_assertions_per_test",
+        "max_function_complexity",
+        "avg_function_complexity",
+        "high_complexity_functions"
+      ],
+      "type": "object"
+    },
+    "RequirementCoverageEvidence": {
+      "description": "Requirement-scoped runtime line and branch coverage metrics.",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/CoverageAttribution"
+        },
+        "branch_coverage_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "branches_executed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branches_instrumented": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line_coverage_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lines_executed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines_instrumented": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "matched_files": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missed_branch_lines": {
+          "default": [],
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "unexecuted_files": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "attribution",
+        "matched_files",
+        "lines_instrumented",
+        "lines_executed",
+        "branches_instrumented",
+        "branches_executed"
+      ],
+      "type": "object"
+    },
+    "RequirementMutationEvidence": {
+      "description": "Requirement-scoped mutation evidence metrics.",
+      "properties": {
+        "candidates": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "compile_errors": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conclusive_rate_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "conclusive_score_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "infra_errors": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "killed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "survived": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tested": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timeouts": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "candidates",
+        "tested",
+        "killed",
+        "survived",
+        "timeouts",
+        "compile_errors",
+        "infra_errors"
+      ],
+      "type": "object"
+    },
+    "RequirementResult": {
+      "description": "Traceability and evidence breakdown for one configured requirement.",
+      "properties": {
+        "contract_results": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ContractResult"
+          },
+          "type": "array"
+        },
+        "coverage_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequirementCoverageEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "criticality": {
+          "$ref": "#/$defs/Criticality"
+        },
+        "evidence_level": {
+          "$ref": "#/$defs/EvidenceLevel",
+          "default": "none",
+          "description": "Strength of the evidence; `none` unless the status is Verified or Weak."
+        },
+        "id": {
+          "type": "string"
+        },
+        "limitations": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "matched_tests": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mutation_evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequirementMutationEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "related_findings": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runtime_evidence": {
+          "$ref": "#/$defs/RuntimeEvidenceStatus"
+        },
+        "status": {
+          "$ref": "#/$defs/EvidenceStatus"
+        },
+        "surviving_mutants": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "total_assertions": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "criticality",
+        "status",
+        "runtime_evidence",
+        "matched_tests",
+        "total_assertions",
+        "surviving_mutants",
+        "related_findings",
+        "reasons"
+      ],
+      "type": "object"
+    },
+    "RuntimeEvidenceStatus": {
+      "description": "Observed runtime test-execution state for a verification run.",
+      "enum": [
+        "passed",
+        "failed",
+        "zero_tests",
+        "not_executed",
+        "timed_out"
+      ],
+      "type": "string"
+    },
+    "RuntimeEvidenceSummary": {
+      "description": "Aggregate runtime coverage evidence loaded for a verification run.",
+      "properties": {
+        "attribution": {
+          "$ref": "#/$defs/CoverageAttribution"
+        },
+        "branch_coverage_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/FileCoverage"
+          },
+          "type": "array"
+        },
+        "files_covered": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limitations": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "line_coverage_pct": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "report_path": {
+          "type": "string"
+        },
+        "source_format": {
+          "type": "string"
+        },
+        "total_branches_executed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_branches_instrumented": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_lines_executed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_lines_instrumented": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_format",
+        "report_path",
+        "attribution",
+        "files_covered",
+        "total_lines_instrumented",
+        "total_lines_executed",
+        "total_branches_instrumented",
+        "total_branches_executed",
+        "files"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "description": "Severity of an integrity or test-quality finding.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
+    },
+    "TestRunSummary": {
+      "description": "Result of running the configured or auto-detected test suite.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit_code": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "observed_tests": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObservedTests"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Per-test outcomes parsed from runner output, when the format names each test."
+        },
+        "output_truncated": {
+          "default": false,
+          "type": "boolean"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "refused_results": {
+          "description": "Configured results files that were not read, with the reason\n(written before the run, unreadable, unrecognised).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stderr_tail": {
+          "type": "string"
+        },
+        "stdout_tail": {
+          "type": "string"
+        },
+        "timed_out": {
+          "default": false,
+          "type": "boolean"
+        },
+        "zero_tests_detected": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "command",
+        "passed",
+        "exit_code",
+        "duration_ms",
+        "stdout_tail",
+        "stderr_tail"
+      ],
+      "type": "object"
+    },
+    "Verdict": {
+      "description": "Explicit policy verdict distinguishing observed failure from inconclusive/missing evidence.",
+      "enum": [
+        "pass",
+        "fail",
+        "inconclusive"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://github.com/Marioiubas/codeproof/schemas/verification-report.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).",
+  "properties": {
+    "contract_results": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ContractResult"
+      },
+      "type": "array"
+    },
+    "diff_base": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "execution_graph": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExecutionGraph"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "files_scanned": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "type": "array"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "git_commit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "inconclusive_gates": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "limitations": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "manifest": {
+      "$ref": "#/$defs/ArtifactManifest"
+    },
+    "mutation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MutationSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "project_name": {
+      "type": "string"
+    },
+    "proof_hash": {
+      "description": "Canonical SHA-256 integrity digest over the serialized report (signed via `signature` when `--sign-key` is used).",
+      "type": "string"
+    },
+    "quality_metrics": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QualityMetrics"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "requirements": {
+      "items": {
+        "$ref": "#/$defs/RequirementResult"
+      },
+      "type": "array"
+    },
+    "root_path": {
+      "type": "string"
+    },
+    "runtime_evidence": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuntimeEvidenceSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "description": "Refused on read when it names a schema this release does not read.",
+      "pattern": "^\\s*0\\.8(\\.[0-9]+){0,2}([-+].*)?\\s*$",
+      "type": "string"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactSignature"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "source_tree_hash": {
+      "type": "string"
+    },
+    "suppressed_findings": {
+      "default": 0,
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "test_cases_found": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "test_run": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TestRunSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "threshold_failures": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "trust_score": {
+      "description": "Heuristic summary score (0–100); NOT a calibrated probability of correctness.",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict"
+    }
+  },
+  "required": [
+    "schema_version",
+    "tool_version",
+    "generated_at",
+    "project_name",
+    "root_path",
+    "source_tree_hash",
+    "proof_hash",
+    "verdict",
+    "trust_score",
+    "files_scanned",
+    "test_cases_found",
+    "manifest",
+    "findings",
+    "requirements",
+    "threshold_failures"
+  ],
+  "title": "VerificationReport",
+  "type": "object",
+  "x-codeproof-version": "0.8.1",
+  "x-codeproof-version-field": "schema_version"
+}

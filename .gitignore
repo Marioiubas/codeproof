@@ -4,6 +4,9 @@
 /fixtures/demo-auth/target
 /fixtures/demo-auth/.codeproof
 *.pem
+# Historical public verification keys for the compatibility fixtures must ship
+# with the signatures they verify. Private keys stay ignored everywhere.
+!/fixtures/compat/*/*.pub.pem
 *.key
 .DS_Store
 coverage/

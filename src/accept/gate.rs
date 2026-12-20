@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 pub const DECISION_SCHEMA_VERSION: &str = "1.0.0";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
     Accept,
@@ -57,7 +57,7 @@ impl Outcome {
 /// replayed neither for different bytes at the same paths nor after it
 /// lapses. Version 1 approvals bind path names only and are refused unless
 /// the policy sets `[protect] accept_v1_approvals = true`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Approval {
     /// Format version; approvals written before v0.23 carry none and are v1.
     #[serde(default = "approval_v1")]
@@ -251,7 +251,7 @@ pub struct GateOptions {
     pub evidence: Vec<EvidenceIntegrity>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Protection {
     pub outcome: RuleOutcome,
     pub policy_digest_pinned: bool,
@@ -271,7 +271,7 @@ pub struct Protection {
     pub reasons: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PolicyRef {
     pub name: String,
     pub version: String,
@@ -283,7 +283,7 @@ pub struct PolicyRef {
     pub layers: Vec<super::policy_layers::LayerRef>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DecisionSignature {
     pub algorithm: String,
     pub key_id: String,
@@ -292,8 +292,11 @@ pub struct DecisionSignature {
 
 /// The record of one gate decision. `decision_digest` covers every other
 /// field except `signature`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Decision {
+    /// Refused on read when it names a schema this release does not read.
+    #[serde(deserialize_with = "crate::schemas::de_decision_version")]
+    #[schemars(with = "String")]
     pub schema_version: String,
     pub tool_version: String,
     pub decided_at: Timestamp,

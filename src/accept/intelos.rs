@@ -30,20 +30,30 @@ pub const DETAIL_SPEC: &str = "intelligence.os/evidence/v1alpha1";
 /// `--detail v1beta1`): per-check evidence kind, claim, interval method,
 /// n and adjusted level, vacuity flags and evidence integrity.
 pub const DETAIL_SPEC_V1BETA1: &str = "intelligence.os/evidence/v1beta1";
+/// The `detail.spec` value of the v1 detail (0.35, the default): the
+/// v1beta1 detail, frozen.
+pub const DETAIL_SPEC_V1: &str = "intelligence.os/evidence/v1";
 /// The envelope `source` for everything CodeProof emits.
 pub const SOURCE: &str = "codeproof";
 
 /// One Intelligence OS evidence envelope, v1. Unknown fields are rejected on
 /// read, as Intelligence OS does.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Envelope {
+    #[schemars(regex(pattern = r"^[a-z0-9_.-]{1,64}$"))]
     pub source: String,
+    #[schemars(length(min = 1))]
     pub subject: String,
+    #[schemars(regex(pattern = r"^[a-z0-9_.-]{1,64}$"))]
     pub kind: String,
+    #[schemars(extend("enum" = ["pass", "fail", "inconclusive", "info"]))]
     pub status: String,
+    #[schemars(regex(pattern = r"^[^\n]*$"))]
     pub title: String,
+    /// Everything else; `detail.spec` names the detail's version.
     #[serde(default)]
+    #[schemars(with = "serde_json::Map<String, Value>")]
     pub detail: Value,
 }
 
@@ -87,7 +97,16 @@ impl Envelope {
         if !self.detail.is_object() {
             bail!("envelope detail must be a JSON object");
         }
-        if self.detail.get("spec").and_then(Value::as_str) == Some(DETAIL_SPEC_V1BETA1) {
+        match self.detail.get("spec") {
+            None => {}
+            Some(Value::String(s))
+                if [DETAIL_SPEC_V1, DETAIL_SPEC_V1BETA1, DETAIL_SPEC].contains(&s.as_str()) => {}
+            Some(other) => bail!(
+                "envelope detail.spec {other} is not supported: CodeProof {} reads {DETAIL_SPEC_V1} (and the deprecated v1beta1 and v1alpha1)",
+                env!("CARGO_PKG_VERSION")
+            ),
+        }
+        if has_per_check_evidence(self.detail.get("spec").and_then(Value::as_str)) {
             for e in self
                 .detail
                 .get("evidence")
@@ -178,6 +197,65 @@ fn estimate_defect(x: &Value) -> Option<String> {
     None
 }
 
+/// The version of an envelope's `detail`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetailVersion {
+    /// The original detail (0.9). Deprecated in 0.35; removed no earlier
+    /// than 0.37 (see DEPRECATION.md).
+    V1Alpha1,
+    /// The 0.31 preview of v1. Deprecated in 0.35; same content as v1 under
+    /// the old spec name.
+    V1Beta1,
+    /// The frozen detail (0.35): per-check evidence kind, claim, interval
+    /// method, n, adjusted level, vacuity flags and evidence integrity.
+    #[default]
+    V1,
+}
+
+impl DetailVersion {
+    /// Parses `v1`, `v1beta1` or `v1alpha1`.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "v1" => Ok(Self::V1),
+            "v1beta1" => Ok(Self::V1Beta1),
+            "v1alpha1" => Ok(Self::V1Alpha1),
+            other => bail!("--detail must be v1, v1beta1 or v1alpha1, not {other:?}"),
+        }
+    }
+
+    /// The `detail.spec` value.
+    pub fn spec(self) -> &'static str {
+        match self {
+            Self::V1 => DETAIL_SPEC_V1,
+            Self::V1Beta1 => DETAIL_SPEC_V1BETA1,
+            Self::V1Alpha1 => DETAIL_SPEC,
+        }
+    }
+
+    /// Whether the detail carries per-check evidence (v1 and v1beta1).
+    pub fn per_check_evidence(self) -> bool {
+        self != Self::V1Alpha1
+    }
+
+    /// The deprecation warning for an old detail version, if any.
+    pub fn deprecation(self) -> Option<&'static str> {
+        match self {
+            Self::V1 => None,
+            Self::V1Beta1 => Some(
+                "envelope detail v1beta1 is deprecated since 0.35 and will be removed no earlier than 0.37; use v1 (the default), which has the same content",
+            ),
+            Self::V1Alpha1 => Some(
+                "envelope detail v1alpha1 is deprecated since 0.35 and will be removed no earlier than 0.37; use v1 (the default)",
+            ),
+        }
+    }
+}
+
+/// Whether `spec` names a detail with per-check evidence.
+fn has_per_check_evidence(spec: Option<&str>) -> bool {
+    matches!(spec, Some(DETAIL_SPEC_V1) | Some(DETAIL_SPEC_V1BETA1))
+}
+
 /// Options for an export.
 #[derive(Debug, Clone, Default)]
 pub struct ExportOptions {
@@ -189,8 +267,8 @@ pub struct ExportOptions {
     pub repo: Option<PathBuf>,
     /// Extra files to bind (tests, contracts, eval sets).
     pub bind_files: Vec<PathBuf>,
-    /// Emit the v1beta1 detail (`detail.spec` = [`DETAIL_SPEC_V1BETA1`]).
-    pub v1beta1: bool,
+    /// Which detail to emit; v1 unless asked otherwise (0.35).
+    pub detail: DetailVersion,
     /// Integrity of the exported report, when the caller checked it.
     pub integrity: Option<crate::accept::evidence::Integrity>,
 }
@@ -338,8 +416,8 @@ pub fn from_acceptance_report(report: &AcceptanceReport, opts: &ExportOptions) -
     } else {
         verification(report, opts)?
     };
-    if opts.v1beta1 {
-        beta_report_detail(&mut env, report, opts.integrity);
+    if opts.detail.per_check_evidence() {
+        beta_report_detail(&mut env, report, opts.integrity, opts.detail.spec());
         env.validate()?;
     }
     Ok(env)
@@ -406,9 +484,10 @@ fn beta_report_detail(
     env: &mut Envelope,
     report: &AcceptanceReport,
     integrity: Option<crate::accept::evidence::Integrity>,
+    spec: &str,
 ) {
     if let Some(d) = env.detail.as_object_mut() {
-        d.insert("spec".into(), json!(DETAIL_SPEC_V1BETA1));
+        d.insert("spec".into(), json!(spec));
         d.insert(
             "evidence".into(),
             Value::Array(report.checks.iter().map(beta_check).collect()),
@@ -805,9 +884,9 @@ pub fn from_decision(
     opts: &ExportOptions,
 ) -> Result<Envelope> {
     let mut env = from_decision_v1alpha1(decision, verify_key, opts)?;
-    if opts.v1beta1 {
+    if opts.detail.per_check_evidence() {
         if let Some(d) = env.detail.as_object_mut() {
-            d.insert("spec".into(), json!(DETAIL_SPEC_V1BETA1));
+            d.insert("spec".into(), json!(opts.detail.spec()));
             let adjustments: Vec<Value> = decision
                 .rules
                 .iter()

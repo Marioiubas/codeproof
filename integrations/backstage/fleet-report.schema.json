@@ -18,7 +18,7 @@
     "verdict": {"type": "string", "enum": ["pass", "fail", "inconclusive", "info"]},
     "point": {
       "type": "object",
-      "required": ["generated_at", "file", "verdict", "checks", "passed", "pass_rate", "integrity", "digest", "anchor"],
+      "required": ["generated_at", "file", "verdict", "checks", "passed", "pass_rate", "integrity"],
       "properties": {
         "generated_at": {"type": "string"},
         "file": {"type": "string"},
@@ -34,7 +34,7 @@
     },
     "repository": {
       "type": "object",
-      "required": ["name", "directory", "latest", "trend", "pass_rate_change", "history", "skipped", "latest_basis", "unanchored"],
+      "required": ["name", "directory", "latest", "trend", "pass_rate_change", "history", "skipped"],
       "properties": {
         "name": {"type": "string"},
         "directory": {"type": "string"},
