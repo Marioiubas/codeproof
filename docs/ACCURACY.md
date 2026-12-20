@@ -6,7 +6,7 @@ Every rule's measured recall, specificity and precision on the accuracy suite: t
 
 How to read these numbers:
 
-- They are **estimates on this corpus**, with Wilson 95% intervals, not pass bars and not field accuracy. The corpus was written or chosen by the CodeProof authors; an external held-out corpus is 0.37's work.
+- They are **estimates on this corpus**, with Wilson 95% intervals, not pass bars and not field accuracy. The corpus was written or chosen by the CodeProof authors; results on code the authors did not choose come from the external held-out corpus, reported in [HELDOUT.md](HELDOUT.md) (`bench --suite heldout`).
 - **Recall** is detected positives over positives. **Specificity** is silent near-miss negatives over near-miss negatives (cases built to look like the rule's defect without being one). **Precision** is the rule's correct detections over all its detections, on every case in the suite.
 - The minimums (15 positives and 15 negatives per rule, 15 cases per rule and language) are coverage floors. Even 15 of 15 detected leaves a recall interval of about [80%, 100%].
 - Rules changed in the same release as the cases that exposed their errors were measured on those cases, so those rows are optimistic.
