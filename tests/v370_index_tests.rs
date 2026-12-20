@@ -307,6 +307,49 @@ fn rust_workspace_crates_resolve_by_unambiguous_name_and_missing_modules_abstain
     assert!(reasons(&index_json(root)).contains(&"ambiguous workspace crate".to_string()));
 }
 
+// @req(CP-65)
+#[test]
+fn rust_targets_placed_by_cargo_toml_are_crate_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files: &[(&str, &str)] = &[
+        (
+            "crates/core/main.rs",
+            "mod flags;\n\nfn main() {\n    flags::parse();\n}\n",
+        ),
+        (
+            "crates/core/flags/mod.rs",
+            "mod defs;\n\npub fn parse() {\n    let _ = crate::flags::defs::NAMES;\n}\n",
+        ),
+        (
+            "crates/core/flags/defs.rs",
+            "use crate::flags::parse;\n\npub const NAMES: &[&str] = &[];\n",
+        ),
+    ];
+    write(root, files);
+    // Control: without a manifest naming `crates/core/main.rs`, no crate
+    // root reaches these files, so their paths are abstained on.
+    let ix = index_json(root);
+    assert!(
+        reasons(&ix)
+            .iter()
+            .all(|r| r == "file is in no crate module tree"),
+        "{ix}"
+    );
+    assert_eq!(reasons(&ix).len(), 3, "{ix}");
+    // `[[bin]] path = ...` makes it a crate root: everything resolves.
+    write(
+        root,
+        &[(
+            "Cargo.toml",
+            "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"tool\"\npath = \"crates/core/main.rs\"\n",
+        )],
+    );
+    let ix = index_json(root);
+    assert!(reasons(&ix).is_empty(), "{ix}");
+    assert_eq!(ix["languages"]["rust"]["resolved"], 3, "{ix}");
+}
+
 // ---------------------------------------------------------------------
 // tsconfig `paths`
 

@@ -2,8 +2,9 @@
 //!
 //! A Rust file belongs to a module only through the `mod` declarations
 //! that lead to it from a crate root (`src/lib.rs`, `src/main.rs`,
-//! `src/bin/*.rs`, and `tests/`, `examples/` and `benches/` targets beside
-//! a `Cargo.toml`). The index rebuilds that tree: `mod foo;` names
+//! `src/bin/*.rs`, `tests/`, `examples/` and `benches/` targets beside a
+//! `Cargo.toml`, and any target a `Cargo.toml` places by `path`). The index
+//! rebuilds that tree: `mod foo;` names
 //! `foo.rs` or `foo/mod.rs` beside a crate root or `mod.rs`, under
 //! `<stem>/` beside any other file, or the file of its `#[path]`.
 //!
@@ -404,6 +405,30 @@ fn crate_root_package(rel: &str, with_manifest: &dyn Fn(&str) -> bool) -> Option
     None
 }
 
+/// The target files a `Cargo.toml` names explicitly, each with whether it
+/// is the library.
+fn target_paths(manifest: &str) -> Vec<(String, bool)> {
+    let Ok(v) = toml::from_str::<toml::Value>(manifest) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(p) = v
+        .get("lib")
+        .and_then(|l| l.get("path"))
+        .and_then(|p| p.as_str())
+    {
+        out.push((p.to_string(), true));
+    }
+    for kind in ["bin", "test", "example", "bench"] {
+        for t in v.get(kind).and_then(|b| b.as_array()).into_iter().flatten() {
+            if let Some(p) = t.get("path").and_then(|p| p.as_str()) {
+                out.push((p.to_string(), false));
+            }
+        }
+    }
+    out
+}
+
 /// The library crate name a `Cargo.toml` declares.
 fn lib_name(manifest: &str) -> Option<String> {
     let v: toml::Value = toml::from_str(manifest).ok()?;
@@ -450,26 +475,51 @@ impl RustTree {
         let with_manifest = |pkg: &str| manifest(pkg).is_some();
         // Crate roots: libraries first, so a file two roots declare (a
         // `mod` in both `lib.rs` and `main.rs`) belongs to the library.
-        let mut roots: Vec<(&str, String)> = rust
+        // (root file, package directory, is the library)
+        let mut roots: Vec<(String, String, bool)> = rust
             .keys()
-            .filter_map(|rel| Some((*rel, crate_root_package(rel, &with_manifest)?)))
+            .filter_map(|rel| {
+                let pkg = crate_root_package(rel, &with_manifest)?;
+                Some((rel.to_string(), pkg, file_name(rel) == "lib.rs"))
+            })
             .collect();
-        roots.sort_by_key(|(rel, _)| (file_name(rel) != "lib.rs", rel.to_string()));
+        // Targets a `Cargo.toml` places elsewhere (`[[bin]] path =
+        // "crates/core/main.rs"`), in any directory above a Rust file.
+        let mut dirs: BTreeSet<&str> = BTreeSet::new();
+        for rel in rust.keys() {
+            let mut d = parent_dir(rel);
+            while dirs.insert(d) && !d.is_empty() {
+                d = parent_dir(d);
+            }
+        }
+        for d in dirs {
+            let Some(m) = manifest(d) else { continue };
+            for (path, is_lib) in target_paths(&m) {
+                let Some(rel) = super::normalize(&in_dir(d, &path)) else {
+                    continue;
+                };
+                if rust.contains_key(rel.as_str()) && !roots.iter().any(|(r, _, _)| *r == rel) {
+                    roots.push((rel, d.to_string(), is_lib));
+                }
+            }
+        }
+        roots.sort_by_key(|(rel, _, is_lib)| (!*is_lib, rel.clone()));
         let mut queue: Vec<(String, String)> = Vec::new();
-        for (rel, pkg) in &roots {
-            if file_name(rel) == "lib.rs" {
+        for (rel, pkg, is_lib) in &roots {
+            let rel = rel.as_str();
+            if *is_lib {
                 let name = manifest(pkg)
                     .and_then(|m| lib_name(&m))
                     .or_else(|| (!pkg.is_empty()).then(|| file_name(pkg).replace('-', "_")));
                 if let Some(name) = name {
-                    let e = t.crates.entry(name).or_insert(Some((*rel).to_string()));
+                    let e = t.crates.entry(name).or_insert(Some(rel.to_string()));
                     if e.as_deref() != Some(rel) {
                         *e = None;
                     }
                 }
             }
-            t.ids.insert((*rel).to_string(), (*rel).to_string());
-            queue.push(((*rel).to_string(), (*rel).to_string()));
+            t.ids.insert(rel.to_string(), rel.to_string());
+            queue.push((rel.to_string(), rel.to_string()));
         }
         // Breadth-first over `mod` declarations, in a fixed order.
         let mut head = 0;
