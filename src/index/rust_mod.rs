@@ -201,20 +201,25 @@ pub(super) fn rust_node(
 }
 
 /// Binds every identifier of a pattern (`x`, `(a, b)`, `S { a, b: c }`).
-fn bind_pattern(n: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
-    match n.kind() {
-        "identifier" => bind(binds, node_text(n, source)),
-        "scoped_identifier" | "type_identifier" | "field_identifier" => {}
-        _ => {
-            let mut w = n.walk();
-            for c in n.named_children(&mut w) {
-                if matches!(
-                    c.kind(),
-                    "type_identifier" | "primitive_type" | "reference_type"
-                ) {
-                    continue;
-                }
-                bind_pattern(c, source, binds);
+fn bind_pattern(pattern: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
+    // A heap stack, children pushed last-first: document order, no
+    // recursion however deep the pattern nests.
+    let mut stack = vec![pattern];
+    let mut kids = Vec::new();
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "identifier" => bind(binds, node_text(n, source)),
+            "scoped_identifier" | "type_identifier" | "field_identifier" => {}
+            _ => {
+                let mut w = n.walk();
+                kids.clear();
+                kids.extend(n.named_children(&mut w).filter(|c| {
+                    !matches!(
+                        c.kind(),
+                        "type_identifier" | "primitive_type" | "reference_type"
+                    )
+                }));
+                stack.extend(kids.iter().rev());
             }
         }
     }
@@ -245,14 +250,35 @@ fn join(prefix: &str, path: &str) -> String {
     }
 }
 
-/// Flattens a use tree into `(path, local name, kind)`.
-fn use_tree(n: Node<'_>, source: &str, prefix: &str, out: &mut Vec<(String, String, ImportKind)>) {
+/// Flattens a use tree into `(path, local name, kind)`, in document order.
+fn use_tree(
+    tree: Node<'_>,
+    source: &str,
+    prefix: &str,
+    out: &mut Vec<(String, String, ImportKind)>,
+) {
+    // A heap stack of (node, prefix), children pushed last-first: nested
+    // groups (`a::{b::{c::{…}}}`) cost heap, not call stack.
+    let mut stack: Vec<(Node<'_>, std::rc::Rc<str>)> = vec![(tree, prefix.into())];
+    while let Some((n, prefix)) = stack.pop() {
+        use_tree_at(n, source, &prefix, out, &mut stack);
+    }
+}
+
+/// One node of a use tree: a leaf is written to `out`, a group's members
+/// are pushed on `stack` to visit next.
+fn use_tree_at<'t>(
+    n: Node<'t>,
+    source: &str,
+    prefix: &std::rc::Rc<str>,
+    out: &mut Vec<(String, String, ImportKind)>,
+    stack: &mut Vec<(Node<'t>, std::rc::Rc<str>)>,
+) {
     match n.kind() {
         "use_list" => {
             let mut w = n.walk();
-            for c in n.named_children(&mut w) {
-                use_tree(c, source, prefix, out);
-            }
+            let members: Vec<Node<'t>> = n.named_children(&mut w).collect();
+            stack.extend(members.into_iter().rev().map(|c| (c, prefix.clone())));
         }
         "scoped_use_list" => {
             let path = n
@@ -260,7 +286,7 @@ fn use_tree(n: Node<'_>, source: &str, prefix: &str, out: &mut Vec<(String, Stri
                 .map(|p| compact(node_text(p, source)))
                 .unwrap_or_default();
             if let Some(list) = n.child_by_field_name("list") {
-                use_tree(list, source, &join(prefix, &path), out);
+                stack.push((list, join(prefix, &path).into()));
             }
         }
         "use_wildcard" => {

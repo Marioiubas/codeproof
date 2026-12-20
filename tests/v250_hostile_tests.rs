@@ -66,11 +66,13 @@ fn depth_is_measured_on_the_tree_not_the_text() {
 #[test]
 fn deep_files_in_every_family_are_unanalysed_not_fatal() {
     for lang in ["py", "js", "rs", "go", "java"] {
-        let (file, src) = deep(lang, 20_000);
+        // Each bracket nests the tree at least one level: over the cap.
+        let (file, src) = deep(lang, MAX_TREE_DEPTH + 10);
         let a = analyze_source(&file, lang_of(&file), &src).unwrap();
         assert!(a.unanalyzed.is_some(), "{lang}");
         assert!(a.findings.is_empty() && a.tests.is_empty());
-        // Just below the cap is analysed, on the large stack.
+        // A deep file within the cap is analysed (the 0.25 cap was 8,000:
+        // this was just below it).
         let (file, src) = deep(lang, 1_996);
         let a = analyze_source(&file, lang_of(&file), &src).unwrap();
         assert_eq!(a.unanalyzed, None, "{lang}");
@@ -82,7 +84,7 @@ fn deep_files_in_every_family_are_unanalysed_not_fatal() {
 fn deep_files_make_scan_and_verify_inconclusive_never_abort() {
     for lang in ["py", "js", "rs", "go", "java"] {
         let dir = tempfile::tempdir().unwrap();
-        let (file, src) = deep(lang, 50_000);
+        let (file, src) = deep(lang, MAX_TREE_DEPTH + 10);
         fs::write(dir.path().join(&file), src).unwrap();
         let out = bin().arg("scan").arg(dir.path()).output().unwrap();
         assert_eq!(out.status.code(), Some(3), "{lang}: scan");
@@ -378,9 +380,10 @@ fn a_slow_client_does_not_block_other_requests() {
     server.join().unwrap();
 }
 
-/// One file per family whose tree is deep through an operator chain only.
+/// One file per family whose tree is deep through an operator chain only
+/// (each operator nests the tree at least one level: over the cap).
 fn chains() -> Vec<(&'static str, String)> {
-    let n = 30_000;
+    let n = MAX_TREE_DEPTH + 10;
     vec![
         ("a.py", format!("x = {}y\n", "not ".repeat(n))),
         ("b.js", format!("export const x = {}1;\n", "1+".repeat(n))),

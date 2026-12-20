@@ -148,11 +148,20 @@ fn extract_public_symbols(lang: Language, source: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut symbols = Vec::new();
-    walk_public_symbols(tree.root_node(), lang, source, &mut symbols);
+    crate::walk::preorder(tree.root_node(), |node, _| {
+        public_symbol_at(node, lang, source, &mut symbols)
+    });
     symbols
 }
 
-fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut Vec<String>) {
+/// Records the public symbol `node` defines; says whether to look inside it.
+fn public_symbol_at(
+    node: Node<'_>,
+    lang: Language,
+    source: &str,
+    out: &mut Vec<String>,
+) -> crate::walk::Visit {
+    use crate::walk::Visit;
     match lang {
         Language::Rust => {
             if node.kind() == "mod_item" {
@@ -174,7 +183,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                     found
                 };
                 if is_cfg_test {
-                    return;
+                    return Visit::Skip;
                 }
             }
             if node.kind() == "function_item" {
@@ -184,7 +193,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 {
                     push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
                 }
-                return;
+                return Visit::Skip;
             }
         }
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
@@ -195,7 +204,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 && let Some(name) = node.child_by_field_name("name")
             {
                 push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
-                return;
+                return Visit::Skip;
             }
         }
         Language::Python => {
@@ -207,7 +216,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 if !sym.starts_with('_') && !sym.starts_with("test_") {
                     push_unique(out, sym);
                 }
-                return;
+                return Visit::Skip;
             }
         }
         Language::Go => {
@@ -220,7 +229,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 {
                     push_unique(out, sym);
                 }
-                return;
+                return Visit::Skip;
             }
         }
         Language::Kotlin => {
@@ -234,7 +243,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 {
                     push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
                 }
-                return;
+                return Visit::Skip;
             }
         }
         Language::CSharp => {
@@ -247,7 +256,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 {
                     push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
                 }
-                return;
+                return Visit::Skip;
             }
         }
         Language::Ruby => {
@@ -258,7 +267,7 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 if !sym.starts_with('_') && !sym.starts_with("test_") && sym != "initialize" {
                     push_unique(out, sym);
                 }
-                return;
+                return Visit::Skip;
             }
         }
         Language::Java => {
@@ -269,15 +278,12 @@ fn walk_public_symbols(node: Node<'_>, lang: Language, source: &str, out: &mut V
                 {
                     push_unique(out, name.utf8_text(source.as_bytes()).unwrap_or(""));
                 }
-                return;
+                return Visit::Skip;
             }
         }
     }
 
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk_public_symbols(child, lang, source, out);
-    }
+    Visit::Descend
 }
 
 fn push_unique(out: &mut Vec<String>, sym: &str) {
@@ -387,5 +393,25 @@ mod tests {
         let toml_text = render_discovered_toml("demo-auth", Some("cargo test"), &items);
         let reparsed: CodeProofConfig = toml::from_str(&toml_text).expect("valid TOML");
         assert_eq!(reparsed.requirements.len(), 5);
+    }
+
+    // @req CP-66
+    #[test]
+    fn public_symbols_after_a_50k_deep_item_are_found_on_an_8mb_stack() {
+        let src = |n: usize| {
+            format!(
+                "pub const X: i32 = {}1{};\npub fn after() {{}}\nfn private() {{}}\n",
+                "(".repeat(n),
+                ")".repeat(n)
+            )
+        };
+        assert_eq!(extract_public_symbols(Language::Rust, &src(1)), ["after"]);
+        let deep = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || extract_public_symbols(Language::Rust, &src(60_000)))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(deep, ["after"]);
     }
 }

@@ -17,18 +17,25 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &file_helpers(root, source).with_package(package);
-    let mut tests = Vec::new();
-    walk(
-        root,
-        source,
-        file,
-        is_test_file,
-        Scope::default(),
-        h,
-        out,
-        &mut tests,
-    );
+    let tests = analyze_with(root, source, file, is_test_file, h, out);
     crate::dataflow::analyze_ruby_tests(root, source, file, h, &tests, out);
+}
+
+/// The syntax rules over `root` with the file's helpers already built;
+/// returns the tests for the data-flow pass.
+pub(crate) fn analyze_with<'t>(
+    root: Node<'t>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> Vec<crate::dataflow::DfTest<'t>> {
+    let mut tests = Vec::new();
+    crate::walk::preorder_with(root, Scope::default(), |node, scope| {
+        walk(node, source, file, is_test_file, *scope, h, out, &mut tests)
+    });
+    tests
 }
 
 #[derive(Clone, Copy, Default)]
@@ -220,6 +227,8 @@ const CONTAINERS: &[&str] = &[
     "shared_context",
 ];
 
+/// Reads one node; returns the scope of its children, or `None` to skip
+/// them.
 #[allow(clippy::too_many_arguments)]
 fn walk<'t>(
     node: Node<'t>,
@@ -230,7 +239,7 @@ fn walk<'t>(
     h: &FileHelpers,
     out: &mut FileAnalysis,
     tests: &mut Vec<crate::dataflow::DfTest<'t>>,
-) {
+) -> Option<Scope> {
     let mut scope = scope;
     match node.kind() {
         "class" => {
@@ -309,7 +318,7 @@ fn walk<'t>(
                         out,
                         tests,
                     );
-                    return;
+                    return None;
                 }
             }
         }
@@ -341,7 +350,7 @@ fn walk<'t>(
                     out,
                     tests,
                 );
-                return;
+                return None;
             }
         }
         "method" | "singleton_method" if !is_test_file => {
@@ -349,10 +358,7 @@ fn walk<'t>(
         }
         _ => {}
     }
-    let mut w = node.walk();
-    for c in node.children(&mut w) {
-        walk(c, source, file, is_test_file, scope, h, out, tests);
-    }
+    Some(scope)
 }
 
 /// True when this `it`/`skip`/… call declares an example: not a wrapper

@@ -28,13 +28,15 @@ pub struct ScannedFile {
     pub source: String,
 }
 
-/// Parse trees deeper than this are not walked: the tree walkers recurse,
-/// and an adversarial file must not be able to exhaust the stack. Brackets,
-/// indentation and operator chains (`not not … x`, `1+1+…`, `a?b:a?b:…`)
-/// all nest the tree, so the depth is measured on the parsed tree itself
-/// (tree-sitter parses iteratively), never on the text: brackets inside a
-/// comment or string cannot make a file unanalysable.
-pub const MAX_TREE_DEPTH: usize = 8_000;
+/// Parse trees deeper than this are not walked. The walkers are iterative
+/// (see [`crate::walk`]), so depth costs heap rather than call stack; the
+/// cap only bounds the work an adversarial file can ask for, and file-size
+/// limits bound the memory anyway. Brackets, indentation and operator
+/// chains (`not not … x`, `1+1+…`, `a?b:a?b:…`) all nest the tree, so the
+/// depth is measured on the parsed tree itself (tree-sitter parses
+/// iteratively), never on the text: brackets inside a comment or string
+/// cannot make a file unanalysable.
+pub const MAX_TREE_DEPTH: usize = 100_000;
 
 /// Depth of the tree under `root`, measured without recursion; stops
 /// counting once `limit` is exceeded.
@@ -114,12 +116,13 @@ pub fn parse_budget(len: usize) -> std::time::Duration {
     std::time::Duration::from_millis(3_000 + (len / 100) as u64)
 }
 
-/// Stack size for threads that run the analyzers (virtual memory; only the
-/// pages actually used are committed).
-pub const ANALYSIS_STACK: usize = 256 * 1024 * 1024;
+/// Stack size for threads that run the analyzers: an ordinary 8 MB. The
+/// syntax-tree walkers keep their own heap stacks, so a tree's depth never
+/// grows the call stack.
+pub const ANALYSIS_STACK: usize = 8 << 20;
 
-/// Runs `f` on a thread with a large stack, so recursion over deep but
-/// admissible syntax trees cannot overflow the caller's (often 8 MB) stack.
+/// Runs `f` on an analysis thread ([`ANALYSIS_STACK`]), carrying the
+/// caller's deadline and trace.
 pub fn with_large_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     const STACK: usize = ANALYSIS_STACK;
     // The analysis thread inherits the caller's deadline and trace.
@@ -289,8 +292,8 @@ fn workers_within_address_space() -> usize {
     usize::MAX
 }
 
-/// Applies `f` to every item on up to `jobs` threads (each with the large
-/// analysis stack) and returns the results in item order, whatever order
+/// Applies `f` to every item on up to `jobs` threads (each with the
+/// analysis stack, [`ANALYSIS_STACK`]) and returns the results in item order, whatever order
 /// the workers finished in.
 pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let jobs = effective_jobs(jobs)
@@ -321,7 +324,7 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R +
         // Workers share one work index, so however many start, every item
         // is processed. A worker that cannot start (address-space or
         // thread limits) only lowers the parallelism; if none starts, the
-        // work runs on one large-stack thread, as before 0.28.
+        // work runs on one analysis thread, as before 0.28.
         let mut handles = Vec::with_capacity(jobs);
         for _ in 0..jobs {
             match std::thread::Builder::new()
@@ -481,6 +484,74 @@ fn analyze_contained(
 /// Parses and analyzes a single source file using its tree-sitter grammar.
 pub fn analyze_source(rel_path: &str, language: Language, source: &str) -> Result<FileAnalysis> {
     with_large_stack(|| analyze_source_with_helpers(rel_path, language, source, None, None))
+}
+
+/// [`analyze_source`] on the calling thread, with whatever stack it has.
+/// For tests that prove the analysis fits an ordinary stack.
+#[doc(hidden)]
+pub fn analyze_source_on_this_thread(
+    rel_path: &str,
+    language: Language,
+    source: &str,
+) -> Result<FileAnalysis> {
+    analyze_source_with_helpers(rel_path, language, source, None, None)
+}
+
+/// The language front end alone, on the calling thread: parses `source`
+/// under the depth cap and runs the language's syntax walkers with no
+/// helpers from the rest of the repository, without the data-flow pass or
+/// the data-flow helper extraction. For tests of the walkers.
+#[doc(hidden)]
+pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> FileAnalysis {
+    let is_test_file = Language::is_test_file(Path::new(rel_path));
+    let mut out = FileAnalysis {
+        path: rel_path.to_string(),
+        language,
+        is_test_file,
+        findings: Vec::new(),
+        tests: Vec::new(),
+        suppressed_findings: 0,
+        unanalyzed: None,
+    };
+    let tree = match parse_guarded(language, source) {
+        Ok(t) => t,
+        Err(reason) => {
+            out.unanalyzed = Some(reason);
+            return out;
+        }
+    };
+    let root = tree.root_node();
+    let h = crate::dataflow::helpers::FileHelpers::default();
+    match language {
+        Language::Rust => rust::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::TypeScript | Language::Tsx | Language::JavaScript => js_ts::analyze_with(
+            root,
+            source,
+            rel_path,
+            is_test_file,
+            h,
+            Default::default(),
+            &mut out,
+        ),
+        Language::Python => {
+            python::analyze_with(root, source, rel_path, is_test_file, &h, &mut out)
+        }
+        Language::Go => go::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Java => java::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
+        Language::Kotlin => {
+            let h = kotlin::file_helpers(root, source);
+            kotlin::analyze_with(root, source, rel_path, is_test_file, &h, &mut out);
+        }
+        Language::CSharp => {
+            let h = csharp::file_helpers(root, source);
+            csharp::analyze_with(root, source, rel_path, is_test_file, &h, &mut out);
+        }
+        Language::Ruby => {
+            let h = ruby::file_helpers(root, source);
+            ruby::analyze_with(root, source, rel_path, is_test_file, &h, &mut out);
+        }
+    }
+    out
 }
 
 /// Helpers each file can see from the rest of the repository: the helpers
