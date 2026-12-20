@@ -626,33 +626,83 @@ pub(super) fn collect_rust_identifiers(node: Node<'_>, source: &str, out: &mut V
     });
 }
 
+/// Splits macro arguments at top-level commas. String, raw string
+/// (`r"..."`, `r#"..."#`, `br"..."`) and char literals (`','`, `'"'`,
+/// `'\\''`) are skipped whole: a backslash ends a raw string's text, not
+/// escapes its quote, and a quote or comma in a char literal is not syntax.
+/// Lifetimes (`'a`) are not char literals.
 pub(super) fn split_rust_args_top_level(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
     let mut out = Vec::new();
     let mut depth = 0i32;
-    let mut in_str = false;
-    let mut prev_escape = false;
     let mut start = 0usize;
-    for (idx, ch) in s.char_indices() {
-        if in_str {
-            if prev_escape {
-                prev_escape = false;
-            } else if ch == '\\' {
-                prev_escape = true;
-            } else if ch == '"' {
-                in_str = false;
+    let mut i = 0usize;
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b'r' if i == 0
+                || !ident(b[i - 1])
+                || (i == 1 && b[0] == b'b')
+                || (i >= 2 && b[i - 1] == b'b' && !ident(b[i - 2])) =>
+            {
+                // A raw string starts `r`, any number of `#`, then `"`.
+                let mut j = i + 1;
+                while j < b.len() && b[j] == b'#' {
+                    j += 1;
+                }
+                if j < b.len() && b[j] == b'"' {
+                    let hashes = j - i - 1;
+                    let mut k = j + 1;
+                    loop {
+                        if k >= b.len() {
+                            i = b.len();
+                            break;
+                        }
+                        let closes = b[k] == b'"'
+                            && b.get(k + 1..k + 1 + hashes)
+                                .is_some_and(|h| h.iter().all(|&x| x == b'#'));
+                        if closes {
+                            i = k + 1 + hashes;
+                            break;
+                        }
+                        k += 1;
+                    }
+                    continue;
+                }
             }
-            continue;
-        }
-        match ch {
-            '"' => in_str = true,
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(s[start..idx].trim());
-                start = idx + 1;
+            b'"' => {
+                let mut k = i + 1;
+                while k < b.len() && b[k] != b'"' {
+                    k += if b[k] == b'\\' { 2 } else { 1 };
+                }
+                i = k + 1;
+                continue;
+            }
+            b'\'' => {
+                // A char literal: `'x'` (any one char) or `'\\...'`.
+                if b.get(i + 1) == Some(&b'\\') {
+                    if let Some(off) = b[i + 2..].iter().position(|&x| x == b'\'') {
+                        i = i + 2 + off + 1;
+                        continue;
+                    }
+                } else if let Some(ch) = s[i + 1..].chars().next() {
+                    let after = i + 1 + ch.len_utf8();
+                    if b.get(after) == Some(&b'\'') {
+                        i = after + 1;
+                        continue;
+                    }
+                }
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                out.push(s[start..i].trim());
+                start = i + 1;
             }
             _ => {}
         }
+        i += 1;
     }
     if start < s.len() {
         out.push(s[start..].trim());
