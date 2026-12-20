@@ -51,6 +51,7 @@ pub fn analyze(
                     name: t.name.clone(),
                     node: n,
                     body,
+                    checked_outside: t.hook_asserts,
                 });
             }
             common::record_test(

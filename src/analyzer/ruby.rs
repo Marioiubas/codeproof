@@ -220,6 +220,7 @@ const CONTAINERS: &[&str] = &[
     "shared_context",
 ];
 
+#[allow(clippy::too_many_arguments)]
 fn walk<'t>(
     node: Node<'t>,
     source: &str,
@@ -424,6 +425,7 @@ fn record<'t>(
             name: t.name.clone(),
             node: t.node,
             body,
+            checked_outside: t.hook_asserts,
         });
     }
     common::record_test(

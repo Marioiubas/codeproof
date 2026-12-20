@@ -42,7 +42,12 @@ pub fn analyze_csharp_tests(
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
         // `[ExpectedException(typeof(E))]`: the call is expected to throw.
-        if expects_exception(t.node, source) {
+        if t.checked_outside
+            || has_unseen_assertion(t.body, &st.flow, &|d| {
+                cx.is_assertion(d)
+                    || written_callee(d, source).is_some_and(|c| h.is_asserting_call(&c))
+            })
+        {
             st.flow.ignored.clear();
         }
         st.flow.ignored.retain(|(_, sym, _)| {
@@ -436,12 +441,6 @@ fn attribute_names(n: Node<'_>, source: &str) -> Vec<String> {
         }
     }
     out
-}
-
-fn expects_exception(method: Node<'_>, source: &str) -> bool {
-    attribute_names(method, source)
-        .iter()
-        .any(|a| a == "ExpectedException")
 }
 
 /// The statements of a block or an embedded statement.

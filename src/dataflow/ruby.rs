@@ -32,7 +32,14 @@ pub fn analyze_ruby_tests(
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
-        if st.hook_asserts {
+        if st.hook_asserts
+            || t.checked_outside
+            || has_unseen_assertion(t.body, &st.flow, &|d| {
+                cx.is_assertion(d)
+                    || crate::analyzer::ruby::written_callee(d, source)
+                        .is_some_and(|c| h.is_asserting_call(&c))
+            })
+        {
             st.flow.ignored.clear();
         }
         report_flow(
@@ -827,11 +834,7 @@ impl<'a> Rb<'a> {
                         {
                             self.stmt(c, st)
                         }
-                        _ if n.kind() == "for" || n.kind() == "while" || n.kind() == "until" => {
-                            if c.kind() == "do" {
-                                self.body(c, st);
-                            }
-                        }
+                        "do" if matches!(n.kind(), "for" | "while" | "until") => self.body(c, st),
                         _ => {}
                     }
                 }

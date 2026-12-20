@@ -42,6 +42,15 @@ pub fn analyze_kotlin_tests(
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
         st.ignored_void(h);
+        // `@Test(expected = E::class)`; an assertion the flow did not follow.
+        if t.checked_outside
+            || has_unseen_assertion(t.body, &st.flow, &|d| {
+                cx.is_assertion(d)
+                    || written_callee(d, source).is_some_and(|c| h.is_asserting_call(&c))
+            })
+        {
+            st.flow.ignored.clear();
+        }
         report_flow(
             &st.flow,
             "Kotlin",

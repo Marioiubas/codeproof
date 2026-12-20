@@ -60,6 +60,10 @@ pub struct DfTest<'t> {
     pub name: String,
     pub node: Node<'t>,
     pub body: Node<'t>,
+    /// The framework checks the test outside its body: JUnit 4
+    /// `@Test(expected = …)`, MSTest `[ExpectedException]`, an RSpec
+    /// `before` hook that sets a message expectation.
+    pub checked_outside: bool,
 }
 
 /// The join of the Kotlin, C# and Ruby data flow. Unlike
@@ -85,6 +89,25 @@ struct Flow<'a> {
     /// callee as written, identifiers of the call).
     ignored: Vec<(Node<'a>, String, Vec<String>)>,
     asserted_identifiers: BTreeSet<String>,
+}
+
+/// True when `body` holds an assertion (by `is_assertion`) outside every
+/// assertion the flow recorded: in a lambda passed to code the flow does
+/// not follow, a local function, an initialiser. What it checks is
+/// unknown, so it counts as a non-constant assertion.
+fn has_unseen_assertion(
+    body: Node<'_>,
+    flow: &Flow<'_>,
+    is_assertion: &dyn Fn(Node<'_>) -> bool,
+) -> bool {
+    crate::analyzer::common::descendants(body)
+        .into_iter()
+        .any(|d| {
+            is_assertion(d)
+                && !flow.assertions.iter().any(|r| {
+                    r.node.start_byte() <= d.start_byte() && d.end_byte() <= r.node.end_byte()
+                })
+        })
 }
 
 /// Reports CP009, CP012 and CP013 for one Kotlin, C# or Ruby test, by the
