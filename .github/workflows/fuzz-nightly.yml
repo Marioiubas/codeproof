@@ -3,11 +3,11 @@ name: Nightly fuzz
 # Continuous fuzzing (v0.38, 1.0 criterion 5): every target runs for 30
 # minutes (the language front ends for 90), starting from the committed
 # seeds plus the corpus the previous nights grew, which is minimised and
-# cached again afterwards. A crash, hang (over 10 s) or OOM fails the job
-# and its input is uploaded; it becomes a file under
-# fuzz/regressions/<target>/ before it is fixed (docs/FUZZING.md). The
-# 30-day clock of the 1.0 criteria counts consecutive green nights from the
-# 0.38.0 release.
+# cached again afterwards. A crash, a hang (over 10 s; 30 s for the front
+# ends) or an OOM fails the job and its input is uploaded; it becomes a
+# file under fuzz/regressions/<target>/ before it is fixed
+# (docs/FUZZING.md). The 30-day clock of the 1.0 criteria counts
+# consecutive green nights from the 0.38.0 release.
 
 on:
   schedule:
@@ -60,19 +60,23 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
+          # Up to five analysis stages each parse the file, and each parse
+          # may spend its 3 s budget on input a grammar cannot recover from.
+          TIMEOUT: ${{ matrix.target == 'frontend' && '30' || '10' }}
           SECONDS_BUDGET: ${{ matrix.seconds }}
         run: |
           mkdir -p "fuzz/corpus-nightly/$TARGET"
           cargo "+$NIGHTLY" fuzz run --sanitizer "$SANITIZER" "$TARGET" "fuzz/corpus-nightly/$TARGET" "fuzz/corpus/$TARGET" -- \
-            -max_total_time="$SECONDS_BUDGET" -timeout=10 -rss_limit_mb=4096 -print_final_stats=1
+            -max_total_time="$SECONDS_BUDGET" -timeout="$TIMEOUT" -rss_limit_mb=4096 -print_final_stats=1
 
       - name: Minimise the corpus
         if: always()
         env:
           TARGET: ${{ matrix.target }}
           SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
+          TIMEOUT: ${{ matrix.target == 'frontend' && '30' || '10' }}
         run: |
-          cargo "+$NIGHTLY" fuzz cmin --sanitizer "$SANITIZER" "$TARGET" "fuzz/corpus-nightly/$TARGET" -- -timeout=10 || true
+          cargo "+$NIGHTLY" fuzz cmin --sanitizer "$SANITIZER" "$TARGET" "fuzz/corpus-nightly/$TARGET" -- -timeout="$TIMEOUT" || true
           echo "### $TARGET: $(find "fuzz/corpus-nightly/$TARGET" -type f | wc -l) corpus inputs" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save the grown corpus

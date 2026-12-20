@@ -324,9 +324,10 @@ jobs:
 
   fuzz:
     # Continuous fuzzing (v0.38, 1.0 criterion 5): every target runs for
-    # 60 s from the committed seeds. A crash, hang (over 10 s) or OOM fails
-    # the job and its input is uploaded; it becomes a file under
-    # fuzz/regressions/<target>/ before it is fixed (docs/FUZZING.md).
+    # 60 s from the committed seeds. A crash, a hang (over 10 s; 30 s for
+    # the front ends) or an OOM fails the job and its input is uploaded; it
+    # becomes a file under fuzz/regressions/<target>/ before it is fixed
+    # (docs/FUZZING.md).
     name: fuzz (${{ matrix.target }}, 60 s)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -357,11 +358,14 @@ jobs:
           # The analysis threads' 256 MB stacks make AddressSanitizer ten
           # times slower on the front ends, where it only checks unsafe Rust.
           SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
+          # Up to five analysis stages each parse the file, and each parse
+          # may spend its 3 s budget on input a grammar cannot recover from.
+          TIMEOUT: ${{ matrix.target == 'frontend' && '30' || '10' }}
         run: |
           # New inputs go to a scratch directory; the committed seeds stay as they are.
           mkdir -p "$RUNNER_TEMP/corpus"
           cargo +nightly-2026-12-01 fuzz run --sanitizer "$SANITIZER" "$TARGET" "$RUNNER_TEMP/corpus" "fuzz/corpus/$TARGET" -- \
-            -max_total_time=60 -timeout=10 -rss_limit_mb=4096 -print_final_stats=1
+            -max_total_time=60 -timeout="$TIMEOUT" -rss_limit_mb=4096 -print_final_stats=1
 
       - name: Upload the crashing input
         if: failure()

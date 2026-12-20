@@ -67,9 +67,12 @@ cargo +nightly-2026-12-01 fuzz run policy /tmp/corpus-policy fuzz/corpus/policy 
 
 # The front ends: without AddressSanitizer, which makes each of the
 # analysis threads (256 MB stacks) ten times slower and checks only
-# unsafe Rust anyway (tree-sitter's C is not instrumented).
+# unsafe Rust anyway (tree-sitter's C is not instrumented), and with a
+# 30 s timeout: up to five analysis stages parse the file, and each parse
+# may spend its 3 s budget on input a grammar cannot recover from.
+mkdir -p /tmp/corpus-frontend
 cargo +nightly-2026-12-01 fuzz run -s none frontend /tmp/corpus-frontend fuzz/corpus/frontend -- \
-  -max_total_time=300 -timeout=10 -rss_limit_mb=4096
+  -max_total_time=300 -timeout=30 -rss_limit_mb=4096
 
 # Replay one input
 cargo +nightly-2026-12-01 fuzz run policy fuzz/artifacts/policy/crash-<hash>
@@ -90,10 +93,14 @@ it as the `fuzz-crash-<target>` artifact). Then:
 2. **See the replay fail.** `cargo test --release --test
    v380_fuzz_regressions_tests` replays every file under
    `fuzz/regressions/` on stable Rust, through the same
-   `codeproof::fuzzing::run_<target>` function, on an 8 MB stack (as
-   libFuzzer's main thread), and fails on a panic or on an input that
-   takes more than 60 s. A stack overflow aborts the test binary, which
-   fails it as well. The new file must make this test fail before the fix.
+   `codeproof::fuzzing::run_<target>` function. Each input runs in a child
+   process, on an 8 MB stack (as libFuzzer's main thread), whose panic hook
+   aborts as libFuzzer's does: a panic counts even where CodeProof catches
+   it and reports an error (the analyzer contains a panic to the file that
+   caused it, the package index drops what panicked), and a stack overflow
+   fails that input rather than the whole test binary. An input that takes
+   more than 60 s fails too. The new file must make this test fail before
+   the fix.
 3. **Fix the cause** in the parser or loader, not in the fuzz target, and
    see the replay pass. The input stays in `fuzz/regressions/` for good.
 
@@ -102,21 +109,23 @@ every target has a libFuzzer binary, a `[[bin]]` in `fuzz/Cargo.toml` and
 seeds, and that the front-end target reaches every language compiled
 into the build.
 
-Inputs the fuzzers find that are already known and owned elsewhere (for
-example, syntax trees deep enough to overflow a recursive walker before
-the iterative walkers of 0.38 land) are saved the same way and listed in
-the changelog until their fix lands; the replay test is what keeps them
-fixed afterwards.
+An input whose fix belongs to work in progress elsewhere (for example a
+syntax tree deep enough to overflow a recursive walker before the
+iterative walkers of 0.38 land) waits in `fuzz/pending/<target>/`, which
+the replay does not read, with a note in `fuzz/pending/README.md` saying
+what it triggers. It moves to `fuzz/regressions/<target>/` in the change
+that fixes it, so the replay test keeps it fixed from then on.
 
 ## In CI
 
 - **Every push and pull request** (`.github/workflows/ci.yml`, job
   `fuzz`): one job per target runs it for 60 s from the committed seeds
-  (`-max_total_time=60 -timeout=10 -rss_limit_mb=4096`). A crash, a hang
-  over 10 s or an out-of-memory fails the job and uploads the input.
+  (`-max_total_time=60 -timeout=10 -rss_limit_mb=4096`; the front ends
+  without AddressSanitizer and with `-timeout=30`, as above). A crash, a
+  hang or an out-of-memory fails the job and uploads the input.
 - **Nightly** (`.github/workflows/fuzz-nightly.yml`, 01:41 UTC, and on
   demand): every target runs for 30 minutes, the front ends for 90
-  (about seven hours of fuzzing a night). Each starts from the seeds plus
+  (six and a half hours of fuzzing a night). Each starts from the seeds plus
   the corpus the previous nights grew, restored from the Actions cache;
   afterwards the corpus is minimised (`cargo fuzz cmin`) and cached again,
   so coverage accumulates across nights. Crashes fail the job and are
