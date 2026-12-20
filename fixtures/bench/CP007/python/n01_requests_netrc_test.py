@@ -27,3 +27,4 @@ class TestGetNetrcAuth:
             f.write("machine example.com login user password pass\ndefault\n")
 
         auth = get_netrc_auth("http://httpbin.org/")
+        assert auth is None

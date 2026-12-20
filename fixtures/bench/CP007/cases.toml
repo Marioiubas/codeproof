@@ -405,9 +405,9 @@ language = "python"
 file = "python/n01_requests_netrc_test.py"
 path = "tests/test_utils.py"
 origin = "real"
-source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_utils.py#L155-L180"
+source = "https://github.com/psf/requests/blob/76dfda3dbbe33933fa68700320ad889a3b97aa6a/tests/test_utils.py#L155-L181"
 license = "Apache-2.0"
-note = "netrc 'password bbbb' dummies written to a tmp file in tests; replaced the long import block with one import"
+note = "netrc 'password bbbb' dummies written to a tmp file in tests; replaced the long import block with one import; triage (v0.36): restored the final `assert auth is None` (L181) the first excerpt dropped"
 
 [[case]]
 id = "cp007-python-n02"

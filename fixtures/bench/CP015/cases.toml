@@ -128,9 +128,10 @@ language = "rust"
 file = "rust/n04_timer_is_some_then_none.rs"
 path = "tokio/tests/rt_event_loop.rs"
 origin = "real"
+also = ["CP002"]
 source = "https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/tests/rt_event_loop.rs#L340-L358"
 license = "MIT"
-note = "starts with is_some() but ends with assert_eq!(next_sleep(), None) and a state check; added two use lines (helper event_loop() lives elsewhere in the file)"
+note = "starts with is_some() but ends with assert_eq!(next_sleep(), None) and a state check; added two use lines (helper event_loop() lives elsewhere in the file); triage (v0.36): CP002 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp015-rust-n05"
@@ -433,9 +434,10 @@ language = "go"
 file = "go/n03_notnil_then_helper_asserts.go"
 path = "binding/binding_msgpack_test.go"
 origin = "real"
+also = ["CP009"]
 source = "https://github.com/gin-gonic/gin/blob/fb80bbdcf8d22f4e2fdc49adaae49ea2b58509f7/binding/binding_msgpack_test.go#L9-L54"
 license = "MIT"
-note = "the test body only has NotNil/NoError, but it delegates to a helper (same file) that asserts obj.Foo == \"bar\" and that a bad body fails. Hard case: the value assertions live in a helper. Dropped the copyright header and build tag"
+note = "the test body only has NotNil/NoError, but it delegates to a helper (same file) that asserts obj.Foo == \"bar\" and that a bad body fails. Hard case: the value assertions live in a helper. Dropped the copyright header and build tag; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp015-go-n04"

@@ -23,8 +23,8 @@ path = "tests/test.rs"
 origin = "real"
 source = "https://github.com/async-rs/async-attributes/blob/59961600efc94ea49dba6ec57bd8afca797b564f/tests/test.rs#L1-L13"
 license = "MIT OR Apache-2.0"
-also = ["CP003"]
-note = "Whole file verbatim. assert_eq!(2 * 2, 4) compares two constant expressions and assert!(true) is constant; both async tests have only tautological assertions (CP003 too)."
+also = ["CP003", "CP009"]
+note = "Whole file verbatim. assert_eq!(2 * 2, 4) compares two constant expressions and assert!(true) is constant; both async tests have only tautological assertions (CP003 too).; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp004-rust-p04"
@@ -95,8 +95,8 @@ language = "rust"
 file = "rust/p10_constant_arithmetic.rs"
 path = "tests/pagination_test.rs"
 origin = "authored"
-also = ["CP003"]
-note = "assert_eq!(40 / 20 + 1, 3) is all constants while the computed _pages is never checked; it is the only assertion (CP003 too). Nested mod."
+also = ["CP003", "CP009"]
+note = "assert_eq!(40 / 20 + 1, 3) is all constants while the computed _pages is never checked; it is the only assertion (CP003 too). Nested mod.; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp004-rust-p11"
@@ -226,8 +226,8 @@ path = "packages/sdk/src/index.spec.ts"
 origin = "real"
 source = "https://github.com/featurevisor/featurevisor/blob/378750b39818e5dc18dd8c397e13199bd8308139/packages/sdk/src/index.spec.ts#L1-L30"
 license = "MIT"
-also = ["CP003"]
-note = "'should be a function' contains only expect(true).toBe(true) (that test is assertionless too); the next test in the file has real toEqual checks. Whole file verbatim."
+also = ["CP003", "CP009"]
+note = "'should be a function' contains only expect(true).toBe(true) (that test is assertionless too); the next test in the file has real toEqual checks. Whole file verbatim.; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp004-typescript-p03"
@@ -808,7 +808,8 @@ language = "go"
 file = "go/p09_stdlib_if_self_compare_test.go"
 path = "semver/parse_test.go"
 origin = "authored"
-note = "Standard-library style: `if want != want { t.Errorf(...) }` is a self-comparison guard that can never fire (meant v.Prerelease() != want); real Major() check beside it. Hard case: no assertion library."
+also = ["CP009"]
+note = "Standard-library style: `if want != want { t.Errorf(...) }` is a self-comparison guard that can never fire (meant v.Prerelease() != want); real Major() check beside it. Hard case: no assertion library.; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp004-go-p10"

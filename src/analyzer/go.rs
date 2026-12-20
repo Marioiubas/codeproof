@@ -54,7 +54,8 @@ fn walk(
                             req_ids.push(id);
                         }
                     }
-                    skipped = has_go_skip_call(body, source);
+                    let receivers = go_param_names(node, source);
+                    skipped = has_go_skip_call(body, source, &receivers);
                     if skipped {
                         out.findings.push(make_finding(
                             FindingKind::SkippedTest,
@@ -96,11 +97,7 @@ fn walk(
             }
 
             if !is_test_file {
-                let lower = fn_name.to_ascii_lowercase();
-                if lower.starts_with("mock")
-                    || lower.starts_with("fake")
-                    || lower.starts_with("stub")
-                {
+                if super::common::is_mock_name(&fn_name) {
                     out.findings.push(make_finding(
                         FindingKind::MockedProduction,
                         Severity::High,
@@ -190,10 +187,31 @@ fn walk_prod_body(node: Node<'_>, source: &str, file: &str, fn_name: &str, out: 
     }
 }
 
+/// The names of a function's parameters (`t` in `func TestX(t *testing.T)`).
+fn go_param_names(func: Node<'_>, source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(params) = func.child_by_field_name("parameters") {
+        let mut c = params.walk();
+        for p in params.named_children(&mut c) {
+            let mut pc = p.walk();
+            for n in p.children_by_field_name("name", &mut pc) {
+                names.push(node_text(n, source).to_string());
+            }
+        }
+    }
+    names
+}
+
+/// Whether `receiver` is the test's own handle: one of its parameters, or a
+/// suite's `s.T()`. `lexer.Skip()` on a production value is not a skip.
+fn is_go_test_handle(receiver: &str, params: &[String]) -> bool {
+    params.iter().any(|p| p == receiver) || receiver.ends_with(".T()") || receiver == "T()"
+}
+
 /// True if the test body always skips. A skip inside an `if`, `switch` or
 /// `select` (`if runtime.GOOS == "windows" { t.Skip(...) }`) guards an
 /// environment; the test runs everywhere else.
-fn has_go_skip_call(node: Node<'_>, source: &str) -> bool {
+fn has_go_skip_call(node: Node<'_>, source: &str, receivers: &[String]) -> bool {
     if matches!(
         node.kind(),
         "if_statement"
@@ -207,13 +225,16 @@ fn has_go_skip_call(node: Node<'_>, source: &str) -> bool {
         && let Some(func) = node.child_by_field_name("function")
     {
         let fn_txt = node_text(func, source).trim();
-        if fn_txt.ends_with(".Skip") || fn_txt.ends_with(".SkipNow") || fn_txt.ends_with(".Skipf") {
+        if let Some((receiver, method)) = fn_txt.rsplit_once('.')
+            && matches!(method, "Skip" | "SkipNow" | "Skipf")
+            && is_go_test_handle(receiver.trim(), receivers)
+        {
             return true;
         }
     }
     let mut cursor = node.walk();
     node.children(&mut cursor)
-        .any(|child| has_go_skip_call(child, source))
+        .any(|child| has_go_skip_call(child, source, receivers))
 }
 
 fn count_go_assertions(

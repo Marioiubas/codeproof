@@ -847,12 +847,18 @@ pub fn python_enclosing_class(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 /// True for a Python call that asserts: unittest's `self.assert*` and
-/// `self.fail`, `pytest.raises`, `pytest.fail`.
+/// `self.fail`, `pytest.raises`, `pytest.fail`, and any callee whose last
+/// segment starts with `assert` (`mock.assert_called_once_with`,
+/// `snapshot.assert_match`, `np.testing.assert_allclose`).
 pub fn python_call_asserts(call_text: &str) -> bool {
-    call_text.starts_with("self.assert")
-        || call_text.starts_with("self.fail(")
+    let callee = call_text.split('(').next().unwrap_or("").trim();
+    call_text.starts_with("self.fail(")
         || call_text.starts_with("pytest.raises")
         || call_text.starts_with("pytest.fail(")
+        || callee
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.starts_with("assert"))
 }
 
 /// Collects Python helpers: functions not named `test_*` whose body asserts

@@ -97,11 +97,7 @@ fn walk(
                     .child_by_field_name("name")
                     .map(|n| node_text(n, source).to_string())
                     .unwrap_or_else(|| "<anonymous>".to_string());
-                let lower = name.to_ascii_lowercase();
-                if lower.starts_with("mock")
-                    || lower.starts_with("fake")
-                    || lower.starts_with("stub")
-                {
+                if super::common::is_mock_name(&name) {
                     out.findings.push(make_finding(
                         FindingKind::MockedProduction,
                         Severity::High,

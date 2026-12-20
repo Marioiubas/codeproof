@@ -383,9 +383,10 @@ language = "go"
 file = "go/p03_concurrent_registration_test.go"
 path = "domain_test.go"
 origin = "real"
+also = ["CP012"]
 source = "https://github.com/gofiber/fiber/blob/372e7b87820d5a9f491150cc4ddd5a327cb8a191/domain_test.go#L1930-L1951"
 license = "MIT"
-note = "Concurrency smoke test (meant for -race); no t.Error/require/assert at all. Package clause and imports added."
+note = "Concurrency smoke test (meant for -race); no t.Error/require/assert at all. Package clause and imports added.; triage (v0.36): CP012 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp003-go-p04"
@@ -394,9 +395,10 @@ language = "go"
 file = "go/p04_app_new_test.go"
 path = "app_test.go"
 origin = "real"
+also = ["CP012"]
 source = "https://github.com/gofiber/fiber/blob/372e7b87820d5a9f491150cc4ddd5a327cb8a191/app_test.go#L1335-L1342"
 license = "MIT"
-note = "Constructs two apps and registers routes; nothing is checked. Package clause and import added."
+note = "Constructs two apps and registers routes; nothing is checked. Package clause and import added.; triage (v0.36): CP012 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp003-go-p05"
@@ -591,8 +593,8 @@ language = "java"
 file = "java/p07_SessionStoreTest.java"
 path = "src/test/java/com/acme/auth/SessionStoreTest.java"
 origin = "authored"
-also = ["CP004"]
-note = "Only assertion is assertTrue(true, msg): tautological, so the test has zero non-tautological assertions."
+also = ["CP004", "CP012"]
+note = "Only assertion is assertTrue(true, msg): tautological, so the test has zero non-tautological assertions.; triage (v0.36): CP012 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp003-java-p08"

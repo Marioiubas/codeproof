@@ -338,6 +338,11 @@ pub fn run_project(
     opts.write_artifact = false;
     opts.diff_ref = base.map(|_| "HEAD".to_string());
     opts.coverage_path = coverage.map(|c| root.join(c));
+    // Hermetic: tests run only when the project names its `test_command`.
+    // Otherwise `verify` would infer one from `go.mod` or `package.json`, and
+    // the case's result would depend on the toolchains installed where the
+    // suite runs (and ACCURACY.md would differ between machines).
+    opts.run_tests = declares_test_command(&root);
     let report = crate::verifier::verify_project(&opts)?;
     let mut kinds: Vec<FindingKind> = Vec::new();
     for f in &report.findings {
@@ -346,4 +351,13 @@ pub fn run_project(
         }
     }
     Ok(kinds)
+}
+
+/// Whether the project's `codeproof.toml` sets `[project] test_command`.
+fn declares_test_command(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("codeproof.toml"))
+        .ok()
+        .and_then(|raw| raw.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("project")?.get("test_command").cloned())
+        .is_some()
 }

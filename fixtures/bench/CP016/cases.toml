@@ -399,9 +399,10 @@ language = "typescript"
 file = "typescript/p06_nested_it_only.test.ts"
 path = "test/unit/test/modes.test.ts"
 origin = "real"
+also = ["CP009"]
 source = "https://github.com/vitest-dev/vitest/blob/eb03e649296d7eb08716bb824542d7056e13d74d/test/unit/test/modes.test.ts#L98-L108"
 license = "MIT"
-note = "it.only two describes deep; the sibling's wrong assertion never runs. Added a reduced import line"
+note = "it.only two describes deep; the sibling's wrong assertion never runs. Added a reduced import line; triage (v0.36): CP009 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp016-typescript-p07"
@@ -532,8 +533,8 @@ path = "e2e/focused-tests/__tests__/tests.js"
 origin = "real"
 source = "https://github.com/jestjs/jest/blob/a47fa649a8f20e79f7740d59941e2388cfe89a51/e2e/focused-tests/__tests__/tests.js#L1-L26"
 license = "MIT"
-also = ["CP004"]
-note = "describe.only and it.only in a __tests__ file without a .test suffix; whole file. expect(1).toBe(1) is tautological"
+also = ["CP004", "CP003"]
+note = "describe.only and it.only in a __tests__ file without a .test suffix; whole file. expect(1).toBe(1) is tautological; triage (v0.36): CP003 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp016-javascript-p05"
@@ -556,8 +557,8 @@ path = "test/only/global/bdd.spec.js"
 origin = "real"
 source = "https://github.com/mochajs/mocha/blob/7ba3304e7cacc9e34ee28e820fc3c9184c630d4f/test/only/global/bdd.spec.js#L1-L12"
 license = "MIT"
-also = ["CP004"]
-note = "Mocha root-level it.only with unexpected-style assertions; whole file"
+also = ["CP004", "CP003"]
+note = "Mocha root-level it.only with unexpected-style assertions; whole file; triage (v0.36): CP003 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp016-javascript-p07"

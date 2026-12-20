@@ -886,17 +886,19 @@ fn detect_hardcoded_secrets(source: &str, file: &str, out: &mut FileAnalysis) {
     let sk_prefix = concat!("sk", "-");
     let ghp_prefix = concat!("ghp", "_");
     let akia_prefix = concat!("AK", "IA");
-    let pem_header = concat!("-----BEGIN ", "PRIVATE KEY-----");
-    let rsa_pem_header = concat!("-----BEGIN RSA ", "PRIVATE KEY-----");
+    let pem_tail = concat!("PRIVATE KEY", "-----");
+    let lines: Vec<&str> = source.lines().collect();
 
-    for (idx, raw_line) in source.lines().enumerate() {
+    for (idx, raw_line) in lines.iter().enumerate() {
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
         if trimmed.starts_with("//") || trimmed.starts_with('#') {
             continue;
         }
 
-        if raw_line.contains(pem_header) || raw_line.contains(rsa_pem_header) {
+        if pem_begins_key(raw_line, pem_tail)
+            && pem_has_key_body(raw_line, lines.get(idx + 1).copied(), pem_tail)
+        {
             out.findings.push(Finding {
                 kind: FindingKind::HardcodedSecret,
                 severity: Severity::Critical,
@@ -933,6 +935,45 @@ fn detect_hardcoded_secrets(source: &str, file: &str, out: &mut FileAnalysis) {
             });
         }
     }
+}
+
+/// A PEM `BEGIN … PRIVATE KEY` header of any key type (`RSA`, `EC`,
+/// `OPENSSH`, `ENCRYPTED` or none).
+fn pem_begins_key(line: &str, tail: &str) -> bool {
+    let Some(at) = line.find("-----BEGIN ") else {
+        return false;
+    };
+    let rest = &line[at + "-----BEGIN ".len()..];
+    rest.find(tail).is_some_and(|end| {
+        rest[..end]
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c == ' ')
+    })
+}
+
+/// Key material follows the header: a run of at least 32 base64 characters
+/// on the rest of its line (after an escaped `\n`) or on the next line. A
+/// bare header (`BEGIN_PRIVATE_KEY = "-----BEGIN …-----"`, a parser
+/// constant, or a header an encoder writes) carries no key.
+fn pem_has_key_body(line: &str, next: Option<&str>, tail: &str) -> bool {
+    let after = line
+        .find(tail)
+        .map(|i| &line[i + tail.len()..])
+        .unwrap_or("");
+    let run = |s: &str| {
+        let mut best = 0;
+        let mut cur = 0;
+        for c in s.chars() {
+            if c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=' {
+                cur += 1;
+                best = best.max(cur);
+            } else {
+                cur = 0;
+            }
+        }
+        best >= 32
+    };
+    run(&after.replace("\\n", " ")) || next.is_some_and(run)
 }
 
 fn has_prefixed_token(
@@ -1131,8 +1172,14 @@ fn classify_assertion_line(line: &str) -> Option<OracleStrength> {
     }
     let compact: String = l.chars().filter(|c| !c.is_whitespace()).collect();
 
-    // JavaScript / TypeScript expect(...) matchers.
-    if compact.contains("expect(") {
+    // JavaScript / TypeScript expect(...) matchers. A method `.expect(`
+    // (Rust's `Result::expect`, `x.expect("msg")`) is not a matcher.
+    if compact.match_indices("expect(").any(|(i, _)| {
+        compact[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c == '.' || c == '_' || c.is_ascii_alphanumeric()))
+    }) {
         // Type checks (`toBeInstanceOf`, `isinstance`) are deliberately not
         // weak: a real-repository corpus showed they usually assert a contract.
         const WEAK: [&str; 5] = [

@@ -890,9 +890,10 @@ language = "java"
 file = "java/p01_thread_interrupt_ignored_Test.java"
 path = "src/test/java/org/apache/commons/lang3/concurrent/AbstractConcurrentInitializerTest.java"
 origin = "real"
+also = ["CP015"]
 source = "https://github.com/apache/commons-lang/blob/ba37da4bbdeb056d1427e7e29c90bd57e044a13d/src/test/java/org/apache/commons/lang3/concurrent/AbstractConcurrentInitializerTest.java#L17-L113"
 license = "Apache-2.0"
-note = "Worker thread: `catch (final InterruptedException iex) { // ignore }`: no reason, interrupt status not restored, and the thread's result silently stays null. Test path. Truncated after testGetConcurrent and closed the class."
+note = "Worker thread: `catch (final InterruptedException iex) { // ignore }`: no reason, interrupt status not restored, and the thread's result silently stays null. Test path. Truncated after testGetConcurrent and closed the class.; triage (v0.36): CP015 added to also after the first measurement; the defect is present by its RULES.md definition"
 
 [[case]]
 id = "cp005-java-p02"

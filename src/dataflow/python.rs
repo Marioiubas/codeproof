@@ -401,6 +401,25 @@ pub(super) fn analyze_python_block<'a>(
                     }
                 }
             }
+            // Statements inside a loop, a branch or a `try` run in the test
+            // too: their assertions and discarded calls count. A loop
+            // variable has no binding here, so values built from it are
+            // Unknown, never production-derived by mistake.
+            "for_statement" | "while_statement" | "if_statement" | "try_statement" => {
+                let mut cw = stmt.walk();
+                for c in stmt.named_children(&mut cw) {
+                    if c.kind() == "block" {
+                        analyze_python_block(c, source, imports, state);
+                    } else if c.kind().ends_with("_clause") {
+                        let mut kw = c.walk();
+                        for b in c.named_children(&mut kw) {
+                            if b.kind() == "block" {
+                                analyze_python_block(b, source, imports, state);
+                            }
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
