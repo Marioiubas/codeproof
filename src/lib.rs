@@ -50,6 +50,8 @@ pub mod artifact;
 #[doc(hidden)]
 pub mod bench;
 #[doc(hidden)]
+pub mod broker_exec;
+#[doc(hidden)]
 pub mod cache;
 #[doc(hidden)]
 pub mod compare;

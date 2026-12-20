@@ -1,0 +1,59 @@
+# Brokered Execution (`--exec-mode brokered`)
+
+`ExecutionMode::Brokered` runs repository commands (tests, mutation runs,
+behavioral CLI contracts) through the Sandbox broker's execution contract,
+`broker.exec/v1`, instead of on the host or in a container. It is optional
+and off by default; the other modes are unchanged.
+
+```bash
+codeproof verify . --exec-mode brokered
+CODEPROOF_BROKER=/opt/broker/bin/broker CODEPROOF_BROKER_NETWORK=crates-io \
+  codeproof verify . --exec-mode brokered
+```
+
+| Variable | Meaning |
+|---|---|
+| `CODEPROOF_BROKER` | The `broker` binary (default: `broker` on `PATH`). |
+| `CODEPROOF_BROKER_NETWORK` | Comma-separated ids of `[[egress]]` entries in the host's `broker.toml` that commands may use. Default: none, so no network. |
+
+## What happens per command
+
+1. `broker capabilities --json` must report `broker.exec/v1`, the `broker`
+   isolation tier, every required sandbox layer up, and a policy digest.
+2. The project tree is copied to a fresh private directory, leaving out
+   `.git` (hooks and git config never enter the writable root) and `target`.
+3. A request is written: `argv = ["sh", "-c", <command>]`, the copy as the
+   workspace, the named egress ids and nothing else (no credentials, no MCP
+   servers), `wall_secs` = the CodeProof timeout, the host's policy digest.
+4. `broker exec --request --result` runs from the copy. Its stdout and
+   stderr are the command's.
+5. The result decides the outcome: `succeeded` passes, `failed` fails with
+   the exit code, `timed_out`/`expired` time out. `refused`, `error`,
+   `cancelled` or an unreadable result are errors, never test results, and
+   never a fallback to trusted-local execution.
+
+Every command is a broker session in the broker's hash-chained audit log
+(`broker audit verify`, `broker evidence`).
+
+## Limits
+
+- The broker's sandbox shares the host kernel. It is not a boundary for
+  hostile multi-tenant code, and it does not isolate GPUs.
+- A command can misuse whatever the broker grants it (for example a named
+  egress id); the broker records that use, it does not prevent it.
+- Changes a command makes stay in the copy. Per-test Node.js coverage
+  (`NODE_V8_COVERAGE`, which needs a host directory) is refused in this
+  mode; use `[project].coverage_command` output in another mode or
+  `--coverage <file>` ingestion.
+- Copying the tree costs time on large repositories, and a Rust project
+  rebuilds without `target` (it also needs a registry egress grant or a
+  vendored tree).
+
+## Verification
+
+`src/broker_exec/tests.rs` covers capability checks, request building,
+result handling and staging without a broker. `tests/brokered_exec_tests.rs`
+runs against a real broker when `CODEPROOF_BROKER` (and its `BROKER_HOME`)
+are set: a command sees the copy without `.git` and reports its exit code,
+writes to the original tree and to `$HOME` do not land, and host-path
+coverage is refused.

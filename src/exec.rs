@@ -319,6 +319,8 @@ pub struct ExecutionPolicy {
     pub timeout: Duration,
     pub allow_env_passthrough: Vec<String>,
     pub isolation: Option<ContainerIsolationConfig>,
+    /// Set for `ExecutionMode::Brokered`.
+    pub broker: Option<crate::broker_exec::BrokerConfig>,
 }
 
 impl ExecutionPolicy {
@@ -331,6 +333,7 @@ impl ExecutionPolicy {
             timeout: Duration::from_secs(180),
             allow_env_passthrough: Vec::new(),
             isolation: None,
+            broker: None,
         }
     }
 
@@ -342,6 +345,7 @@ impl ExecutionPolicy {
             timeout: Duration::from_secs(180),
             allow_env_passthrough: Vec::new(),
             isolation: None,
+            broker: None,
         }
     }
 
@@ -353,6 +357,7 @@ impl ExecutionPolicy {
             timeout: Duration::from_secs(180),
             allow_env_passthrough: Vec::new(),
             isolation: None,
+            broker: None,
         }
     }
 
@@ -364,6 +369,19 @@ impl ExecutionPolicy {
             timeout: Duration::from_secs(180),
             allow_env_passthrough: Vec::new(),
             isolation: Some(cfg),
+            broker: None,
+        }
+    }
+
+    /// Brokered mode: commands run through the Sandbox broker (`broker exec`).
+    pub fn brokered(cfg: crate::broker_exec::BrokerConfig) -> Self {
+        Self {
+            mode: ExecutionMode::Brokered,
+            max_output_bytes: 1_048_576,
+            timeout: Duration::from_secs(180),
+            allow_env_passthrough: Vec::new(),
+            isolation: None,
+            broker: Some(cfg),
         }
     }
 
@@ -384,6 +402,13 @@ impl ExecutionPolicy {
                 })?;
                 cfg.validate()?;
                 probe_container_runtime(cfg.runtime)?;
+                Ok(())
+            }
+            ExecutionMode::Brokered => {
+                let cfg = self.broker.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("ExecutionMode::Brokered missing its broker configuration")
+                })?;
+                crate::broker_exec::probe(cfg)?;
                 Ok(())
             }
         }
