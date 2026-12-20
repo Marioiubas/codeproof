@@ -34,6 +34,10 @@ pub struct MutationOptions<'a> {
     pub runtime_coverage: Option<&'a RuntimeEvidenceSummary>,
     pub execution_graph: Option<&'a ExecutionGraph>,
     pub full_suite: bool,
+    /// With `diff_scope`: skip changed code that no test `impact` selects
+    /// can reach (reported in `out_of_scope`). `false` mutates every
+    /// changed line, as before 0.37.
+    pub impact_scope: bool,
 }
 
 impl Default for MutationOptions<'_> {
@@ -52,6 +56,7 @@ impl Default for MutationOptions<'_> {
             runtime_coverage: None,
             execution_graph: None,
             full_suite: false,
+            impact_scope: true,
         }
     }
 }
@@ -92,7 +97,7 @@ pub fn run_mutation_testing(
         opts.max_mutants
     };
     // `--diff`: only the changed functions the impact-selected tests reach.
-    let reach = opts.diff_scope.map(|d| {
+    let reach = opts.diff_scope.filter(|_| opts.impact_scope).map(|d| {
         crate::index::reach::DiffReach::compute(
             scanned_files,
             d,

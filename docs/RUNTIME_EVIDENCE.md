@@ -21,3 +21,22 @@
 
 When `--diff <REF>` is passed, `collect_diff_invalidation_findings` cross-checks modified production files mapped to requirements:
 - Emits `CP014` (`StaleRequirementEvidence`, High) if tests were not executed/failed/inconclusive, or if modified lines in a requirement's mapped file have 0 executed hits in runtime coverage (preventing stale `Verified` claims).
+
+## Diff-scoped mutation (`--diff`, `v0.37.0`)
+
+With `verify --mutate --diff REF` or `mutate --diff REF`, mutants are generated only on changed lines, and since 0.37 only in changed code that a test `impact` selects can reach. The rest are listed in the report's `out_of_scope` with a reason (`impact selects no test for this file`, or ``no test selected by impact reaches `name` ``). `--no-impact-scope` turns this off and mutates every changed line, as 0.36 did.
+
+Reach is by name: a function is reached when its name appears in a selected test file, in the top level of a file those tests import (transitively), or in the body of a reached function. Because a skipped mutant is a check not run, scoping errs towards keeping code in scope:
+
+- Always in scope: entry points (`main`, `init`), operator, formatting and protocol methods (Rust traits, Python dunders and protocol names, Ruby operator, setter and bang methods, `toString`/`equals`), decorated or annotated functions, every method in a Rust `impl Trait for T`, every Go method with a receiver, Kotlin `operator`/`override` and C# `override` functions, every method of a class that declares a supertype, methods of anonymous classes and JS object literals, and a JS `export default function`.
+- A file that dispatches by a computed name (Python `getattr` with a non-literal name, Ruby `send`/`public_send`, JS `obj[expr]()`) is entirely in scope.
+- When the index abstained on any import, a changed file that `impact` selects no test for stays in scope.
+
+What it cannot see, and when to pass `--no-impact-scope`:
+
+- Dynamic dispatch across files: `getattr(module, name)` on an imported module, plugins loaded with `importlib`, Ruby `send`/`method_missing`/`define_method` reaching methods defined elsewhere, JS `api[name]()` where `api` is an import.
+- Reflection and naming conventions on classes with no supertype or annotation: serializer getters and setters (Jackson and similar), framework lifecycle methods without `extends`/`implements`, duck-typed library hooks whose names are not in the protocol lists, routes that name controller actions in strings.
+- Rust identifiers built by macros (`paste!`, `concat_idents!`) and default methods of user traits.
+- Code run only through a subprocess or a build step the tests do not import.
+
+Matching by name over-includes (a name in a string or comment counts), which is safe. The unsound direction is any call path that never writes the function's name and is not covered above.

@@ -217,6 +217,10 @@ enum Commands {
         /// Scope mutation testing to lines changed relative to this git ref (e.g. HEAD, main)
         #[arg(long)]
         diff: Option<String>,
+        /// With --diff, mutate every changed line, including code that no
+        /// test `impact` selects can reach (0.36 behaviour)
+        #[arg(long)]
+        no_impact_scope: bool,
         /// In a workspace (`[workspace]` in codeproof.toml), verify only the
         /// members a change against this git ref affects: those with a
         /// changed file, and the members that depend on them
@@ -312,6 +316,10 @@ enum Commands {
         /// Scope mutation testing to lines changed relative to this git ref
         #[arg(long)]
         diff: Option<String>,
+        /// With --diff, mutate every changed line, including code that no
+        /// test `impact` selects can reach (0.36 behaviour)
+        #[arg(long)]
+        no_impact_scope: bool,
         /// Parallel mutation worker count (0 = auto)
         #[arg(long, default_value_t = 0)]
         jobs: usize,
@@ -755,6 +763,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
         Commands::Verify {
             path,
             config,
+            no_impact_scope,
             format,
             output,
             mutate,
@@ -799,6 +808,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 allow_remote_contracts,
                 sign_key,
                 full_suite_mutation: full_suite,
+                impact_scope: !no_impact_scope,
                 container_image,
                 container_runtime,
                 collect_coverage,
@@ -947,6 +957,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
         Commands::Mutate {
             path,
             config,
+            no_impact_scope,
             max_mutants,
             filter,
             diff,
@@ -996,6 +1007,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 runtime_coverage: None,
                 execution_graph: None,
                 full_suite,
+                impact_scope: !no_impact_scope,
             };
             let summary = run_mutation_testing(&root, &cfg, &scan.files, &mut_opts)?;
             let rendered = match format {
@@ -1289,6 +1301,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         container_runtime: None,
                         collect_coverage: false,
                         baseline_report: None,
+                        impact_scope: true,
                     };
                     let report = verify_project(&opts)?;
                     last_verdict = report.verdict;

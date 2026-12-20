@@ -522,6 +522,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
                     runtime_coverage: None,
                     execution_graph: None,
                     full_suite,
+                    impact_scope: true,
                 };
                 let summary = run_mutation_testing(&root, &scan.config, &scan.files, &mut_opts)?;
                 Ok(serde_json::to_value(summary)?)

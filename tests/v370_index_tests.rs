@@ -1161,3 +1161,55 @@ fn a_helper_defined_twice_in_one_file_is_credited_to_neither_definition() {
         "{report}"
     );
 }
+
+// @req(CP-65)
+#[test]
+fn no_impact_scope_mutates_every_changed_line() {
+    // The escape hatch for reach the name-based analysis cannot see
+    // (reflection, cross-file dynamic dispatch): `--no-impact-scope`
+    // mutates every changed line, as 0.36 did, and skips nothing.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    mutation_repo(root, TEST_ADD_SUB);
+    fs::write(
+        root.join("app/calc.py"),
+        CALC.replace("a + b", "b + a")
+            .replace("a - b", "(a - b)")
+            .replace("a * b", "b * a"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/other.py"),
+        "def mul(a, b):\n    return b * a\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["--color", "never", "mutate"])
+        .arg(root)
+        .args([
+            "--diff",
+            "HEAD",
+            "--no-cache",
+            "--format",
+            "json",
+            "--no-impact-scope",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let s: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(s["impact_scoped"], true, "{s}");
+    assert!(
+        s["out_of_scope"].as_array().is_none_or(|a| a.is_empty()),
+        "{s}"
+    );
+    let m = mutated(&s);
+    // Control: the mutants scoping skips (calc.py:10 `unused`, other.py:2)
+    // are tested here.
+    assert!(m.contains(&("app/calc.py".to_string(), 10)), "{s}");
+    assert!(m.contains(&("app/other.py".to_string(), 2)), "{s}");
+}
