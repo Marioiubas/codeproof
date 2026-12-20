@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.36.0] - 2026-12-20
+
+Accuracy I: every rule measured. Every rule, and every language a rule applies to, now has at least 15 labelled cases, and [docs/ACCURACY.md](docs/ACCURACY.md) reports each rule's recall, specificity and precision with Wilson 95% intervals. The numbers are estimates on this corpus, not pass bars, and several are low: they are published as measured.
+
+### Added
+- **`bench --suite accuracy`** scores the regression and dev suites plus an on-disk corpus in `fixtures/bench/<RULE>/cases.toml` (`--corpus DIR` points elsewhere). 1,849 cases in all: 1,577 on disk, of which 631 (40%) are commit-pinned excerpts of permissively licensed public repositories and 946 were written for the corpus.
+  - A case is one file analysed at a repository path, or a small project (`head/`, optional `base/`, optional coverage report) run through `verify`. So CP010, CP011 and CP014, which read coverage and diffs, are scored like the static rules.
+  - Every case records its origin. A real case must carry an `https` source pinned to a 40-hex commit and a licence from MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC or Unlicense, or an SPDX `OR` choice among them. The loader refuses an unpinned source, another licence, a duplicate id, an unknown rule or language, or a case in another rule's directory.
+  - `also` lists other rules whose defect a case also has; those rules are not scored on it.
+  - Project cases are hermetic: tests run only when the project's `codeproof.toml` names a `test_command`, so a result never depends on which toolchains are installed.
+  - The suite exits 1, naming each gap, when a rule has fewer than 15 positive or 15 negative cases, or a (rule, language) pair the registry lists has fewer than 15 cases.
+- **Per-rule and per-language metrics:** specificity and negatives per rule, a new (rule, language) table, and real versus authored counts.
+- **`bench --format markdown`** for the accuracy suite writes a deterministic report (no timings) listing every misclassified case. **`--check`** compares it with the file at `--output` and exits 1 if they differ. CI runs `bench --suite accuracy --format markdown --output docs/ACCURACY.md --check`.
+- 13 tests (CP-64): the loader's refusals, counting, project cases, the minimum-count gate, the committed corpus and ACCURACY.md, and one test per detector fix below, each paired with a control that must still be detected.
+
+### Changed (detector fixes from triaging the first measurement)
+The first full run found 181 false positives and 315 false negatives. Four review passes, one per group of rules, sorted every disagreement by the docs/RULES.md definitions alone. They found 14 label errors, and no case was relabelled to agree with the detector. The fixes below took the false positives to 151 and the false negatives to 308. Because these rules were changed on the cases that exposed their errors, their rows are optimistic, and ACCURACY.md says so.
+- **CP006:** in JS/TS, Go and Java a mock name must end a word (`mockUser`, not `mockupLayout`), as Python and Rust already required. `conftest.py` is test support.
+- **CP002:** a Go `.Skip()`, `.SkipNow()` or `.Skipf()` counts only on the test's own handle (a parameter, or a suite's `s.T()`), not on `lexer.Skip()`.
+- **CP007:** a PEM header is a secret only when key material follows it, so a parser's `BEGIN … PRIVATE KEY` constant is not. EC, OpenSSH and encrypted private keys are now detected too.
+- **CP003:** path-qualified and library assertion macros in Rust (`insta::assert_snapshot!`, `assert_matches!`, `prop_assert_eq!`) count as assertions. So do `unittest.mock`'s assertion methods, the `numpy`/`pandas` testing modules and snapshot matchers in Python. An unresolved helper merely named `assert_*` still earns nothing (0.29's rule).
+- **CP009:** in JS/TS, a local written inside a callback (`on('e', v => { got = v })`, `xs.forEach(x => seen.push(x))`) is never a pure constant. `obj.k = v` no longer replaces the origin of all of `obj`.
+- **CP012 / CP009 (Python):** statements inside `for`, `while`, `if` and `try` blocks are analysed; their assertions were invisible before.
+- **CP012 (Python):** a call in the expected-exception idiom (`try: call(); pytest.fail(..) except E: ..`) is not an ignored return.
+- **Corpus baseline** (`corpus/baseline.json`) updated for these fixes:
+  - flask: CP012 goes from 10 to 2. Eight were side-effect calls (`flask.template_rendered.connect(record, app)`) whose effect the test asserts inside a `try` block, which was invisible before. The finding that remains is real: `tests/test_helpers.py` builds an `AssertionError` without raising it, so that test cannot fail.
+  - requests: CP003 goes from 12 to 10, because tests that assert through `mock.assert_called_once_with` are credited.
+- **CP015:** Rust's `Result::expect(..)` is no longer read as a JS `expect(..)` matcher that made a test look strong.
+- **CP010:** a mapped file with no instrumented line (an empty `__init__.py`) is not "never executed".
+
+### Fixed (triage, corpus)
+- 14 label errors, each recorded in the case's `note`. In 13 cases another rule's defect was present by its definition and was added to `also`. In one, an excerpt had dropped its final assertion; it was restored from the pinned source.
+- The 25 detections the 0.35 embedded suites counted as wrong-rule false positives were triaged by definition: each is a real CP003 or CP009 defect, recorded as unscored (`EMBEDDED_ALSO`) rather than counted as an extra true positive, because they were found after seeing the detector's output. The regression and dev suites now have no false positive.
+
 ## [0.35.0] - 2026-12-20
 
 One rule registry, frozen contracts. Everything CodeProof promises other programs is now written down once, versioned and tested for compatibility. See [DEPRECATION.md](DEPRECATION.md) for how these contracts may change.

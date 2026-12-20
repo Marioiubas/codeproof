@@ -439,3 +439,256 @@ fn accuracy_md_reports_intervals_as_estimates_and_lists_every_error() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Detector fixes from triaging the first measurement. Each test pairs the
+// false positive or miss the corpus exposed with a control that must keep
+// its finding, so a fix that silences the rule outright fails here.
+// ---------------------------------------------------------------------------
+
+/// Kinds reported per file by `scan` on a repository holding `files`.
+fn scan_kinds(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    let t = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        write(&t.path().join(name), text);
+    }
+    let (_, out, err) = run(
+        t.path(),
+        &[
+            "--color",
+            "never",
+            "scan",
+            ".",
+            "--format",
+            "json",
+            "--no-cache",
+        ],
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("scan output: {out}\n{err}"));
+    v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["file"].as_str().unwrap().to_string(),
+                f["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn has(kinds: &[(String, String)], file: &str, kind: &str) -> bool {
+    kinds.iter().any(|(f, k)| f == file && k == kind)
+}
+
+// @req(CP-64)
+#[test]
+fn mock_names_must_end_a_word_and_conftest_is_test_support() {
+    let k = scan_kinds(&[
+        (
+            "src/layout.js",
+            "export function mockupLayout(w) { return w * 2; }\nexport function stubbornRetry(n) { return n + 1; }\n",
+        ),
+        (
+            "src/client.js",
+            "export function mockUser() { return { id: 1 }; }\n",
+        ),
+        (
+            "src/Mockup.java",
+            "class Mockup {\n  int mockupWidth() { return 3; }\n  int mockPrice() { return 0; }\n}\n",
+        ),
+        ("conftest.py", "def fake_clock():\n    return 0\n"),
+        ("app/fakes.py", "def fake_clock():\n    return 0\n"),
+    ]);
+    assert!(!has(&k, "src/layout.js", "mocked_production"), "{k:?}");
+    assert!(has(&k, "src/client.js", "mocked_production"), "{k:?}");
+    let java: Vec<_> = k
+        .iter()
+        .filter(|(f, kd)| f == "src/Mockup.java" && kd == "mocked_production")
+        .collect();
+    assert_eq!(java.len(), 1, "only mockPrice is a mock name: {k:?}");
+    assert!(!has(&k, "conftest.py", "mocked_production"), "{k:?}");
+    assert!(has(&k, "app/fakes.py", "mocked_production"), "{k:?}");
+}
+
+// @req(CP-64)
+#[test]
+fn a_go_skip_counts_only_on_the_tests_own_handle() {
+    let k = scan_kinds(&[
+        (
+            "lexer_test.go",
+            "package lex\n\nimport \"testing\"\n\nfunc TestLexer(t *testing.T) {\n\tl := New(\"a b\")\n\tl.Skip()\n\tif l.Next() != \"b\" {\n\t\tt.Fatal(\"want b\")\n\t}\n}\n",
+        ),
+        (
+            "skip_test.go",
+            "package lex\n\nimport \"testing\"\n\nfunc TestLater(tt *testing.T) {\n\ttt.Skip(\"flaky\")\n\tif New(\"a\").Next() != \"a\" {\n\t\ttt.Fatal(\"want a\")\n\t}\n}\n",
+        ),
+        (
+            "suite_test.go",
+            "package lex\n\nfunc (s *LexSuite) TestSuite() {\n\ts.T().Skip(\"wip\")\n\ts.Equal(\"a\", New(\"a\").Next())\n}\n",
+        ),
+    ]);
+    assert!(!has(&k, "lexer_test.go", "skipped_test"), "{k:?}");
+    assert!(has(&k, "skip_test.go", "skipped_test"), "{k:?}");
+}
+
+// @req(CP-64)
+#[test]
+fn a_pem_header_is_a_secret_only_with_key_material_after_it() {
+    // Assembled at run time: the file holds the literal, this source does not.
+    let begin = |kind: &str| format!("-----BEGIN {kind}PRIVATE {}-----", "KEY");
+    let end = |kind: &str| format!("-----END {kind}PRIVATE {}-----", "KEY");
+    let body = "MHcCAQEEIFAKEbench0rust0ec0key0value0not0real00000000oAoGCCqGSM49";
+    let marker = format!(
+        "pub const BEGIN: &str = \"{}\";\npub const END: &str = \"{}\";\n",
+        begin(""),
+        end("")
+    );
+    let ec = format!(
+        "pub const KEY: &str = \"{}\n{body}\n{}\";\n",
+        begin("EC "),
+        end("EC ")
+    );
+    let ssh = format!(
+        "const K = `{}\n{body}\n{}`;\n",
+        begin("OPENSSH "),
+        end("OPENSSH ")
+    );
+    let k = scan_kinds(&[
+        ("src/pem.rs", &marker),
+        ("src/device.rs", &ec),
+        ("src/deploy.js", &ssh),
+    ]);
+    assert!(!has(&k, "src/pem.rs", "hardcoded_secret"), "{k:?}");
+    assert!(has(&k, "src/device.rs", "hardcoded_secret"), "{k:?}");
+    assert!(has(&k, "src/deploy.js", "hardcoded_secret"), "{k:?}");
+}
+
+// @req(CP-64)
+#[test]
+fn library_assertions_count_but_an_unresolved_assert_name_does_not() {
+    let k = scan_kinds(&[
+        (
+            "tests/snap.rs",
+            "#[test]\nfn renders() {\n    let out = codeproof_demo::render(1);\n    insta::assert_snapshot!(out);\n}\n",
+        ),
+        (
+            "tests/none.rs",
+            "#[test]\nfn renders_nothing() {\n    let _out = codeproof_demo::render(1);\n}\n",
+        ),
+        (
+            "tests/test_notify.py",
+            "from unittest import mock\nfrom app import notify\n\ndef test_sends():\n    sender = mock.Mock()\n    notify(sender, 'hi')\n    sender.send.assert_called_once_with('hi')\n",
+        ),
+        (
+            "tests/test_unresolved.py",
+            "import importlib\n\ndef test_dynamic():\n    h = importlib.import_module('x')\n    h.assert_ok(1)\n",
+        ),
+    ]);
+    assert!(!has(&k, "tests/snap.rs", "assertionless_test"), "{k:?}");
+    assert!(has(&k, "tests/none.rs", "assertionless_test"), "{k:?}");
+    assert!(
+        !has(&k, "tests/test_notify.py", "assertionless_test"),
+        "{k:?}"
+    );
+    assert!(
+        has(&k, "tests/test_unresolved.py", "assertionless_test"),
+        "{k:?}"
+    );
+}
+
+// @req(CP-64)
+#[test]
+fn a_local_written_inside_a_callback_is_not_a_pure_constant() {
+    let k = scan_kinds(&[
+        (
+            "src/bus.ts",
+            "export function on(e: string, f: (v: number) => void) { f(1); }\n",
+        ),
+        (
+            "tests/bus.test.ts",
+            "import { on } from '../src/bus';\n\ntest('delivers', () => {\n  let got = 0;\n  on('e', (v) => { got = v; });\n  expect(got).toBe(1);\n});\n",
+        ),
+        (
+            "tests/pure.test.ts",
+            "import { on } from '../src/bus';\n\ntest('pure', () => {\n  const got = 1;\n  on('e', () => {});\n  expect(got).toBe(1);\n});\n",
+        ),
+    ]);
+    assert!(
+        !has(&k, "tests/bus.test.ts", "disconnected_assertion"),
+        "{k:?}"
+    );
+    assert!(
+        has(&k, "tests/pure.test.ts", "disconnected_assertion"),
+        "{k:?}"
+    );
+}
+
+// @req(CP-64)
+#[test]
+fn a_rust_result_expect_is_not_a_js_matcher() {
+    let k = scan_kinds(&[
+        (
+            "tests/parse.rs",
+            "#[test]\nfn parses() {\n    let v = codeproof_demo::parse(\"1\").expect(\"parses\");\n    assert!(v.is_some());\n}\n",
+        ),
+        (
+            "tests/parse_value.rs",
+            "#[test]\nfn parses_value() {\n    let v = codeproof_demo::parse(\"1\").expect(\"parses\");\n    assert_eq!(v, Some(1));\n}\n",
+        ),
+    ]);
+    assert!(has(&k, "tests/parse.rs", "weak_oracle"), "{k:?}");
+    assert!(!has(&k, "tests/parse_value.rs", "weak_oracle"), "{k:?}");
+}
+
+// @req(CP-64)
+#[test]
+fn python_assertions_inside_loops_branches_and_try_are_seen() {
+    let k = scan_kinds(&[
+        (
+            "tests/test_loop.py",
+            "from app import save, load\n\ndef test_roundtrip():\n    save(1)\n    for _ in range(2):\n        assert load() == 1\n",
+        ),
+        (
+            "tests/test_ignored.py",
+            "from app import save, load\n\ndef test_ignored():\n    save(1)\n    assert 1 == 1\n",
+        ),
+    ]);
+    assert!(
+        !has(&k, "tests/test_loop.py", "ignored_production_return"),
+        "{k:?}"
+    );
+    assert!(
+        !has(&k, "tests/test_loop.py", "disconnected_assertion"),
+        "{k:?}"
+    );
+    assert!(
+        has(&k, "tests/test_ignored.py", "ignored_production_return"),
+        "{k:?}"
+    );
+}
+
+// @req(CP-64)
+#[test]
+fn a_call_expected_to_raise_is_not_an_ignored_return() {
+    let k = scan_kinds(&[
+        (
+            "tests/test_timeout.py",
+            "import pytest\nfrom app import fetch, Timeout\n\ndef test_times_out():\n    try:\n        fetch('slow')\n        pytest.fail('should time out')\n    except Timeout:\n        pass\n",
+        ),
+        (
+            "tests/test_swallowed.py",
+            "from app import fetch\n\ndef test_fetch_then_nothing():\n    try:\n        fetch('slow')\n    except ValueError:\n        pass\n    assert 1 == 1\n",
+        ),
+    ]);
+    assert!(
+        !has(&k, "tests/test_timeout.py", "ignored_production_return"),
+        "{k:?}"
+    );
+    assert!(
+        has(&k, "tests/test_swallowed.py", "ignored_production_return"),
+        "{k:?}"
+    );
+}

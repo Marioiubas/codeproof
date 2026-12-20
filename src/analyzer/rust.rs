@@ -357,16 +357,7 @@ fn count_test_assertions_and_tautologies(
 
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && {
-            let callee = node_text(func, source).trim();
-            h.is_asserting_call(callee)
-                // `serde_test::assert_tokens(..)`, `common::assert_valid(..)`
-                || (callee.contains("::")
-                    && callee
-                        .rsplit("::")
-                        .next()
-                        .is_some_and(|l| l.starts_with("assert")))
-        }
+        && h.is_asserting_call(node_text(func, source).trim())
     {
         count += 1;
     }

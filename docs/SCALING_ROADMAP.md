@@ -744,6 +744,15 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 **Risks**
 - Writing fixtures to fit the rules. Mitigation: half of the new cases are taken from real repositories (the corpus and public issue trackers), with their source recorded.
 
+**Status: shipped.** Deviations:
+- Real excerpts are 40% of the on-disk corpus (631 of 1,577), not half. The share varies by rule: CP015 has 73 real to 33 authored, while CP006 has 48 to 91 and CP007 27 to 112. CP007's positives are all authored with fake values, because real hardcoded secrets cannot be copied. Real positives were scarce for CP009, CP012 and CP013, because maintained repositories rarely keep those defects. CP010, CP011 and CP014 are all authored projects.
+- Real excerpts come only from commit-pinned files in permissively licensed repositories, not from issue trackers. Each was copied by a corpus author, who checked its licence at the time. Some excerpts were trimmed or wrapped to stand alone; each case's `note` says how.
+- The corpus authors and the triage reviewers were AI agents working from the rule definitions, without seeing detector code or output while writing cases. A human review of the labels has not been done. Judgement calls are recorded in each case's `note`, and the ambiguous rows are listed in ACCURACY.md's error table.
+- Triage found 14 label errors and changed no label to agree with the detector. The detector fixes it led to (see the 0.36.0 changelog) were measured on the same cases that exposed them, so those rules' rows are optimistic. 0.37's external held-out corpus is the unbiased check.
+- Many triaged errors are known detector limits, left in the measurement rather than fixed here. Examples: CP006 checks function names but not classes, constants or fields; CP005 skips test code; CP012 suppresses every discarded call once any production-derived assertion exists; CP015's weak-assertion vocabulary is incomplete. Recall below 50% for CP005, CP006, CP009 and CP012 is the measured state, not a target.
+- Each project case runs tests only when it names a `test_command`, so results do not depend on the installed toolchains. Runtime evidence in the corpus is therefore either a configured command (`true`, `false`, or a script) or none.
+- The "11 known false positives" were the embedded suites' wrong-rule detections; with 0.35's larger dev suite there were 25. All were real CP003 or CP009 defects by definition, and are recorded as unscored rather than counted as true positives.
+
 ---
 
 ### v0.37.0: Accuracy II — language parity and an external held-out corpus

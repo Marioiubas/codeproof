@@ -847,18 +847,39 @@ pub fn python_enclosing_class(node: Node<'_>, source: &str) -> Option<String> {
 }
 
 /// True for a Python call that asserts: unittest's `self.assert*` and
-/// `self.fail`, `pytest.raises`, `pytest.fail`, and any callee whose last
-/// segment starts with `assert` (`mock.assert_called_once_with`,
-/// `snapshot.assert_match`, `np.testing.assert_allclose`).
+/// `self.fail`, `pytest.raises`, `pytest.fail`, `unittest.mock`'s assertion
+/// methods (`m.assert_called_once_with(..)`), the `numpy`/`pandas` testing
+/// modules and snapshot matchers. A helper merely named `assert_*` is not
+/// credited by its name: it counts only once resolved and seen to assert.
 pub fn python_call_asserts(call_text: &str) -> bool {
+    const MOCK_ASSERTS: [&str; 10] = [
+        "assert_called",
+        "assert_called_once",
+        "assert_called_with",
+        "assert_called_once_with",
+        "assert_not_called",
+        "assert_any_call",
+        "assert_has_calls",
+        "assert_awaited",
+        "assert_awaited_once_with",
+        "assert_not_awaited",
+    ];
+    const LIBRARY_PREFIXES: [&str; 6] = [
+        "np.testing.assert",
+        "numpy.testing.assert",
+        "pd.testing.assert",
+        "pandas.testing.assert",
+        "snapshot.assert_match",
+        "snapshot.assert_",
+    ];
     let callee = call_text.split('(').next().unwrap_or("").trim();
-    call_text.starts_with("self.fail(")
+    let method = callee.rsplit('.').next().unwrap_or("");
+    call_text.starts_with("self.assert")
+        || call_text.starts_with("self.fail(")
         || call_text.starts_with("pytest.raises")
         || call_text.starts_with("pytest.fail(")
-        || callee
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.starts_with("assert"))
+        || (callee.contains('.') && MOCK_ASSERTS.contains(&method))
+        || LIBRARY_PREFIXES.iter().any(|p| callee.starts_with(p))
 }
 
 /// Collects Python helpers: functions not named `test_*` whose body asserts

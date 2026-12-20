@@ -285,6 +285,24 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 }
 
+/// Whether a `try` statement is the expected-exception idiom: its body ends
+/// in `pytest.fail(..)` or `self.fail(..)`, and it has an `except` clause.
+fn py_try_expects_raise(stmt: Node<'_>, source: &str) -> bool {
+    let Some(body) = stmt.child_by_field_name("body") else {
+        return false;
+    };
+    let mut w = body.walk();
+    let last_fails = body.named_children(&mut w).last().is_some_and(|last| {
+        let t = node_text(last, source).trim();
+        t.starts_with("pytest.fail(") || t.starts_with("self.fail(")
+    });
+    let mut cw = stmt.walk();
+    let has_except = stmt
+        .named_children(&mut cw)
+        .any(|c| c.kind() == "except_clause" || c.kind() == "except_group_clause");
+    last_fails && has_except
+}
+
 pub(super) fn analyze_python_block<'a>(
     block: Node<'a>,
     source: &'a str,
@@ -406,10 +424,18 @@ pub(super) fn analyze_python_block<'a>(
             // variable has no binding here, so values built from it are
             // Unknown, never production-derived by mistake.
             "for_statement" | "while_statement" | "if_statement" | "try_statement" => {
+                // `try: call(); pytest.fail(..) except E: ..` expects `call`
+                // to raise: its return value is never meant to be used.
+                let expects_raise =
+                    stmt.kind() == "try_statement" && py_try_expects_raise(stmt, source);
                 let mut cw = stmt.walk();
                 for c in stmt.named_children(&mut cw) {
                     if c.kind() == "block" {
+                        let before = state.ignored_calls.len();
                         analyze_python_block(c, source, imports, state);
+                        if expects_raise {
+                            state.ignored_calls.truncate(before);
+                        }
                     } else if c.kind().ends_with("_clause") {
                         let mut kw = c.walk();
                         for b in c.named_children(&mut kw) {
