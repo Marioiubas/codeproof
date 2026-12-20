@@ -19,14 +19,19 @@ pub fn analyze_go_dataflow_with_package(
     visit_go_tests(root, source, file, &helpers, out);
 }
 
+/// Analyses every Go test function under `root`, in document order.
+/// Iterative: a test is not searched for nested tests.
 pub(super) fn visit_go_tests(
-    node: Node<'_>,
+    root: Node<'_>,
     source: &str,
     file: &str,
     helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    if matches!(node.kind(), "function_declaration" | "method_declaration") {
+    crate::walk::preorder(root, |node, _| {
+        if !matches!(node.kind(), "function_declaration" | "method_declaration") {
+            return Visit::Descend;
+        }
         let fn_name = node
             .child_by_field_name("name")
             .map(|n| node_text(n, source).trim())
@@ -55,14 +60,10 @@ pub(super) fn visit_go_tests(
                 None => crate::analyzer::decl::GoTestNames::of(node, source),
             };
             analyze_go_test_body(body, source, file, fn_name, helpers, names, out);
-            return;
+            return Visit::Skip;
         }
-    }
-
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        visit_go_tests(ch, source, file, helpers, out);
-    }
+        Visit::Descend
+    });
 }
 
 pub(super) struct GoTestState<'a> {
@@ -77,6 +78,7 @@ pub(super) struct GoTestState<'a> {
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+    budget: Budget,
 }
 
 pub(super) fn analyze_go_test_body<'a>(
@@ -98,8 +100,13 @@ pub(super) fn analyze_go_test_body<'a>(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
+        budget: Budget::default(),
     };
     analyze_go_block(body, source, &mut state);
+    // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
+    if state.budget.exceeded() {
+        return;
+    }
 
     let mut emitted_disconnected = false;
     let mut has_non_pure_assertion = false;
@@ -169,7 +176,17 @@ pub(super) fn analyze_go_block<'a>(block: Node<'a>, source: &'a str, state: &mut
     }
 }
 
+/// Analyses one statement, following nested statements within the test's
+/// [`Budget`].
 pub(super) fn analyze_go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
+    if !state.budget.enter() {
+        return;
+    }
+    go_stmt(stmt, source, state);
+    state.budget.leave();
+}
+
+fn go_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut GoTestState<'a>) {
     match stmt.kind() {
         "short_var_declaration" | "assignment_statement" => {
             let (Some(left), Some(right)) = (
@@ -306,15 +323,18 @@ pub(super) fn block_contains_go_t_failure(
     source: &str,
     names: &crate::analyzer::decl::GoTestNames,
 ) -> bool {
-    if node.kind() == "call_expression"
-        && let Some(func) = node.child_by_field_name("function")
-        && names.is_failure_call(node_text(func, source).trim())
-    {
-        return true;
-    }
-    let mut w = node.walk();
-    node.children(&mut w)
-        .any(|c| block_contains_go_t_failure(c, source, names))
+    let mut found = false;
+    crate::walk::preorder(node, |n, _| {
+        if n.kind() == "call_expression"
+            && let Some(func) = n.child_by_field_name("function")
+            && names.is_failure_call(node_text(func, source).trim())
+        {
+            found = true;
+            return Visit::Stop;
+        }
+        Visit::Descend
+    });
+    found
 }
 
 pub(super) fn is_go_assert_call(
@@ -404,7 +424,23 @@ pub(super) fn is_tautological_go_text(text: &str) -> bool {
     super::assertion::is_tautological(super::assertion::Family::Go, text)
 }
 
+/// The origin of a Go expression. Iterative over operators, brackets,
+/// composite literals, selectors, index expressions and builtin and
+/// standard-library calls (see [`eval_joined`]).
 pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>) -> ValueOrigin {
+    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+        eval_go_step(n, source, state, work)
+    })
+}
+
+/// One node of [`eval_go_expr`]: its value, or [`ValueOrigin::LocalPure`]
+/// after pushing the operands whose join it is.
+fn eval_go_step<'t>(
+    node: Node<'t>,
+    source: &str,
+    state: &GoTestState<'_>,
+    work: &mut Vec<Node<'t>>,
+) -> ValueOrigin {
     match node.kind() {
         "int_literal"
         | "float_literal"
@@ -424,18 +460,14 @@ pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>
         | "literal_element"
         | "keyed_element"
         | "slice_expression" => {
-            let mut out = ValueOrigin::LocalPure;
             let mut w = node.walk();
-            for ch in node.named_children(&mut w) {
-                if matches!(
+            work.extend(node.named_children(&mut w).filter(|ch| {
+                !matches!(
                     ch.kind(),
                     "type_identifier" | "slice_type" | "map_type" | "struct_type"
-                ) {
-                    continue;
-                }
-                out = out.join(eval_go_expr(ch, source, state));
-            }
-            out
+                )
+            }));
+            ValueOrigin::LocalPure
         }
         "identifier" => {
             let name = node_text(node, source).trim();
@@ -452,7 +484,8 @@ pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>
                 .child_by_field_name("operand")
                 .or_else(|| node.child_by_field_name("expression"))
             {
-                eval_go_expr(op, source, state)
+                work.push(op);
+                ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
             }
@@ -460,6 +493,14 @@ pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>
         "call_expression" => {
             let Some(func) = node.child_by_field_name("function") else {
                 return ValueOrigin::Unknown;
+            };
+            // The join of the arguments; none is a constant.
+            let join_args = |work: &mut Vec<Node<'t>>| {
+                if let Some(args) = node.child_by_field_name("arguments") {
+                    let mut w = args.walk();
+                    work.extend(args.named_children(&mut w));
+                }
+                ValueOrigin::LocalPure
             };
             let fn_txt = node_text(func, source).trim();
             if matches!(
@@ -485,7 +526,7 @@ pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>
                     | "byte"
                     | "rune"
             ) {
-                return eval_go_args(node, source, state);
+                return join_args(work);
             }
             if let Some((pkg, _)) = fn_txt.split_once('.') {
                 if pkg == "t" || pkg == "assert" || pkg == "require" {
@@ -503,25 +544,13 @@ pub(super) fn eval_go_expr(node: Node<'_>, source: &str, state: &GoTestState<'_>
                         | "slices"
                         | "maps"
                 ) {
-                    return eval_go_args(node, source, state);
+                    return join_args(work);
                 }
             }
             ValueOrigin::ProductionDerived
         }
         _ => ValueOrigin::Unknown,
     }
-}
-
-pub(super) fn eval_go_args(call: Node<'_>, source: &str, state: &GoTestState<'_>) -> ValueOrigin {
-    let Some(args) = call.child_by_field_name("arguments") else {
-        return ValueOrigin::LocalPure;
-    };
-    let mut out = ValueOrigin::LocalPure;
-    let mut w = args.walk();
-    for ch in args.named_children(&mut w) {
-        out = out.join(eval_go_expr(ch, source, state));
-    }
-    out
 }
 
 pub(super) fn go_ignored_prod_symbol(
@@ -595,60 +624,64 @@ pub(super) fn collect_go_escaped(
         }
         (cur.kind() == "identifier").then(|| node_text(cur, source).trim().to_string())
     };
-    match node.kind() {
-        "unary_expression"
-            if node
-                .child_by_field_name("operator")
-                .is_some_and(|o| node_text(o, source) == "&") =>
-        {
-            if let Some(id) = node.child_by_field_name("operand").and_then(root_ident) {
-                out.insert(id);
+    // Iterative, never bounded: a write missed here would leave a local
+    // looking constant (a CP009 false positive).
+    crate::walk::preorder_with(node, in_closure, |node, &in_closure| {
+        match node.kind() {
+            "unary_expression"
+                if node
+                    .child_by_field_name("operator")
+                    .is_some_and(|o| node_text(o, source) == "&") =>
+            {
+                if let Some(id) = node.child_by_field_name("operand").and_then(root_ident) {
+                    out.insert(id);
+                }
             }
-        }
-        "assignment_statement" | "inc_statement" | "dec_statement" if in_closure => {
-            let target = node
-                .child_by_field_name("left")
-                .or_else(|| node.named_child(0));
-            if let Some(t) = target {
-                let mut w = t.walk();
-                let targets: Vec<Node<'_>> = if t.kind() == "expression_list" {
-                    t.named_children(&mut w).collect()
-                } else {
-                    vec![t]
-                };
-                out.extend(targets.into_iter().filter_map(root_ident));
+            "assignment_statement" | "inc_statement" | "dec_statement" if in_closure => {
+                let target = node
+                    .child_by_field_name("left")
+                    .or_else(|| node.named_child(0));
+                if let Some(t) = target {
+                    let mut w = t.walk();
+                    let targets: Vec<Node<'_>> = if t.kind() == "expression_list" {
+                        t.named_children(&mut w).collect()
+                    } else {
+                        vec![t]
+                    };
+                    out.extend(targets.into_iter().filter_map(root_ident));
+                }
             }
+            _ => {}
         }
-        _ => {}
-    }
-    let in_closure = in_closure || node.kind() == "func_literal";
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_go_escaped(ch, source, in_closure, out);
-    }
+        Some(in_closure || node.kind() == "func_literal")
+    });
 }
 
+/// The identifiers of an assignment's left side, in document order.
 pub(super) fn collect_go_lhs_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    if node.kind() == "identifier" {
-        out.push(node_text(node, source).trim().to_string());
-        return;
-    }
-    let mut w = node.walk();
-    for ch in node.named_children(&mut w) {
-        collect_go_lhs_names(ch, source, out);
+    // Named children only, as written.
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "identifier" {
+            out.push(node_text(n, source).trim().to_string());
+            continue;
+        }
+        let mut w = n.walk();
+        let kids: Vec<Node<'_>> = n.named_children(&mut w).collect();
+        stack.extend(kids.into_iter().rev());
     }
 }
 
+/// The distinct identifiers under `node`, in document order.
 pub(super) fn collect_go_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    if node.kind() == "identifier" {
+    crate::walk::preorder(node, |node, _| {
+        if node.kind() != "identifier" {
+            return Visit::Descend;
+        }
         let name = node_text(node, source).trim();
         if !name.is_empty() && !out.iter().any(|x| x == name) {
             out.push(name.to_string());
         }
-        return;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_go_identifiers(ch, source, out);
-    }
+        Visit::Skip
+    });
 }

@@ -245,33 +245,33 @@ pub(super) fn collect_mock_calls(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Analyses every active test declared under `root`, in document order.
+/// Iterative: a test's callback is not searched for nested tests.
 pub(super) fn visit_tests(
-    node: Node<'_>,
+    root: Node<'_>,
     source: &str,
     file: &str,
     symbols: &FileSymbolTable,
     helper_exports: &BTreeMap<(String, String), ValueOrigin>,
     out: &mut FileAnalysis,
 ) {
-    if node.kind() == "call_expression"
-        && let Some(test_info) = extract_active_test_callback(node, source)
-    {
-        analyze_test_body(
-            test_info.callback,
-            source,
-            file,
-            &test_info.name,
-            symbols,
-            helper_exports,
-            out,
-        );
-        return;
-    }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        visit_tests(child, source, file, symbols, helper_exports, out);
-    }
+    crate::walk::preorder(root, |node, _| {
+        if node.kind() == "call_expression"
+            && let Some(test_info) = extract_active_test_callback(node, source)
+        {
+            analyze_test_body(
+                test_info.callback,
+                source,
+                file,
+                &test_info.name,
+                symbols,
+                helper_exports,
+                out,
+            );
+            return Visit::Skip;
+        }
+        Visit::Descend
+    });
 }
 
 pub(super) struct TestBlock<'a> {
@@ -331,6 +331,7 @@ pub(super) struct DataflowState<'a> {
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_prod_calls: Vec<IgnoredProdCall<'a>>,
+    budget: Budget,
 }
 
 pub(super) fn analyze_test_body<'a>(
@@ -356,6 +357,7 @@ pub(super) fn analyze_test_body<'a>(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
+        budget: Budget::default(),
     };
 
     // A local written inside a nested callback (`server.on('x', () => { got = v })`,
@@ -383,6 +385,11 @@ pub(super) fn analyze_test_body<'a>(
     } else {
         let _ = eval_expr(body, source, symbols, &state);
         collect_assertions_in_node(body, source, symbols, &mut state);
+    }
+    // Too deep to evaluate (see `MAX_EVAL_DEPTH`), or calls a helper that
+    // was: not judged.
+    if state.budget.exceeded() {
+        return;
     }
 
     let mut emitted_disconnected = false;
@@ -490,7 +497,22 @@ pub(super) fn analyze_statement_sequence<'a>(
     }
 }
 
+/// Analyses one statement, following nested statements within the test's
+/// [`Budget`].
 pub(super) fn analyze_statement<'a>(
+    stmt: Node<'a>,
+    source: &'a str,
+    symbols: &FileSymbolTable,
+    state: &mut DataflowState<'a>,
+) {
+    if !state.budget.enter() {
+        return;
+    }
+    statement(stmt, source, symbols, state);
+    state.budget.leave();
+}
+
+fn statement<'a>(
     stmt: Node<'a>,
     source: &'a str,
     symbols: &FileSymbolTable,
@@ -665,49 +687,53 @@ fn collect_callback_written_locals(
     in_callback: bool,
     out: &mut BTreeSet<String>,
 ) {
-    let nested = in_callback
-        || matches!(
-            node.kind(),
-            "arrow_function" | "function_expression" | "function_declaration" | "method_definition"
-        );
-    if nested {
-        let target = match node.kind() {
-            "assignment_expression" | "augmented_assignment_expression" => {
-                node.child_by_field_name("left")
-            }
-            "update_expression" => node.child_by_field_name("argument"),
-            // Only a mutating method writes: `want.join(",")` or
-            // `n.toFixed()` inside a callback leaves the local as it was.
-            "call_expression" => node
-                .child_by_field_name("function")
-                .filter(|f| f.kind() == "member_expression")
-                .filter(|f| {
-                    f.child_by_field_name("property")
-                        .is_some_and(|p| MUTATORS.contains(&node_text(p, source)))
-                })
-                .and_then(|f| f.child_by_field_name("object")),
-            _ => None,
-        };
-        if let Some(mut t) = target {
-            while matches!(t.kind(), "member_expression" | "subscript_expression") {
-                match t.child_by_field_name("object") {
-                    Some(o) => t = o,
-                    None => break,
+    // Iterative, never bounded: a write missed here would leave a local
+    // looking constant (a CP009 false positive).
+    crate::walk::preorder_with(node, in_callback, |node, &in_callback| {
+        let nested = in_callback
+            || matches!(
+                node.kind(),
+                "arrow_function"
+                    | "function_expression"
+                    | "function_declaration"
+                    | "method_definition"
+            );
+        if nested {
+            let target = match node.kind() {
+                "assignment_expression" | "augmented_assignment_expression" => {
+                    node.child_by_field_name("left")
+                }
+                "update_expression" => node.child_by_field_name("argument"),
+                // Only a mutating method writes: `want.join(",")` or
+                // `n.toFixed()` inside a callback leaves the local as it was.
+                "call_expression" => node
+                    .child_by_field_name("function")
+                    .filter(|f| f.kind() == "member_expression")
+                    .filter(|f| {
+                        f.child_by_field_name("property")
+                            .is_some_and(|p| MUTATORS.contains(&node_text(p, source)))
+                    })
+                    .and_then(|f| f.child_by_field_name("object")),
+                _ => None,
+            };
+            if let Some(mut t) = target {
+                while matches!(t.kind(), "member_expression" | "subscript_expression") {
+                    match t.child_by_field_name("object") {
+                        Some(o) => t = o,
+                        None => break,
+                    }
+                }
+                if t.kind() == "identifier" {
+                    out.insert(node_text(t, source).to_string());
+                } else if node.kind() == "assignment_expression" {
+                    let mut ids = Vec::new();
+                    collect_pattern_identifiers(t, source, &mut ids);
+                    out.extend(ids);
                 }
             }
-            if t.kind() == "identifier" {
-                out.insert(node_text(t, source).to_string());
-            } else if node.kind() == "assignment_expression" {
-                let mut ids = Vec::new();
-                collect_pattern_identifiers(t, source, &mut ids);
-                out.extend(ids);
-            }
         }
-    }
-    let mut w = node.walk();
-    for c in node.children(&mut w) {
-        collect_callback_written_locals(c, source, nested, out);
-    }
+        Some(nested)
+    });
 }
 
 pub(super) fn mark_callback_captures(node: Node<'_>, source: &str, state: &mut DataflowState<'_>) {
@@ -753,10 +779,13 @@ pub(super) fn bare_call_production_symbol(
             .get(callee_text)
             .map(String::as_str)
             .unwrap_or(callee_text);
-        if lookup_ts_helper_export(state.file, mod_spec, export_name, state.helper_exports)
-            == Some(ValueOrigin::LocalPure)
-        {
-            return None;
+        match lookup_ts_helper_export(state.file, mod_spec, export_name, state.helper_exports) {
+            Some(ValueOrigin::LocalPure) => return None,
+            Some(ValueOrigin::Unknown) => {
+                state.budget.abstain();
+                return None;
+            }
+            _ => {}
         }
         return Some(callee_text.to_string());
     }
@@ -771,10 +800,14 @@ pub(super) fn bare_call_production_symbol(
         {
             if let Some(prop) = func.child_by_field_name("property") {
                 let prop_name = node_text(prop, source).trim();
-                if lookup_ts_helper_export(state.file, mod_spec, prop_name, state.helper_exports)
-                    == Some(ValueOrigin::LocalPure)
+                match lookup_ts_helper_export(state.file, mod_spec, prop_name, state.helper_exports)
                 {
-                    return None;
+                    Some(ValueOrigin::LocalPure) => return None,
+                    Some(ValueOrigin::Unknown) => {
+                        state.budget.abstain();
+                        return None;
+                    }
+                    _ => {}
                 }
             }
             return Some(callee_text.to_string());
@@ -802,12 +835,32 @@ pub(super) fn is_assertion_call(node: Node<'_>, source: &str) -> bool {
         || (fn_text.starts_with("expect.") && fn_text.contains("assertions"))
 }
 
+/// Records every assertion call under `node` (not looking inside one).
+/// Iterative, never bounded: an assertion missed here could let CP012
+/// report a call whose result the test does check.
 pub(super) fn collect_assertions_in_node<'a>(
     node: Node<'a>,
     source: &'a str,
     symbols: &FileSymbolTable,
     state: &mut DataflowState<'a>,
 ) {
+    crate::walk::preorder(node, |node, _| {
+        if record_assertion_call(node, source, symbols, state) {
+            Visit::Skip
+        } else {
+            Visit::Descend
+        }
+    });
+}
+
+/// Records `node` when it is an assertion call; true when the walk of
+/// [`collect_assertions_in_node`] must not look inside it.
+fn record_assertion_call<'a>(
+    node: Node<'a>,
+    source: &'a str,
+    symbols: &FileSymbolTable,
+    state: &mut DataflowState<'a>,
+) -> bool {
     if is_assertion_call(node, source)
         && let Some(func) = node.child_by_field_name("function")
     {
@@ -820,7 +873,7 @@ pub(super) fn collect_assertions_in_node<'a>(
         }
 
         if fn_text.starts_with("expect.") && fn_text.contains("assertions") {
-            return;
+            return true;
         }
 
         if fn_text.starts_with("expect(") {
@@ -855,7 +908,7 @@ pub(super) fn collect_assertions_in_node<'a>(
                     origin: combined,
                     text: full_text,
                 });
-                return;
+                return true;
             }
         } else if (fn_text == "assert" || fn_text.starts_with("assert."))
             && let Some(args) = node.child_by_field_name("arguments")
@@ -867,7 +920,7 @@ pub(super) fn collect_assertions_in_node<'a>(
                 named.pop();
             }
             if fn_text == "assert.fail" {
-                return;
+                return true;
             }
             let mut combined = ValueOrigin::LocalPure;
             if named.is_empty() {
@@ -883,14 +936,10 @@ pub(super) fn collect_assertions_in_node<'a>(
                 origin: combined,
                 text: full_text,
             });
-            return;
+            return true;
         }
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_assertions_in_node(child, source, symbols, state);
-    }
+    false
 }
 
 pub(super) fn find_root_expect_call<'a>(mut node: Node<'a>, source: &str) -> Option<Node<'a>> {
@@ -913,11 +962,30 @@ pub(super) fn find_root_expect_call<'a>(mut node: Node<'a>, source: &str) -> Opt
     }
 }
 
+/// The origin of a JS/TS expression. Iterative over brackets, `await`,
+/// templates, array and object literals, operators, member accesses and
+/// calls whose value is their arguments' or their receiver's (see
+/// [`eval_joined`]); a function literal is searched for production calls
+/// within the test's [`Budget`].
 pub(super) fn eval_expr(
     node: Node<'_>,
     source: &str,
     symbols: &FileSymbolTable,
     state: &DataflowState<'_>,
+) -> ValueOrigin {
+    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+        eval_step(n, source, symbols, state, work)
+    })
+}
+
+/// One node of [`eval_expr`]: its value, or [`ValueOrigin::LocalPure`]
+/// after pushing the operands whose join it is.
+fn eval_step<'t>(
+    node: Node<'t>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+    work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     let cur = unwrap_await_parens(node);
     match cur.kind() {
@@ -925,17 +993,14 @@ pub(super) fn eval_expr(
             ValueOrigin::LocalPure
         }
         "template_string" => {
-            let mut origin = ValueOrigin::LocalPure;
             let mut w = cur.walk();
             for ch in cur.named_children(&mut w) {
                 if ch.kind() == "template_substitution" {
                     let mut sw = ch.walk();
-                    for inner in ch.named_children(&mut sw) {
-                        origin = origin.join(eval_expr(inner, source, symbols, state));
-                    }
+                    work.extend(ch.named_children(&mut sw));
                 }
             }
-            origin
+            ValueOrigin::LocalPure
         }
         "array" | "object" => {
             let mut origin = ValueOrigin::LocalPure;
@@ -943,29 +1008,24 @@ pub(super) fn eval_expr(
             for ch in cur.named_children(&mut w) {
                 if ch.kind() == "pair" {
                     if let Some(val) = ch.child_by_field_name("value") {
-                        origin = origin.join(eval_expr(val, source, symbols, state));
+                        work.push(val);
                     }
                 } else if ch.kind() == "shorthand_property_identifier" {
                     let name = node_text(ch, source).trim();
                     origin = origin.join(resolve_identifier(name, symbols, state));
                 } else if ch.kind() == "spread_element" {
                     let mut sw = ch.walk();
-                    for inner in ch.named_children(&mut sw) {
-                        origin = origin.join(eval_expr(inner, source, symbols, state));
-                    }
+                    work.extend(ch.named_children(&mut sw));
                 } else {
-                    origin = origin.join(eval_expr(ch, source, symbols, state));
+                    work.push(ch);
                 }
             }
             origin
         }
         "unary_expression" | "binary_expression" | "ternary_expression" => {
-            let mut origin = ValueOrigin::LocalPure;
             let mut w = cur.walk();
-            for ch in cur.named_children(&mut w) {
-                origin = origin.join(eval_expr(ch, source, symbols, state));
-            }
-            origin
+            work.extend(cur.named_children(&mut w));
+            ValueOrigin::LocalPure
         }
         "identifier" | "shorthand_property_identifier" => {
             let name = node_text(cur, source).trim();
@@ -978,16 +1038,18 @@ pub(super) fn eval_expr(
         | "type_assertion"
         | "satisfies_expression" => {
             if let Some(obj) = cur.child_by_field_name("object") {
-                return eval_expr(obj, source, symbols, state);
+                work.push(obj);
+                return ValueOrigin::LocalPure;
             }
             let mut w = cur.walk();
             if let Some(first) = cur.named_children(&mut w).next() {
-                eval_expr(first, source, symbols, state)
+                work.push(first);
+                ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
             }
         }
-        "call_expression" | "new_expression" => eval_call_expr(cur, source, symbols, state),
+        "call_expression" | "new_expression" => call_step(cur, source, symbols, state, work),
         "arrow_function" | "function_expression" => {
             let text = node_text(cur, source);
             if contains_production_call(cur, source, symbols, state) {
@@ -1007,12 +1069,50 @@ pub(super) fn eval_expr(
     }
 }
 
+/// The origin of a call or `new` expression (see [`eval_expr`]).
 pub(super) fn eval_call_expr(
     node: Node<'_>,
     source: &str,
     symbols: &FileSymbolTable,
     state: &DataflowState<'_>,
 ) -> ValueOrigin {
+    let mut first = true;
+    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+        if std::mem::take(&mut first) {
+            call_step(n, source, symbols, state, work)
+        } else {
+            eval_step(n, source, symbols, state, work)
+        }
+    })
+}
+
+/// One call of [`eval_expr`]: its value, or [`ValueOrigin::LocalPure`]
+/// after pushing its arguments or its receiver, whose join it is.
+fn call_step<'t>(
+    node: Node<'t>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+    work: &mut Vec<Node<'t>>,
+) -> ValueOrigin {
+    // The join of the arguments; none is a constant.
+    let join_args = |work: &mut Vec<Node<'t>>| {
+        if let Some(args) = node.child_by_field_name("arguments") {
+            let mut w = args.walk();
+            work.extend(args.named_children(&mut w));
+        }
+        ValueOrigin::LocalPure
+    };
+    // What a helper file's export gives back; past the depth bound there
+    // it is unknown, and so is any test that calls it.
+    let helper = |helper_origin: ValueOrigin, work: &mut Vec<Node<'t>>| match helper_origin {
+        ValueOrigin::LocalPure => join_args(work),
+        ValueOrigin::Unknown => {
+            state.budget.abstain();
+            ValueOrigin::Unknown
+        }
+        o => o,
+    };
     let Some(func) = node
         .child_by_field_name("function")
         .or_else(|| node.child_by_field_name("constructor"))
@@ -1036,11 +1136,7 @@ pub(super) fn eval_call_expr(
             if let Some(helper_origin) =
                 lookup_ts_helper_export(state.file, mod_spec, export_name, state.helper_exports)
             {
-                return if helper_origin == ValueOrigin::LocalPure {
-                    eval_arguments_origin(node, source, symbols, state)
-                } else {
-                    helper_origin
-                };
+                return helper(helper_origin, work);
             }
             return ValueOrigin::ProductionDerived;
         }
@@ -1051,7 +1147,7 @@ pub(super) fn eval_call_expr(
             return ValueOrigin::Unknown;
         }
         if is_pure_builtin_call(callee_text) {
-            return eval_arguments_origin(node, source, symbols, state);
+            return join_args(work);
         }
         if state.env.get(callee_text) == Some(&ValueOrigin::LocalPure) {
             return ValueOrigin::LocalPure;
@@ -1071,10 +1167,10 @@ pub(super) fn eval_call_expr(
                 "all" | "race" | "allSettled" | "resolve"
             )
         {
-            return eval_arguments_origin(node, source, symbols, state);
+            return join_args(work);
         }
         if is_pure_namespace_builtin(obj_text) {
-            return eval_arguments_origin(node, source, symbols, state);
+            return join_args(work);
         }
         if let Some(root_name) = root_identifier(obj, source)
             && let Some(mod_spec) = symbols.namespace_imports.get(&root_name)
@@ -1089,36 +1185,16 @@ pub(super) fn eval_call_expr(
                 if let Some(helper_origin) =
                     lookup_ts_helper_export(state.file, mod_spec, prop_name, state.helper_exports)
                 {
-                    return if helper_origin == ValueOrigin::LocalPure {
-                        eval_arguments_origin(node, source, symbols, state)
-                    } else {
-                        helper_origin
-                    };
+                    return helper(helper_origin, work);
                 }
             }
             return ValueOrigin::ProductionDerived;
         }
-        return eval_expr(obj, source, symbols, state);
+        work.push(obj);
+        return ValueOrigin::LocalPure;
     }
 
     ValueOrigin::Unknown
-}
-
-pub(super) fn eval_arguments_origin(
-    call_node: Node<'_>,
-    source: &str,
-    symbols: &FileSymbolTable,
-    state: &DataflowState<'_>,
-) -> ValueOrigin {
-    let Some(args) = call_node.child_by_field_name("arguments") else {
-        return ValueOrigin::LocalPure;
-    };
-    let mut origin = ValueOrigin::LocalPure;
-    let mut w = args.walk();
-    for ch in args.named_children(&mut w) {
-        origin = origin.join(eval_expr(ch, source, symbols, state));
-    }
-    origin
 }
 
 pub(super) fn resolve_identifier(
@@ -1146,37 +1222,37 @@ pub(super) fn resolve_identifier(
     ValueOrigin::Unknown
 }
 
+/// True when a call under `node` (`node` included) is production-derived.
 pub(super) fn contains_production_call(
     node: Node<'_>,
     source: &str,
     symbols: &FileSymbolTable,
     state: &DataflowState<'_>,
 ) -> bool {
-    if node.kind() == "call_expression"
-        && eval_call_expr(node, source, symbols, state) == ValueOrigin::ProductionDerived
-    {
-        return true;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        if contains_production_call(ch, source, symbols, state) {
-            return true;
+    let mut found = false;
+    crate::walk::preorder(node, |n, _| {
+        if n.kind() == "call_expression"
+            && eval_call_expr(n, source, symbols, state) == ValueOrigin::ProductionDerived
+        {
+            found = true;
+            return Visit::Stop;
         }
-    }
-    false
+        Visit::Descend
+    });
+    found
 }
 
+/// True when `node` is or holds a call or `new` expression.
 pub(super) fn contains_any_call(node: Node<'_>) -> bool {
-    if matches!(node.kind(), "call_expression" | "new_expression") {
-        return true;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        if contains_any_call(ch) {
-            return true;
+    let mut found = false;
+    crate::walk::preorder(node, |n, _| {
+        if matches!(n.kind(), "call_expression" | "new_expression") {
+            found = true;
+            return Visit::Stop;
         }
-    }
-    false
+        Visit::Descend
+    });
+    found
 }
 
 pub(super) fn is_pure_builtin_call(name: &str) -> bool {
@@ -1245,45 +1321,48 @@ pub(super) fn root_identifier(mut node: Node<'_>, source: &str) -> Option<String
     }
 }
 
+/// The distinct names a binding pattern binds, in document order.
 pub(super) fn collect_pattern_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    match node.kind() {
-        "identifier" | "shorthand_property_identifier_pattern" => {
-            let name = node_text(node, source).trim();
-            if !name.is_empty() && !out.iter().any(|existing| existing == name) {
-                out.push(name.to_string());
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                let name = node_text(node, source).trim();
+                if !name.is_empty() && !out.iter().any(|existing| existing == name) {
+                    out.push(name.to_string());
+                }
             }
-        }
-        "pair_pattern" => {
-            if let Some(val) = node.child_by_field_name("value") {
-                collect_pattern_identifiers(val, source, out);
+            "pair_pattern" => {
+                if let Some(val) = node.child_by_field_name("value") {
+                    stack.push(val);
+                }
             }
-        }
-        "object_assignment_pattern" | "assignment_pattern" => {
-            if let Some(left) = node.child_by_field_name("left") {
-                collect_pattern_identifiers(left, source, out);
+            "object_assignment_pattern" | "assignment_pattern" => {
+                if let Some(left) = node.child_by_field_name("left") {
+                    stack.push(left);
+                }
             }
-        }
-        _ => {
-            let mut w = node.walk();
-            for ch in node.named_children(&mut w) {
-                collect_pattern_identifiers(ch, source, out);
+            _ => {
+                let mut w = node.walk();
+                let kids: Vec<Node<'_>> = node.named_children(&mut w).collect();
+                stack.extend(kids.into_iter().rev());
             }
         }
     }
 }
 
+/// The distinct identifiers under `node`, in document order.
 pub(super) fn collect_identifiers_in_subtree(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    if matches!(node.kind(), "identifier" | "shorthand_property_identifier") {
+    crate::walk::preorder(node, |node, _| {
+        if !matches!(node.kind(), "identifier" | "shorthand_property_identifier") {
+            return Visit::Descend;
+        }
         let name = node_text(node, source).trim();
         if !name.is_empty() && !out.iter().any(|existing| existing == name) {
             out.push(name.to_string());
         }
-        return;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_identifiers_in_subtree(ch, source, out);
-    }
+        Visit::Skip
+    });
 }
 
 pub(super) fn contains_identifier_token(haystack: &str, ident: &str) -> bool {
@@ -1518,21 +1597,30 @@ pub(super) fn classify_ts_exported_helper_fn(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_prod_calls: Vec::new(),
+        budget: Budget::default(),
     };
 
+    let verdict = classify_helper_body(body, source, symbols, &mut state);
+    // Past the depth bound the helper is unknown: [`ValueOrigin::Unknown`]
+    // marks it, and a test calling it is not judged (see `call_step`).
+    if state.budget.exceeded() {
+        return Some(ValueOrigin::Unknown);
+    }
+    verdict
+}
+
+fn classify_helper_body<'a>(
+    body: Node<'a>,
+    source: &'a str,
+    symbols: &FileSymbolTable,
+    state: &mut DataflowState<'a>,
+) -> Option<ValueOrigin> {
     if body.kind() == "statement_block" {
-        analyze_statement_sequence(body, source, symbols, &mut state);
+        analyze_statement_sequence(body, source, symbols, state);
         let mut saw_return = false;
         let mut combined = ValueOrigin::LocalPure;
-        collect_return_origins(
-            body,
-            source,
-            symbols,
-            &state,
-            &mut saw_return,
-            &mut combined,
-        );
-        if contains_production_call(body, source, symbols, &state) {
+        collect_return_origins(body, source, symbols, state, &mut saw_return, &mut combined);
+        if contains_production_call(body, source, symbols, state) {
             return Some(ValueOrigin::ProductionDerived);
         }
         if saw_return {
@@ -1545,13 +1633,14 @@ pub(super) fn classify_ts_exported_helper_fn(
         return None;
     }
 
-    match eval_expr(body, source, symbols, &state) {
+    match eval_expr(body, source, symbols, state) {
         ValueOrigin::ProductionDerived => Some(ValueOrigin::ProductionDerived),
         ValueOrigin::LocalPure => Some(ValueOrigin::LocalPure),
         _ => None,
     }
 }
 
+/// Joins the values every `return` under `node` gives back.
 pub(super) fn collect_return_origins(
     node: Node<'_>,
     source: &str,
@@ -1560,17 +1649,16 @@ pub(super) fn collect_return_origins(
     saw_return: &mut bool,
     combined: &mut ValueOrigin,
 ) {
-    if node.kind() == "return_statement" {
+    crate::walk::preorder(node, |node, _| {
+        if node.kind() != "return_statement" {
+            return Visit::Descend;
+        }
         let mut w = node.walk();
         for ch in node.named_children(&mut w) {
             let o = eval_expr(ch, source, symbols, state);
             *combined = if !*saw_return { o } else { combined.join(o) };
             *saw_return = true;
         }
-        return;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_return_origins(ch, source, symbols, state, saw_return, combined);
-    }
+        Visit::Skip
+    });
 }

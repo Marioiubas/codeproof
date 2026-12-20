@@ -67,6 +67,10 @@ pub fn analyze_kotlin_tests(
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
+        // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
+        if st.budget.exceeded() {
+            continue;
+        }
         st.ignored_void(h);
         // `@Test(expected = E::class)`; an assertion the flow did not follow.
         if t.checked_outside
@@ -115,8 +119,9 @@ struct Kt<'a> {
 /// it runs.
 type SeedKey = (Vec<usize>, BTreeSet<String>);
 
-/// The environment and the mocks a test starts from.
-type Seed = (BTreeMap<String, ValueOrigin>, BTreeSet<String>);
+/// The environment and the mocks a test starts from, and whether working
+/// them out went past the depth bound (see [`MAX_EVAL_DEPTH`]).
+type Seed = (BTreeMap<String, ValueOrigin>, BTreeSet<String>, bool);
 
 #[derive(Default)]
 struct St<'a> {
@@ -135,6 +140,7 @@ struct St<'a> {
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
     flow: Flow<'a>,
+    budget: Budget,
 }
 
 impl St<'_> {
@@ -480,22 +486,25 @@ fn is_mock_creation(n: Node<'_>, source: &str) -> bool {
 /// The local or property a receiver chain starts from (`repo` for
 /// `repo.find(1).name`, `this.repo.find(1)`, `repo!!.find(1)`).
 fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
-    match n.kind() {
-        "identifier" => Some(node_text(n, source).trim().trim_matches('`').to_string()),
-        "navigation_expression" => {
-            let first = n.child(0)?;
-            if first.kind() == "this_expression" {
-                let mut w = n.walk();
-                return n
-                    .named_children(&mut w)
-                    .find(|c| c.kind() == "identifier")
-                    .map(|c| node_text(c, source).trim().to_string());
+    let mut n = n;
+    loop {
+        match n.kind() {
+            "identifier" => return Some(node_text(n, source).trim().trim_matches('`').to_string()),
+            "navigation_expression" => {
+                let first = n.child(0)?;
+                if first.kind() == "this_expression" {
+                    let mut w = n.walk();
+                    return n
+                        .named_children(&mut w)
+                        .find(|c| c.kind() == "identifier")
+                        .map(|c| node_text(c, source).trim().to_string());
+                }
+                n = first;
             }
-            root_ident(first, source)
+            "call_expression" | "parenthesized_expression" => n = n.child(0)?,
+            "unary_expression" => n = n.child_by_field_name("argument")?,
+            _ => return None,
         }
-        "call_expression" | "parenthesized_expression" => root_ident(n.child(0)?, source),
-        "unary_expression" => root_ident(n.child_by_field_name("argument")?, source),
-        _ => None,
     }
 }
 
@@ -527,26 +536,33 @@ fn call_args<'t>(call: Node<'t>) -> (Vec<Node<'t>>, Option<Node<'t>>) {
 
 /// The statements of a block, a lambda or a function body.
 fn statements(n: Node<'_>) -> Vec<Node<'_>> {
-    match n.kind() {
-        "function_body" => match n.named_child(0) {
-            Some(b) if b.kind() == "block" => statements(b),
-            Some(e) => vec![e],
-            None => Vec::new(),
-        },
-        "annotated_lambda" => n.named_child(0).map(|l| statements(l)).unwrap_or_default(),
-        "control_structure_body" => {
-            let mut w = n.walk();
-            let kids: Vec<Node<'_>> = n.named_children(&mut w).collect();
-            match kids.as_slice() {
-                [b] if b.kind() == "block" => statements(*b),
-                _ => kids,
+    let mut n = n;
+    loop {
+        match n.kind() {
+            "function_body" => match n.named_child(0) {
+                Some(b) if b.kind() == "block" => n = b,
+                Some(e) => return vec![e],
+                None => return Vec::new(),
+            },
+            "annotated_lambda" => match n.named_child(0) {
+                Some(l) => n = l,
+                None => return Vec::new(),
+            },
+            "control_structure_body" => {
+                let mut w = n.walk();
+                let kids: Vec<Node<'_>> = n.named_children(&mut w).collect();
+                match kids.as_slice() {
+                    [b] if b.kind() == "block" => n = *b,
+                    _ => return kids,
+                }
             }
-        }
-        _ => {
-            let mut w = n.walk();
-            n.named_children(&mut w)
-                .filter(|c| !matches!(c.kind(), "lambda_parameters" | "label"))
-                .collect()
+            _ => {
+                let mut w = n.walk();
+                return n
+                    .named_children(&mut w)
+                    .filter(|c| !matches!(c.kind(), "lambda_parameters" | "label"))
+                    .collect();
+            }
         }
     }
 }
@@ -728,9 +744,15 @@ impl<'a> Kt<'a> {
                     // `thenCallRealMethod()`, `answers { callOriginal() }`,
                     // `doCallRealMethod()`: the mock runs real code, so
                     // nothing it returns is known to be stubbed.
+                    // (Only for a stubbing call: `calls_real_method` climbs
+                    // the parents, each found from the root, so asking it
+                    // of every call is quadratic in the nesting.)
+                    if names.is_empty() {
+                        continue;
+                    }
                     if calls_real_method(*n, source) {
                         real.extend(names.into_iter().map(|m| (m, n.start_byte())));
-                    } else if !names.is_empty() {
+                    } else {
                         stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
                         members.extend(
                             stubbed_members(*n, source)
@@ -779,15 +801,19 @@ impl<'a> Kt<'a> {
             behaviour.extend(members.iter().map(|m| format!("\0{spy}.{m}")));
         }
         let key = (scopes.iter().map(|c| c.id()).collect::<Vec<_>>(), behaviour);
-        if let Some((env, mocks)) = self.seeds.borrow().get(&key) {
+        if let Some((env, mocks, too_deep)) = self.seeds.borrow().get(&key) {
             st.env = env.clone();
             st.mocks = mocks.clone();
+            if *too_deep {
+                st.budget.abstain();
+            }
             return;
         }
         self.seed_scopes(&scopes, st);
-        self.seeds
-            .borrow_mut()
-            .insert(key, (st.env.clone(), st.mocks.clone()));
+        self.seeds.borrow_mut().insert(
+            key,
+            (st.env.clone(), st.mocks.clone(), st.budget.exceeded()),
+        );
     }
 
     fn seed_scopes(&self, scopes: &[Node<'_>], st: &mut St<'_>) {
@@ -861,7 +887,20 @@ impl<'a> Kt<'a> {
         }
     }
 
+    /// One statement, following nested statements within the test's
+    /// [`Budget`].
     fn stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        if !st.budget.enter() {
+            return;
+        }
+        self.stmt_at(n, st);
+        st.budget.leave();
+    }
+
+    fn stmt_at<'t>(&self, n: Node<'t>, st: &mut St<'t>)
     where
         'a: 't,
     {
@@ -1247,6 +1286,15 @@ impl<'a> Kt<'a> {
     /// An assertion operand: a matcher (`beGreaterThan(3)`) is built from
     /// its arguments.
     fn eval_operand(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        if !st.budget.enter() {
+            return ValueOrigin::Unknown;
+        }
+        let o = self.operand(n, st);
+        st.budget.leave();
+        o
+    }
+
+    fn operand(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
         if let Some((name, None)) = call_parts(n, self.source)
             && is_matcher_name(name)
             && !self.production.contains(name)
@@ -1262,31 +1310,42 @@ impl<'a> Kt<'a> {
         self.eval(n, st)
     }
 
+    /// The origin of an expression. Iterative over operators, brackets,
+    /// string templates, collection literals, branches and casts (see
+    /// [`eval_joined`]); a receiver, a call and an infix call recurse
+    /// within the test's [`Budget`].
     fn eval(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        eval_joined(&st.budget, n, join_strict, |n, work| {
+            self.eval_step(n, st, work)
+        })
+    }
+
+    /// One node of [`Kt::eval`]: its value, or [`ValueOrigin::LocalPure`]
+    /// after pushing the operands whose join it is.
+    fn eval_step<'t>(&self, n: Node<'t>, st: &St<'_>, work: &mut Vec<Node<'t>>) -> ValueOrigin {
         let source = self.source;
         match n.kind() {
             "number_literal" | "float_literal" | "character_literal" | "boolean_literal"
             | "null_literal" => ValueOrigin::LocalPure,
             "string_literal" | "multiline_string_literal" => {
-                let mut out = ValueOrigin::LocalPure;
                 let mut spans = Vec::new();
+                let mut parts = Vec::new();
                 let mut w = n.walk();
                 for c in n.named_children(&mut w) {
                     if c.kind() == "interpolation" {
                         spans.push(c.start_byte()..c.end_byte());
                         let mut w2 = c.walk();
-                        for e in c.named_children(&mut w2) {
-                            out = join_strict(out, self.eval(e, st));
-                        }
+                        parts.extend(c.named_children(&mut w2));
                     }
                 }
                 // A template the grammar did not parse as an interpolation
                 // (`"v=$n"` comes out as plain content): its value is
-                // unknown.
+                // unknown, whatever the parts.
                 if has_unparsed_template(n, source, &spans) {
                     return ValueOrigin::Unknown;
                 }
-                out
+                work.extend(parts);
+                ValueOrigin::LocalPure
             }
             "identifier" => {
                 let name = node_text(n, source).trim().trim_matches('`');
@@ -1321,17 +1380,17 @@ impl<'a> Kt<'a> {
                 {
                     return ValueOrigin::Unknown;
                 }
-                let mut out = ValueOrigin::LocalPure;
                 let mut w = n.walk();
-                for c in n.named_children(&mut w) {
-                    out = join_strict(out, self.eval(c, st));
-                }
-                out
+                work.extend(n.named_children(&mut w));
+                ValueOrigin::LocalPure
             }
-            "as_expression" => n
-                .child_by_field_name("left")
-                .map(|l| self.eval(l, st))
-                .unwrap_or(ValueOrigin::Unknown),
+            "as_expression" => match n.child_by_field_name("left") {
+                Some(l) => {
+                    work.push(l);
+                    ValueOrigin::LocalPure
+                }
+                None => ValueOrigin::Unknown,
+            },
             "infix_expression" => {
                 let mut w = n.walk();
                 let kids: Vec<Node<'_>> = n.named_children(&mut w).collect();
@@ -1350,7 +1409,8 @@ impl<'a> Kt<'a> {
                                 | "ushr"
                         ) =>
                     {
-                        join_strict(self.eval(*l, st), self.eval(*r, st))
+                        work.extend([*l, *r]);
+                        ValueOrigin::LocalPure
                     }
                     _ => ValueOrigin::Unknown,
                 }

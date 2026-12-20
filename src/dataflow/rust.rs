@@ -73,15 +73,20 @@ pub(super) fn rust_preceding_attrs(node: Node<'_>, source: &str) -> Vec<String> 
     attrs
 }
 
+/// Analyses every `#[test]` function under `root`, in document order.
+/// Iterative: a function is not searched for nested tests.
 pub(super) fn visit_rust_tests(
-    node: Node<'_>,
+    root: Node<'_>,
     source: &str,
     file: &str,
     has_prod_context: bool,
     helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    if node.kind() == "function_item" {
+    crate::walk::preorder(root, |node, _| {
+        if node.kind() != "function_item" {
+            return Visit::Descend;
+        }
         let attrs = rust_preceding_attrs(node, source);
         let is_test = attrs
             .iter()
@@ -105,13 +110,8 @@ pub(super) fn visit_rust_tests(
                 .unwrap_or_else(|| "<unnamed>".to_string());
             analyze_rust_test_body(body, source, file, &fn_name, has_prod_context, helpers, out);
         }
-        return;
-    }
-
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        visit_rust_tests(ch, source, file, has_prod_context, helpers, out);
-    }
+        Visit::Skip
+    });
 }
 
 pub(super) struct RustTestState<'a> {
@@ -123,6 +123,7 @@ pub(super) struct RustTestState<'a> {
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+    budget: Budget,
 }
 
 pub(super) fn analyze_rust_test_body<'a>(
@@ -143,9 +144,14 @@ pub(super) fn analyze_rust_test_body<'a>(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
+        budget: Budget::default(),
     };
 
     analyze_rust_block(body, source, &mut state);
+    // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
+    if state.budget.exceeded() {
+        return;
+    }
 
     let mut has_non_pure_assertion = false;
     let mut emitted_disconnected = false;
@@ -408,22 +414,39 @@ pub(super) fn eval_rust_macro_assert_origin(
 }
 
 pub(super) fn find_first_kind<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
-    if node.kind() == kind {
-        return Some(node);
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        if let Some(found) = find_first_kind(ch, kind) {
-            return Some(found);
+    let mut found = None;
+    crate::walk::preorder(node, |n, _| {
+        if n.kind() == kind {
+            found = Some(n);
+            Visit::Stop
+        } else {
+            Visit::Descend
         }
-    }
-    None
+    });
+    found
 }
 
+/// The origin of a Rust expression. Iterative over operators, brackets,
+/// references, field and index accesses and `String::from` (see
+/// [`eval_joined`]); a `.to_string()`-like call on a local constant
+/// recurses into its receiver, within the test's [`Budget`].
 pub(super) fn eval_rust_expr(
     node: Node<'_>,
     source: &str,
     state: &RustTestState<'_>,
+) -> ValueOrigin {
+    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+        eval_rust_step(n, source, state, work)
+    })
+}
+
+/// One node of [`eval_rust_expr`]: its value, or [`ValueOrigin::LocalPure`]
+/// after pushing the operands whose join it is.
+fn eval_rust_step<'t>(
+    node: Node<'t>,
+    source: &str,
+    state: &RustTestState<'_>,
+    work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     match node.kind() {
         "integer_literal" | "float_literal" | "string_literal" | "raw_string_literal"
@@ -446,12 +469,9 @@ pub(super) fn eval_rust_expr(
         | "tuple_expression"
         | "array_expression"
         | "type_cast_expression" => {
-            let mut out = ValueOrigin::LocalPure;
             let mut w = node.walk();
-            for ch in node.named_children(&mut w) {
-                out = out.join(eval_rust_expr(ch, source, state));
-            }
-            out
+            work.extend(node.named_children(&mut w));
+            ValueOrigin::LocalPure
         }
         "reference_expression" => {
             if node_text(node, source).trim_start().starts_with("&mut") {
@@ -459,14 +479,16 @@ pub(super) fn eval_rust_expr(
             }
             let mut w = node.walk();
             if let Some(inner) = node.named_children(&mut w).next() {
-                eval_rust_expr(inner, source, state)
+                work.push(inner);
+                ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
             }
         }
         "field_expression" | "index_expression" => {
             if let Some(val) = node.child_by_field_name("value") {
-                eval_rust_expr(val, source, state)
+                work.push(val);
+                ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
             }
@@ -477,12 +499,9 @@ pub(super) fn eval_rust_expr(
                 if fn_txt == "String::from"
                     && let Some(args) = node.child_by_field_name("arguments")
                 {
-                    let mut out = ValueOrigin::LocalPure;
                     let mut w = args.walk();
-                    for arg in args.named_children(&mut w) {
-                        out = out.join(eval_rust_expr(arg, source, state));
-                    }
-                    return out;
+                    work.extend(args.named_children(&mut w));
+                    return ValueOrigin::LocalPure;
                 }
                 // A test helper that hands back its receiver
                 // (`fn tagged(mut self) -> Self { self }`, a `&mut Self`
@@ -494,7 +513,8 @@ pub(super) fn eval_rust_expr(
                         .returns_its_receiver(node_text(field, source).trim())
                     && let Some(recv) = func.child_by_field_name("value")
                 {
-                    return eval_rust_expr(recv, source, state);
+                    work.push(recv);
+                    return ValueOrigin::LocalPure;
                 }
                 if func.kind() == "field_expression"
                     && let Some(field) = func.child_by_field_name("field")
@@ -569,42 +589,41 @@ pub(super) fn rust_ignored_call_symbol(
 }
 
 pub(super) fn taint_rust_mutated_vars(node: Node<'_>, source: &str, state: &mut RustTestState<'_>) {
-    if node.kind() == "reference_expression"
-        && node_text(node, source).trim_start().starts_with("&mut")
-    {
-        let mut ids = Vec::new();
-        collect_rust_identifiers(node, source, &mut ids);
-        for id in ids {
-            state.env.insert(id, ValueOrigin::Unknown);
+    crate::walk::preorder(node, |node, _| {
+        if node.kind() == "reference_expression"
+            && node_text(node, source).trim_start().starts_with("&mut")
+        {
+            let mut ids = Vec::new();
+            collect_rust_identifiers(node, source, &mut ids);
+            for id in ids {
+                state.env.insert(id, ValueOrigin::Unknown);
+            }
         }
-    }
-    if node.kind() == "call_expression"
-        && let Some(func) = node.child_by_field_name("function")
-        && func.kind() == "field_expression"
-        && let Some(recv) = func.child_by_field_name("value")
-        && recv.kind() == "identifier"
-    {
-        let recv_name = node_text(recv, source).trim().to_string();
-        state.env.insert(recv_name, ValueOrigin::Unknown);
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        taint_rust_mutated_vars(ch, source, state);
-    }
+        if node.kind() == "call_expression"
+            && let Some(func) = node.child_by_field_name("function")
+            && func.kind() == "field_expression"
+            && let Some(recv) = func.child_by_field_name("value")
+            && recv.kind() == "identifier"
+        {
+            let recv_name = node_text(recv, source).trim().to_string();
+            state.env.insert(recv_name, ValueOrigin::Unknown);
+        }
+        Visit::Descend
+    });
 }
 
+/// The distinct identifiers under `node`, in document order.
 pub(super) fn collect_rust_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    if node.kind() == "identifier" {
+    crate::walk::preorder(node, |node, _| {
+        if node.kind() != "identifier" {
+            return Visit::Descend;
+        }
         let name = node_text(node, source).trim();
         if !name.is_empty() && !out.iter().any(|x| x == name) {
             out.push(name.to_string());
         }
-        return;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_rust_identifiers(ch, source, out);
-    }
+        Visit::Skip
+    });
 }
 
 pub(super) fn split_rust_args_top_level(s: &str) -> Vec<&str> {
@@ -670,22 +689,22 @@ pub(super) fn collect_rust_escaped(
         }
         (cur.kind() == "identifier").then(|| node_text(cur, source).trim().to_string())
     };
-    match node.kind() {
-        "reference_expression" if node_text(node, source).trim_start().starts_with("&mut") => {
-            if let Some(id) = node.child_by_field_name("value").and_then(root_ident) {
-                out.insert(id);
+    // Iterative, never bounded: a write missed here would leave a local
+    // looking constant (a CP009 false positive).
+    crate::walk::preorder_with(node, in_closure, |node, &in_closure| {
+        match node.kind() {
+            "reference_expression" if node_text(node, source).trim_start().starts_with("&mut") => {
+                if let Some(id) = node.child_by_field_name("value").and_then(root_ident) {
+                    out.insert(id);
+                }
             }
-        }
-        "assignment_expression" | "compound_assignment_expr" if in_closure => {
-            if let Some(id) = node.child_by_field_name("left").and_then(root_ident) {
-                out.insert(id);
+            "assignment_expression" | "compound_assignment_expr" if in_closure => {
+                if let Some(id) = node.child_by_field_name("left").and_then(root_ident) {
+                    out.insert(id);
+                }
             }
+            _ => {}
         }
-        _ => {}
-    }
-    let in_closure = in_closure || node.kind() == "closure_expression";
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_rust_escaped(ch, source, in_closure, out);
-    }
+        Some(in_closure || node.kind() == "closure_expression")
+    });
 }

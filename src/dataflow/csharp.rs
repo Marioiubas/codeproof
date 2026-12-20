@@ -67,6 +67,10 @@ pub fn analyze_csharp_tests(
         cx.seed_enclosing(t.node, &mut st);
         collect_escaped(&cx, t.body, &mut st.escaped);
         cx.body(t.body, &mut st);
+        // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
+        if st.budget.exceeded() {
+            continue;
+        }
         // `[ExpectedException(typeof(E))]`: the call is expected to throw.
         if t.checked_outside
             || has_unseen_assertion(t.body, &st.flow, &|d| {
@@ -123,6 +127,8 @@ struct Seed {
     env: BTreeMap<String, ValueOrigin>,
     mocks: BTreeMap<String, String>,
     holders: BTreeSet<String>,
+    /// Working them out went past the depth bound (see [`MAX_EVAL_DEPTH`]).
+    too_deep: bool,
 }
 
 #[derive(Default)]
@@ -144,6 +150,7 @@ struct St<'a> {
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
     flow: Flow<'a>,
+    budget: Budget,
 }
 
 /// Classes of the base class library and test libraries: constructing one
@@ -383,23 +390,26 @@ fn is_lambda(n: Node<'_>) -> bool {
 /// The local or field a receiver chain starts from (`repo` for
 /// `repo.Find(1).Name`, `this._repo.Find(1)`).
 fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
-    match n.kind() {
-        "identifier" => Some(text(n, source).to_string()),
-        "member_access_expression" => {
-            let e = n.child_by_field_name("expression")?;
-            if e.kind() == "this_expression" {
-                return n
-                    .child_by_field_name("name")
-                    .map(|x| text(x, source).to_string());
+    let mut n = n;
+    loop {
+        match n.kind() {
+            "identifier" => return Some(text(n, source).to_string()),
+            "member_access_expression" => {
+                let e = n.child_by_field_name("expression")?;
+                if e.kind() == "this_expression" {
+                    return n
+                        .child_by_field_name("name")
+                        .map(|x| text(x, source).to_string());
+                }
+                n = e;
             }
-            root_ident(e, source)
+            "invocation_expression" => n = n.child_by_field_name("function")?,
+            "parenthesized_expression" | "await_expression" | "postfix_unary_expression" => {
+                n = n.named_child(0)?;
+            }
+            "element_access_expression" => n = n.child_by_field_name("expression")?,
+            _ => return None,
         }
-        "invocation_expression" => root_ident(n.child_by_field_name("function")?, source),
-        "parenthesized_expression" | "await_expression" | "postfix_unary_expression" => {
-            root_ident(n.named_child(0)?, source)
-        }
-        "element_access_expression" => root_ident(n.child_by_field_name("expression")?, source),
-        _ => None,
     }
 }
 
@@ -614,6 +624,9 @@ impl<'a> Cs<'a> {
             st.env = seed.env.clone();
             st.mocks = seed.mocks.clone();
             st.holders = seed.holders.clone();
+            if seed.too_deep {
+                st.budget.abstain();
+            }
             return;
         }
         self.seed_classes(&classes, st);
@@ -623,6 +636,7 @@ impl<'a> Cs<'a> {
                 env: st.env.clone(),
                 mocks: st.mocks.clone(),
                 holders: st.holders.clone(),
+                too_deep: st.budget.exceeded(),
             },
         );
     }
@@ -807,7 +821,20 @@ impl<'a> Cs<'a> {
         st.env.insert(name, origin);
     }
 
+    /// One statement, following nested statements within the test's
+    /// [`Budget`].
     fn stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        if !st.budget.enter() {
+            return;
+        }
+        self.stmt_at(n, st);
+        st.budget.leave();
+    }
+
+    fn stmt_at<'t>(&self, n: Node<'t>, st: &mut St<'t>)
     where
         'a: 't,
     {
@@ -921,13 +948,15 @@ impl<'a> Cs<'a> {
         'a: 't,
     {
         let source = self.source;
-        match e.kind() {
-            "await_expression" => {
-                if let Some(inner) = e.named_child(0) {
-                    self.expr_stmt(inner, at, st);
-                }
-                return;
+        // `await f()` is the statement `f()`.
+        let mut e = e;
+        while e.kind() == "await_expression" {
+            match e.named_child(0) {
+                Some(inner) => e = inner,
+                None => return,
             }
+        }
+        match e.kind() {
             "assignment_expression" => {
                 let op = e
                     .child_by_field_name("operator")
@@ -1161,6 +1190,15 @@ impl<'a> Cs<'a> {
     /// An assertion operand: an NUnit constraint (`Is.EqualTo(5)`,
     /// `Is.Not.Null`) is built from its arguments.
     fn eval_operand(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        if !st.budget.enter() {
+            return ValueOrigin::Unknown;
+        }
+        let o = self.operand(n, st);
+        st.budget.leave();
+        o
+    }
+
+    fn operand(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
         let source = self.source;
         if matches!(
             n.kind(),
@@ -1201,8 +1239,27 @@ impl<'a> Cs<'a> {
         self.eval(n, st)
     }
 
+    /// The origin of an expression. Iterative over operators, brackets,
+    /// interpolated strings, casts and `await` (see [`eval_joined`]); a
+    /// receiver and a call recurse within the test's [`Budget`].
     fn eval(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        eval_joined(&st.budget, n, join_strict, |n, work| {
+            self.eval_step(n, st, work)
+        })
+    }
+
+    /// One node of [`Cs::eval`]: its value, or [`ValueOrigin::LocalPure`]
+    /// after pushing the operands whose join it is.
+    fn eval_step<'t>(&self, n: Node<'t>, st: &St<'_>, work: &mut Vec<Node<'t>>) -> ValueOrigin {
         let source = self.source;
+        // `n`'s value is the operand's, when there is one.
+        let forward = |c: Option<Node<'t>>, work: &mut Vec<Node<'t>>| match c {
+            Some(c) => {
+                work.push(c);
+                ValueOrigin::LocalPure
+            }
+            None => ValueOrigin::Unknown,
+        };
         match n.kind() {
             "integer_literal"
             | "real_literal"
@@ -1216,24 +1273,21 @@ impl<'a> Cs<'a> {
             | "default_expression"
             | "sizeof_expression" => ValueOrigin::LocalPure,
             "interpolated_string_expression" => {
-                let mut out = ValueOrigin::LocalPure;
                 let mut w = n.walk();
                 for c in n.named_children(&mut w) {
                     if c.kind() == "interpolation" {
                         let mut w2 = c.walk();
-                        for e in c.named_children(&mut w2) {
-                            if !matches!(
+                        work.extend(c.named_children(&mut w2).filter(|e| {
+                            !matches!(
                                 e.kind(),
                                 "interpolation_brace"
                                     | "interpolation_alignment_clause"
                                     | "interpolation_format_clause"
-                            ) {
-                                out = join_strict(out, self.eval(e, st));
-                            }
-                        }
+                            )
+                        }));
                     }
                 }
-                out
+                ValueOrigin::LocalPure
             }
             "identifier" => {
                 let name = text(n, source);
@@ -1252,12 +1306,9 @@ impl<'a> Cs<'a> {
                 ValueOrigin::Unknown
             }
             "parenthesized_expression" | "binary_expression" | "conditional_expression" => {
-                let mut out = ValueOrigin::LocalPure;
                 let mut w = n.walk();
-                for c in n.named_children(&mut w) {
-                    out = join_strict(out, self.eval(c, st));
-                }
-                out
+                work.extend(n.named_children(&mut w));
+                ValueOrigin::LocalPure
             }
             "prefix_unary_expression" => {
                 if n.child(0)
@@ -1265,18 +1316,10 @@ impl<'a> Cs<'a> {
                 {
                     return ValueOrigin::Unknown;
                 }
-                n.named_child(0)
-                    .map(|c| self.eval(c, st))
-                    .unwrap_or(ValueOrigin::Unknown)
+                forward(n.named_child(0), work)
             }
-            "cast_expression" => n
-                .child_by_field_name("value")
-                .map(|v| self.eval(v, st))
-                .unwrap_or(ValueOrigin::Unknown),
-            "await_expression" | "checked_expression" => n
-                .named_child(0)
-                .map(|v| self.eval(v, st))
-                .unwrap_or(ValueOrigin::Unknown),
+            "cast_expression" => forward(n.child_by_field_name("value"), work),
+            "await_expression" | "checked_expression" => forward(n.named_child(0), work),
             "member_access_expression" => {
                 let (Some(e), Some(name)) = (
                     n.child_by_field_name("expression"),
