@@ -62,3 +62,15 @@ cargo run -- bench --suite dev
 cargo run -- verify .
 cargo run -- check-proof .
 ```
+
+## CI Time: Test Shards and the Suite-Growth Gate
+
+CI runs the test suite in three shards per OS (`scripts/test-shards.sh`): the test targets (`unit`, `doc` and one per `tests/*.rs`) are sorted by name and dealt out in turn, and the `test-shards` job checks that on every OS each target ran in exactly one shard. A new `tests/*.rs` file joins a shard automatically. `scripts/test-shards.sh list K 3` shows what shard K runs; `scripts/test-shards.sh run K 3` runs it locally.
+
+The `suite-growth` job fails when the number of tests (`cargo test --lib --bins --tests -- --list`) is more than 20% above the last release's, recorded in `.github/suite-baseline.json`, unless the changelog's top release section has a line starting `Test suite growth:` with the reason. Durations are reported (the self-verify step writes its test-run time to the job summary) but not gated: they vary too much on shared runners. After tagging a release, refresh the baseline:
+
+```bash
+cargo test --locked --lib --bins --tests -- --list > list.txt 2> list.err
+cargo run --example suite_growth -- --write-baseline .github/suite-baseline.json \
+  --list list.txt --binaries "$(grep -c 'Running ' list.err)" --release X.Y.Z
+```

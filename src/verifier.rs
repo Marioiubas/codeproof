@@ -18,7 +18,7 @@ use crate::model::{
 };
 use crate::mutation::{MutationOptions, run_mutation_testing};
 use crate::observed::Observation;
-use crate::runner::run_command_with_policy;
+use crate::runner::run_command_keeping_workspace;
 use crate::runtime::{
     build_execution_graph, collect_runtime_coverage, load_runtime_coverage,
     summarize_requirement_coverage,
@@ -616,9 +616,12 @@ fn run_baseline_tests(
     };
     policy.ensure_can_execute()?;
     let started = std::time::SystemTime::now();
-    let exec = run_command_with_policy(cmd, root, policy, None, &[])?;
+    // Isolated mode runs on a copy of the tree: results files are read
+    // from the copy, as that is where the run wrote them.
+    let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
     let mut summary = exec.into_summary(cmd);
-    let imported = crate::results_import::import(root, &config.project.results, started);
+    let results_root = workspace.as_ref().map_or(root, |w| w.path());
+    let imported = crate::results_import::import(results_root, &config.project.results, started);
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;
