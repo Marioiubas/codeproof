@@ -116,14 +116,16 @@ impl Envelope {
             {
                 let kind = e.get("kind").and_then(Value::as_str).unwrap_or_default();
                 let claim = e.get("claim").and_then(Value::as_str).unwrap_or_default();
-                if claim == "proven" && kind != "formal" {
+                let status = e.get("status").and_then(Value::as_str).unwrap_or_default();
+                if crate::accept::evidence::claims_proof(claim)
+                    && !(kind == "formal" && status == "pass")
+                {
                     bail!(
-                        "evidence {} is {kind}, and only formal evidence may claim `proven`",
+                        "evidence {} is {kind} with status {status:?}; only formal evidence may claim `proven`, and only when it passes",
                         e["id"]
                     );
                 }
-                if kind == "statistical" && e.get("status").and_then(Value::as_str) == Some("pass")
-                {
+                if kind == "statistical" && matches!(status, "pass" | "info") {
                     let est = e.get("estimate");
                     let complete = est.is_some_and(|x| {
                         x.get("n").and_then(Value::as_u64).is_some_and(|n| n > 0)
@@ -131,15 +133,18 @@ impl Envelope {
                             && x.get("method")
                                 .and_then(Value::as_str)
                                 .is_some_and(|m| !m.is_empty())
+                            && x.get("dataset_sha256")
+                                .and_then(Value::as_str)
+                                .is_some_and(|d| d.len() == 64 && is_lower_hex(d))
                     });
                     if !complete {
                         bail!(
-                            "statistical evidence {} passes without n, an interval and a method",
+                            "statistical evidence {} is {status} without n, an interval, a method and a dataset digest",
                             e["id"]
                         );
                     }
                     if let Some(why) = estimate_defect(est.unwrap_or(&Value::Null)) {
-                        bail!("statistical evidence {} passes with {why}", e["id"]);
+                        bail!("statistical evidence {} is {status} with {why}", e["id"]);
                     }
                 }
             }
@@ -497,7 +502,9 @@ fn beta_report_detail(
 }
 
 /// The single scored check of a model evaluation report, when it has the
-/// shape §7.1 needs: a Wilson estimate, success counts and a threshold.
+/// shape §7.1 needs: statistical evidence with a Wilson estimate, success
+/// counts and a threshold. A check of another kind is not a model
+/// evaluation (v0.39: its status would otherwise pass without a dataset).
 fn model_eval_check(report: &AcceptanceReport) -> Option<&Check> {
     if report.subject.kind != SubjectKind::Model {
         return None;
@@ -506,7 +513,8 @@ fn model_eval_check(report: &AcceptanceReport) -> Option<&Check> {
         .checks
         .iter()
         .filter(|c| {
-            c.id.starts_with("model.")
+            c.kind == crate::accept::evidence::EvidenceKind::Statistical
+                && c.id.starts_with("model.")
                 && !c.id.starts_with("model.regression.")
                 && c.estimate.as_ref().is_some_and(|e| e.method == "wilson")
         })

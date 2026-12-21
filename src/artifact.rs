@@ -342,6 +342,67 @@ pub fn compute_public_key_id(pem_bytes: &[u8]) -> String {
 }
 
 /// Generates an Ed25519 private/public PEM keypair using OpenSSL inside `out_dir`.
+/// Writes a private key to a new file, owner-only from the moment it exists
+/// (mode 0600 on Unix; on Windows the file inherits the directory's ACL).
+/// Refuses an existing file or link at `path` rather than writing through it.
+pub fn write_private_key_file(path: &Path, pem: &[u8]) -> Result<()> {
+    write_new_file(path, pem, 0o600)
+}
+
+/// Writes `bytes` to a file created new at `path` with `mode` on Unix, never
+/// through an existing file or link.
+fn write_new_file(path: &Path, bytes: &[u8], #[allow(unused_variables)] mode: u32) -> Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    let mut f = opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::anyhow!(
+                "{} already exists; remove it first (keygen never overwrites a key)",
+                path.display()
+            )
+        } else {
+            anyhow::Error::new(e).context(format!("Failed to create {}", path.display()))
+        }
+    })?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .with_context(|| format!("Failed to write {}", path.display()))
+}
+
+/// Runs `openssl` with `args`, feeding `stdin` to it, and returns its stdout.
+fn openssl_pipe(args: &[&str], stdin: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("openssl")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Failed to invoke `openssl {}`", args.join(" ")))?;
+    let mut input = child.stdin.take().expect("stdin is piped");
+    let fed = input.write_all(stdin);
+    drop(input);
+    let out = child
+        .wait_with_output()
+        .with_context(|| format!("Failed to run `openssl {}`", args.join(" ")))?;
+    fed.with_context(|| format!("Failed to feed `openssl {}`", args.join(" ")))?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "`openssl {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
 pub fn generate_ed25519_keypair(out_dir: &Path) -> Result<(PathBuf, PathBuf)> {
     fs::create_dir_all(out_dir).with_context(|| {
         format!(
@@ -351,39 +412,27 @@ pub fn generate_ed25519_keypair(out_dir: &Path) -> Result<(PathBuf, PathBuf)> {
     })?;
     let priv_path = out_dir.join("codeproof-ed25519.pem");
     let pub_path = out_dir.join("codeproof-ed25519.pub.pem");
-
-    let gen_out = Command::new("openssl")
-        .args(["genpkey", "-algorithm", "ED25519", "-out"])
-        .arg(&priv_path)
-        .output()
-        .context("Failed to invoke `openssl genpkey` for Ed25519 key generation")?;
-    if !gen_out.status.success() {
-        anyhow::bail!(
-            "`openssl genpkey` failed: {}",
-            String::from_utf8_lossy(&gen_out.stderr).trim()
-        );
+    for p in [&priv_path, &pub_path] {
+        if fs::symlink_metadata(p).is_ok() {
+            anyhow::bail!(
+                "{} already exists; remove it first (keygen never overwrites a key)",
+                p.display()
+            );
+        }
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600));
+    // Neither key touches the disk through a path openssl opens: openssl
+    // prints the private key and derives the public key from it on stdin,
+    // and both are written to files created new (the private key owner-only,
+    // 0600 on Unix), never through an existing file or link. An existing key
+    // is never overwritten, and a failure leaves no half-made pair behind.
+    let private_pem = openssl_pipe(&["genpkey", "-algorithm", "ED25519"], &[])?;
+    let public_pem = openssl_pipe(&["pkey", "-pubout"], &private_pem)?;
+    write_private_key_file(&priv_path, &private_pem)?;
+    if let Err(e) = write_new_file(&pub_path, &public_pem, 0o644) {
+        let _ = fs::remove_file(&priv_path);
+        return Err(e);
     }
-
-    let pub_out = Command::new("openssl")
-        .args(["pkey", "-in"])
-        .arg(&priv_path)
-        .args(["-pubout", "-out"])
-        .arg(&pub_path)
-        .output()
-        .context("Failed to invoke `openssl pkey -pubout`")?;
-    if !pub_out.status.success() {
-        anyhow::bail!(
-            "`openssl pkey -pubout` failed: {}",
-            String::from_utf8_lossy(&pub_out.stderr).trim()
-        );
-    }
-
     Ok((priv_path, pub_path))
 }
 

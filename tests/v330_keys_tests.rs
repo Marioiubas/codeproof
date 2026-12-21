@@ -1643,3 +1643,44 @@ fn a_command_signer_is_bounded_and_named_by_absolute_path() {
     );
     assert!(err.contains("absolute path"), "{err}");
 }
+
+/// A signer script that is briefly "text file busy" (another thread's fork
+/// still holds a descriptor open for writing, `ETXTBSY` on Linux) is run
+/// once it is free, not refused: CI hit this race with parallel tests.
+// @req(CP-61)
+#[cfg(unix)]
+#[test]
+fn a_signer_script_that_is_briefly_busy_still_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((key, pubkey)) = ed25519(dir.path(), "k") else {
+        return;
+    };
+    let script = command_signer(dir.path(), "busy.sh", &key, None);
+    // Hold the script open for writing, as a forked child would, and let
+    // it go shortly after the signer is first started.
+    let writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&script)
+        .unwrap();
+    // Linux refuses to run a file open for writing; other systems run it.
+    let busy = std::process::Command::new(&script)
+        .arg("public-key")
+        .output();
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            busy.unwrap_err().kind(),
+            std::io::ErrorKind::ExecutableFileBusy,
+            "positive control: the script is busy while open for writing"
+        );
+    } else {
+        assert!(busy.unwrap().status.success());
+    }
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(writer);
+    });
+    let r = PathBuf::from(format!("command:{}", script.display()));
+    let (kid, sig) = sign_message_ed25519(b"busy", &r).unwrap();
+    release.join().unwrap();
+    assert!(verify_message_ed25519(b"busy", &kid, &sig, &pubkey).unwrap());
+}

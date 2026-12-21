@@ -294,13 +294,22 @@ fn tenants_from(
 
 /// Checks the listen address against the configuration before binding.
 pub fn check_bind(addr: &SocketAddr, cfg: &HttpConfig) -> Result<()> {
+    let authenticated = cfg.token.is_some() || !cfg.tenants.is_empty();
+    // Running repository commands on behalf of whoever connects: on a shared
+    // host every local user can reach a loopback port, so `--allow-exec`
+    // needs a token there too.
+    if cfg.api.allow_exec && !authenticated {
+        bail!(
+            "--allow-exec runs repository commands for any caller; it needs a bearer token (--token-env or --tenants), also on {addr}"
+        );
+    }
     if addr.ip().is_loopback() {
         return Ok(());
     }
     if !cfg.allow_remote {
         bail!("{addr} is not a loopback address; pass --allow-remote to listen on it");
     }
-    if cfg.token.is_none() && cfg.tenants.is_empty() {
+    if !authenticated {
         bail!("listening on {addr} needs a bearer token (--token-env or --tenants)");
     }
     if cfg.root.is_none() {
@@ -881,12 +890,16 @@ fn analysis_request(req: &Request, cfg: &HttpConfig) -> std::result::Result<ApiR
     if let Some(root) = &cfg.root
         && let Err(e) = confine(&mut parsed.params, root)
     {
+        // One answer for every refused path: telling "does not exist" from
+        // "outside the root", or naming the root, would let a client map the
+        // server's filesystem. The detail goes to the server's log only.
+        eprintln!("codeproof api: path refused: {e:#}");
         return Err(Reply::json(
             403,
             &serde_json::to_value(error_response(
                 parsed.id.clone(),
                 "forbidden",
-                format!("{e:#}"),
+                "a path in the request is outside the server's root or does not exist".to_string(),
             ))
             .unwrap_or(Value::Null),
         ));
@@ -978,7 +991,13 @@ fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller:
         e.0 += started.elapsed().as_secs_f64();
         e.1 += 1;
     }
-    // API-level failures are still a well-formed exchange.
+    // API-level failures are still a well-formed exchange. Their messages
+    // can quote a path the request resolved to; the server's root is named
+    // `<root>` there, so an error does not tell a client where it lives.
+    let mut resp = resp;
+    if let (Some(root), Some(err)) = (&cfg.root, resp.error.as_mut()) {
+        err.message = hide_root(&err.message, root);
+    }
     let mut r = Reply::json(200, &serde_json::to_value(resp).unwrap_or(Value::Null));
     r.headers.push((
         "Server-Timing",
@@ -989,6 +1008,61 @@ fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller:
         ),
     ));
     r
+}
+
+/// Replaces every mention of `root` in `msg` (as configured and as resolved)
+/// with `<root>`. A mention is the root's path followed by a separator, a
+/// non-path character or the end, so a sibling such as `/srv/repo2` keeps
+/// its name.
+#[doc(hidden)]
+pub fn hide_root(msg: &str, root: &Path) -> String {
+    let mut forms: Vec<String> = vec![root.display().to_string()];
+    if let Ok(real) = std::fs::canonicalize(root) {
+        let real = real.display().to_string();
+        // Windows: the resolved root is also written without its `\\?\`
+        // prefix (and with long names where the root was given in 8.3 form).
+        forms.push(crate::paths::strip_verbatim(&real).into_owned());
+        forms.push(real);
+    }
+    forms.retain(|f| f.len() > 1);
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    let mut out = msg.to_string();
+    for form in &forms {
+        let form = form.trim_end_matches(['/', '\\']);
+        if form.is_empty() {
+            continue;
+        }
+        // Windows paths compare without regard to ASCII case (which keeps
+        // byte offsets, so the lowered text indexes the original).
+        let fold = |t: &str| {
+            if cfg!(windows) {
+                t.to_ascii_lowercase()
+            } else {
+                t.to_string()
+            }
+        };
+        let needle = fold(form);
+        let mut next = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = fold(rest).find(&needle) {
+            let after = &rest[i + form.len()..];
+            let bounded = after
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
+            next.push_str(&rest[..i]);
+            next.push_str(if bounded {
+                "<root>"
+            } else {
+                &rest[i..i + form.len()]
+            });
+            rest = after;
+        }
+        next.push_str(rest);
+        out = next;
+    }
+    out
 }
 
 /// How long a caller waits past its deadline for the worker to stop.

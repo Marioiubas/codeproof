@@ -1529,7 +1529,7 @@ transitions = [
                    "claim": "estimated", "vacuous": false,
                    "estimate": {"metric": "accuracy", "value": 0.9, "interval": interval,
                                 "confidence": confidence, "method": "wilson", "n": 100,
-                                "trials": trials}})
+                                "trials": trials, "dataset_sha256": "ab".repeat(32)}})
         };
         let env = |e: Value| Envelope {
             source: "codeproof".into(),
@@ -1549,6 +1549,14 @@ transitions = [
         ] {
             assert!(env(bad.clone()).validate().is_err(), "{bad}");
         }
+        // v0.39: a statistical pass names the dataset it was measured on.
+        let mut no_dataset = item(json!([0.85, 0.94]), 0.95, 1);
+        no_dataset["estimate"]
+            .as_object_mut()
+            .unwrap()
+            .remove("dataset_sha256");
+        let err = env(no_dataset).validate().unwrap_err().to_string();
+        assert!(err.contains("dataset digest"), "{err}");
     }
 
     // @req(CP-59)

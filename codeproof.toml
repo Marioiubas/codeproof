@@ -545,3 +545,11 @@ criticality = "critical"
 files = ["src/walk.rs", "src/analyzer/mod.rs", "src/dataflow/mod.rs", "src/paths.rs", "src/runner.rs", "src/language.rs"]
 tests = ["CP-66"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-67"
+title = "Security readiness: every threat-model claim cites tests, and a cited test that is removed or renamed fails CI; no output in any format says proven for non-formal evidence, and every statistical check carries n, interval, method and dataset digest or is INCONCLUSIVE; releases carry signed checksums, an SBOM and build provenance and are checked for reproducibility; keys are created owner-only and never overwritten, a key others can write is refused, a refused API path gets one answer that names no root, and --allow-exec needs a token on every listener"
+criticality = "critical"
+files = ["src/artifact.rs", "src/signer.rs", "src/api_http.rs"]
+tests = ["CP-67"]
+min_assertions = 10

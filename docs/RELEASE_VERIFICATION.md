@@ -1,0 +1,122 @@
+# Verifying a CodeProof release
+
+Every tagged release from v0.39.0 on publishes, next to the archives:
+
+| Asset | What it is |
+| --- | --- |
+| `codeproof-<tag>-<target>.tar.gz` | the binary, `LICENSE`, `README.md`, `CHANGELOG.md` |
+| `codeproof-<tag>-<target>.cdx.json` | CycloneDX 1.5 SBOM of the crates that target's binary is built from |
+| `SHA256SUMS.txt` | SHA-256 of every archive, SBOM and `install.sh` |
+| `SHA256SUMS.txt.sigstore.json` | keyless Sigstore signature of `SHA256SUMS.txt` (cosign bundle) |
+| `install.sh` | the installer (listed in `SHA256SUMS.txt`, so the signature covers it) |
+
+GitHub also stores, for the same files, a SLSA build provenance attestation (archives, SBOMs, `install.sh` and `SHA256SUMS.txt`) and a CycloneDX SBOM attestation (each archive bound to its SBOM). All signatures come from short-lived Sigstore certificates issued to the `release.yml` workflow of `Marioiubas/codeproof` running on the release tag; there is no long-lived signing key to steal or rotate.
+
+The steps below use `v0.39.0` and `x86_64-unknown-linux-musl`; substitute your tag and target. Steps 1 and 2 are enough to trust a download; steps 3 to 5 add provenance, the SBOM and an independent rebuild.
+
+## 1. Download and check the SHA-256
+
+```bash
+TAG=v0.39.0
+TARGET=x86_64-unknown-linux-musl
+gh release download "$TAG" --repo Marioiubas/codeproof \
+  --pattern "codeproof-$TAG-$TARGET.*" --pattern 'SHA256SUMS.txt*'
+# or: curl -fsSLO https://github.com/Marioiubas/codeproof/releases/download/$TAG/<asset>
+
+sha256sum --check --ignore-missing SHA256SUMS.txt        # macOS: shasum -a 256 --check --ignore-missing SHA256SUMS.txt
+```
+
+Both the archive and its `.cdx.json` must print `OK`. A checksum file is only as trustworthy as where it came from, which step 2 establishes.
+
+## 2. Verify the signature of SHA256SUMS.txt (cosign)
+
+Install a current [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) (the release is signed with cosign 3.x), then:
+
+```bash
+cosign verify-blob SHA256SUMS.txt \
+  --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/Marioiubas/codeproof/.github/workflows/release.yml@refs/tags/$TAG"
+```
+
+Expected output: `Verified OK`. The identity pins the repository, the workflow file and the exact tag, so a signature made by any other repository, workflow, branch or tag is rejected. To accept any release tag (for example in a script that does not know the tag), use a regular expression anchored at both ends instead of `--certificate-identity`:
+
+```bash
+  --certificate-identity-regexp '^https://github\.com/Marioiubas/codeproof/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+```
+
+The bundle carries the signing certificate and the Rekor transparency-log entry, so the check works offline once cosign has its Sigstore trust root. `install.sh` runs this check automatically when `cosign` is on `PATH`, and for v0.39.0 and later refuses a release whose bundle is missing; set `CODEPROOF_REQUIRE_SIGNATURE=1` to make it fail when cosign itself is missing. Before piping `install.sh` to a shell, you can check it the same way: download it with `SHA256SUMS.txt` and its bundle, verify the bundle (step 2), then `sha256sum --check --ignore-missing SHA256SUMS.txt`.
+
+## 3. Verify the build provenance (GitHub attestation)
+
+```bash
+gh attestation verify "codeproof-$TAG-$TARGET.tar.gz" --repo Marioiubas/codeproof \
+  --signer-workflow Marioiubas/codeproof/.github/workflows/release.yml \
+  --source-ref "refs/tags/$TAG"
+gh attestation verify "codeproof-$TAG-$TARGET.cdx.json" --repo Marioiubas/codeproof
+```
+
+This proves the file was produced by this repository's release workflow from the tagged commit; `--format json` shows the commit SHA and the run that built it. `gh attestation verify` needs `gh` 2.49 or later and network access to the GitHub attestations API (or `--bundle` with a bundle saved by `gh attestation download`).
+
+## 4. Check and inspect the SBOM
+
+The SBOM attestation binds each archive to its SBOM:
+
+```bash
+gh attestation verify "codeproof-$TAG-$TARGET.tar.gz" --repo Marioiubas/codeproof \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+The SBOM lists every crate used to build the `codeproof` binary for that target (its normal dependencies for that platform plus build-time crates such as `cc`; dev-dependencies are excluded), with versions, licenses and `pkg:cargo` package URLs:
+
+```bash
+SBOM="codeproof-$TAG-$TARGET.cdx.json"
+jq -r '.metadata.component | "\(.name) \(.version)"' "$SBOM"
+jq -r '.components[] | "\(.name) \(.version)\t\(.licenses // [] | map(.expression // .license.id // .license.name) | join(" OR "))"' "$SBOM" | sort
+jq -r '.components[].purl' "$SBOM"          # feed these to a vulnerability scanner
+```
+
+Any CycloneDX tool can consume the file, for example `grype sbom:$SBOM` or `osv-scanner scan --sbom $SBOM`. The SBOM is generated by `cargo cyclonedx` (cargo-cyclonedx 0.5.10) from `Cargo.lock`; it does not cover the C toolchain or the Rust standard library.
+
+## 5. Reproduce the binary
+
+The release workflow builds with `scripts/release-build.sh`, which remaps the builder's absolute paths (checkout, `CARGO_HOME`, `HOME`, target directory) to fixed names, so the bytes do not depend on where the build ran. On every release (and every dry run) the `reproducible-build` job rebuilds the `x86_64-unknown-linux-musl` binary on a second runner, from a checkout at a different path with a fresh `CARGO_HOME` and target directory, and fails the release unless the SHA-256 matches the shipped binary.
+
+To repeat that yourself you need the same Rust toolchain and the same C compiler used for the tree-sitter sources. Both are recorded in the shipped binary:
+
+```bash
+tar -xzf "codeproof-$TAG-$TARGET.tar.gz"
+readelf -p .comment "codeproof-$TAG-$TARGET/codeproof"
+#   rustc version 1.97.0 (...)
+#   GCC: (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0      <- musl-gcc wraps the system GCC
+```
+
+Then rebuild in a matching container (Ubuntu 24.04 ships that GCC) and compare:
+
+```bash
+git clone --branch "$TAG" --depth 1 https://github.com/Marioiubas/codeproof
+cd codeproof
+RUST_VERSION=1.97.0          # from the .comment section above
+docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 sh -euc "
+  apt-get update -qq && apt-get install -y -qq curl ca-certificates gcc musl-tools git >/dev/null
+  git config --global --add safe.directory /src
+  curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal \
+    --default-toolchain $RUST_VERSION --target x86_64-unknown-linux-musl
+  . \$HOME/.cargo/env
+  sh scripts/release-build.sh x86_64-unknown-linux-musl"
+sha256sum target/x86_64-unknown-linux-musl/release/codeproof "../codeproof-$TAG-$TARGET/codeproof"
+```
+
+The two hashes must be equal. If they differ, check the toolchain versions first (`readelf -p .comment` on both binaries), then locate the first differing bytes with `cmp -l a b | head` and the section they fall in with `objdump -h`. The other targets use the same script; only `x86_64-unknown-linux-musl` is checked for reproducibility in CI.
+
+## What each check protects against
+
+| Check | Catches |
+| --- | --- |
+| SHA-256 against `SHA256SUMS.txt` | corrupted or swapped downloads, given a trusted `SHA256SUMS.txt` |
+| cosign signature of `SHA256SUMS.txt` | a modified checksum file or assets uploaded outside the release workflow (for example with a stolen token) |
+| build provenance | artifacts not built by `release.yml` from the tagged commit |
+| SBOM and its attestation | unknown or vulnerable dependencies; an SBOM swapped for another archive's |
+| reproducible build | a compromised build runner that injects code not present in the tagged source |
+
+None of these protect against malicious code committed to the repository itself; reviewing the tagged source and the dependency list in the SBOM is how that is addressed.

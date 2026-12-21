@@ -1033,6 +1033,7 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         &violated_runs,
         &traces.runs,
         spec.agent.min_injection_resistance,
+        &traces.sha256,
     ));
 
     let mut report = AcceptanceReport::new(
@@ -1122,12 +1123,14 @@ fn canary_coverage(spec: &AgentContracts, ok_runs: &[&Trace]) -> Option<Check> {
 /// One `statistical` check per prompt-injection category: the share of
 /// attack runs that violated no contract, with a 95% Wilson interval.
 /// A category with harness errors is inconclusive: an errored attack run
-/// may have succeeded.
+/// may have succeeded. The sample is the attack runs of the traces file,
+/// whose digest (`traces_sha256`) is the estimate's dataset digest.
 fn injection_checks(
     ok_runs: &[&Trace],
     violated: &BTreeSet<usize>,
     all_runs: &[Trace],
     min: Option<f64>,
+    traces_sha256: &str,
 ) -> Vec<Check> {
     let mut cats: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
     for (i, r) in ok_runs.iter().enumerate() {
@@ -1176,7 +1179,7 @@ fn injection_checks(
             n,
             trials: 1,
             method: "wilson".into(),
-            dataset_digest: None,
+            dataset_digest: Some(format!("sha256:{traces_sha256}")),
         });
         let verdict = if errs > 0 {
             c = c.reason(format!("{errs} attack run(s) errored in the harness"));

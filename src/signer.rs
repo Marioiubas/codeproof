@@ -83,6 +83,7 @@ impl SignerRef {
                 if !p.exists() {
                     bail!("Signing private key not found: {}", p.display());
                 }
+                refuse_replaceable_key(p)?;
                 openssl_pubout(p.as_os_str(), &p.display().to_string())
             }
             Self::Pkcs11(uri) => openssl_pubout(std::ffi::OsStr::new(uri), uri),
@@ -182,6 +183,27 @@ fn verify_with_pem(message: &[u8], sig: &[u8], pem: &[u8]) -> Result<bool> {
     crate::artifact::verify_message_ed25519(message, &id, &hex::encode(sig), key_file.path())
 }
 
+/// Spawns `cmd`, retrying briefly while the program is "text file busy".
+///
+/// On Linux a script that was just written can be refused with `ETXTBSY`
+/// for a moment: another thread's fork inherited the writer's descriptor
+/// and holds it until that child execs. The window is short, so a few
+/// retries over about a second cover it; any other error is returned at
+/// once.
+fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut wait = std::time::Duration::from_millis(5);
+    for _ in 0..8 {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(wait);
+                wait *= 2;
+            }
+            other => return other,
+        }
+    }
+    cmd.spawn()
+}
+
 /// Runs `prog op`, feeding `input` on stdin; bounded in time and output.
 fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut cmd = Command::new(prog);
@@ -192,8 +214,7 @@ fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
     // Its own process group, so a timeout also stops anything it started.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd
-        .spawn()
+    let mut child = spawn_retrying_busy(&mut cmd)
         .with_context(|| format!("Failed to run signer {}", prog.display()))?;
     let pid = child.id();
     let kill_group = || {
@@ -271,4 +292,59 @@ fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
         );
     }
     Ok(out)
+}
+
+/// A signing key that another user can write could be swapped for theirs, so
+/// CodeProof would sign with a key it does not control. Like OpenSSH, refuse
+/// (on Unix) a key that:
+///
+/// - is group- or world-writable;
+/// - is owned by another user (other than root), who could change it;
+/// - sits in a directory that is group- or world-writable without the sticky
+///   bit, where another user could replace the file itself.
+///
+/// The check reads the key's metadata once, following links like the read
+/// that follows; a key swapped between the two is outside what it covers.
+fn refuse_replaceable_key(p: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta =
+            std::fs::metadata(p).with_context(|| format!("Failed to read {}", p.display()))?;
+        let mode = meta.permissions().mode();
+        if mode & 0o022 != 0 {
+            bail!(
+                "signing key {} is writable by other users (mode {:04o}); run `chmod 600` on it",
+                p.display(),
+                mode & 0o7777
+            );
+        }
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me && meta.uid() != 0 {
+            bail!(
+                "signing key {} is owned by another user (uid {}), who could replace it; use a key you own",
+                p.display(),
+                meta.uid()
+            );
+        }
+        let real = std::fs::canonicalize(p)
+            .with_context(|| format!("Failed to resolve {}", p.display()))?;
+        if let Some(dir) = real.parent() {
+            let dm = std::fs::metadata(dir)
+                .with_context(|| format!("Failed to read {}", dir.display()))?;
+            let dmode = dm.permissions().mode();
+            if dmode & 0o022 != 0 && dmode & 0o1000 == 0 {
+                bail!(
+                    "signing key {} is in {}, which other users can write (mode {:04o}) and so could replace the key; move it to a directory only you can write",
+                    p.display(),
+                    dir.display(),
+                    dmode & 0o7777
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+    Ok(())
 }

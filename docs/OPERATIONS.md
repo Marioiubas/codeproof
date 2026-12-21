@@ -27,6 +27,12 @@ codeproof api --listen 0.0.0.0:8787 --allow-remote --root /srv/repos \
 - `/readyz` returns 503 when no worker is running or the queue is full.
 - Both probes carry no data, so orchestrators can call them without a token.
 
+Secure defaults (re-audited in 0.39):
+- **Listening.** The server listens on loopback unless `--allow-remote` is given. A non-loopback listener also needs a token (or tenants) and `--root`.
+- **`--allow-exec`.** It lets requests run the repository's test, mutation and contract commands. It needs a token (or tenants) on every listener, loopback included, because any local user can reach a loopback port.
+- **Refused paths.** A request naming a path outside `--root`, or one that does not exist, gets the same 403 answer either way. The answer never names the root, so a client cannot map the server's filesystem with it. The server's log records the detail.
+- **Keys.** `codeproof keygen` creates private keys owner-only and never overwrites one. A signing key file that other users can write is refused.
+
 ### Capacity
 
 | Limit | Flag | Default | Beyond it |

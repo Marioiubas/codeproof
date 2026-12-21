@@ -866,6 +866,14 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 **Risks**
 - The review's timing is outside our control. Mitigation: 1.0 waits for its high-severity findings to be fixed, and the rest of the work does not.
 
+**Status: shipped.** Deviations:
+- **External review not started.** The review package ([docs/SECURITY_REVIEW.md](SECURITY_REVIEW.md)) is ready, but engaging reviewers is the maintainer's step and has not happened, so the acceptance criterion "the external review has started" is open. 1.0 still waits for it. In its place this release ran an internal adversarial review of its own diff: 13 confirmed findings (signing-key checks that ownership and the key's directory bypassed, the HTTP API naming its root in error messages, look-alike spellings of "proven" passing the claim check, `install.sh` outside the signed checksums, among others), each fixed with a regression test before release.
+- **Claim links are checked twice.** `tests/v390_security_tests.rs` reads the source (a cited test must be a `#[test]`, not ignored, compiled out or commented out); the suite-growth CI job also checks every citation against the tests cargo actually lists, which a test hidden in a string or a compiled-out module cannot pass. Citations name a file and a test, but the second check matches names only.
+- **Evidence kinds.** Only the structured claim is enforced: free text (titles, reasons) in an imported report is shown as written. A statistical FAIL stays FAIL rather than becoming INCONCLUSIVE, so a block never turns into an escalation. Stored reports from 0.38 whose statistical PASS or INFO lacks a dataset digest (agent prompt-injection estimates among them) now read as INCONCLUSIVE.
+- **Supply chain.** One SBOM per target rather than one per release. Only the x86_64 musl binary is rebuilt and compared; the other four targets are not yet checked for reproducibility. `install.sh` is now one of the checksummed, signed and attested files.
+- **Secure defaults.** Key ownership and directory checks are Unix-only; on Windows a key inherits its directory's ACL and no ownership check is made.
+- **Suite growth:** the baseline moves to 0.38.0 (712 tests, 54 binaries); this release has 731 tests in 56 binaries (+2.7%).
+
 ---
 
 ### v1.0.0-rc.1: Audit closure and freeze

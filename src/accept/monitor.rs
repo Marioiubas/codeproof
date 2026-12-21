@@ -207,7 +207,8 @@ pub fn monitor(
                 n: ce.n,
                 trials: ce.trials.max(1),
                 method: method.into(),
-                dataset_digest: None,
+                // `n` is the current sample's, so is the dataset.
+                dataset_digest: ce.dataset_digest.clone(),
             });
             let ci = format!("Δ={d:+.4} [{lo:+.4}, {hi:+.4}]");
             k = if hi < -opts.max_drop {

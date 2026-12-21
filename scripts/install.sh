@@ -5,10 +5,19 @@
 #   curl -fsSL https://github.com/Marioiubas/codeproof/releases/latest/download/install.sh | sh
 #   sh install.sh v0.7.2            # specific version
 #
+# When cosign is on PATH, the installer also checks the keyless Sigstore
+# signature of SHA256SUMS.txt (SHA256SUMS.txt.sigstore.json, published from
+# v0.39.0 on) against this repository's release workflow for the tag; for
+# v0.39.0 and later a missing signature is an error, not a skipped check.
+# See docs/RELEASE_VERIFICATION.md for the full set of checks.
+#
 # Environment overrides:
 #   CODEPROOF_INSTALL_DIR   install directory (default: $HOME/.local/bin)
 #   CODEPROOF_DOWNLOAD_URL  base URL holding the archives + SHA256SUMS.txt
 #                           (default: the GitHub release for the requested tag)
+#   CODEPROOF_REQUIRE_SIGNATURE=1
+#                           fail unless cosign is installed and the signature of
+#                           SHA256SUMS.txt verifies
 set -eu
 
 REPO="Marioiubas/codeproof"
@@ -68,6 +77,37 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 say "downloading $ARCHIVE"
 fetch "$BASE/$ARCHIVE" "$tmp/$ARCHIVE" || die "download failed: $BASE/$ARCHIVE"
 fetch "$BASE/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt" || die "download failed: $BASE/SHA256SUMS.txt"
+
+require_sig="${CODEPROOF_REQUIRE_SIGNATURE:-0}"
+# Releases from v0.39.0 on are signed: a missing bundle there means the
+# download was tampered with (or a mirror dropped it), not an old release.
+signed_release() {
+  v=${VERSION#v}
+  major=${v%%.*}
+  rest=${v#*.}
+  minor=${rest%%.*}
+  case "$major$minor" in *[!0-9]* | "") return 1 ;; esac
+  [ "$major" -gt 0 ] || [ "$minor" -ge 39 ]
+}
+if command -v cosign >/dev/null 2>&1; then
+  if fetch "$BASE/SHA256SUMS.txt.sigstore.json" "$tmp/SHA256SUMS.txt.sigstore.json" 2>/dev/null; then
+    cosign verify-blob \
+      --bundle "$tmp/SHA256SUMS.txt.sigstore.json" \
+      --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$VERSION" \
+      --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+      "$tmp/SHA256SUMS.txt" >/dev/null 2>&1 \
+      || die "the Sigstore signature of SHA256SUMS.txt does not verify for $REPO $VERSION"
+    say "signature of SHA256SUMS.txt verified (cosign)"
+  elif [ "$require_sig" = "1" ]; then
+    die "no SHA256SUMS.txt.sigstore.json for $VERSION (signed releases start at v0.39.0)"
+  elif signed_release; then
+    die "no SHA256SUMS.txt.sigstore.json for $VERSION, which is a signed release; refusing to install it unverified"
+  else
+    say "note: no signature bundle for $VERSION; checked the SHA-256 only"
+  fi
+elif [ "$require_sig" = "1" ]; then
+  die "CODEPROOF_REQUIRE_SIGNATURE=1 needs cosign on PATH"
+fi
 
 expected=$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS.txt")
 [ -n "$expected" ] || die "$ARCHIVE is not listed in SHA256SUMS.txt"
