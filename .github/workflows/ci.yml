@@ -117,8 +117,22 @@ jobs:
         # The copy goes outside the tree: a file written there while verify
         # runs would change the inputs it hashed, and check-proof would then
         # rightly call the proof stale.
+        #
+        # On Windows, requirements whose mapped tests are Unix-only (process
+        # groups, symlinks, file modes, containers) are correctly reported as
+        # never observed running, so the verdict there is INCONCLUSIVE (exit
+        # 3). That is accepted on Windows only, and shown as a notice; any
+        # other exit, and any non-zero exit on Linux or macOS, fails the job.
         run: |
+          set +e
           cargo run --locked -- --color never verify . | tee "$RUNNER_TEMP/self-verify.txt"
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -eq 3 ] && [ "$RUNNER_OS" = Windows ]; then
+            echo "::notice title=Self-verify (Windows)::INCONCLUSIVE: Unix-only tests are not compiled on Windows"
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
           {
             echo "### Self-verify (${{ matrix.os }})"
             echo
@@ -129,7 +143,15 @@ jobs:
         run: cargo run --locked -- check-proof .
 
       - name: Generate SARIF report
-        run: cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
+        # Exit 3 accepted on Windows only, as in the self-verify step.
+        run: |
+          set +e
+          cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && ! { [ "$code" -eq 3 ] && [ "$RUNNER_OS" = Windows ]; }; then
+            exit "$code"
+          fi
 
       - name: Show SARIF results on failure
         if: failure()
