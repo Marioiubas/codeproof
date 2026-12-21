@@ -10,7 +10,7 @@
 //! file (or per scope) what used to be worked out per test.
 //!
 //! Each case generates its input in the test, runs it at a size `n` and at
-//! `4n`, and checks that the larger run takes less than eight times as
+//! `4n`, and checks that the larger run takes less than twelve times as
 //! long (a linear walker takes about four times; a quadratic one sixteen),
 //! within a generous absolute bound. The sizes stay under the analyzer's
 //! depth cap, so every run really analyses the file.
@@ -43,12 +43,21 @@ fn timed(run: impl FnOnce()) -> Duration {
     t.elapsed()
 }
 
-/// Runs `run` at `n` and at `4n` and checks the growth is linear: under
-/// eight times as long (with a floor of 20 ms under the smaller run, so
-/// timer noise on a fast run cannot fail it), and under [`limit`]. Each
+/// Runs `run` at `n` and at `4n` and checks the growth is not quadratic:
+/// under twelve times as long (with a floor of 20 ms under the smaller run,
+/// so timer noise on a fast run cannot fail it), and under [`limit`].
+/// Linear work on a deep tree still takes 5-7.5 times as long at 4n (the
+/// instruction count grows linearly; caches do not), and a slower CI runner
+/// has measured 8.7; a quadratic walk takes 16 times as long or more (the
+/// walks this file guards against measured 21-24 times, or hit the limit). Each
 /// size is timed twice and the faster run kept, so a pause of the machine
 /// (other tests run alongside) is not taken for growth.
 fn scales(what: &str, n: usize, run: impl Fn(usize)) {
+    // One measurement at a time: the tests of this file run in parallel,
+    // and a small run timed alone against a large run timed beside three
+    // others reads as growth (a CI runner has few cores).
+    static TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _alone = TIMING.lock().unwrap_or_else(|e| e.into_inner());
     // Warm up allocators and the grammar.
     run(n / 16 + 1);
     let best = |size: usize| timed(|| run(size)).min(timed(|| run(size)));
@@ -63,7 +72,7 @@ fn scales(what: &str, n: usize, run: impl Fn(usize)) {
         limit()
     );
     assert!(
-        large < floor * 8,
+        large < floor * 12,
         "{what}: {small:?} at n={n} but {large:?} at 4n: super-linear growth"
     );
 }
