@@ -169,7 +169,6 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
                         CheckVerdict::Fail
                     }
                 }
-                Some(Value::Object(o)) if o.is_empty() => CheckVerdict::Pass,
                 Some(Value::Bool(true)) => CheckVerdict::Pass,
                 Some(Value::Bool(false)) => {
                     c = c.reason("the query evaluated to false");

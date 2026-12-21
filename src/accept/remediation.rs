@@ -10,8 +10,9 @@
 //! - both records are intact and signed by the trusted gate key;
 //! - the original did not accept (there was something to remediate);
 //! - the fresh decision is newer than the original;
-//! - it was made under the same policy bytes (same digest), so the bar was
-//!   not lowered to let the fix through;
+//! - it was made under the same policy bytes (same digest) and the same
+//!   organisation and team layers (name, digest, serial, signing key), so
+//!   the bar was not lowered to let the fix through;
 //! - it covers the same subjects;
 //! - it accepts;
 //! - neither its gate signature nor any protected-path approval in it was
@@ -106,22 +107,66 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
         ),
     ));
 
+    // The repository layer's digest alone is not the bar: organisation and
+    // team layers merged under it count too. A fresh decision that dropped,
+    // added, reordered or swapped a layer (or its serial or signing key) was
+    // judged by a different policy.
+    let layers = |d: &Decision| -> Vec<(String, String, Option<u64>, String)> {
+        d.policy
+            .layers
+            .iter()
+            .map(|l| (l.name.clone(), l.digest.clone(), l.serial, l.key_id.clone()))
+            .collect()
+    };
+    let show_layers = |d: &Decision| -> String {
+        if d.policy.layers.is_empty() {
+            "no base layers".to_string()
+        } else {
+            d.policy
+                .layers
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{} {}{} key {}",
+                        l.name,
+                        l.digest,
+                        l.serial.map(|s| format!(" serial {s}")).unwrap_or_default(),
+                        l.key_id
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let same_digest = f.policy.digest == o.policy.digest;
+    let same_layers = layers(f) == layers(o);
+    let mut why = Vec::new();
+    if !same_digest {
+        why.push(format!(
+            "the policy changed: {} {} ({}) → {} {} ({})",
+            o.policy.name,
+            o.policy.version,
+            o.policy.digest,
+            f.policy.name,
+            f.policy.version,
+            f.policy.digest
+        ));
+    }
+    if !same_layers {
+        why.push(format!(
+            "the policy layers changed: [{}] → [{}]",
+            show_layers(o),
+            show_layers(f)
+        ));
+    }
     checks.push(
         pass_or_fail(
             check(
                 "same_policy",
-                "The fresh decision used the same policy bytes",
+                "The fresh decision used the same policy bytes and layers",
             ),
-            f.policy.digest == o.policy.digest,
-            format!(
-                "the policy changed: {} {} ({}) → {} {} ({})",
-                o.policy.name,
-                o.policy.version,
-                o.policy.digest,
-                f.policy.name,
-                f.policy.version,
-                f.policy.digest
-            ),
+            same_digest && same_layers,
+            why.join("; "),
         )
         .attr("policy_digest", f.policy.digest.clone()),
     );

@@ -214,7 +214,7 @@ A revocation list holds one key id (hex) per line, with `#` comments.
 |---|---|
 | `gate` | refuses (exit 2) when the evidence key, approver key, a layer key or its own signing key is listed |
 | `check-decision` | reports a decision signed by a listed key as not valid |
-| `audit verify-log` | fails a checkpoint signed by a listed key |
+| `audit verify-log` | fails a checkpoint or witness signed by a listed key, and any logged record (decision, approval, policy) signed by or relying on one |
 
 Rotation is manual:
 

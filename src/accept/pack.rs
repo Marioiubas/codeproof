@@ -792,14 +792,81 @@ pub fn verify(
             Some(_) => bad.push("the stored bundle differs from the one installed".into()),
             None => bad.push("the stored bundle is missing".into()),
         }
-        c = if bad.is_empty() {
-            c.verdict(CheckVerdict::Pass)
-        } else {
+        let att = std::fs::read(dir.join(".bundle.cpack.json.att.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Attestation>(&b).ok());
+        let attested = match (&bundle_bytes, &att) {
+            (Some(b), Some(a)) => Some(verify_attestation(b, a, trusted)?),
+            _ => None,
+        };
+        // The lock is unsigned: its per-file digests only say what the
+        // installer wrote down. The signed bundle says what the publisher
+        // shipped, so every installed file is held to the bundle too
+        // (v1.0.0-rc.1).
+        let mut unsigned_baseline = None;
+        match bundle_bytes.as_deref().map(load_bundle_bytes) {
+            None => {}
+            Some(Err(e)) => bad.push(format!("the stored bundle does not load: {e:#}")),
+            Some(Ok(b)) => {
+                let mut shipped = BTreeSet::new();
+                for f in &b.files {
+                    let target = dir.join(&f.path);
+                    let rel = target
+                        .strip_prefix(root)
+                        .unwrap_or(&target)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    shipped.insert(rel.clone());
+                    match std::fs::read(&target) {
+                        Ok(bytes) if format!("sha256:{}", sha256_hex(&bytes)) == f.sha256 => {}
+                        Ok(_) => bad.push(format!("{rel} differs from the signed bundle")),
+                        Err(_) => bad.push(format!("{rel} (in the signed bundle) is missing")),
+                    }
+                    match p.files.get(&rel) {
+                        Some(d) if *d == f.sha256 => {}
+                        Some(_) => bad.push(format!(
+                            "the lock's digest for {rel} disagrees with the signed bundle"
+                        )),
+                        None => {
+                            bad.push(format!("{rel} is in the signed bundle but not in the lock"))
+                        }
+                    }
+                }
+                for rel in p.files.keys() {
+                    if !shipped.contains(rel) {
+                        bad.push(format!("{rel} is in the lock but not in the signed bundle"));
+                    }
+                }
+                for rel in installed_files(&dir, root) {
+                    if !shipped.contains(&rel) {
+                        bad.push(format!("{rel} is installed but not in the signed bundle"));
+                    }
+                }
+                if b.content_digest != p.content_digest {
+                    bad.push("the lock's content digest disagrees with the signed bundle".into());
+                }
+                match &attested {
+                    Some(Ok(_)) => {}
+                    Some(Err(why)) => unsigned_baseline = Some(why.clone()),
+                    None => {
+                        unsigned_baseline =
+                            Some("the stored attestation is missing or unreadable".into())
+                    }
+                }
+            }
+        }
+        c = if !bad.is_empty() {
             let mut c = c.verdict(CheckVerdict::Fail);
             for r in bad.iter().take(5) {
                 c = c.reason(r.clone());
             }
             c
+        } else if let Some(why) = unsigned_baseline {
+            c.verdict(CheckVerdict::Inconclusive).reason(format!(
+                "the installed files match the stored bundle, but its attestation did not verify ({why}), so the bundle may not be what the publisher signed"
+            ))
+        } else {
+            c.verdict(CheckVerdict::Pass)
         };
         checks.push(c);
 
@@ -813,18 +880,13 @@ pub fn verify(
             EvidenceKind::Static,
         )
         .attr("publisher_key_id", p.publisher_key_id.clone());
-        let att = std::fs::read(dir.join(".bundle.cpack.json.att.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Attestation>(&b).ok());
-        c = match (&bundle_bytes, att) {
-            (Some(b), Some(a)) => match verify_attestation(b, &a, trusted)? {
-                Ok(_) => c.verdict(CheckVerdict::Pass),
-                Err(why) if trusted.is_empty() => c
-                    .verdict(CheckVerdict::Inconclusive)
-                    .reason(format!("no trusted keys were given ({why})")),
-                Err(why) => c.verdict(CheckVerdict::Fail).reason(why),
-            },
-            _ => c
+        c = match attested {
+            Some(Ok(_)) => c.verdict(CheckVerdict::Pass),
+            Some(Err(why)) if trusted.is_empty() => c
+                .verdict(CheckVerdict::Inconclusive)
+                .reason(format!("no trusted keys were given ({why})")),
+            Some(Err(why)) => c.verdict(CheckVerdict::Fail).reason(why),
+            None => c
                 .verdict(CheckVerdict::Fail)
                 .reason("the stored bundle or attestation is missing or unreadable"),
         };
@@ -871,4 +933,40 @@ pub fn verify(
     ];
     report.refresh_verdict();
     Ok(report)
+}
+
+/// Every regular file installed under `dir` (other than the stored bundle
+/// and its attestation), relative to `root` with `/` separators.
+fn installed_files(dir: &Path, root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if d == dir
+                && matches!(
+                    e.file_name().to_str(),
+                    Some(".bundle.cpack.json" | ".bundle.cpack.json.att.json")
+                )
+            {
+                continue;
+            }
+            out.push(
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    out.sort();
+    out
 }

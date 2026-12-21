@@ -169,6 +169,59 @@ pub struct Policy {
     pub protect: Protect,
 }
 
+/// Puts `[protect].paths` in the form the gate matches changed paths in
+/// (repository-relative, `/`-separated, no leading `./`), so a pattern
+/// cannot silently match nothing (v1.0.0-rc.1):
+///
+/// - leading `./` and `/` are stripped: `./golden/**` and `/golden/**` mean
+///   `golden/**`;
+/// - a pattern ending in `/`, or with no glob metacharacter, names a
+///   directory as well as a file: `golden`, `golden/` also match
+///   `golden/**`, while `golden` still matches a file of that name;
+/// - a pattern that is empty after stripping (`/`, `./`) protects
+///   everything.
+///
+/// Invalid globs are an error.
+fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |p: String| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    for raw in paths {
+        let mut p = raw.trim();
+        loop {
+            if let Some(rest) = p.strip_prefix("./") {
+                p = rest;
+            } else if let Some(rest) = p.strip_prefix('/') {
+                p = rest;
+            } else {
+                break;
+            }
+        }
+        let dir_like = p.ends_with('/');
+        let p = p.trim_end_matches('/');
+        if p.is_empty() || p == "." {
+            push("**".into());
+            continue;
+        }
+        let literal = !p.contains(['*', '?', '[', ']', '{', '}']);
+        if dir_like {
+            push(format!("{p}/**"));
+        } else if literal {
+            push(p.to_string());
+            push(format!("{p}/**"));
+        } else {
+            push(p.to_string());
+        }
+    }
+    for p in &out {
+        Glob::new(p).with_context(|| format!("invalid [protect] path pattern `{p}`"))?;
+    }
+    Ok(out)
+}
+
 /// A policy plus the digest of the exact bytes it was parsed from.
 #[derive(Debug, Clone)]
 pub struct LoadedPolicy {
@@ -179,8 +232,9 @@ pub struct LoadedPolicy {
 
 impl Policy {
     pub fn parse(text: &str) -> Result<Self> {
-        let p: Policy = toml::from_str(text).context("Invalid release policy")?;
+        let mut p: Policy = toml::from_str(text).context("Invalid release policy")?;
         p.validate()?;
+        p.protect.paths = normalise_protect_paths(&p.protect.paths)?;
         Ok(p)
     }
 
