@@ -342,6 +342,33 @@ pub fn compute_public_key_id(pem_bytes: &[u8]) -> String {
 }
 
 /// Generates an Ed25519 private/public PEM keypair using OpenSSL inside `out_dir`.
+/// Writes a private key to a new file, owner-only from the moment it exists
+/// (mode 0600 on Unix; on Windows the file inherits the directory's ACL).
+/// Refuses an existing file or link at `path` rather than writing through it.
+pub fn write_private_key_file(path: &Path, pem: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::anyhow!(
+                "{} already exists; remove it first (keygen never overwrites a key)",
+                path.display()
+            )
+        } else {
+            anyhow::Error::new(e).context(format!("Failed to create {}", path.display()))
+        }
+    })?;
+    f.write_all(pem)
+        .and_then(|()| f.sync_all())
+        .with_context(|| format!("Failed to write {}", path.display()))
+}
+
 pub fn generate_ed25519_keypair(out_dir: &Path) -> Result<(PathBuf, PathBuf)> {
     fs::create_dir_all(out_dir).with_context(|| {
         format!(
@@ -352,9 +379,12 @@ pub fn generate_ed25519_keypair(out_dir: &Path) -> Result<(PathBuf, PathBuf)> {
     let priv_path = out_dir.join("codeproof-ed25519.pem");
     let pub_path = out_dir.join("codeproof-ed25519.pub.pem");
 
+    // The private key never touches the disk with looser permissions: openssl
+    // prints it, and it is written to a file created new, owner-only (0600
+    // on Unix), never through an existing file or link. An existing key is
+    // never overwritten.
     let gen_out = Command::new("openssl")
-        .args(["genpkey", "-algorithm", "ED25519", "-out"])
-        .arg(&priv_path)
+        .args(["genpkey", "-algorithm", "ED25519"])
         .output()
         .context("Failed to invoke `openssl genpkey` for Ed25519 key generation")?;
     if !gen_out.status.success() {
@@ -363,12 +393,7 @@ pub fn generate_ed25519_keypair(out_dir: &Path) -> Result<(PathBuf, PathBuf)> {
             String::from_utf8_lossy(&gen_out.stderr).trim()
         );
     }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600));
-    }
+    write_private_key_file(&priv_path, &gen_out.stdout)?;
 
     let pub_out = Command::new("openssl")
         .args(["pkey", "-in"])

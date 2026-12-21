@@ -83,6 +83,7 @@ impl SignerRef {
                 if !p.exists() {
                     bail!("Signing private key not found: {}", p.display());
                 }
+                refuse_replaceable_key(p)?;
                 openssl_pubout(p.as_os_str(), &p.display().to_string())
             }
             Self::Pkcs11(uri) => openssl_pubout(std::ffi::OsStr::new(uri), uri),
@@ -271,4 +272,28 @@ fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
         );
     }
     Ok(out)
+}
+
+/// A signing key that another user can write could be swapped for theirs, so
+/// CodeProof would sign with a key it does not control. Like OpenSSH, refuse
+/// one that is group- or world-writable (Unix).
+fn refuse_replaceable_key(p: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(p)
+            .with_context(|| format!("Failed to read {}", p.display()))?
+            .permissions()
+            .mode();
+        if mode & 0o022 != 0 {
+            bail!(
+                "signing key {} is writable by other users (mode {:04o}); run `chmod 600` on it",
+                p.display(),
+                mode & 0o7777
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+    Ok(())
 }

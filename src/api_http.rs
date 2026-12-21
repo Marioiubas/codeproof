@@ -294,13 +294,22 @@ fn tenants_from(
 
 /// Checks the listen address against the configuration before binding.
 pub fn check_bind(addr: &SocketAddr, cfg: &HttpConfig) -> Result<()> {
+    let authenticated = cfg.token.is_some() || !cfg.tenants.is_empty();
+    // Running repository commands on behalf of whoever connects: on a shared
+    // host every local user can reach a loopback port, so `--allow-exec`
+    // needs a token there too.
+    if cfg.api.allow_exec && !authenticated {
+        bail!(
+            "--allow-exec runs repository commands for any caller; it needs a bearer token (--token-env or --tenants), also on {addr}"
+        );
+    }
     if addr.ip().is_loopback() {
         return Ok(());
     }
     if !cfg.allow_remote {
         bail!("{addr} is not a loopback address; pass --allow-remote to listen on it");
     }
-    if cfg.token.is_none() && cfg.tenants.is_empty() {
+    if !authenticated {
         bail!("listening on {addr} needs a bearer token (--token-env or --tenants)");
     }
     if cfg.root.is_none() {
@@ -881,12 +890,16 @@ fn analysis_request(req: &Request, cfg: &HttpConfig) -> std::result::Result<ApiR
     if let Some(root) = &cfg.root
         && let Err(e) = confine(&mut parsed.params, root)
     {
+        // One answer for every refused path: telling "does not exist" from
+        // "outside the root", or naming the root, would let a client map the
+        // server's filesystem. The detail goes to the server's log only.
+        eprintln!("codeproof api: path refused: {e:#}");
         return Err(Reply::json(
             403,
             &serde_json::to_value(error_response(
                 parsed.id.clone(),
                 "forbidden",
-                format!("{e:#}"),
+                "a path in the request is outside the server's root or does not exist".to_string(),
             ))
             .unwrap_or(Value::Null),
         ));

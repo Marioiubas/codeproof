@@ -10,6 +10,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/install.sh"
+      - "scripts/release-build.sh"
       - "Cargo.toml"
       - "Cargo.lock"
 
@@ -104,13 +105,12 @@ jobs:
           TARGET_UNDERSCORE=$(echo "$TARGET" | tr '-' '_')
           echo "CC_${TARGET_UNDERSCORE}=musl-gcc" >> "$GITHUB_ENV"
 
+      # The same script is what users run to reproduce a release binary
+      # (docs/RELEASE_VERIFICATION.md). It remaps builder-specific absolute
+      # paths out of Rust and C (tree-sitter) objects.
       - name: Build release binary
         shell: bash
-        run: |
-          # Strip builder-specific absolute paths from Rust and C (tree-sitter) objects.
-          export RUSTFLAGS="--remap-path-prefix=${HOME}=/cargo-home --remap-path-prefix=${PWD}=/codeproof"
-          export CFLAGS="-ffile-prefix-map=${HOME}=/cargo-home -ffile-prefix-map=${PWD}=/codeproof"
-          cargo build --release --locked --target "$TARGET"
+        run: sh scripts/release-build.sh "$TARGET"
 
       - name: Inspect binary
         shell: bash
@@ -148,11 +148,100 @@ jobs:
           cp LICENSE README.md CHANGELOG.md "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
 
+      # CycloneDX SBOM of the crates compiled into this target's binary.
+      - name: Generate CycloneDX SBOM
+        shell: bash
+        run: |
+          cargo install cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION" --locked
+          cargo cyclonedx --format json --spec-version 1.5 --target "$TARGET" \
+            --override-filename codeproof.sbom
+          SBOM="codeproof-${VERSION}-${TARGET}.cdx.json"
+          mv codeproof.sbom.json "$SBOM"
+          python3 - "$SBOM" "${VERSION#v}" <<'PY'
+          import json, sys
+          path, version = sys.argv[1], sys.argv[2]
+          bom = json.load(open(path))
+          assert bom["bomFormat"] == "CycloneDX", "not a CycloneDX document"
+          root = bom["metadata"]["component"]
+          assert root["name"] == "codeproof" and root["version"] == version, root
+          names = {c["name"] for c in bom.get("components", [])}
+          for dep in ("serde", "tree-sitter"):
+              assert dep in names, f"{dep} missing from the SBOM"
+          print(f"{path}: {len(names)} components")
+          PY
+        env:
+          CARGO_CYCLONEDX_VERSION: 0.5.10
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-${{ matrix.target }}
-          path: codeproof-${{ env.VERSION }}-*.tar.gz
+          path: |
+            codeproof-${{ env.VERSION }}-*.tar.gz
+            codeproof-${{ env.VERSION }}-*.cdx.json
           if-no-files-found: error
+
+  # Rebuild the x86_64 musl binary on a separate runner, from a checkout at a
+  # different path, with a fresh CARGO_HOME and target directory, and require
+  # the same bytes as the binary in the release archive.
+  reproducible-build:
+    needs: [preflight, build-archives]
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: rebuild/src/codeproof
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: archive-x86_64-unknown-linux-musl
+          path: shipped
+
+      # Use the rustc recorded in the shipped binary, as a third party would,
+      # so a stable release landing between the two jobs cannot cause a mismatch.
+      - name: Read the toolchain of the released binary
+        id: toolchain
+        run: |
+          tar -xzf "shipped/codeproof-${VERSION}-${TARGET}.tar.gz" -C shipped
+          readelf -p .comment "shipped/codeproof-${VERSION}-${TARGET}/codeproof"
+          RUST=$(readelf -p .comment "shipped/codeproof-${VERSION}-${TARGET}/codeproof" \
+            | sed -n 's/.*rustc version \([0-9][0-9.]*\).*/\1/p' | head -1)
+          test -n "$RUST"
+          echo "rust=$RUST" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.rust }}
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl toolchain
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Rebuild independently
+        run: |
+          export CARGO_HOME="$RUNNER_TEMP/cargo-home-rebuild"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target-rebuild"
+          mkdir -p "$CARGO_HOME"
+          sh rebuild/src/codeproof/scripts/release-build.sh "$TARGET"
+          cp "$CARGO_TARGET_DIR/$TARGET/release/codeproof" rebuilt
+
+      - name: Compare with the released binary
+        run: |
+          SHIPPED="shipped/codeproof-${VERSION}-${TARGET}/codeproof"
+          sha256sum "$SHIPPED" rebuilt
+          if ! cmp -s "$SHIPPED" rebuilt; then
+            echo "::error::the independent rebuild differs from the released binary"
+            cmp -l "$SHIPPED" rebuilt > differing-bytes.txt || true
+            echo "$(wc -l < differing-bytes.txt) differing bytes; first ones (offset, octal values):"
+            head -20 differing-bytes.txt
+            objdump -h "$SHIPPED" > shipped.sections
+            objdump -h rebuilt > rebuilt.sections
+            diff shipped.sections rebuilt.sections || true
+            exit 1
+          fi
+          echo "reproducible: $(sha256sum rebuilt | cut -d' ' -f1)"
 
   verify-dist:
     needs: [preflight, build-archives]
@@ -165,14 +254,17 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
+          pattern: archive-*
           merge-multiple: true
 
       - name: Generate SHA-256 checksums
         working-directory: dist
         run: |
-          sha256sum -- *.tar.gz > SHA256SUMS.txt
+          set -- *.cdx.json
+          test "$#" -eq 5
+          sha256sum -- *.tar.gz *.cdx.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          test "$(wc -l < SHA256SUMS.txt)" -eq 5
+          test "$(wc -l < SHA256SUMS.txt)" -eq 10
 
       - name: Verify install script against the built archives
         run: |
@@ -203,7 +295,7 @@ jobs:
 
   publish-release:
     if: github.ref_type == 'tag'
-    needs: verify-dist
+    needs: [preflight, verify-dist, reproducible-build]
     runs-on: ubuntu-latest
     # Add required reviewers or tag rules to this environment in the repository
     # settings to require a human approval before anything is published.
@@ -212,6 +304,8 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -225,13 +319,58 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/*.cdx.json
             dist/SHA256SUMS.txt
+
+      # One SBOM attestation per archive, binding it to that target's SBOM.
+      - name: Attest SBOM (x86_64-unknown-linux-musl)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/codeproof-${{ env.VERSION }}-x86_64-unknown-linux-musl.tar.gz
+          sbom-path: dist/codeproof-${{ env.VERSION }}-x86_64-unknown-linux-musl.cdx.json
+      - name: Attest SBOM (aarch64-unknown-linux-musl)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/codeproof-${{ env.VERSION }}-aarch64-unknown-linux-musl.tar.gz
+          sbom-path: dist/codeproof-${{ env.VERSION }}-aarch64-unknown-linux-musl.cdx.json
+      - name: Attest SBOM (x86_64-unknown-linux-gnu)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/codeproof-${{ env.VERSION }}-x86_64-unknown-linux-gnu.tar.gz
+          sbom-path: dist/codeproof-${{ env.VERSION }}-x86_64-unknown-linux-gnu.cdx.json
+      - name: Attest SBOM (aarch64-apple-darwin)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/codeproof-${{ env.VERSION }}-aarch64-apple-darwin.tar.gz
+          sbom-path: dist/codeproof-${{ env.VERSION }}-aarch64-apple-darwin.cdx.json
+      - name: Attest SBOM (x86_64-apple-darwin)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/codeproof-${{ env.VERSION }}-x86_64-apple-darwin.tar.gz
+          sbom-path: dist/codeproof-${{ env.VERSION }}-x86_64-apple-darwin.cdx.json
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      # Keyless signature: a short-lived Fulcio certificate for this workflow's
+      # GitHub OIDC identity, logged in Rekor, stored in a Sigstore bundle.
+      - name: Sign checksums (cosign, keyless)
+        working-directory: dist
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+          cosign verify-blob --bundle SHA256SUMS.txt.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             dist/*.tar.gz
+            dist/*.cdx.json
             dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.sigstore.json
             scripts/install.sh
           generate_release_notes: true

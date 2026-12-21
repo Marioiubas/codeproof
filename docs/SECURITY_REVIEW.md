@@ -1,0 +1,101 @@
+# Security review package
+
+This is what an external reviewer needs to review CodeProof's security-relevant code, as of 0.39. CodeProof is a single binary that an organisation runs itself. Nothing here depends on a service run by the authors.
+
+## 1. What CodeProof decides, and why it matters
+
+CodeProof is an acceptance layer. It decides whether a change is accepted, and records why. A wrong PASS is the failure that matters most. In order:
+
+1. A change accepted without the evidence its policy asks for (a bypassed gate, a forged or replayed approval, a statistical result presented as proof).
+2. Code from the repository under review running with more privilege than the operator chose, or reaching files and secrets outside it.
+3. A record of decisions that can be rewritten without detection.
+4. A shared service that one tenant or client can deny to the others, or use to read what it should not.
+
+## 2. Scope
+
+| Area | Entry points | Code | Operator docs |
+|---|---|---|---|
+| **Gate and evidence** | `codeproof gate`, `verify`, `evidence`, `seal`, `check-decision` | `src/accept/gate.rs`, `src/accept/policy.rs`, `src/accept/evidence.rs`, `src/accept/stats.rs`, `src/accept/intelos.rs`, `src/accept/import/` | [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md), [EVIDENCE_INTEGRITY.md](EVIDENCE_INTEGRITY.md) |
+| **Approvals and attestations** | `approve`, `check-proof`, `attest` | `src/accept/attest.rs`, `src/artifact.rs`, `src/signer.rs` | [CRYPTOGRAPHIC_ATTESTATION.md](CRYPTOGRAPHIC_ATTESTATION.md), [ARTIFACT_SPEC.md](ARTIFACT_SPEC.md) |
+| **Sandboxing** | `verify` (test, coverage and contract commands), `mutate`, `--exec-mode isolated`, brokered execution | `src/exec.rs`, `src/runner.rs`, `src/confined.rs`, `src/interrupt.rs`, `src/mutation/`, `src/contracts/`, `src/broker_exec.rs`, `src/git.rs` | [ISOLATED_EXECUTION.md](ISOLATED_EXECUTION.md), [BROKERED_EXECUTION.md](BROKERED_EXECUTION.md) |
+| **Server mode** | `codeproof api` (HTTP), `mcp`, `lsp` | `src/api_http.rs`, `src/api.rs`, `src/sched.rs`, `src/oidc.rs`, `src/mcp.rs`, `src/lsp.rs` | [OPERATIONS.md](OPERATIONS.md) |
+| **Keys** | `keygen`, signer references (`file`, `command:`, `pkcs11:`), keyrings | `src/accept/keys.rs`, `src/signer.rs`, `src/artifact.rs` | [OPERATIONS.md#keys-and-trust-anchors](OPERATIONS.md#keys-and-trust-anchors) |
+| **Transparency log** | `audit append/checkpoint/verify-log/cosign`, `policy` | `src/accept/translog.rs`, `src/accept/policy_layers.rs` | [OPERATIONS.md#transparency-log](OPERATIONS.md#transparency-log) |
+| **Untrusted input** | every front end, loader and protocol parser | `src/analyzer/`, `src/walk.rs`, `src/config.rs`, `src/fuzzing.rs` | [FUZZING.md](FUZZING.md) |
+| **Releases** | the release workflow, `scripts/install.sh` | `.github/workflows/release.yml` | [RELEASE_VERIFICATION.md](RELEASE_VERIFICATION.md) |
+
+**Out of scope:**
+- The tree-sitter grammars' own C code. Their scanner limits are covered where CodeProof works around them.
+- The container runtime, the OS and the CI provider.
+- TLS termination, which runs in a fronting proxy.
+
+## 3. The threat model
+
+[THREAT_MODEL.md](THREAT_MODEL.md) states each security claim and cites the tests that check it. `tests/v390_security_tests.rs` fails CI when a claim cites no test or when a cited test is removed or renamed. A useful way to review is to take each claim, read its tests, and look for an input the tests do not cover.
+
+Claims marked `Untested:` describe scope or assumptions, not mechanisms. Each `*Residual:*` note is a known limitation; findings that restate one are already known.
+
+## 4. Build and test
+
+Requirements:
+- Rust (stable; the minimum is `rust-version` in `Cargo.toml`), `git`, `openssl`, `sqlite3` and Python 3.
+- For isolated mode: Docker or Podman.
+- For the PKCS#11 test: SoftHSM2.
+
+Build:
+
+```bash
+git clone https://github.com/Marioiubas/codeproof && cd codeproof
+```
+
+```bash
+cargo build --release --locked
+```
+
+Run the suite. The full run takes about 10 minutes on 8 cores; `scripts/test-shards.sh` splits it the way CI does:
+
+```bash
+cargo test --release --locked --no-fail-fast
+```
+
+Run CodeProof on itself. It should PASS, with every requirement tested:
+
+```bash
+target/release/codeproof verify .
+```
+
+Run the fuzz targets. This needs nightly Rust and `cargo-fuzz`; see [FUZZING.md](FUZZING.md):
+
+```bash
+cd fuzz && cargo +nightly fuzz list
+```
+
+Security-focused test files:
+- `tests/v072_security_tests.rs`, `tests/v221_fail_closed_tests.rs`, `tests/v250_hostile_tests.rs`;
+- `tests/v320_enterprise_tests.rs`, `tests/v330_keys_tests.rs`, `tests/v340_service_tests.rs`;
+- `tests/v380_robustness_tests.rs`, `tests/v380_fuzz_regressions_tests.rs`;
+- `tests/v390_security_tests.rs`, `tests/v390_evidence_kind_tests.rs`.
+
+## 5. Known limitations
+
+Each is also stated, with its reasoning, where the threat model covers it:
+
+- **`trusted_local` mode runs the repository's commands as the user.** Untrusted pull requests need `isolated` or brokered execution.
+- **Process cleanup.** A test process that calls `setsid` leaves the process group CodeProof kills. After SIGKILL of CodeProof itself, a trusted-local command keeps running.
+- **Analysis cache.** Entries carry no MAC. Code running as the same user can rewrite them, so gates that run untrusted tests should pass `--no-cache` or give each job a fresh cache directory.
+- **Transparency log.** It is local, not public. Its integrity holds up to the last checkpoint stored out of the writer's reach. Witnesses that share one copy of the log add no independence.
+- **Revocation and key windows** are checked against times that records state. They bound honest use, not a compromised key.
+- **The HTTP server has no TLS.** The per-address connection cap sees a load balancer's address.
+- **Isolated mode on Windows** copies the tree by path, so a directory swapped for a link during the copy can still be read through.
+
+## 6. Reporting findings
+
+- **Exploitable issues** (gate bypass, sandbox escape, signature forgery, log rewrite): use GitHub's private security advisory reporting on this repository, as [SECURITY.md](../SECURITY.md) says.
+- **Everything else:** open an issue titled `security review: <area>: <summary>` with a severity label: `severity:high`, `severity:medium` or `severity:low`.
+
+Severity follows the order in section 1:
+- **High:** a wrong PASS or a sandbox escape.
+- **Medium:** a log rewrite or denial of a shared service.
+- **Low:** hardening.
+
+1.0 waits for every high-severity finding to be fixed with a regression test. A medium finding is either fixed or listed as a documented limitation (see the 1.0 readiness milestone in [SCALING_ROADMAP.md](SCALING_ROADMAP.md)).

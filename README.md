@@ -47,6 +47,8 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 gh attestation verify codeproof-v0.38.0-x86_64-unknown-linux-musl.tar.gz --repo Marioiubas/codeproof
 ```
 
+From v0.39.0 on, releases also carry a cosign signature of `SHA256SUMS.txt`, a CycloneDX SBOM per archive and a reproducible-build check; see [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md).
+
 ### From crates.io (Rust 1.90+)
 
 ```bash
