@@ -371,6 +371,81 @@ pub fn overall_verdict(checks: &[Check]) -> CheckVerdict {
     }
 }
 
+/// Words that claim proof, which only formal evidence may use.
+const PROOF_WORDS: [&str; 3] = ["proven", "proved", "provably"]; // formal only
+
+/// Whether `s` claims proof: one of [`PROOF_WORDS`] in any case, as a whole
+/// word (so `unproven` and `provenance` do not count).
+pub fn claims_proof(s: &str) -> bool {
+    s.split(|c: char| !c.is_alphanumeric())
+        .any(|w| PROOF_WORDS.iter().any(|p| w.eq_ignore_ascii_case(p)))
+}
+
+/// Why a statistical check cannot carry a PASS or INFO: an estimate without `n`,
+/// trials, an interval, a method or a dataset digest supports no decision.
+pub fn statistical_pass_defects(c: &Check) -> Vec<String> {
+    let Some(e) = &c.estimate else {
+        return vec!["it has no estimate (n, interval, method, dataset digest)".into()];
+    };
+    let mut d = e.defects();
+    if e.dataset_digest
+        .as_deref()
+        .and_then(crate::accept::intelos::bare_sha256)
+        .is_none()
+    {
+        d.push("its estimate names no SHA-256 dataset digest".into());
+    }
+    d
+}
+
+/// Holds every check of a report read from outside to what its evidence
+/// kind may show (v0.39):
+///
+/// - only a passing `formal` check may claim `proven`. A `claim` attribute
+///   that says it on any other check is removed; on a check that is not
+///   formal the claim was forged, so a PASS or INFO verdict becomes
+///   INCONCLUSIVE;
+/// - a statistical PASS or INFO needs a complete estimate with a dataset
+///   digest ([`statistical_pass_defects`]); without one it becomes
+///   INCONCLUSIVE. A FAIL stays a FAIL: weakening it to INCONCLUSIVE could
+///   turn a block into an escalation.
+pub fn enforce_evidence_kinds(r: &mut AcceptanceReport) {
+    for c in &mut r.checks {
+        let formal_pass = c.kind == EvidenceKind::Formal && c.verdict == CheckVerdict::Pass;
+        if !formal_pass && c.attributes.get("claim").is_some_and(|v| claims_proof(v)) {
+            c.attributes.remove("claim");
+            if c.kind == EvidenceKind::Formal {
+                c.reasons.push(format!(
+                    "evidence kind: a formal check that is {} establishes nothing for all inputs; its claim attribute was removed",
+                    c.verdict.label()
+                ));
+            } else {
+                if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
+                    c.verdict = CheckVerdict::Inconclusive;
+                }
+                c.reasons.push(format!(
+                    "evidence kind: {} evidence cannot establish a property for all inputs (only a passing formal check can); its claim attribute was removed",
+                    c.kind.label()
+                ));
+            }
+        }
+        if c.kind == EvidenceKind::Statistical
+            && matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info)
+        {
+            let defects = statistical_pass_defects(c);
+            if !defects.is_empty() {
+                c.reasons.push(format!(
+                    "evidence kind: a statistical {} needs n, an interval, a method and a dataset digest, but {}",
+                    c.verdict.label(),
+                    defects.join("; ")
+                ));
+                c.verdict = CheckVerdict::Inconclusive;
+            }
+        }
+    }
+    r.refresh_verdict();
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
@@ -702,6 +777,9 @@ pub fn report_from_str(
         }
         r
     };
+    // What each check may claim follows from its evidence kind, whatever
+    // the file says (v0.39).
+    enforce_evidence_kinds(&mut report);
     report.sources.push(SourceRef {
         kind: "report".into(),
         path: path.display().to_string(),

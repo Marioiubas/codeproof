@@ -40,7 +40,8 @@ fn accuracy(verdict: CheckVerdict, lower: f64, upper: f64, n: usize) -> Check {
         n,
         trials: 1,
         method: "wilson".into(),
-        dataset_digest: None,
+        // A statistical pass names the dataset it was measured on (v0.39).
+        dataset_digest: Some(format!("sha256:{}", "ab".repeat(32))),
     });
     c
 }

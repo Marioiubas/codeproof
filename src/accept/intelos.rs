@@ -131,10 +131,13 @@ impl Envelope {
                             && x.get("method")
                                 .and_then(Value::as_str)
                                 .is_some_and(|m| !m.is_empty())
+                            && x.get("dataset_sha256")
+                                .and_then(Value::as_str)
+                                .is_some_and(|d| d.len() == 64 && is_lower_hex(d))
                     });
                     if !complete {
                         bail!(
-                            "statistical evidence {} passes without n, an interval and a method",
+                            "statistical evidence {} passes without n, an interval, a method and a dataset digest",
                             e["id"]
                         );
                     }
@@ -497,7 +500,9 @@ fn beta_report_detail(
 }
 
 /// The single scored check of a model evaluation report, when it has the
-/// shape §7.1 needs: a Wilson estimate, success counts and a threshold.
+/// shape §7.1 needs: statistical evidence with a Wilson estimate, success
+/// counts and a threshold. A check of another kind is not a model
+/// evaluation (v0.39: its status would otherwise pass without a dataset).
 fn model_eval_check(report: &AcceptanceReport) -> Option<&Check> {
     if report.subject.kind != SubjectKind::Model {
         return None;
@@ -506,7 +511,8 @@ fn model_eval_check(report: &AcceptanceReport) -> Option<&Check> {
         .checks
         .iter()
         .filter(|c| {
-            c.id.starts_with("model.")
+            c.kind == crate::accept::evidence::EvidenceKind::Statistical
+                && c.id.starts_with("model.")
                 && !c.id.starts_with("model.regression.")
                 && c.estimate.as_ref().is_some_and(|e| e.method == "wilson")
         })
