@@ -95,7 +95,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v0.39.0`)
+## Core Capabilities (`v1.0.0-rc.1`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, Java, Kotlin (JUnit 5, Kotest, MockK), C# (xUnit, NUnit, MSTest, FluentAssertions, Shouldly, Moq, NSubstitute) and Ruby (RSpec, Minitest) (`codeproof:ignore` supported). Kotlin, C# and Ruby are cargo features (`lang-kotlin`, `lang-csharp`, `lang-ruby`), on by default; `--no-default-features` builds a binary about 44% smaller without them.
@@ -142,6 +142,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - Language parity and a held-out corpus (0.37): CP009, CP012 and CP013 cover Kotlin, C# and Ruby; the symbol index covers them, Rust `mod`/`use` and tsconfig `paths`, and a warm re-scan reuses it. `verify --mutate --diff REF` mutates only changed code a test `impact` selects can reach, listing the rest as `out_of_scope` (`--no-impact-scope` mutates every changed line). `codeproof bench --suite heldout` scores cases contributed and labelled by people who are not CodeProof authors, reports Cohen's kappa between the two labellers, and is INCONCLUSIVE until there are such cases and kappa is at least 0.6 ([docs/HELDOUT.md](docs/HELDOUT.md); to contribute, see [docs/HELDOUT_LABELLING.md](docs/HELDOUT_LABELLING.md)).
   - Robustness on every platform (0.38): every parser of untrusted input is fuzzed in CI and nightly ([docs/FUZZING.md](docs/FUZZING.md)); Linux, macOS and Windows run the full suite ([docs/WINDOWS.md](docs/WINDOWS.md)); analysis walks syntax trees iteratively in linear time, so deeply nested or very wide files neither overflow the stack nor hang; and `isolated` mode tests a private copy of the tree and cleans up its container and copy when interrupted.
   - Security readiness (0.39): every claim in the threat model cites its tests ([docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)); no output calls non-formal evidence proven; releases carry a cosign signature, SBOMs and build provenance and are rebuilt to check reproducibility ([docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md)); and [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) packages the code for external review.
+  - Audit closure and freeze (1.0.0-rc.1): an adversarial audit of 0.39 with independent verification; every high and most medium findings fixed with regression tests, the rest documented ([docs/AUDIT_1.0_RC1.md](docs/AUDIT_1.0_RC1.md)). `gate` refuses evidence that is not about the commit it judges. The command line, schemas and exit codes are frozen by snapshot tests (`fixtures/contracts/`).
   - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
   - `eval judge --judge judge.jsonl --human human.jsonl --min-agreement 0.6 --queue review.jsonl` calibrates an LLM judge against human labels (Cohen's κ, rubric and prompt digests recorded). A judge also needs 30 calibration items (`--min-calibration-n`) in which the reviewers used both labels. Repeated labels from one reviewer count once, and the pass rate is reported with a Wilson interval. A judge below the threshold is inconclusive and its items go to the review queue, together with every item where the judge and the reviewers, or the reviewers themselves, disagree.
 
@@ -307,7 +308,7 @@ codeproof check-proof . --verify-key ./keys/codeproof-ed25519.pub.pem
 ### GitHub Action
 
 ```yaml
-- uses: Marioiubas/codeproof@v0.38.0
+- uses: Marioiubas/codeproof@v0.39.0
   with:
     mode: scan          # or verify (runs the repository's tests; trusted PRs only)
     fail-on: fail       # fail | inconclusive | never

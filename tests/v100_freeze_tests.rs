@@ -48,7 +48,15 @@ fn section<'a>(help: &'a str, heading: &str) -> Vec<&'a str> {
     help.lines()
         .skip_while(|l| l.trim_end() != heading)
         .skip(1)
-        .take_while(|l| l.starts_with(' '))
+        // A section runs to the next heading; blank lines separate entries
+        // in long help.
+        .take_while(|l| l.is_empty() || l.starts_with(' '))
+        // Entry lines are indented at most six columns; a description, and
+        // its wrapped continuation, is indented further.
+        .filter(|l| {
+            let indent = l.len() - l.trim_start().len();
+            !l.trim().is_empty() && indent <= 6
+        })
         .collect()
 }
 
@@ -65,7 +73,12 @@ fn cli_surface() -> BTreeSet<String> {
             format!("codeproof {}", path.join(" "))
         };
         out.insert(format!("{at} command"));
-        for l in section(&text, "Commands:") {
+        // Entry lines only: a wrapped description continues on a line
+        // indented further (commands), or not starting with `<`/`[` or `-`.
+        for l in section(&text, "Commands:")
+            .into_iter()
+            .filter(|l| l.starts_with("  ") && !l[2..].starts_with(' '))
+        {
             let name = l.split_whitespace().next().unwrap();
             if name != "help" {
                 let mut sub = path.clone();
@@ -73,11 +86,17 @@ fn cli_surface() -> BTreeSet<String> {
                 todo.push(sub);
             }
         }
-        for l in section(&text, "Arguments:") {
+        for l in section(&text, "Arguments:")
+            .into_iter()
+            .filter(|l| l.trim_start().starts_with(['<', '[']))
+        {
             let name = l.split_whitespace().next().unwrap();
             out.insert(format!("{at} argument {name}"));
         }
-        for l in section(&text, "Options:") {
+        for l in section(&text, "Options:")
+            .into_iter()
+            .filter(|l| l.trim_start().starts_with('-'))
+        {
             if let Some(long) = l
                 .split_whitespace()
                 .find(|w| w.starts_with("--"))

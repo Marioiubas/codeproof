@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.0.0-rc.1] - 2026-12-21
+
+Audit closure and freeze. A four-area adversarial audit of 0.39.0, each finding re-verified independently, is closed: every confirmed high and every confirmed medium is fixed with a regression test, or listed as a documented limitation ([docs/AUDIT_1.0_RC1.md](docs/AUDIT_1.0_RC1.md)). The deprecated envelope details are removed, and the command line, schemas and exit codes are frozen by snapshot tests. The soak and the external review have not started.
+
+### Removed
+- `codeproof export intelos --detail v1beta1` and `--detail v1alpha1`, deprecated since 0.35 (removable from 0.37). `--detail` takes only `v1`, the default; the removed values exit 2 with a message naming the release that removed them. Envelopes already written with v1beta1 or v1alpha1 are still read and validated. See [DEPRECATION.md](DEPRECATION.md).
+
+### Added
+- **Frozen contracts** (`tests/v100_freeze_tests.rs`, requirement CP-68): snapshots under `fixtures/contracts/` of every command, argument and flag (`cli-surface.txt`), of every published schema's file, version and digest (`schemas.txt`), and of the exit-code table (`exit-codes.txt`). A removal fails with "deprecate it first"; an addition fails until it is recorded; a schema whose content changes under the same version fails.
+- **Compatibility fixture for 0.39.0** (`fixtures/compat/0.39.0/`), written by the 0.39.0 release binary with only the public keys kept. DEPRECATION.md and the README now name the releases with fixtures (0.23, 0.27, 0.31–0.35, 0.39) instead of claiming every release since 0.23.
+- [docs/AUDIT_1.0_RC1.md](docs/AUDIT_1.0_RC1.md): method, every finding with its verified severity, and how each was closed. Requirement CP-69 and its tests: `tests/v100_audit_tests.rs`, `tests/v100_audit_accept_tests.rs`, `tests/v100_audit_static_tests.rs`.
+
+### Changed
+- **`gate` binds evidence to the change it judges.** A report about the gated repository (its root inside the work tree, or its commit known there) must be about `HEAD`: a verification report's `git_commit`, or an acceptance report's subject version when it is a full commit id, must be `HEAD`, and a verification report rooted in the work tree must still match its source and input tree digests. Stale evidence is graded `broken` with a note starting `stale:`, and its passing checks become INCONCLUSIVE, so the policy's `on_inconclusive` decides. **Upgrade note:** a file written inside the repository after `verify` (a policy file, for example) changes the input tree and makes that report stale; write such files outside the tree or before `verify`.
+- **The GitHub Action fails a verify run that could not analyse a file** under the default `fail-on: fail`, as scan mode already did.
+- **`compare` refuses a report whose `proof_hash` does not match its content** (exit 2), as `check-proof` does.
+- **Verify reports say why.** Markdown and HTML reports have "Gate Failures" and "Inconclusive / Missing Evidence" sections; verify SARIF has a `CP100` result per unanalysed file and run notifications for every gate failure (error) and inconclusive gate (warning).
+- **Thresholds:** CP016 (focused test) counts against `max_skipped_tests`, and CP017 (unawaited assertion) against `max_weak_tests`.
+- **Rule coverage:** CP002 reports skips on a class or module (pytest and unittest class marks, `pytestmark`, module-level `pytest.skip(allow_module_level=True)`, JUnit `@Disabled`/`@Ignore`, Kotlin, NUnit/MSTest `[Ignore]`/`[Explicit]`) and an unconditional `pytest.skip()`, `self.skipTest()` or `raise SkipTest` in a test body; unittest `testFoo`, pytest `test*` functions in test files and JUnit 3 `TestCase` methods are tests; a helper whose only assertions are tautological earns no credit; a guarded `panic!`/`throw`, `raise AssertionError`, Kotlin `throw AssertionError` and JUnit 4 `@Test(expected = …)` count as oracles; a Rust module declared `#[cfg(test)] mod x;` is test code; Go `testdata/` is not analysed. Accuracy suite: TP 682 → 689, FP 159 → 154, FN 365 → 358 (CP002 recall 83.3% → 91.1%); regression and dev are unchanged.
+
+### Fixed (rc.1 audit)
+- **E1 (high):** a git filter driver whose name contains `=` escaped the override that disables drivers, and ran during `verify`. Overrides now go through `GIT_CONFIG_COUNT`, which takes names verbatim.
+- **A1 (high):** `gate` accepted signed evidence about another commit (see Changed).
+- **A2 (high):** `remediation` passed after a policy layer was dropped; every layer is now compared.
+- **A3 (high):** `pack verify` reported integrity PASS when the lock file was edited to match a changed install; installed files are now held to the signed bundle.
+- **S1–S3 (high):** a non-UTF-8 source file was dropped silently (it is now analysed, and an unreadable file is CP100); class- and module-level skips and in-body skips were not CP002.
+- **Medium:** coverage naming a file outside the project was read (E2); `[protect]` paths spelt `golden`, `golden/`, `./golden/**` or `/golden/**` protected nothing (A4); a Kani summary with unreachable properties read as proven (A6); the envelope's `model_evaluation` status ignored the report verdict (A7); contract output, mutant file names and scan messages reached the terminal and Markdown unescaped (O2–O4); report formats omitted gate reasons (O5); a tautological helper earned credit (S4); focused and unawaited findings were outside the thresholds (S5); several test spellings were not recognised (S6); explicit failures were not oracles (S9); out-of-line Rust test modules and Go testdata were analysed as production code (S10).
+- **Low:** the HTTP API named its root in successful replies (E3); look-alike proof claims (A5); OPA `{}` passed (A8); `gate --evidence-key` help (A9); AegisQ `--max-age-days` with no date passed (A10); `audit verify-log --revoked` ignored record keys (A11); `compare` (O6); a wrong flag in OPERATIONS.md (O7); compat claims (O8); stale bench counts in the README and BENCHMARK_METHODOLOGY (O9); `codeproof accept seal` in two doc comments and the acceptance-report schema description (O10); the GitLab `check_name` for an unanalysed file is now `CP100` (O11).
+
+### Known limitations (documented, not fixed)
+- Ginkgo is not modelled (S7); bare JVM/.NET assertion forms are credited (S8); JS namespace helpers can borrow credit (S11); an `expect` in an unreturned callback counts (S12). See CP003 in [docs/RULES.md](docs/RULES.md).
+
 ## [0.39.0] - 2026-12-21
 
 Security readiness. Every security claim is linked to the tests that check it, no output can call non-formal evidence "proven", releases can be verified end to end, and the code is packaged for external review (1.0 criteria 6 and 7).

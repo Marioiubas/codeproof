@@ -888,6 +888,17 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 
 **Acceptance criteria.** Every item in the 1.0 readiness milestone below is checked off with a link to its evidence. 1.0.0 is the rc with no code changes beyond fixes found during the soak.
 
+**Status: shipped.** Deviations:
+- **Audit swarm.** Four auditors (execution, acceptance, outputs, static analysis) read 0.39.0, and one independent verifier per area re-ran every reproduction. They confirmed 36 findings: 7 high, 17 medium and 12 low, with one more refuted. All 7 highs and 25 of the 29 others are fixed with regression tests (CP-69). The remaining four, all static-analysis blind spots (Ginkgo, bare JVM/.NET assertion forms, JS namespace-helper credit, `expect` in an unreturned callback), are documented limitations. The record is [docs/AUDIT_1.0_RC1.md](AUDIT_1.0_RC1.md). The auditors and verifiers are agents run by the project, not an external review.
+- **Not yet met: "a follow-up swarm finds no high-severity issue".** This swarm found seven. All seven are fixed, but no second swarm has been run against rc.1. It belongs in the soak.
+- **Soak not started.** The two-week soak (corpus nightly, CI, nightly load and fuzz) begins when rc.1 is tagged, and it runs alongside the 30-day fuzzing clock that started in 0.38. Any schema or contract change restarts it.
+- **External review not started** (carried over from 0.39). 1.0 still waits for it.
+- **The freeze is enforced by snapshots, not by a type.** `fixtures/contracts/` records the command line (every command, argument and flag), every schema's version and digest, and the exit-code table. Changing any of them fails `tests/v100_freeze_tests.rs`: removals must be deprecated first, and additions must be recorded. `codeproof::api` is held by `cargo-semver-checks` against the latest tag. A schema's description text counts as content: the acceptance-report schema changed in rc.1 only to correct a command name in a description (O10), and it was re-recorded at the same version.
+- **Deprecations removed.** Envelope details v1beta1 and v1alpha1, deprecated since 0.35. Envelopes written with them are still read.
+- **Compatibility fixtures** cover 0.23, 0.27, 0.31–0.35 and 0.39 (the 0.39 set was written by the 0.39.0 binary). 0.36–0.38 have none, and DEPRECATION.md now says so instead of claiming every release since 0.23.
+- **Upgrade note:** `gate` treats evidence about the gated repository that is not about `HEAD`, or whose tree changed since, as stale (INCONCLUSIVE). That includes files written into the work tree after `verify`.
+- SUITE_LINE
+
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |

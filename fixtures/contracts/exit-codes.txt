@@ -1,0 +1,38 @@
+`api` | `0` input ended
+`approve` | `0` approval written
+`attest` | `0` signed, or the attestation verifies · `1` it does not verify
+`audit` | `0` appended, checkpointed, exported, or the log verifies · `1` `verify-log` found the log altered, unsigned or inconsistent with its checkpoint
+`bench` | `0` a measurement · `1` the run is not a measurement (or `--perf` analyses differed), the accuracy suite is below a minimum case count, or `--check` found the output file out of date · `3` the held-out suite (read from a directory) is INCONCLUSIVE: no cases, one-sided, or the labellers' Cohen's kappa undefined or below 0.6
+`check-decision` | `0` intact, decision accept · `1` intact, decision block · `3` intact, decision escalate (a record that does not verify exits `2`)
+`check-proof` | `0` digest, freshness, signature and required verdict all hold · `1` any of them fails
+`compare` | `0` no regression · `1` a regression
+`discover` | `0` candidates listed
+`doctor` | `0` every check ready · `1` a check not ready
+`eval` | `0` pass · `1` fail · `3` inconclusive or info (the acceptance report's verdict; `sample-size`, `perturb` and `promote` exit `0`)
+`evidence` | `0` acceptance report written
+`explain` | `0` rule explained
+`export` | `0` envelope written
+`fleet` | `0` report written
+`gate` | `0` accept · `1` block · `3` escalate
+`golden` | `0` locked, or every file matches · `1` a file changed or is missing
+`impact` | `0` selection shown
+`import` | `0` pass · `1` fail · `3` inconclusive or info (the imported report's verdict)
+`index` | `0` index shown
+`infra` | `0` pass · `1` fail · `3` inconclusive or info
+`init` | `0` `codeproof.toml` written
+`keygen` | `0` key pair written
+`lsp` | `0` the client sent `shutdown` before `exit` · `1` it exited without `shutdown` (the LSP convention)
+`mcp` | `0` input ended
+`monitor` | `0` no regression · `1` a confirmed regression (an incident) · `3` inconclusive
+`mutate` | `0` the mutation run finished (survivors are reported, not failed)
+`pack` | `0` built, signed, indexed, searched, installed, or verified with every check passing · `1` `verify` found a failing check · `3` `verify` found an inconclusive check
+`policy` | `0` layers merged (`resolve`)
+`remediation` | `0` the fix is accepted · `1` it is not · `3` inconclusive
+`remote` | `0` pass · `1` fail · `3` inconclusive (the remote check's verdict)
+`render` | `0` PASS · `1` FAIL · `3` INCONCLUSIVE (the saved report's verdict)
+`rules` | `0` listed, or `--sync-docs --check` found the docs current · `1` `--check` found a generated file edited or stale
+`scan` | `0` nothing at or above `--fail-on` · `1` a finding at or above `--fail-on` · `3` a file could not be analysed and nothing blocks
+`schema` | `0` printed, or `--write --check` found the schemas current · `1` `--check` found a schema file stale or missing
+`seal` | `0` report sealed
+`verify` | `0` PASS · `1` FAIL · `3` INCONCLUSIVE
+`watch` | `0` PASS · `1` FAIL · `3` INCONCLUSIVE (the last cycle's verdict)
