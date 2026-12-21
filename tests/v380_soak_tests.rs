@@ -66,7 +66,10 @@ fn acceptable(k: usize, o: &Outcome) -> bool {
 }
 
 fn read_outcome(mut s: TcpStream) -> Outcome {
-    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    // macOS refuses socket options (EINVAL) on a connection the server has
+    // already closed and reset; reading such a connection returns at once,
+    // so the timeout is not needed there.
+    let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
     let mut buf = Vec::new();
     match s.read_to_end(&mut buf) {
         Ok(_) => {}

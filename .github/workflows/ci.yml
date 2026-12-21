@@ -250,8 +250,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Count tests and compare with the last release
+        env:
+          # Every test binary is built here, not a third as in a shard: with
+          # debug info that is about 11 GB, close to the runner's free disk.
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
-          cargo test --locked --lib --bins --tests -- --list > test-list.txt 2> test-list.err
+          if ! cargo test --locked --lib --bins --tests -- --list > test-list.txt 2> test-list.err; then
+            tail -n 40 test-list.err
+            df -h .
+            exit 1
+          fi
           binaries=$(grep -c 'Running ' test-list.err)
           cargo run --locked --example suite_growth -- --baseline .github/suite-baseline.json \
             --list test-list.txt --changelog CHANGELOG.md --binaries "$binaries" | tee -a "$GITHUB_STEP_SUMMARY"

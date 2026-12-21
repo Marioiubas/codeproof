@@ -2,6 +2,9 @@
 //! blocks, reports inconclusive, or errors. Each test reproduces one audit
 //! finding (docs/AUDIT_0.22.md) and pins the fail-closed outcome.
 
+#[path = "support/demo_report.rs"]
+mod demo_report;
+
 use codeproof::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject, SubjectKind,
     load_any_report,
@@ -289,8 +292,7 @@ fn misspelt_policy_and_config_keys_are_reported() {
 #[test]
 fn reports_are_trusted_only_as_far_as_their_integrity_holds() {
     let dir = tempfile::tempdir().unwrap();
-    let original =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/demo-auth/.codeproof/report.json");
+    let original = demo_report::demo_auth_report();
     let sealed = load_any_report(&original).unwrap();
     assert!(
         sealed
