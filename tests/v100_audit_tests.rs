@@ -66,7 +66,12 @@ fn a_filter_driver_named_with_an_equals_sign_cannot_run() {
             &[
                 "config",
                 &format!("filter.{name}.clean"),
-                &format!("sh -c 'touch {}; cat'", marker.display()),
+                // Forward slashes: on Windows, git's `sh` reads `\` as an
+                // escape and would touch some other file.
+                &format!(
+                    "sh -c 'touch \"{}\"; cat'",
+                    marker.to_string_lossy().replace('\\', "/")
+                ),
             ],
         );
         git(&dir, &["config", &format!("filter.{name}.smudge"), "cat"]);
