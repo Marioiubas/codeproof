@@ -118,3 +118,15 @@ Every confirmed high finding (E1, A1, A2, A3, S1, S2, S3) is fixed with a
 regression test. O1 and O2 were reported as high and confirmed as medium,
 because the Action does not run contracts and its documentation scoped
 failure to scan mode. They are fixed anyway.
+
+## Review of the fixes
+
+Before release, an independent adversarial review of the rc.1 diff found
+nine defects in the fixes themselves (one high, F1: in-tree reports were
+called stale; five medium, F2–F5 and G1; three low, F6, F7, G2). All nine
+are fixed with regression tests; see the CHANGELOG entry "Fixed (review of
+this release)". Four suspicions (an abbreviated commit id in
+`subject.version` is never bound, edge cases of declared Rust test modules,
+the lossy path hash, and the Action's failure grep) were not confirmed and
+are not tracked.
+

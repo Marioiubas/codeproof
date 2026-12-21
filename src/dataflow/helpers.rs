@@ -1129,6 +1129,8 @@ pub fn python_is_test_function<'t>(
         return false;
     }
     let underscore = name.starts_with("test_");
+    let in_test_file =
+        !file.is_empty() && crate::language::Language::is_test_file(std::path::Path::new(file));
     if file.rsplit('/').next() == Some("conftest.py") {
         return false;
     }
@@ -1155,17 +1157,21 @@ pub fn python_is_test_function<'t>(
                     .child_by_field_name("superclasses")
                     .map(|n| node_text(n, source))
                     .unwrap_or("");
-                return class_name.starts_with("Test")
+                let test_class = class_name.starts_with("Test")
                     || class_name.ends_with("Test")
                     || class_name.ends_with("Tests")
                     || bases.contains("TestCase")
                     || bases.contains("Test");
+                // A bare `test` prefix (`testFoo`) is collected from a
+                // `unittest.TestCase`, or by pytest from a test file; in a
+                // production file's `class TestReport`, `testify()` is a
+                // method, and its findings must not be hidden.
+                return test_class && (underscore || bases.contains("TestCase") || in_test_file);
             }
             _ => outer = fam.parent(p),
         }
     }
-    underscore
-        || (!file.is_empty() && crate::language::Language::is_test_file(std::path::Path::new(file)))
+    underscore || in_test_file
 }
 
 /// The classes a Python file defines: name, base-class names (last dotted

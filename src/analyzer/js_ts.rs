@@ -593,12 +593,32 @@ fn js_assertions_at<'t>(
     // always fails and checks nothing.
     if node.kind() == "throw_statement" {
         let mut cur = ctx.links.parent(node);
+        let mut branched = false;
         while let Some(p) = cur {
             if p.id() == callback.id() {
+                if branched {
+                    return (count + 1, false);
+                }
+                break;
+            }
+            // A throw inside a nested function (a mock's implementation, a
+            // callback) fails only that function's caller, if it runs, even
+            // when it is inside a branch of that function.
+            if matches!(
+                p.kind(),
+                "function_expression"
+                    | "function"
+                    | "arrow_function"
+                    | "function_declaration"
+                    | "generator_function"
+                    | "generator_function_declaration"
+                    | "method_definition"
+                    | "class_body"
+            ) {
                 break;
             }
             if matches!(p.kind(), "if_statement" | "else_clause" | "switch_case") {
-                return (count + 1, false);
+                branched = true;
             }
             cur = ctx.links.parent(p);
         }

@@ -10,7 +10,7 @@
 
 use super::evidence::{AcceptanceReport, Check, CheckVerdict, EvidenceKind, SubjectKind};
 use crate::model::EvidenceLevel;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -173,8 +173,9 @@ pub struct Policy {
 /// (repository-relative, `/`-separated, no leading `./`), so a pattern
 /// cannot silently match nothing (v1.0.0-rc.1):
 ///
-/// - leading `./` and `/` are stripped: `./golden/**` and `/golden/**` mean
-///   `golden/**`;
+/// - `\\` is a path separator, and leading `/`, `.` and empty segments are
+///   dropped: `./golden/**`, `/golden/**`, `golden/./**` and `golden\\**`
+///   mean `golden/**`; `..` is refused (1.0.0-rc.1 review);
 /// - a pattern ending in `/`, or with no glob metacharacter, names a
 ///   directory as well as a file: `golden`, `golden/` also match
 ///   `golden/**`, while `golden` still matches a file of that name;
@@ -190,19 +191,24 @@ fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
         }
     };
     for raw in paths {
-        let mut p = raw.trim();
-        loop {
-            if let Some(rest) = p.strip_prefix("./") {
-                p = rest;
-            } else if let Some(rest) = p.strip_prefix('/') {
-                p = rest;
-            } else {
-                break;
+        // A backslash is a path separator here (Windows spelling), not a
+        // glob escape; `.` and empty segments are dropped; `..` cannot name
+        // anything inside the project and is refused (1.0.0-rc.1 review).
+        let slashed = raw.trim().replace('\\', "/");
+        let dir_like = slashed.ends_with('/') || slashed.ends_with("/.");
+        let mut segs: Vec<&str> = Vec::new();
+        for seg in slashed.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => bail!(
+                    "[protect] path `{raw}` uses `..`; protect paths are relative to the project root and cannot leave it"
+                ),
+                s => segs.push(s),
             }
         }
-        let dir_like = p.ends_with('/');
-        let p = p.trim_end_matches('/');
-        if p.is_empty() || p == "." {
+        let joined = segs.join("/");
+        let p = joined.as_str();
+        if p.is_empty() {
             push("**".into());
             continue;
         }

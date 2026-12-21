@@ -804,10 +804,27 @@ pub fn verify(
         // shipped, so every installed file is held to the bundle too
         // (v1.0.0-rc.1).
         let mut unsigned_baseline = None;
+        let mut signed_licence = None;
         match bundle_bytes.as_deref().map(load_bundle_bytes) {
             None => {}
             Some(Err(e)) => bad.push(format!("the stored bundle does not load: {e:#}")),
             Some(Ok(b)) => {
+                // The lock's name, version and licence are the installer's
+                // word too: hold them to the signed manifest (1.0.0-rc.1
+                // review), and judge the licence the publisher signed.
+                let m = &b.manifest.pack;
+                for (what, lock, signed) in [
+                    ("name", &p.name, &m.name),
+                    ("version", &p.version, &m.version),
+                    ("licence", &p.licence, &m.licence),
+                ] {
+                    if lock != signed {
+                        bad.push(format!(
+                            "the lock's {what} {lock:?} disagrees with the signed bundle's {signed:?}"
+                        ));
+                    }
+                }
+                signed_licence = Some(m.licence.clone());
                 let mut shipped = BTreeSet::new();
                 for f in &b.files {
                     let target = dir.join(&f.path);
@@ -892,21 +909,22 @@ pub fn verify(
         };
         checks.push(c);
 
-        // licence
+        // licence: the one the publisher signed, when the bundle loads.
+        let licence = signed_licence.unwrap_or_else(|| p.licence.clone());
         let c = Check::new(
             format!("{tag}.licence"),
             format!("Pack {} {}: licence allowed", p.name, p.version),
             EvidenceKind::Static,
         )
-        .attr("licence", p.licence.clone());
+        .attr("licence", licence.clone());
         checks.push(match licences {
             None => c
                 .verdict(CheckVerdict::Info)
                 .reason("no licence allow-list was given"),
-            Some(l) if l.permits(&p.licence) => c.verdict(CheckVerdict::Pass),
+            Some(l) if l.permits(&licence) => c.verdict(CheckVerdict::Pass),
             Some(_) => c
                 .verdict(CheckVerdict::Fail)
-                .reason(format!("{:?} is not on the allow-list", p.licence)),
+                .reason(format!("{licence:?} is not on the allow-list")),
         });
     }
     let mut report = AcceptanceReport::new(

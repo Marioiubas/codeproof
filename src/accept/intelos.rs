@@ -117,7 +117,7 @@ impl Envelope {
                 let kind = e.get("kind").and_then(Value::as_str).unwrap_or_default();
                 let status = e.get("status").and_then(Value::as_str).unwrap_or_default();
                 // `claim` or any look-alike key, with a value that claims
-                // proof or is not plain ASCII (v1.0.0-rc.1).
+                // proof in any spelling (v1.0.0-rc.1).
                 let forged = e.as_object().is_some_and(|o| {
                     o.iter().any(|(k, v)| {
                         v.as_str()

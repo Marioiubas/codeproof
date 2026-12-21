@@ -749,3 +749,213 @@ fn a11_verify_log_refuses_records_signed_by_a_revoked_key() {
     let o = verify(&["--revoked", other.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
+
+// ------------------------------------------- release review of rc.1
+
+fn signed_verify(root: &Path, key: &Path, report: &Path, extra: &[&str]) -> Output {
+    let o = bin()
+        .arg("verify")
+        .arg(root)
+        .args(extra)
+        .arg("--sign-key")
+        .arg(key)
+        .args(["--format", "json", "--output"])
+        .arg(report)
+        .output()
+        .unwrap();
+    assert!(report.exists(), "verify wrote no report: {}", text(&o));
+    o
+}
+
+/// F1: a report written inside the work tree (untracked) does not make
+/// the evidence look stale; a tracked edit still does. (A policy file in
+/// the tree is a protected change of its own, so it stays outside.)
+// @req(CP-69)
+#[test]
+fn review_f1_a_report_kept_inside_the_tree_is_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = a1_repo(dir.path());
+    let (key, key_pub) = keypair(dir.path(), "ci");
+    let a = head(&root);
+    let policy = write(&dir.path().join("p.toml"), A1_POLICY);
+    let report = root.join("evidence/report.json");
+    signed_verify(&root, &key, &report, &[]);
+    let o = a1_gate(&root, &policy, &report, &key_pub, &a);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+
+    write(&root.join("VALUE"), "broken\n");
+    let o = a1_gate(&root, &policy, &report, &key_pub, &a);
+    let out = text(&o);
+    assert_ne!(o.status.code(), Some(0), "{out}");
+    assert!(out.contains("stale") && out.contains("VALUE"), "{out}");
+}
+
+/// F2: `verify --config` with a configuration outside the tree is not
+/// mistaken for stale evidence.
+// @req(CP-69)
+#[test]
+fn review_f2_verify_with_another_config_is_not_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = a1_repo(dir.path());
+    let (key, key_pub) = keypair(dir.path(), "ci");
+    let a = head(&root);
+    let policy = write(&dir.path().join("p.toml"), A1_POLICY);
+    let cfg = write(
+        &dir.path().join("alt.toml"),
+        "[project]\nname = \"svc\"\ntest_command = \"sh check.sh\"\nexclude = [\"app.py\"]\n",
+    );
+    let report = dir.path().join("report.json");
+    signed_verify(&root, &key, &report, &["--config", cfg.to_str().unwrap()]);
+    let o = a1_gate(&root, &policy, &report, &key_pub, &a);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+}
+
+/// F3: in a shallow clone that lacks the commit a report names, the
+/// report cannot be confirmed as this change, so it is stale.
+// @req(CP-69)
+#[test]
+fn review_f3_a_shallow_clone_cannot_confirm_an_older_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = a1_repo(dir.path());
+    let (key, key_pub) = keypair(dir.path(), "ci");
+    let policy = write(&dir.path().join("p.toml"), A1_POLICY);
+    let a = head(&root);
+    let report = dir.path().join("reportA.json");
+    signed_verify(&root, &key, &report, &[]);
+    write(&root.join("VALUE"), "broken\n");
+    git(&root, &["commit", "-qam", "B breaks it"]);
+
+    let clone = dir.path().join("clone");
+    let url = format!("file://{}", root.display());
+    git(
+        dir.path(),
+        &["clone", "-q", "--depth", "1", &url, clone.to_str().unwrap()],
+    );
+    let b = head(&clone);
+    assert_ne!(a, b);
+    let o = a1_gate(&clone, &policy, &report, &key_pub, &b);
+    let out = text(&o);
+    assert_ne!(o.status.code(), Some(0), "stale evidence accepted: {out}");
+    assert!(out.contains("stale") && out.contains(&a), "{out}");
+}
+
+/// F5: ordinary text outside ASCII is not taken for a forged proof claim.
+// @req(CP-69)
+#[test]
+fn review_f5_text_in_other_scripts_is_not_a_proof_claim() {
+    for (k, v) in [
+        ("région", "Île-de-France"),
+        ("claim", "measured – 95% CI"),
+        ("claim", "évalué sur l'échantillon"),
+        ("claim", "推定値"),
+        ("note", "naïve baseline"),
+    ] {
+        let mut r =
+            AcceptanceReport::new(software("1"), vec![suite(CheckVerdict::Pass).attr(k, v)]);
+        enforce_evidence_kinds(&mut r);
+        let c = &r.checks[0];
+        assert_eq!(c.attributes.get(k).map(String::as_str), Some(v), "{c:#?}");
+        assert_eq!(c.verdict, CheckVerdict::Pass, "{k:?} = {v:?}");
+    }
+}
+
+/// G1: the lock's licence is held to the signed bundle, and the licence
+/// judged is the one the publisher signed.
+// @req(CP-69)
+#[test]
+fn review_g1_pack_verify_judges_the_signed_licence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, pubkey) = keypair(dir.path(), "acme");
+    let src = dir.path().join("src");
+    write(
+        &src.join("codeproof-pack.toml"),
+        "[pack]\nname = \"bench\"\nversion = \"1.0.0\"\nkinds = [\"benchmark\"]\nlicence = \"LicenseRef-Proprietary\"\n",
+    );
+    write(&src.join("data/set.jsonl"), "{\"id\":1}\n");
+    let market = dir.path().join("market");
+    let b = pack::build(&src).unwrap();
+    let out = write(
+        &market.join(pack::bundle_file_name(&b)),
+        &serde_json::to_string_pretty(&b).unwrap(),
+    );
+    let att = attest::sign(&out, pack::PURPOSE, &key, None).unwrap();
+    write(&pack::att_path(&out), &serde_json::to_string(&att).unwrap());
+    let idx = pack::index(&market, None).unwrap();
+    let index = write(
+        &market.join("index.json"),
+        &serde_json::to_string(&idx).unwrap(),
+    );
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let trusted = pack::trusted_keys(std::slice::from_ref(&pubkey)).unwrap();
+    let any = LicencePolicy {
+        allowed: Default::default(),
+        any: true,
+    };
+    pack::install(&project, index.to_str().unwrap(), "bench", &trusted, &any).unwrap();
+
+    // The lock is edited to claim an allowed licence.
+    let lock_path = project.join(pack::LOCK_FILE);
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&lock_path).unwrap()).unwrap();
+    lock["packs"][0]["licence"] = json!("CC-BY-4.0");
+    write(&lock_path, &serde_json::to_string_pretty(&lock).unwrap());
+    let allow = LicencePolicy {
+        allowed: ["cc-by-4.0".to_string()].into(),
+        any: false,
+    };
+    let r = pack::verify(&project, &trusted, Some(&allow)).unwrap();
+    let integrity = check(&r, "pack.bench@1.0.0.integrity");
+    assert_eq!(integrity.verdict, CheckVerdict::Fail, "{integrity:#?}");
+    assert!(
+        integrity.reasons.iter().any(|r| r.contains("licence")),
+        "{integrity:#?}"
+    );
+    let licence = check(&r, "pack.bench@1.0.0.licence");
+    assert_eq!(licence.verdict, CheckVerdict::Fail, "{licence:#?}");
+    assert_eq!(licence.attributes["licence"], "LicenseRef-Proprietary");
+}
+
+/// G2: protect paths spelt with backslashes or `.` segments still match,
+/// and a path that leaves the project is refused.
+// @req(CP-69)
+#[test]
+fn review_g2_protect_paths_with_backslashes_or_dots_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = AcceptanceReport::new(software("1"), vec![suite(CheckVerdict::Pass)]);
+    let policy_with = |pattern: &str| {
+        write(
+            &dir.path().join("p.toml"),
+            &format!(
+                "[policy]\nname = \"svc\"\n[[rules]]\nid = \"t\"\nchecks = \"tests.suite\"\n[protect]\npaths = [{}]\n",
+                serde_json::to_string(pattern).unwrap()
+            ),
+        )
+    };
+    for pattern in [
+        "golden\\data",
+        "golden/./data",
+        "golden\\**",
+        ".\\golden\\data\\",
+    ] {
+        let loaded = Policy::load(&policy_with(pattern)).unwrap();
+        let d = decide(
+            &loaded,
+            std::slice::from_ref(&report),
+            &GateOptions {
+                changed_paths: Some(vec!["golden/data/set.jsonl".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            d.outcome,
+            Outcome::Block,
+            "pattern {pattern:?} matched nothing"
+        );
+    }
+    for pattern in ["../golden", "golden/../../x"] {
+        let e = Policy::load(&policy_with(pattern)).unwrap_err();
+        assert!(format!("{e:#}").contains(".."), "{e:#}");
+    }
+}

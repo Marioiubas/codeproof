@@ -41,8 +41,8 @@ A policy with `require_signed_evidence = true` (in `[policy]`) blocks unless eve
 
 A seal shows a report was not edited; it does not show the report is about the change being gated. The gate binds each report to the repository it judges (`gate --repo`, default `.`; `repo_root` in the API) when the report is about that repository: its recorded root lies inside the work tree, or the commit it records is one of the repository's commits.
 
-- A verification report's `git_commit`, and an acceptance report's subject `version` when that is a full commit id, must be the repository's `HEAD`.
-- A verification report whose root is inside the work tree must still match it: `source_tree_hash` and, when recorded, `manifest.input_tree_digest` are recomputed as `check-proof` does. An uncommitted edit since `verify` is stale too.
+- A verification report's `git_commit`, and an acceptance report's subject `version` when that is a full commit id, must be the repository's `HEAD`. A verification report naming a commit the repository does not have (a shallow clone, another branch not fetched) cannot be confirmed as this change and is stale too. For a report rooted in a submodule, the submodule's own repository is used.
+- A verification report whose root is inside the work tree must still match it: when it used the same configuration, `source_tree_hash` is recomputed as `check-proof` does. The recorded `manifest.input_tree_digest` counts only when tracked files have uncommitted edits (the stale note names them), so a report or policy written into the tree after `verify` is not mistaken for a change.
 
 Stale evidence is graded `broken`, with a note `stale: the report is for commit <A>, but the repository at <path> is at <B>` (or naming the tree that changed). Like a broken seal, every passing or informational check becomes inconclusive, so the policy's `on_inconclusive` decides; with `require_signed_evidence` it blocks. It is never silently accepted.
 

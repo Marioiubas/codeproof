@@ -787,3 +787,91 @@ test("always throws", () => {
     no_cp003(&a, "parses");
     assert_eq!(test_named(&a, "always throws").assertions, 0);
 }
+
+// ---------------------------------------------------------------------
+// Release review of rc.1: F4 (a failure that cannot fail the test) and
+// F6 (a production method named `test…`).
+// ---------------------------------------------------------------------
+
+// @req(CP-69)
+#[test]
+fn rust_panic_in_a_closure_or_thread_is_not_an_oracle() {
+    let src = r#"use app::parse;
+
+#[test]
+fn swallowed_by_catch_unwind() {
+    let _ = std::panic::catch_unwind(|| {
+        if parse("3").is_err() {
+            panic!("bad parse");
+        }
+    });
+}
+
+#[test]
+fn lost_in_a_thread() {
+    let _ = std::thread::spawn(|| {
+        if parse("3").is_err() {
+            panic!("bad parse");
+        }
+    });
+}
+
+#[test]
+fn panics_in_the_test_itself() {
+    if parse("3").is_err() {
+        panic!("bad parse");
+    }
+}
+"#;
+    let a = analyze("tests/parse.rs", Language::Rust, src);
+    assert_eq!(test_named(&a, "swallowed_by_catch_unwind").assertions, 0);
+    assert_eq!(test_named(&a, "lost_in_a_thread").assertions, 0);
+    no_cp003(&a, "panics_in_the_test_itself");
+}
+
+// @req(CP-69)
+#[test]
+fn js_throw_in_a_callback_is_not_an_oracle() {
+    let src = r#"const { parse } = require("../src/parse");
+
+test("throws inside a mock", () => {
+  const cb = jest.fn(() => {
+    if (parse("3") !== 3) {
+      throw new Error("bad parse");
+    }
+  });
+  parse("3", cb);
+});
+
+test("throws in the test", () => {
+  if (parse("3") !== 3) {
+    throw new Error("bad parse");
+  }
+});
+"#;
+    let a = analyze("tests/parse.test.js", Language::JavaScript, src);
+    assert_eq!(test_named(&a, "throws inside a mock").assertions, 0);
+    no_cp003(&a, "throws in the test");
+}
+
+// @req(CP-69)
+#[test]
+fn a_production_method_named_test_is_not_a_test() {
+    let prod = r#"class TestReport:
+    def testify(self):
+        return 1
+
+    def test_shape(self):
+        return 2
+"#;
+    let a = analyze("src/report.py", Language::Python, prod);
+    assert!(
+        !a.tests.iter().any(|t| t.name == "testify"),
+        "{:#?}",
+        a.tests
+    );
+    // In a test file pytest collects both.
+    let a = analyze("tests/test_report.py", Language::Python, prod);
+    test_named(&a, "testify");
+    test_named(&a, "test_shape");
+}

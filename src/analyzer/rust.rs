@@ -416,21 +416,53 @@ fn count_test_assertions_and_tautologies(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
-    // Whether the node is under a branch (a `match` arm, an `if`, the
-    // `else` of a `let ... else`): a `panic!` there fails the test when
-    // its check does not hold, and is its oracle.
-    crate::walk::preorder_with(body, false, |node, &branched| {
+    // Whether the node is in the body of a branch (a `match` arm, the block
+    // of an `if` or its `else`, the `else` block of a `let ... else`): a
+    // `panic!` there fails the test when its check does not hold, and is
+    // its oracle. A condition, a `let` initialiser and a closure or nested
+    // function are not branch bodies: a panic there checks nothing (it is
+    // caught, runs on another thread, or never runs).
+    #[derive(Clone, Copy)]
+    struct Ctx {
+        branched: bool,
+        /// Inside a closure, nested function or async block: nothing below
+        /// fails the test itself, however it branches.
+        nested: bool,
+        /// The children of the parent that are branch bodies.
+        bodies: [Option<usize>; 2],
+    }
+    let top = Ctx {
+        branched: false,
+        nested: false,
+        bodies: [None, None],
+    };
+    crate::walk::preorder_with(body, top, |node, ctx| {
+        let nested = ctx.nested
+            || matches!(
+                node.kind(),
+                "closure_expression" | "function_item" | "async_block"
+            );
+        let here = !nested
+            && (node.kind() == "match_arm"
+                || ctx.branched
+                || ctx.bodies.contains(&Some(node.id())));
         count += assertions_at(node, source, file, fn_name, h, out);
-        if branched && is_failing_macro(node, source) {
+        if here && is_failing_macro(node, source) {
             count += 1;
         }
-        Some(
-            branched
-                || matches!(
-                    node.kind(),
-                    "match_arm" | "if_expression" | "else_clause" | "let_declaration"
-                ),
-        )
+        let field = |f: &str| node.child_by_field_name(f).map(|c| c.id());
+        let bodies = match node.kind() {
+            "if_expression" => [field("consequence"), field("alternative")],
+            "let_declaration" => [field("alternative"), None],
+            // `else { .. }` or `else if ..`: its child is the branch body.
+            "else_clause" => [node.named_child(0).map(|c| c.id()), None],
+            _ => [None, None],
+        };
+        Some(Ctx {
+            branched: here,
+            nested,
+            bodies,
+        })
     });
     count
 }
