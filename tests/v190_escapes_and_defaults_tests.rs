@@ -164,3 +164,51 @@ fn python_base_methods_overridden_in_the_repository_are_defaults() {
         "positive control: a base method nothing overrides is a placeholder: {found:?}"
     );
 }
+
+/// 0.39: a Rust local updated inside a loop or block (`n += out.len()`,
+/// `last = parse(..)`) carries the origin of what is added to it; a counter
+/// of iterations or a constant set in a branch is still a constant.
+// @req(CP-46)
+#[test]
+fn rust_locals_updated_in_loops_carry_what_is_added_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        root,
+        "src/lib.rs",
+        "pub fn parse(s: &str) -> Vec<u32> {\n    s.split(',').filter_map(|x| x.parse().ok()).collect()\n}\n",
+    );
+    write(
+        root,
+        "tests/t.rs",
+        "use m::parse;\n\n\
+         #[test]\nfn total_of_outputs() {\n    let mut total = 0usize;\n    for s in [\"1,2\", \"3\"] {\n        let out = parse(s);\n        total += out.len();\n    }\n    assert!(total > 2);\n}\n\n\
+         #[test]\nfn last_output() {\n    let mut last = Vec::new();\n    for s in [\"1\", \"2\"] {\n        last = parse(s);\n    }\n    assert_eq!(last, vec![2]);\n}\n\n\
+         #[test]\nfn iteration_counter() {\n    let mut n = 0;\n    for _ in 0..3 {\n        n += 1;\n    }\n    assert_eq!(n, 3);\n}\n\n\
+         #[test]\nfn constant_in_a_branch() {\n    let mut x = 1;\n    if x > 0 {\n        x = 2;\n    }\n    assert_eq!(x, 2);\n}\n",
+    );
+
+    let found = flagged(root, FindingKind::DisconnectedAssertion);
+    let file = "tests/t.rs";
+    assert!(
+        !mentions(&found, file, "total_of_outputs"),
+        "a total of production outputs is not a constant: {found:?}"
+    );
+    assert!(
+        !mentions(&found, file, "last_output"),
+        "a local reassigned from production code in a loop is not a constant: {found:?}"
+    );
+    assert!(
+        mentions(&found, file, "iteration_counter"),
+        "positive control: counting iterations is still constant: {found:?}"
+    );
+    assert!(
+        mentions(&found, file, "constant_in_a_branch"),
+        "positive control: a constant set in a branch is still constant: {found:?}"
+    );
+}

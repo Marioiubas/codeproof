@@ -692,6 +692,7 @@ fn proof_claims_and_statistical_estimates_hold_across_every_output() {
         }
         let known = Known::of(&ingested);
         let out = render_all(&path, &ingested, &policy, &addr);
+        outputs_checked += out.json.len() + out.text.len() + out.envelopes.len();
         let at = |what: &str, v: Vec<String>| {
             v.into_iter()
                 .map(|x| format!("{} / {what}: {x}", path.display()))
@@ -701,18 +702,15 @@ fn proof_claims_and_statistical_estimates_hold_across_every_output() {
         // Property 1, structured outputs.
         for (what, v) in &out.json {
             violations.extend(at(what, json_violations(v, &known)));
-            outputs_checked += 1;
         }
         // Property 1, text outputs.
         for (what, t) in &out.text {
             violations.extend(at(what, text_violations(t, &known)));
-            outputs_checked += 1;
         }
         // Property 1, envelopes; and the claim field says what the kind allows.
         for (what, env) in &out.envelopes {
             let v = serde_json::to_value(env).unwrap();
             violations.extend(at(what, json_violations(&v, &known)));
-            outputs_checked += 1;
             if let Some(ev) = env.detail.get("evidence").and_then(Value::as_array) {
                 for e in ev {
                     let may = known.perms[e["id"].as_str().unwrap()].formal_pass;
@@ -724,8 +722,8 @@ fn proof_claims_and_statistical_estimates_hold_across_every_output() {
                             e["claim"]
                         ));
                     }
-                    formal_claims_seen += usize::from(e["claim"] == "proven");
                 }
+                formal_claims_seen += ev.iter().filter(|e| e["claim"] == "proven").count();
             }
         }
 

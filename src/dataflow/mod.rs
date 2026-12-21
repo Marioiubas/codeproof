@@ -190,7 +190,7 @@ pub enum ValueOrigin {
 }
 
 impl ValueOrigin {
-    fn join(self, other: Self) -> Self {
+    pub(crate) fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::ProductionDerived, _) | (_, Self::ProductionDerived) => Self::ProductionDerived,
             (Self::MockedProduction, _) | (_, Self::MockedProduction) => Self::MockedProduction,

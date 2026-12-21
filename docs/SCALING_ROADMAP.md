@@ -872,6 +872,7 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **Evidence kinds.** Only the structured claim is enforced: free text (titles, reasons) in an imported report is shown as written. A statistical FAIL stays FAIL rather than becoming INCONCLUSIVE, so a block never turns into an escalation. Stored reports from 0.38 whose statistical PASS or INFO lacks a dataset digest (agent prompt-injection estimates among them) now read as INCONCLUSIVE.
 - **Supply chain.** One SBOM per target rather than one per release. Only the x86_64 musl binary is rebuilt and compared; the other four targets are not yet checked for reproducibility. `install.sh` is now one of the checksummed, signed and attested files.
 - **Secure defaults.** Key ownership and directory checks are Unix-only; on Windows a key inherits its directory's ACL and no ownership check is made.
+- **Suite growth:** the baseline moves to 0.38.0 (712 tests, 54 binaries); this release has 731 tests in 56 binaries (+2.7%).
 
 ---
 

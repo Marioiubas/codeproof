@@ -296,6 +296,27 @@ pub(super) fn handle_rust_expr_stmt<'a>(
         }
         return;
     }
+    // `total += out.len()`: the local now also carries the right side's
+    // origin, so a counter fed by production values is not a constant.
+    if expr.kind() == "compound_assignment_expr"
+        && let (Some(left), Some(right)) = (
+            expr.child_by_field_name("left"),
+            expr.child_by_field_name("right"),
+        )
+    {
+        let origin = eval_rust_expr(right, source, state);
+        let mut ids = Vec::new();
+        collect_rust_identifiers(left, source, &mut ids);
+        for id in ids {
+            let before = state
+                .env
+                .get(id.as_str())
+                .copied()
+                .unwrap_or(ValueOrigin::Unknown);
+            state.env.insert(id, before.join(origin));
+        }
+        return;
+    }
     taint_rust_mutated_vars(expr, source, state);
     if expr.kind() == "call_expression"
         && let Some(func) = expr.child_by_field_name("function")
@@ -596,6 +617,27 @@ pub(super) fn rust_ignored_call_symbol(
 
 pub(super) fn taint_rust_mutated_vars(node: Node<'_>, source: &str, state: &mut RustTestState<'_>) {
     crate::walk::preorder(node, |node, _| {
+        // An assignment nested in a loop, branch or block (`for .. { n += out.len() }`):
+        // the local may now hold the right side's value as well as its own.
+        // Locals bound inside the nested block are not tracked, so a right
+        // side built from them is unknown, never constant.
+        if matches!(
+            node.kind(),
+            "compound_assignment_expr" | "assignment_expression"
+        ) && let (Some(left), Some(right)) = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ) && left.kind() == "identifier"
+        {
+            let origin = eval_rust_expr(right, source, state);
+            let id = node_text(left, source).trim().to_string();
+            let before = state
+                .env
+                .get(id.as_str())
+                .copied()
+                .unwrap_or(ValueOrigin::Unknown);
+            state.env.insert(id, before.join(origin));
+        }
         if node.kind() == "reference_expression"
             && node_text(node, source).trim_start().starts_with("&mut")
         {
