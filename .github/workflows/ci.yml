@@ -210,7 +210,9 @@ jobs:
   test-shards:
     name: every test ran in exactly one shard
     needs: test
-    if: always()
+    # Runs when a shard failed too, but not when the run was cancelled (a
+    # newer push supersedes it), which leaves no shard lists to check.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       # Must list exactly the `os` values of the `test` matrix above.
