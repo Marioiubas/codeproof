@@ -1018,7 +1018,11 @@ fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller:
 pub fn hide_root(msg: &str, root: &Path) -> String {
     let mut forms: Vec<String> = vec![root.display().to_string()];
     if let Ok(real) = std::fs::canonicalize(root) {
-        forms.push(real.display().to_string());
+        let real = real.display().to_string();
+        // Windows: the resolved root is also written without its `\\?\`
+        // prefix (and with long names where the root was given in 8.3 form).
+        forms.push(crate::paths::strip_verbatim(&real).into_owned());
+        forms.push(real);
     }
     forms.retain(|f| f.len() > 1);
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
@@ -1029,16 +1033,30 @@ pub fn hide_root(msg: &str, root: &Path) -> String {
         if form.is_empty() {
             continue;
         }
+        // Windows paths compare without regard to ASCII case (which keeps
+        // byte offsets, so the lowered text indexes the original).
+        let fold = |t: &str| {
+            if cfg!(windows) {
+                t.to_ascii_lowercase()
+            } else {
+                t.to_string()
+            }
+        };
+        let needle = fold(form);
         let mut next = String::with_capacity(out.len());
         let mut rest = out.as_str();
-        while let Some(i) = rest.find(form) {
+        while let Some(i) = fold(rest).find(&needle) {
             let after = &rest[i + form.len()..];
             let bounded = after
                 .chars()
                 .next()
                 .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
             next.push_str(&rest[..i]);
-            next.push_str(if bounded { "<root>" } else { form });
+            next.push_str(if bounded {
+                "<root>"
+            } else {
+                &rest[i..i + form.len()]
+            });
             rest = after;
         }
         next.push_str(rest);
