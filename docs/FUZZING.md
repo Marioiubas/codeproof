@@ -66,7 +66,7 @@ cargo +nightly-2026-12-01 fuzz run policy /tmp/corpus-policy fuzz/corpus/policy 
   -max_total_time=300 -timeout=10 -rss_limit_mb=4096
 
 # The front ends: without AddressSanitizer, which makes each of the
-# analysis threads (256 MB stacks) ten times slower and checks only
+# analysis threads ten times slower and checks only
 # unsafe Rust anyway (tree-sitter's C is not instrumented), and with a
 # 30 s timeout: up to five analysis stages parse the file, and each parse
 # may spend its 3 s budget on input a grammar cannot recover from.
