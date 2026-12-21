@@ -115,11 +115,16 @@ impl Envelope {
                 .unwrap_or_default()
             {
                 let kind = e.get("kind").and_then(Value::as_str).unwrap_or_default();
-                let claim = e.get("claim").and_then(Value::as_str).unwrap_or_default();
                 let status = e.get("status").and_then(Value::as_str).unwrap_or_default();
-                if crate::accept::evidence::claims_proof(claim)
-                    && !(kind == "formal" && status == "pass")
-                {
+                // `claim` or any look-alike key, with a value that claims
+                // proof or is not plain ASCII (v1.0.0-rc.1).
+                let forged = e.as_object().is_some_and(|o| {
+                    o.iter().any(|(k, v)| {
+                        v.as_str()
+                            .is_some_and(|v| crate::accept::evidence::is_proof_claim(k, v))
+                    })
+                });
+                if forged && !(kind == "formal" && status == "pass") {
                     bail!(
                         "evidence {} is {kind} with status {status:?}; only formal evidence may claim `proven`, and only when it passes",
                         e["id"]
@@ -542,7 +547,25 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
         .map(|s| (s.path.clone(), s.digest.clone()))
         .collect();
     let binds = build_binds(opts, &recorded)?;
-    let status = verdict_status(c.verdict);
+    // The scored check is not the whole evaluation: a failing or
+    // inconclusive latency, cost or safety check, or a report whose own
+    // verdict is worse, makes the envelope no better (v1.0.0-rc.1).
+    let rank = |v: CheckVerdict| match v {
+        CheckVerdict::Pass => 0,
+        CheckVerdict::Info => 1,
+        CheckVerdict::Inconclusive => 2,
+        CheckVerdict::Fail => 3,
+    };
+    let status = verdict_status(
+        [
+            c.verdict,
+            crate::accept::evidence::overall_verdict(&report.checks),
+            report.verdict,
+        ]
+        .into_iter()
+        .max_by_key(|v| rank(*v))
+        .unwrap_or(CheckVerdict::Inconclusive),
+    );
 
     let mut model = Map::new();
     model.insert("name".into(), json!(report.subject.name));

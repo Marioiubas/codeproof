@@ -102,7 +102,9 @@ struct GateParams {
     /// Work-tree root the changed paths are relative to (for v2 approvals)
     #[serde(default)]
     repo_root: Option<PathBuf>,
-    /// Public key evidence reports must be signed with
+    /// Public key each report's signature is checked against (a report
+    /// signed by it is graded `signed`; `require_signed_evidence` in the
+    /// policy makes that mandatory)
     #[serde(default)]
     evidence_key: Option<PathBuf>,
 }
@@ -214,7 +216,10 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
     let mut reports = Vec::with_capacity(p.reports.len());
     let mut evidence = Vec::with_capacity(p.reports.len());
     for r in &p.reports {
-        let (report, integrity) = load_report_checked(r, p.evidence_key.as_deref())?;
+        let (mut report, mut integrity) = load_report_checked(r, p.evidence_key.as_deref())?;
+        if let Some(root) = &p.repo_root {
+            gate::check_evidence_freshness(r, &mut report, &mut integrity, root)?;
+        }
         reports.push(report);
         evidence.push(integrity);
     }

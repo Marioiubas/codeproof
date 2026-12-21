@@ -105,9 +105,11 @@ pub struct GateArgs {
     /// Public key that must have signed the approval
     #[arg(long)]
     pub approver_key: Option<PathBuf>,
-    /// Public key evidence reports must be signed with: each report's seal
-    /// (or a verification report's proof_hash) is checked against it, and
-    /// recorded as signed, sealed, unverified or broken in the decision
+    /// Public key each report's signature is checked against: a report's
+    /// seal (or a verification report's proof_hash) signed by it is graded
+    /// signed; one signed by another key, or unsigned, is graded sealed. Only
+    /// a policy with require_signed_evidence makes a signature by this key
+    /// mandatory
     #[arg(long)]
     pub evidence_key: Option<PathBuf>,
     /// Sign the decision record with this Ed25519 private key
@@ -445,7 +447,9 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     let mut reports = Vec::with_capacity(a.reports.len());
     let mut evidence = Vec::with_capacity(a.reports.len());
     for r in &a.reports {
-        let (report, integrity) = load_report_checked(r, a.evidence_key.as_deref())?;
+        let (mut report, mut integrity) = load_report_checked(r, a.evidence_key.as_deref())?;
+        // Evidence about this repository must be about its HEAD.
+        gate::check_evidence_freshness(r, &mut report, &mut integrity, &a.repo)?;
         reports.push(report);
         evidence.push(integrity);
     }
@@ -2370,7 +2374,8 @@ pub enum AuditCommand {
         /// Public key the checkpoint must be signed with
         #[arg(long)]
         key: Option<PathBuf>,
-        /// Key revocation list: a checkpoint signed by a revoked key fails
+        /// Key revocation list: a checkpoint, witness or logged record
+        /// signed by (or relying on) a revoked key fails
         #[arg(long)]
         revoked: Option<PathBuf>,
         /// Public key of a trusted witness; repeatable
@@ -2510,6 +2515,31 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                     witnesses,
                 },
             )?;
+            if v.valid
+                && let Some(p) = &revoked
+            {
+                // Every logged record, not just the checkpoint: a decision,
+                // approval or policy signed by (or relying on) a revoked key
+                // is not trusted, whenever it was logged (v1.0.0-rc.1).
+                let list = keys::RevocationList::load(p)?;
+                for e in translog::read(&log)?
+                    .iter()
+                    .filter(|e| e.kind != "revocation")
+                {
+                    let r: serde_json::Value =
+                        serde_json::from_str(&e.record).unwrap_or(serde_json::Value::Null);
+                    if let Some((what, id)) = translog::signing_keys(&r)
+                        .into_iter()
+                        .find(|(_, id)| list.is_revoked(id))
+                    {
+                        println!(
+                            "INVALID: entry {} ({}) relies on revoked key {id} ({what})",
+                            e.seq, e.kind
+                        );
+                        return Ok(ExitCode::from(1));
+                    }
+                }
+            }
             if v.valid {
                 println!(
                     "VALID: {} entries{}",

@@ -417,9 +417,31 @@ pub fn claims_proof(s: &str) -> bool {
 }
 
 /// Whether an attribute key names a claim: `claim` in any case, ignoring
-/// surrounding blanks and look-alike letters.
+/// surrounding blanks and look-alike letters; also any key whose ASCII
+/// letters alone spell `claim`, and any key with a character outside ASCII.
+/// Unicode offers more look-alikes (mathematical letters, small capitals,
+/// letter-like symbols, combining marks, tag characters) than any fold
+/// list can name, so a key that is not plain ASCII is treated as a claim.
 fn is_claim_key(k: &str) -> bool {
-    fold_lookalikes(k).trim().eq_ignore_ascii_case("claim")
+    if fold_lookalikes(k).trim().eq_ignore_ascii_case("claim") || !k.is_ascii() {
+        return true;
+    }
+    let letters: String = k
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    letters == "claim"
+}
+
+/// Whether the attribute `key = value` is a proof claim that only a passing
+/// formal check may make: a claim key ([`is_claim_key`]) whose value claims
+/// proof ([`claims_proof`]) or contains any character outside ASCII, which
+/// could spell a proof word in look-alikes no fold list covers. Plain ASCII
+/// claims such as `estimated` are not proof claims.
+#[doc(hidden)]
+pub fn is_proof_claim(key: &str, value: &str) -> bool {
+    is_claim_key(key) && (claims_proof(value) || !value.is_ascii())
 }
 
 /// Why a statistical check cannot carry a PASS or INFO: an estimate without `n`,
@@ -459,7 +481,7 @@ pub fn enforce_evidence_kinds(r: &mut AcceptanceReport) {
         } else {
             c.attributes
                 .iter()
-                .filter(|(k, v)| is_claim_key(k) && claims_proof(v))
+                .filter(|(k, v)| is_proof_claim(k, v))
                 .map(|(k, _)| k.clone())
                 .collect()
         };
@@ -675,7 +697,7 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
 
 /// Demotes every passing or informational check: evidence that cannot be
 /// shown to be the report its producer wrote proves nothing.
-fn demote(r: &mut AcceptanceReport, reason: &str) {
+pub(crate) fn demote(r: &mut AcceptanceReport, reason: &str) {
     for c in &mut r.checks {
         if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
             c.verdict = CheckVerdict::Inconclusive;

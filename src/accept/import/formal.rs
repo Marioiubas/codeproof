@@ -178,10 +178,29 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
             let (sat, total): (f64, f64) = (sat.trim().parse().ok()?, total.trim().parse().ok()?);
             Some(total - sat)
         });
+        // The property summary, e.g. `** 0 of 2 failed (1 unreachable)`.
+        // Kani's terse output prints only this line, so without `Check`
+        // blocks to classify each property, any unreachable one counts.
+        let saw_checks = body.iter().any(|l| l.trim().starts_with("Check "));
+        let summary_unreachable = body
+            .iter()
+            .filter_map(|l| {
+                let t = l.trim();
+                if !t.starts_with("**") {
+                    return None;
+                }
+                let (head, _) = t.rsplit_once(" unreachable)")?;
+                let (_, n) = head.rsplit_once('(')?;
+                n.trim().parse::<u64>().ok()
+            })
+            .max()
+            .filter(|_| !saw_checks)
+            .unwrap_or(0);
         let unreachable_asserts: Vec<&String> = unreachable.iter().collect();
         let vacuous = !unreachable_asserts.is_empty()
             || !unsatisfiable.is_empty()
-            || unsatisfied_covers.is_some_and(|n| n > 0.0);
+            || unsatisfied_covers.is_some_and(|n| n > 0.0)
+            || summary_unreachable > 0;
         let unsupported = body
             .iter()
             .any(|l| l.to_lowercase().contains("unsupported construct"));
@@ -202,6 +221,11 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
                 }
                 if let Some(n) = unsatisfied_covers.filter(|n| *n > 0.0) {
                     c = c.reason(format!("{n} cover propert(ies) not satisfied"));
+                }
+                if summary_unreachable > 0 && unreachable_asserts.is_empty() {
+                    c = c.reason(format!(
+                        "the summary reports {summary_unreachable} unreachable propert(ies)"
+                    ));
                 }
                 c
             }

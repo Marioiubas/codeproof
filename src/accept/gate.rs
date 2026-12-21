@@ -574,8 +574,11 @@ fn decide_inner(
                     e.note.as_deref().unwrap_or("it carries no seal")
                 )),
                 Integrity::Broken => warnings.push(format!(
-                    "{} has a broken seal; its checks were demoted",
-                    e.path
+                    "{} is broken ({}); its checks were demoted",
+                    e.path,
+                    e.note
+                        .as_deref()
+                        .unwrap_or("its seal does not match its content")
                 )),
                 _ => {}
             }
@@ -630,6 +633,124 @@ fn decide_inner(
     };
     d.seal()?;
     Ok(d)
+}
+
+/// Whether `s` has the form of a full git object id (SHA-1 or SHA-256).
+fn is_commit_id(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Binds an evidence report to the change being gated (v1.0.0-rc.1).
+///
+/// A seal shows that a report was not edited; it does not show that the
+/// report is about the code the gate is judging. When the report is about
+/// the repository at `repo` (its recorded root is inside that work tree, or
+/// the commit it records is one of the repository's commits), it must be
+/// about what is checked out now:
+///
+/// - a recorded commit (a verification report's `git_commit`, or an
+///   acceptance report's subject `version` when that is a full commit id)
+///   must be the repository's `HEAD`;
+/// - a verification report whose root is inside the work tree must still
+///   match it: its `source_tree_hash` and, when recorded, its
+///   `manifest.input_tree_digest` are recomputed as `check-proof` does.
+///
+/// Stale evidence is graded `broken`, with a note that says `stale` and
+/// names both commits, and every passing or informational check becomes
+/// inconclusive, so the policy's `on_inconclusive` decides; it is never
+/// silently accepted. A report about another repository, or a `repo` that
+/// is not a git work tree, is left as it is.
+pub fn check_evidence_freshness(
+    report_path: &Path,
+    report: &mut AcceptanceReport,
+    integrity: &mut EvidenceIntegrity,
+    repo: &Path,
+) -> Result<()> {
+    let Ok(top) = repo_toplevel(repo) else {
+        return Ok(());
+    };
+    let top_canon = top.canonical().unwrap_or_else(|_| top.clone());
+    let raw = std::fs::read_to_string(report_path)
+        .with_context(|| format!("Failed to read report {}", report_path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("{} is not valid JSON", report_path.display()))?;
+    let is_acceptance = value.get("checks").is_some() && value.get("subject").is_some();
+    let str_at = |p: &str| {
+        value
+            .pointer(p)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let commit = if is_acceptance {
+        str_at("/subject/version").filter(|v| is_commit_id(v))
+    } else {
+        str_at("/git_commit")
+    }
+    .map(str::to_ascii_lowercase);
+    // A verification report's root, when it lies inside the gated work tree.
+    let root = if is_acceptance {
+        None
+    } else {
+        str_at("/root_path")
+            .map(PathBuf::from)
+            .and_then(|r| r.canonical().ok())
+            .filter(|r| r.starts_with(&top_canon))
+    };
+    let known_commit = commit
+        .as_deref()
+        .is_some_and(|c| crate::git::resolve_commit(&top, c).is_ok());
+    if root.is_none() && !known_commit {
+        return Ok(());
+    }
+    let head = crate::git::resolve_commit(&top, "HEAD").ok();
+    let mut stale = Vec::new();
+    if let Some(c) = &commit {
+        let resolved = crate::git::resolve_commit(&top, c).ok();
+        if resolved.as_deref() != head.as_deref() {
+            stale.push(format!(
+                "the report is for commit {c}, but the repository at {} is at {}",
+                top.display(),
+                head.as_deref().unwrap_or("no commit")
+            ));
+        }
+    }
+    if stale.is_empty()
+        && let Some(root) = &root
+    {
+        let fresh = crate::artifact::verify_proof_artifact_with_key(report_path, root, None, None)
+            .with_context(|| {
+                format!(
+                    "Failed to recompute the tree digests of {} for {}",
+                    root.display(),
+                    report_path.display()
+                )
+            })?;
+        if !fresh.source_tree_fresh {
+            stale.push(format!(
+                "the scanned source under {} changed since the report was written (commit {})",
+                root.display(),
+                commit.as_deref().unwrap_or("not recorded")
+            ));
+        }
+        if fresh.inputs_fresh == Some(false) {
+            stale.push(format!(
+                "the input tree under {} changed since the report was written (commit {})",
+                root.display(),
+                commit.as_deref().unwrap_or("not recorded")
+            ));
+        }
+    }
+    if !stale.is_empty() {
+        let why = format!("stale: {}", stale.join("; "));
+        integrity.integrity = Integrity::Broken;
+        integrity.note = Some(match integrity.note.take() {
+            Some(n) if !n.is_empty() => format!("{why}; {n}"),
+            _ => why.clone(),
+        });
+        super::evidence::demote(report, &why);
+    }
+    Ok(())
 }
 
 /// Repository-relative paths changed since `base_ref`, including committed,
