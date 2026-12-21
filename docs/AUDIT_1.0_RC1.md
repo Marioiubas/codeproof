@@ -81,18 +81,18 @@ The status column means:
 
 | ID | Severity | Finding | Status |
 | --- | --- | --- | --- |
-| S1 | high | A source file that is not valid UTF-8 was dropped silently, not reported as unanalysed. | Fixed: see `tests/v100_audit_static_tests.rs` |
+| S1 | high | A source file that is not valid UTF-8 was dropped silently, not reported as unanalysed. | Fixed: such a file is decoded lossily and analysed, and a file that cannot be read is CP100. See `tests/v100_audit_static_tests.rs` |
 | S2 | high | Class- and module-level skips were ignored: pytest class marks, `pytestmark`, `unittest.skip` on a class, JUnit `@Disabled`/`@Ignore` on a class, Kotlin, NUnit `[Ignore]` fixtures. | Fixed: see `tests/v100_audit_static_tests.rs` |
 | S3 | high | `pytest.skip()`, `self.skipTest()` and `raise SkipTest` in a test body were not CP002. `docs/RULES.md` claimed `skipif` was flagged. | Fixed: see `tests/v100_audit_static_tests.rs`. The RULES.md line was corrected. |
 | S4 | medium | A helper whose only assertion was tautological earned assertion credit, and no CP004 was reported. | Fixed: see `tests/v100_audit_static_tests.rs` |
 | S5 | medium | `verify` thresholds ignored CP016 (focused test) and CP017 (unawaited assertion). | Fixed: see `tests/v100_audit_static_tests.rs` |
 | S6 | medium | unittest `testFoo`, pytest `testplain` and JUnit 3 `TestCase` methods were not recognised as tests. | Fixed: see `tests/v100_audit_static_tests.rs` |
-| S7 | medium | Ginkgo specs are not modelled, and `RunSpecs` is flagged CP003. | Limitation: [docs/RULES.md](RULES.md#known-limitations) |
-| S8 | medium | On the JVM and .NET, a bare `assertThat(x)`, a `Should()` with no assertion after it, or a local `assertX` that returns a boolean is credited as an assertion. | Limitation: [docs/RULES.md](RULES.md#known-limitations) |
-| S9 | medium | False CP003 when a test's only check is a `panic!` arm, JUnit 4 `expected=`, a JS `throw`, a Python `raise AssertionError` or a Kotlin `throw`. | See `tests/v100_audit_static_tests.rs`, or [docs/RULES.md](RULES.md#known-limitations) |
+| S7 | medium | Ginkgo specs are not modelled, and `RunSpecs` is flagged CP003. | Limitation: [docs/RULES.md](RULES.md#cp003-assertionless-test) |
+| S8 | medium | On the JVM and .NET, a bare `assertThat(x)`, a `Should()` with no assertion after it, or a local `assertX` that returns a boolean is credited as an assertion. | Limitation: [docs/RULES.md](RULES.md#cp003-assertionless-test) |
+| S9 | medium | False CP003 when a test's only check is a `panic!` arm, JUnit 4 `expected=`, a JS `throw`, a Python `raise AssertionError` or a Kotlin `throw`. | Fixed: a guarded `panic!`/`throw`, `raise AssertionError`, `throw AssertionError` and `@Test(expected = …)` count as oracles; an unguarded one does not. See `tests/v100_audit_static_tests.rs` |
 | S10 | medium | A Rust `#[cfg(test)] mod tests;` declared out of line was analysed as production code, and Go `testdata/` was analysed. | Fixed: see `tests/v100_audit_static_tests.rs` |
-| S11 | low | A JS namespace helper `h.check` was credited because an unrelated helper with the same name asserts. CP012 still fails the gate. | Limitation: [docs/RULES.md](RULES.md#known-limitations) |
-| S12 | medium | A JS `expect` inside an unreturned `.then` or a `setTimeout` callback counts as an assertion. | Limitation: [docs/RULES.md](RULES.md#known-limitations) |
+| S11 | low | A JS namespace helper `h.check` was credited because an unrelated helper with the same name asserts. CP012 still fails the gate. | Limitation: [docs/RULES.md](RULES.md#cp003-assertionless-test) |
+| S12 | medium | A JS `expect` inside an unreturned `.then` or a `setTimeout` callback counts as an assertion. | Limitation: [docs/RULES.md](RULES.md#cp003-assertionless-test) |
 
 The static auditor also listed minor items it did not report as findings:
 

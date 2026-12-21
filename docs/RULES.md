@@ -5,7 +5,7 @@
 | Rule | Slug | Severity | Category | What It Detects |
 |---|---|---|---|---|
 | `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies |
-| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)` |
+| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body |
 | `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …) |
 | `CP004` | `tautological_assertion` | High | AST | Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals("msg", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal |
 | `CP005` | `swallowed_error` | Medium | AST | Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}` |
@@ -21,7 +21,7 @@
 | `CP015` | `weak_oracle` | Medium | AST | Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`) |
 | `CP016` | `focused_test` | High | AST | `.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped |
 | `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked |
-| `CP100` | `unanalysed_file` | Error | Analysis | File whose syntax tree is too deep to walk safely, so its findings are unknown |
+| `CP100` | `unanalysed_file` | Error | Analysis | File that could not be read, or whose syntax tree is too deep to walk safely, so its findings are unknown |
 | `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
 
 ## CP001 Placeholder Implementation
@@ -64,7 +64,7 @@ fn charge(cents: u64) -> bool {
 - **Languages:** all
 - **Suppress:** `codeproof:ignore[skipped_test]` on the line or the line above
 
-**Detects.** `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`
+**Detects.** `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body
 
 **Why it matters.** A skipped test is evidence of nothing, but it still looks like coverage of its requirement.
 
@@ -103,7 +103,7 @@ fn test_tenant_isolation() {
 
 **Fix.** Add meaningful behavioral assertions verifying observable outputs or errors.
 
-**False positives and limits.** Assertions inside a project's own helper are counted only when the helper is recognised (TS/JS helpers are followed across files); other custom assertion helpers can make a test look assertionless.
+**False positives and limits.** Assertions inside a project's own helper are counted only when the helper is recognised (TS/JS helpers are followed across files); other custom assertion helpers can make a test look assertionless. Known limits (1.0.0-rc.1 audit, docs/AUDIT_1.0_RC1.md): Ginkgo specs are not modelled, so a Ginkgo suite's `RunSpecs` entry point is flagged (S7). Missed, not flagged: on the JVM and .NET a bare `assertThat(x)` with no matcher, a `Should()` with nothing after it, or a local `assertX` that only returns a boolean is credited as an assertion (S8); a JS namespace helper such as `h.check` is credited when an unrelated helper of the same name asserts (S11); and a JS `expect` inside an unreturned `.then` or a `setTimeout` callback is counted although it may run after the test ends (S12).
 
 Bad:
 
@@ -574,11 +574,11 @@ it("loads", async () => {
 - **Evidence:** Analysis
 - **Languages:** all
 
-**Detects.** File whose syntax tree is too deep to walk safely, so its findings are unknown
+**Detects.** File that could not be read, or whose syntax tree is too deep to walk safely, so its findings are unknown
 
 **Why it matters.** A file that could not be analysed is never reported as clean.
 
-**Fix.** Split or simplify the file so it can be analysed.
+**Fix.** Make the file readable, or split or simplify it, so it can be analysed.
 
 **False positives and limits.** None: the rule reports that the analysis did not run, not a defect.
 

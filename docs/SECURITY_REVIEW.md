@@ -87,6 +87,8 @@ Each is also stated, with its reasoning, where the threat model covers it:
 - **Revocation and key windows** are checked against times that records state. They bound honest use, not a compromised key.
 - **The HTTP server has no TLS.** The per-address connection cap sees a load balancer's address.
 - **Isolated mode on Windows** copies the tree by path, so a directory swapped for a link during the copy can still be read through.
+- **Static analysis misses some weak tests.** The 1.0.0-rc.1 audit left four medium or low findings open: Ginkgo is not modelled; some JVM and .NET assertion forms are credited without checking anything; JS namespace helpers can borrow another helper's credit; and an `expect` in an unreturned callback counts. They are listed, with what each does, in [AUDIT_1.0_RC1.md](AUDIT_1.0_RC1.md) and under CP003 in [RULES.md](RULES.md).
+- **Stale-evidence binding** in `gate` applies to a report about the gated repository (its root inside the work tree, or its commit known to it). A sealed report about another repository is judged on its seal alone.
 
 ## 6. Reporting findings
 

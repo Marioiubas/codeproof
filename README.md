@@ -118,7 +118,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 - **Results files** (`[project] results = ["build/test-results/**/*.xml"]`): JUnit XML, CTRF, TRX and RSpec JSON written by this run's test command become per-test `observed` evidence. A file older than the run is refused as stale; if results are configured and none are usable, the verdict is inconclusive.
 - **Repository symbol index (`codeproof index`, `codeproof impact`)**: Python, JS/TS, Java and Go imports are resolved to the files that define them. A helper's assertion is credited only when the test's call resolves to a helper that asserts; unresolved imports grant nothing and are reported as abstentions with a reason.
 - **Three-Tier CodeProof Bench (`codeproof bench`)**:
-  - `--suite regression` (60 locked cases), `--suite dev` (80 v0.5–v0.7 behavioral, Go/Java data-flow & abstention cases), `--suite heldout --corpus <FILE.json>`, and `--suite all`, with 95% Wilson CIs. Detections are scored per (case, rule), so a second rule firing on a defective fixture counts as a false positive. An undefined ratio prints `n/a` (JSON `null`). The headline is withheld when a rule has fewer than 5 cases. An empty or one-sided held-out corpus exits 1. See [docs/BENCHMARK_METHODOLOGY.md](docs/BENCHMARK_METHODOLOGY.md).
+  - `--suite regression` (210 locked cases), `--suite dev` (80 v0.5–v0.7 behavioral, Go/Java data-flow & abstention cases), `--suite heldout --corpus <FILE.json>`, and `--suite all`, with 95% Wilson CIs. Detections are scored per (case, rule), so a second rule firing on a defective fixture counts as a false positive. An undefined ratio prints `n/a` (JSON `null`). The headline is withheld when a rule has fewer than 5 cases. An empty or one-sided held-out corpus exits 1. See [docs/BENCHMARK_METHODOLOGY.md](docs/BENCHMARK_METHODOLOGY.md).
 
 - **Acceptance Layer (`evidence`, `gate`, `approve`, `check-decision`, `export intelos`, `api`)**:
   - `codeproof evidence --from report.json` converts a verification report into a unified acceptance report (schema 1.0): a subject (software, model, agent, dataset, infrastructure) and checks, each with an evidence kind (`static`, `observed`, `statistical`, `judgment`, `formal`) and a verdict. Kinds are never ranked against each other, and only `formal` evidence may be called proven.
@@ -175,7 +175,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | Rule | Slug | Severity | Category | What It Detects |
 |---|---|---|---|---|
 | `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies |
-| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)` |
+| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body |
 | `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …) |
 | `CP004` | `tautological_assertion` | High | AST | Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals("msg", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal |
 | `CP005` | `swallowed_error` | Medium | AST | Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}` |
@@ -191,7 +191,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | `CP015` | `weak_oracle` | Medium | AST | Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`) |
 | `CP016` | `focused_test` | High | AST | `.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped |
 | `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked |
-| `CP100` | `unanalysed_file` | Error | Analysis | File whose syntax tree is too deep to walk safely, so its findings are unknown |
+| `CP100` | `unanalysed_file` | Error | Analysis | File that could not be read, or whose syntax tree is too deep to walk safely, so its findings are unknown |
 | `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
 <!-- END GENERATED: rules -->
 
@@ -215,7 +215,7 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples; [docs/
 | `codeproof keygen` | Generate OpenSSL Ed25519 keypair (`0600` private key + public key PEM) |
 | `codeproof doctor [PATH]` | Check `codeproof.toml`, `git`, stack test tools, and active tree-sitter grammars |
 | `codeproof explain <RULE\|all>` | Print rule details, suppression syntax, bad/good examples, and fixes |
-| `codeproof bench` | Evaluate `regression` (192), `dev` (96), `heldout` JSON, or `all` with 95% Wilson CIs; `--perf --files N` times the analysis on a generated repository |
+| `codeproof bench` | Evaluate `regression` (210), `dev` (80), `heldout` JSON, or `all` with 95% Wilson CIs; `--perf --files N` times the analysis on a generated repository |
 | `codeproof index [PATH]` | Show the repository symbol index: imports resolved, external or abstained (with reasons), and which definitions assert (`--format json`) |
 | `codeproof impact [PATH] --base <REF>` | List the test files a change since `REF` can reach through imports, package scope and abstentions; untraceable changes select every test |
 | `codeproof watch [PATH]` | Re-run verification automatically when source files change |
