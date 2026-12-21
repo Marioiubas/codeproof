@@ -826,7 +826,13 @@ fn review_f3_a_shallow_clone_cannot_confirm_an_older_report() {
     git(&root, &["commit", "-qam", "B breaks it"]);
 
     let clone = dir.path().join("clone");
-    let url = format!("file://{}", root.display());
+    // `--depth` needs a URL; `file:///D:/...` on Windows.
+    let slashed = root.to_string_lossy().replace('\\', "/");
+    let url = if slashed.starts_with('/') {
+        format!("file://{slashed}")
+    } else {
+        format!("file:///{slashed}")
+    };
     git(
         dir.path(),
         &["clone", "-q", "--depth", "1", &url, clone.to_str().unwrap()],
