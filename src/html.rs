@@ -122,6 +122,24 @@ pub fn render_html(report: &VerificationReport) -> String {
         ),
         None => String::new(),
     };
+    // Why the verdict is what it is (1.0.0-rc.1 audit: only the terminal
+    // said so).
+    let mut gates_section = String::new();
+    for (title, items) in [
+        ("Gate Failures", &report.threshold_failures),
+        (
+            "Inconclusive / Missing Evidence",
+            &report.inconclusive_gates,
+        ),
+    ] {
+        if !items.is_empty() {
+            gates_section.push_str(&format!("<h2>{title}</h2>\n<ul>\n"));
+            for item in items {
+                gates_section.push_str(&format!("<li>{}</li>\n", escape_html(item)));
+            }
+            gates_section.push_str("</ul>\n");
+        }
+    }
     let mut contracts_section = String::new();
     if !report.contract_results.is_empty() {
         contracts_section.push_str("<h2>Behavioral Contracts</h2>\n<table><thead><tr><th>Contract</th><th>Req</th><th>Outcome</th><th>Target</th><th>Detail</th></tr></thead><tbody>\n");
@@ -198,6 +216,8 @@ pub fn render_html(report: &VerificationReport) -> String {
     {coverage_card}
   </section>
 
+  {gates_section}
+
   <h2>Requirements Traceability</h2>
   <table>
     <thead><tr><th>ID</th><th>Requirement</th><th>Status</th><th>Evidence</th><th>Tests</th><th>Assertions</th><th>Notes</th></tr></thead>
@@ -255,6 +275,7 @@ pub fn render_html(report: &VerificationReport) -> String {
         proof_hash = escape_html(&report.proof_hash),
         source_hash = escape_html(&report.source_tree_hash),
         quality_card = quality_card,
+        gates_section = gates_section,
     )
 }
 

@@ -150,16 +150,33 @@ fn slug(s: &str) -> String {
         .collect()
 }
 
-/// Reasons the document is too old, or of unknown age, to rely on.
+/// Reasons the document is too old, or of unknown age, to rely on. With a
+/// maximum age, a missing or unparsable date is of unknown age: it cannot
+/// be shown to be fresh, so it is not (v1.0.0-rc.1). `generated` may be an
+/// RFC 3339 timestamp or a plain date (taken as midnight UTC).
 fn staleness(generated: Option<&str>, max_age_days: Option<u64>) -> Option<String> {
     let max = max_age_days?;
-    let g = generated?;
-    if g == "1970-01-01T00:00:00Z" {
+    let Some(g) = generated.map(str::trim).filter(|g| !g.is_empty()) else {
+        return Some(format!(
+            "age unknown: the document states no date, so it cannot be shown to be at most {max} day(s) old"
+        ));
+    };
+    if g == "1970-01-01T00:00:00Z" || g == "1970-01-01" {
         return Some(
             "generated with --reproducible and no SOURCE_DATE_EPOCH: its age is unknown".into(),
         );
     }
-    let ts: Timestamp = g.parse().ok()?;
+    let ts = g.parse::<Timestamp>().ok().or_else(|| {
+        g.parse::<jiff::civil::Date>()
+            .ok()
+            .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok())
+            .map(|z| z.timestamp())
+    });
+    let Some(ts) = ts else {
+        return Some(format!(
+            "age unknown: its date {g:?} is not an RFC 3339 timestamp or a date"
+        ));
+    };
     let age_days = Timestamp::now().duration_since(ts).as_secs() / 86_400;
     (age_days > max as i64).then(|| format!("generated {age_days} day(s) ago, older than {max}"))
 }
@@ -586,10 +603,7 @@ fn policy_check(v: &Value, opts: &ImportOptions) -> AcceptanceReport {
         overall = overall.attr("policy_unreviewed", "true");
     }
 
-    let stale = staleness(
-        s(v, "/as_of").map(|d| format!("{d}T00:00:00Z")).as_deref(),
-        opts.max_age_days,
-    );
+    let stale = staleness(s(v, "/as_of"), opts.max_age_days);
     match (passed, &stale) {
         (_, Some(why)) => {
             overall = overall

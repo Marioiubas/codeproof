@@ -33,9 +33,22 @@ Every report the gate loads gets one integrity grade, recorded in the decision's
 | `signed` | The seal holds and its signature verifies against `--evidence-key`. | None. |
 | `sealed` | The seal holds; no signature was checked, or it did not verify against the key. | A warning-free pass, unless the policy requires signed evidence. |
 | `unverified` | No seal (an unsealed acceptance report, or a verification report without `proof_hash`). | A warning. |
-| `broken` | The seal does not match the content: the report was edited after it was sealed. | Every passing or informational check becomes inconclusive with an `integrity:` reason. Failing checks stay failing. |
+| `broken` | The seal does not match the content: the report was edited after it was sealed. Also stale evidence (below): its note starts with `stale:`. | Every passing or informational check becomes inconclusive with an `integrity:` reason. Failing checks stay failing. |
 
-A policy with `require_signed_evidence = true` (in `[policy]`) blocks unless every report is `signed`. Pass the CI key's public half with `gate --evidence-key ci.pub.pem` (or `evidence_key` in the API's `gate` params).
+A policy with `require_signed_evidence = true` (in `[policy]`) blocks unless every report is `signed`. Pass the CI key's public half with `gate --evidence-key ci.pub.pem` (or `evidence_key` in the API's `gate` params). The key is what a signature is checked against; it does not by itself make signatures mandatory: a report signed by another key, or not signed, is graded `sealed`, and only `require_signed_evidence` turns that into a block.
+
+### Stale evidence (1.0.0-rc.1)
+
+A seal shows a report was not edited; it does not show the report is about the change being gated. The gate binds each report to the repository it judges (`gate --repo`, default `.`; `repo_root` in the API) when the report is about that repository: its recorded root lies inside the work tree, or the commit it records is one of the repository's commits.
+
+- A verification report's `git_commit`, and an acceptance report's subject `version` when that is a full commit id, must be the repository's `HEAD`. A verification report naming a commit the repository does not have (a shallow clone, another branch not fetched) cannot be confirmed as this change and is stale too. For a report rooted in a submodule, the submodule's own repository is used.
+- A verification report whose root is inside the work tree must still match it: when it used the same configuration, `source_tree_hash` is recomputed as `check-proof` does. The recorded `manifest.input_tree_digest` counts only when tracked files have uncommitted edits (the stale note names them), so a report or policy written into the tree after `verify` is not mistaken for a change.
+
+Stale evidence is graded `broken`, with a note `stale: the report is for commit <A>, but the repository at <path> is at <B>` (or naming the tree that changed). Like a broken seal, every passing or informational check becomes inconclusive, so the policy's `on_inconclusive` decides; with `require_signed_evidence` it blocks. It is never silently accepted.
+
+The grade reuses `broken` rather than adding a `stale` value: the decision schema enumerates the grades, and a new value would need a new decision schema version ([DEPRECATION.md](../DEPRECATION.md) rule 4). Read the note to tell the two apart.
+
+Not bound: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report without a commit id, and a `--repo` that is not a git work tree. Re-run `verify` (or the producer) at the commit you gate.
 
 ## Approvals (version 2)
 
@@ -59,8 +72,17 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 
 `codeproof remediation` additionally requires that the fresh decision:
 
+- was made under the same policy bytes and the same organisation and team layers: every entry of `policy.layers` (name, digest, serial, signing key) must match the original's. A fresh decision that drops, adds or changes a base layer fails `same_policy`;
 - checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it;
 - judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix.
+
+## Packs
+
+`pack verify` holds every installed file to the **signed** bundle stored beside it, not only to `codeproof.packs.lock`, which is unsigned. Integrity fails when an installed file differs from the bundle's per-file `sha256`, a bundle file is missing, a file is installed or locked that the bundle does not ship, or a lock entry disagrees with the bundle. When the stored bundle's attestation does not verify against a trusted key, integrity is at best inconclusive.
+
+## Protected paths
+
+`[protect] paths` are normalised when the policy loads: a leading `./` or `/` is dropped, and a pattern that ends in `/` or has no glob metacharacter also covers everything under it (`golden`, `golden/`, `./golden/**` and `/golden/**` all protect `golden/data.jsonl`; `golden.lock` still protects that file).
 
 ## Compare
 

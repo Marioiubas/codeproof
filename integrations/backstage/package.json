@@ -1,6 +1,6 @@
 {
   "name": "@codeproof/backstage-plugin-fleet",
-  "version": "0.39.0",
+  "version": "1.0.0-rc.1",
   "description": "Backstage plugin showing CodeProof fleet reports (codeproof fleet report --format json)",
   "license": "MIT",
   "main": "src/index.ts",

@@ -201,6 +201,13 @@ pub mod fact {
     pub const CS_TYPE_OR_INTERFACE: u8 = 6;
     /// C#: the nearest class, struct or record.
     pub const CS_TYPE: u8 = 7;
+    /// Python: the nearest class or module whose markers skip every test
+    /// in it (`@pytest.mark.skip` on a class, `pytestmark`).
+    pub const PY_SKIP_SCOPE: u8 = 8;
+    /// Java/Kotlin: the nearest class annotated `@Disabled`/`@Ignore`.
+    pub const JVM_SKIPPED_CLASS: u8 = 9;
+    /// C#: the nearest class carrying `[Ignore]`/`[Explicit]`.
+    pub const CS_SKIPPED_CLASS: u8 = 10;
 }
 
 impl<'t> Links<'t> {

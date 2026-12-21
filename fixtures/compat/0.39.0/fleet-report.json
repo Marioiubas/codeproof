@@ -1,0 +1,44 @@
+{
+  "schema": "codeproof-fleet/1",
+  "generated_at": "2026-12-21T16:07:07.277675397Z",
+  "repositories": [
+    {
+      "name": "r1",
+      "directory": "/tmp/.tmpIycdHO/fleet/r1",
+      "latest": {
+        "generated_at": "2026-12-21T16:07:07.123840688Z",
+        "file": "/tmp/.tmpIycdHO/fleet/r1/acceptance-report.json",
+        "verdict": "fail",
+        "checks": 8,
+        "passed": 3,
+        "pass_rate": 0.375,
+        "integrity": "unverified",
+        "digest": "sha256:b3f4310d27de528f1a2c3b0b1f868ea39dfec8587872e11b0df5a626b4c1eedf",
+        "anchor": "self-reported"
+      },
+      "trend": [
+        "fail"
+      ],
+      "pass_rate_change": null,
+      "history": [
+        {
+          "generated_at": "2026-12-21T16:07:07.123840688Z",
+          "file": "/tmp/.tmpIycdHO/fleet/r1/acceptance-report.json",
+          "verdict": "fail",
+          "checks": 8,
+          "passed": 3,
+          "pass_rate": 0.375,
+          "integrity": "unverified",
+          "digest": "sha256:b3f4310d27de528f1a2c3b0b1f868ea39dfec8587872e11b0df5a626b4c1eedf",
+          "anchor": "self-reported"
+        }
+      ],
+      "skipped": [],
+      "latest_basis": "self-reported",
+      "unanchored": 0
+    }
+  ],
+  "summary": {
+    "fail": 1
+  }
+}

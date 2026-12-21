@@ -1022,15 +1022,13 @@ mod exchange_v2 {
         let dir = tempfile::tempdir().unwrap();
         let report = passing_report(dir.path());
 
-        // The default stays v1alpha1, with no evidence list.
-        let alpha = export(&report, "v1alpha1");
-        assert_eq!(alpha.detail["spec"], "intelligence.os/evidence/v1alpha1");
-        assert!(alpha.detail.get("evidence").is_none());
-
-        let env = export(&report, "v1beta1");
+        // v1beta1 was written until 1.0.0-rc.1; its content is v1's under
+        // the preview name, and envelopes written with it are still read.
+        let mut env = export(&report, "v1");
+        assert_eq!(env.detail["spec"], "intelligence.os/evidence/v1");
+        env.detail["spec"] = Value::from("intelligence.os/evidence/v1beta1");
         env.validate().unwrap();
         assert_eq!(env.status, "pass");
-        assert_eq!(env.detail["spec"], "intelligence.os/evidence/v1beta1");
         // An unsealed report is graded, not trusted.
         assert_eq!(env.detail["integrity"], "unverified");
         let evidence = env.detail["evidence"].as_array().unwrap();
@@ -1070,16 +1068,22 @@ mod exchange_v2 {
         alpha_proven.detail["spec"] = Value::from("intelligence.os/evidence/v1alpha1");
         alpha_proven.validate().unwrap();
 
-        // Anything else is refused.
-        let o = run(&[
-            "export",
-            "intelos",
-            "--from",
-            report.to_str().unwrap(),
-            "--detail",
-            "v2",
-        ]);
-        assert!(!o.status.success());
+        // Anything else is refused, the removed versions by name.
+        for detail in ["v2", "v1beta1", "v1alpha1"] {
+            let o = run(&[
+                "export",
+                "intelos",
+                "--from",
+                report.to_str().unwrap(),
+                "--detail",
+                detail,
+            ]);
+            assert!(!o.status.success(), "{detail}");
+            if detail != "v2" {
+                let err = String::from_utf8_lossy(&o.stderr);
+                assert!(err.contains("removed in 1.0.0-rc.1"), "{err}");
+            }
+        }
     }
 
     fn ed25519(dir: &Path) -> Option<(PathBuf, PathBuf)> {

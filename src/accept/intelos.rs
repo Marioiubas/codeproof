@@ -102,7 +102,7 @@ impl Envelope {
             Some(Value::String(s))
                 if [DETAIL_SPEC_V1, DETAIL_SPEC_V1BETA1, DETAIL_SPEC].contains(&s.as_str()) => {}
             Some(other) => bail!(
-                "envelope detail.spec {other} is not supported: CodeProof {} reads {DETAIL_SPEC_V1} (and the deprecated v1beta1 and v1alpha1)",
+                "envelope detail.spec {other} is not supported: CodeProof {} reads {DETAIL_SPEC_V1} (and envelopes written with the retired v1beta1 and v1alpha1)",
                 env!("CARGO_PKG_VERSION")
             ),
         }
@@ -115,11 +115,16 @@ impl Envelope {
                 .unwrap_or_default()
             {
                 let kind = e.get("kind").and_then(Value::as_str).unwrap_or_default();
-                let claim = e.get("claim").and_then(Value::as_str).unwrap_or_default();
                 let status = e.get("status").and_then(Value::as_str).unwrap_or_default();
-                if crate::accept::evidence::claims_proof(claim)
-                    && !(kind == "formal" && status == "pass")
-                {
+                // `claim` or any look-alike key, with a value that claims
+                // proof in any spelling (v1.0.0-rc.1).
+                let forged = e.as_object().is_some_and(|o| {
+                    o.iter().any(|(k, v)| {
+                        v.as_str()
+                            .is_some_and(|v| crate::accept::evidence::is_proof_claim(k, v))
+                    })
+                });
+                if forged && !(kind == "formal" && status == "pass") {
                     bail!(
                         "evidence {} is {kind} with status {status:?}; only formal evidence may claim `proven`, and only when it passes",
                         e["id"]
@@ -202,15 +207,14 @@ fn estimate_defect(x: &Value) -> Option<String> {
     None
 }
 
-/// The version of an envelope's `detail`.
+/// The version of an envelope's `detail` that `export` writes.
+///
+/// Only v1 is written. The v1alpha1 and v1beta1 details, deprecated in 0.35,
+/// were removed from export in 1.0.0-rc.1; envelopes already written with
+/// them are still read by [`Envelope::validate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum DetailVersion {
-    /// The original detail (0.9). Deprecated in 0.35; removed no earlier
-    /// than 0.37 (see DEPRECATION.md).
-    V1Alpha1,
-    /// The 0.31 preview of v1. Deprecated in 0.35; same content as v1 under
-    /// the old spec name.
-    V1Beta1,
     /// The frozen detail (0.35): per-check evidence kind, claim, interval
     /// method, n, adjusted level, vacuity flags and evidence integrity.
     #[default]
@@ -218,13 +222,15 @@ pub enum DetailVersion {
 }
 
 impl DetailVersion {
-    /// Parses `v1`, `v1beta1` or `v1alpha1`.
+    /// Parses `v1`. The removed `v1beta1` and `v1alpha1` are refused with a
+    /// message naming the release that removed them.
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "v1" => Ok(Self::V1),
-            "v1beta1" => Ok(Self::V1Beta1),
-            "v1alpha1" => Ok(Self::V1Alpha1),
-            other => bail!("--detail must be v1, v1beta1 or v1alpha1, not {other:?}"),
+            "v1beta1" | "v1alpha1" => bail!(
+                "--detail {s} was removed in 1.0.0-rc.1 (deprecated since 0.35); use v1, the default. Envelopes already written with {s} are still read"
+            ),
+            other => bail!("--detail must be v1, not {other:?}"),
         }
     }
 
@@ -232,26 +238,6 @@ impl DetailVersion {
     pub fn spec(self) -> &'static str {
         match self {
             Self::V1 => DETAIL_SPEC_V1,
-            Self::V1Beta1 => DETAIL_SPEC_V1BETA1,
-            Self::V1Alpha1 => DETAIL_SPEC,
-        }
-    }
-
-    /// Whether the detail carries per-check evidence (v1 and v1beta1).
-    pub fn per_check_evidence(self) -> bool {
-        self != Self::V1Alpha1
-    }
-
-    /// The deprecation warning for an old detail version, if any.
-    pub fn deprecation(self) -> Option<&'static str> {
-        match self {
-            Self::V1 => None,
-            Self::V1Beta1 => Some(
-                "envelope detail v1beta1 is deprecated since 0.35 and will be removed no earlier than 0.37; use v1 (the default), which has the same content",
-            ),
-            Self::V1Alpha1 => Some(
-                "envelope detail v1alpha1 is deprecated since 0.35 and will be removed no earlier than 0.37; use v1 (the default)",
-            ),
         }
     }
 }
@@ -272,7 +258,7 @@ pub struct ExportOptions {
     pub repo: Option<PathBuf>,
     /// Extra files to bind (tests, contracts, eval sets).
     pub bind_files: Vec<PathBuf>,
-    /// Which detail to emit; v1 unless asked otherwise (0.35).
+    /// Which detail to emit (only v1 since 1.0.0-rc.1).
     pub detail: DetailVersion,
     /// Integrity of the exported report, when the caller checked it.
     pub integrity: Option<crate::accept::evidence::Integrity>,
@@ -421,10 +407,8 @@ pub fn from_acceptance_report(report: &AcceptanceReport, opts: &ExportOptions) -
     } else {
         verification(report, opts)?
     };
-    if opts.detail.per_check_evidence() {
-        beta_report_detail(&mut env, report, opts.integrity, opts.detail.spec());
-        env.validate()?;
-    }
+    beta_report_detail(&mut env, report, opts.integrity, opts.detail.spec());
+    env.validate()?;
     Ok(env)
 }
 
@@ -563,7 +547,25 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
         .map(|s| (s.path.clone(), s.digest.clone()))
         .collect();
     let binds = build_binds(opts, &recorded)?;
-    let status = verdict_status(c.verdict);
+    // The scored check is not the whole evaluation: a failing or
+    // inconclusive latency, cost or safety check, or a report whose own
+    // verdict is worse, makes the envelope no better (v1.0.0-rc.1).
+    let rank = |v: CheckVerdict| match v {
+        CheckVerdict::Pass => 0,
+        CheckVerdict::Info => 1,
+        CheckVerdict::Inconclusive => 2,
+        CheckVerdict::Fail => 3,
+    };
+    let status = verdict_status(
+        [
+            c.verdict,
+            crate::accept::evidence::overall_verdict(&report.checks),
+            report.verdict,
+        ]
+        .into_iter()
+        .max_by_key(|v| rank(*v))
+        .unwrap_or(CheckVerdict::Inconclusive),
+    );
 
     let mut model = Map::new();
     model.insert("name".into(), json!(report.subject.name));
@@ -891,8 +893,8 @@ pub fn from_decision(
     verify_key: Option<&Path>,
     opts: &ExportOptions,
 ) -> Result<Envelope> {
-    let mut env = from_decision_v1alpha1(decision, verify_key, opts)?;
-    if opts.detail.per_check_evidence() {
+    let mut env = decision_base(decision, verify_key, opts)?;
+    {
         if let Some(d) = env.detail.as_object_mut() {
             d.insert("spec".into(), json!(opts.detail.spec()));
             let adjustments: Vec<Value> = decision
@@ -938,7 +940,8 @@ pub fn from_decision(
     Ok(env)
 }
 
-fn from_decision_v1alpha1(
+/// The decision envelope without the v1 detail additions.
+fn decision_base(
     decision: &Decision,
     verify_key: Option<&Path>,
     opts: &ExportOptions,

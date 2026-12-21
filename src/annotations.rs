@@ -84,7 +84,7 @@ pub fn gitlab(findings: &[Finding], unanalyzed: &[(String, String)]) -> Value {
     for (path, why) in unanalyzed {
         issues.push(json!({
             "description": format!("not analysed: {why}"),
-            "check_name": "codeproof-unanalysed",
+            "check_name": "CP100",
             "fingerprint": fp(&["unanalysed", path]),
             "severity": "major",
             "location": {"path": path, "lines": {"begin": 1}},

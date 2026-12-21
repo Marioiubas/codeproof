@@ -588,6 +588,42 @@ fn js_assertions_at<'t>(
         }
     }
 
+    // `if (got !== want) throw new Error(...)`: a test that fails
+    // explicitly when its check does not hold. A throw outside any branch
+    // always fails and checks nothing.
+    if node.kind() == "throw_statement" {
+        let mut cur = ctx.links.parent(node);
+        let mut branched = false;
+        while let Some(p) = cur {
+            if p.id() == callback.id() {
+                if branched {
+                    return (count + 1, false);
+                }
+                break;
+            }
+            // A throw inside a nested function (a mock's implementation, a
+            // callback) fails only that function's caller, if it runs, even
+            // when it is inside a branch of that function.
+            if matches!(
+                p.kind(),
+                "function_expression"
+                    | "function"
+                    | "arrow_function"
+                    | "function_declaration"
+                    | "generator_function"
+                    | "generator_function_declaration"
+                    | "method_definition"
+                    | "class_body"
+            ) {
+                break;
+            }
+            if matches!(p.kind(), "if_statement" | "else_clause" | "switch_case") {
+                branched = true;
+            }
+            cur = ctx.links.parent(p);
+        }
+    }
+
     // Chai property assertions: `expect(x).to.be.true;` is a statement
     // with no call at its end.
     if node.kind() == "expression_statement"

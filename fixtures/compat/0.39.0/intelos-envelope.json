@@ -1,0 +1,225 @@
+{
+  "source": "codeproof",
+  "subject": "demo-auth",
+  "kind": "verification",
+  "status": "fail",
+  "title": "CodeProof acceptance: FAIL (3 pass, 4 fail, 0 inconclusive of 8 checks)",
+  "detail": {
+    "binds": {
+      "files": {
+        "/tmp/claude-0/s/360719680444/scratchpad/compat039/acceptance-report.json": "b3f4310d27de528f1a2c3b0b1f868ea39dfec8587872e11b0df5a626b4c1eedf",
+        "/tmp/claude-0/s/360719680444/scratchpad/compat039/verification-report.json": "060c8533033e51030b196930c6911c2684525a9319164e77de03f3fbb23baca1"
+      }
+    },
+    "check_counts": {
+      "fail": 4,
+      "inconclusive": 0,
+      "info": 1,
+      "pass": 3
+    },
+    "checks": [
+      {
+        "evidence_kind": "observed",
+        "id": "software.verification",
+        "measurements": {
+          "files_scanned": 6.0,
+          "test_cases_found": 5.0
+        },
+        "reasons": [
+          "Found 1 placeholder/mocked implementation(s) (max allowed: 0)",
+          "Found 1 skipped test(s) (max allowed: 0)",
+          "Found 4 weak/disconnected test finding(s) (max allowed: 0)",
+          "Requirement AUTH-03 (Expired session rejection) is Failed",
+          "Requirement AUTH-04 (Cross-tenant data isolation) is Failed",
+          "Requirement BOOK-01 (Concurrent booking prevention) is Failed",
+          "Configured min_mutation_score (80.0%) could not be verified because mutation testing was not executed"
+        ],
+        "status": "fail",
+        "title": "CodeProof verification of demo-auth"
+      },
+      {
+        "evidence_kind": "observed",
+        "id": "tests.suite",
+        "measurements": {
+          "duration_ms": 528.0,
+          "exit_code": 0.0,
+          "observed_failed": 0.0,
+          "observed_passed": 4.0
+        },
+        "status": "pass",
+        "title": "Test suite run"
+      },
+      {
+        "evidence_kind": "observed",
+        "id": "requirement.AUTH-01",
+        "measurements": {
+          "assertions": 4.0,
+          "evidence_level": 2.0,
+          "matched_tests": 1.0,
+          "surviving_mutants": 0.0
+        },
+        "status": "pass",
+        "title": "User registration"
+      },
+      {
+        "evidence_kind": "observed",
+        "id": "requirement.AUTH-02",
+        "measurements": {
+          "assertions": 3.0,
+          "evidence_level": 2.0,
+          "matched_tests": 1.0,
+          "surviving_mutants": 0.0
+        },
+        "status": "pass",
+        "title": "Password validation"
+      },
+      {
+        "evidence_kind": "observed",
+        "id": "requirement.AUTH-03",
+        "measurements": {
+          "assertions": 0.0,
+          "evidence_level": 0.0,
+          "matched_tests": 1.0,
+          "surviving_mutants": 0.0
+        },
+        "reasons": [
+          "Only 0 non-tautological assertion(s) found (required >= 1)"
+        ],
+        "status": "fail",
+        "title": "Expired session rejection"
+      },
+      {
+        "evidence_kind": "observed",
+        "id": "requirement.AUTH-04",
+        "measurements": {
+          "assertions": 0.0,
+          "evidence_level": 0.0,
+          "matched_tests": 1.0,
+          "surviving_mutants": 0.0
+        },
+        "reasons": [
+          "All mapped tests are skipped"
+        ],
+        "status": "fail",
+        "title": "Cross-tenant data isolation"
+      },
+      {
+        "evidence_kind": "observed",
+        "id": "requirement.BOOK-01",
+        "measurements": {
+          "assertions": 0.0,
+          "evidence_level": 0.0,
+          "matched_tests": 1.0,
+          "surviving_mutants": 0.0
+        },
+        "reasons": [
+          "Mapped source files contain blocker integrity findings"
+        ],
+        "status": "fail",
+        "title": "Concurrent booking prevention"
+      },
+      {
+        "evidence_kind": "static",
+        "id": "static.findings",
+        "measurements": {
+          "CP001": 1.0,
+          "CP002": 1.0,
+          "CP003": 2.0,
+          "CP004": 2.0,
+          "CP005": 0.0,
+          "CP006": 0.0,
+          "CP007": 0.0,
+          "CP008": 0.0,
+          "CP009": 0.0,
+          "CP010": 0.0,
+          "CP011": 0.0,
+          "CP012": 0.0,
+          "CP013": 0.0,
+          "CP014": 0.0,
+          "CP015": 0.0,
+          "CP016": 0.0,
+          "CP017": 0.0,
+          "total": 6.0
+        },
+        "status": "info",
+        "title": "Static analysis findings by rule"
+      }
+    ],
+    "evidence": [
+      {
+        "claim": "observed",
+        "id": "software.verification",
+        "kind": "observed",
+        "status": "fail",
+        "vacuous": false
+      },
+      {
+        "claim": "observed",
+        "id": "tests.suite",
+        "kind": "observed",
+        "status": "pass",
+        "vacuous": false
+      },
+      {
+        "claim": "observed",
+        "id": "requirement.AUTH-01",
+        "kind": "observed",
+        "status": "pass",
+        "vacuous": false
+      },
+      {
+        "claim": "observed",
+        "id": "requirement.AUTH-02",
+        "kind": "observed",
+        "status": "pass",
+        "vacuous": false
+      },
+      {
+        "claim": "observed",
+        "id": "requirement.AUTH-03",
+        "kind": "observed",
+        "status": "fail",
+        "vacuous": false
+      },
+      {
+        "claim": "observed",
+        "id": "requirement.AUTH-04",
+        "kind": "observed",
+        "status": "fail",
+        "vacuous": false
+      },
+      {
+        "claim": "observed",
+        "id": "requirement.BOOK-01",
+        "kind": "observed",
+        "status": "fail",
+        "vacuous": false
+      },
+      {
+        "claim": "static",
+        "id": "static.findings",
+        "kind": "static",
+        "status": "info",
+        "vacuous": false
+      }
+    ],
+    "generated_at": "2026-12-21T16:07:07.123840688Z",
+    "integrity": "unverified",
+    "limitations": [
+      "Integrity digest (`proof_hash`) uses `unsigned_sha256_integrity_only`; it detects accidental edits but is not a cryptographic signature.",
+      "Heuristic trust_score (0-100) is a weighted summary indicator, not a calibrated probability of software correctness.",
+      "AST-guided mutation testing cannot automatically distinguish semantically equivalent mutants from real test blind spots.",
+      "not bound to a git commit (no --repo): Intelligence OS cannot mark this record stale when the code changes"
+    ],
+    "run_id": "01492c4083e2a997e2b835e4200d9a712a2e055569bbcefeb16e896f08a2fa0a",
+    "schema_version": "1.0.0",
+    "spec": "intelligence.os/evidence/v1",
+    "subject": {
+      "kind": "software",
+      "name": "demo-auth",
+      "sha256": "1ff285423ae0176780d5f58976c3e5636eb4bed053d7c8deb85137b28bdf61a8",
+      "version": "2ff98ff2c3738aec1a29d2fb7b5504a5cd8e34b9"
+    },
+    "tool_version": "0.39.0"
+  }
+}

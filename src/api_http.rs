@@ -998,7 +998,13 @@ fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller:
     if let (Some(root), Some(err)) = (&cfg.root, resp.error.as_mut()) {
         err.message = hide_root(&err.message, root);
     }
-    let mut r = Reply::json(200, &serde_json::to_value(resp).unwrap_or(Value::Null));
+    let mut body = serde_json::to_value(resp).unwrap_or(Value::Null);
+    // A successful result names paths too (a report's `root_path`): the same
+    // rule applies to every string in it (rc.1 audit).
+    if let (Some(root), Some(result)) = (&cfg.root, body.get_mut("result")) {
+        hide_root_in(result, root);
+    }
+    let mut r = Reply::json(200, &body);
     r.headers.push((
         "Server-Timing",
         format!(
@@ -1008,6 +1014,21 @@ fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller:
         ),
     ));
     r
+}
+
+/// [`hide_root`] applied to every string in `v`.
+fn hide_root_in(v: &mut Value, root: &Path) {
+    match v {
+        Value::String(s) => {
+            let hidden = hide_root(s, root);
+            if hidden != *s {
+                *s = hidden;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|i| hide_root_in(i, root)),
+        Value::Object(map) => map.values_mut().for_each(|i| hide_root_in(i, root)),
+        _ => {}
+    }
 }
 
 /// Replaces every mention of `root` in `msg` (as configured and as resolved)

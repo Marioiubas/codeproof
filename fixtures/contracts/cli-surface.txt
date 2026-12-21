@@ -1,0 +1,615 @@
+codeproof api command
+codeproof api flag --allow-exec
+codeproof api flag --allow-remote
+codeproof api flag --analysis-timeout
+codeproof api flag --color
+codeproof api flag --listen
+codeproof api flag --max-connections
+codeproof api flag --oidc-audience
+codeproof api flag --oidc-issuer
+codeproof api flag --oidc-jwks
+codeproof api flag --oidc-tenant-claim
+codeproof api flag --otel-file
+codeproof api flag --per-ip
+codeproof api flag --queue
+codeproof api flag --root
+codeproof api flag --tenants
+codeproof api flag --token-env
+codeproof api flag --workers
+codeproof approve command
+codeproof approve flag --approved-by
+codeproof approve flag --color
+codeproof approve flag --diff
+codeproof approve flag --otel-file
+codeproof approve flag --output
+codeproof approve flag --policy
+codeproof approve flag --repo
+codeproof approve flag --sign-key
+codeproof approve flag --valid-for
+codeproof attest command
+codeproof attest eval-run argument <REPORT>
+codeproof attest eval-run command
+codeproof attest eval-run flag --color
+codeproof attest eval-run flag --key
+codeproof attest eval-run flag --otel-file
+codeproof attest eval-run flag --output
+codeproof attest eval-run flag --runner
+codeproof attest eval-run flag --seed
+codeproof attest flag --color
+codeproof attest flag --otel-file
+codeproof attest sign argument <FILE>
+codeproof attest sign command
+codeproof attest sign flag --color
+codeproof attest sign flag --key
+codeproof attest sign flag --otel-file
+codeproof attest sign flag --output
+codeproof attest sign flag --purpose
+codeproof attest sign flag --signer
+codeproof attest verify argument <FILE>
+codeproof attest verify command
+codeproof attest verify flag --attestation
+codeproof attest verify flag --color
+codeproof attest verify flag --key
+codeproof attest verify flag --otel-file
+codeproof attest verify flag --purpose
+codeproof attest verify-eval-run argument <REPORT>
+codeproof attest verify-eval-run command
+codeproof attest verify-eval-run flag --color
+codeproof attest verify-eval-run flag --envelope
+codeproof attest verify-eval-run flag --key
+codeproof attest verify-eval-run flag --otel-file
+codeproof audit append argument <LOG>
+codeproof audit append argument <RECORD>
+codeproof audit append command
+codeproof audit append flag --color
+codeproof audit append flag --kind
+codeproof audit append flag --otel-file
+codeproof audit checkpoint argument <LOG>
+codeproof audit checkpoint command
+codeproof audit checkpoint flag --color
+codeproof audit checkpoint flag --otel-file
+codeproof audit checkpoint flag --output
+codeproof audit checkpoint flag --sign-key
+codeproof audit command
+codeproof audit cosign argument <LOG>
+codeproof audit cosign command
+codeproof audit cosign flag --checkpoint
+codeproof audit cosign flag --color
+codeproof audit cosign flag --otel-file
+codeproof audit cosign flag --output
+codeproof audit cosign flag --previous
+codeproof audit cosign flag --sign-key
+codeproof audit export argument <LOG>
+codeproof audit export command
+codeproof audit export flag --color
+codeproof audit export flag --format
+codeproof audit export flag --otel-file
+codeproof audit export flag --output
+codeproof audit flag --color
+codeproof audit flag --otel-file
+codeproof audit verify-log argument <LOG>
+codeproof audit verify-log command
+codeproof audit verify-log flag --checkpoint
+codeproof audit verify-log flag --color
+codeproof audit verify-log flag --key
+codeproof audit verify-log flag --keyring
+codeproof audit verify-log flag --otel-file
+codeproof audit verify-log flag --revoked
+codeproof audit verify-log flag --witness-key
+codeproof audit verify-log flag --witnesses
+codeproof bench command
+codeproof bench flag --check
+codeproof bench flag --color
+codeproof bench flag --corpus
+codeproof bench flag --files
+codeproof bench flag --format
+codeproof bench flag --generate
+codeproof bench flag --jobs
+codeproof bench flag --otel-file
+codeproof bench flag --output
+codeproof bench flag --perf
+codeproof bench flag --suite
+codeproof check-decision argument <DECISION>
+codeproof check-decision command
+codeproof check-decision flag --color
+codeproof check-decision flag --keyring
+codeproof check-decision flag --log
+codeproof check-decision flag --otel-file
+codeproof check-decision flag --revoked
+codeproof check-decision flag --verify-key
+codeproof check-proof argument [PATH]
+codeproof check-proof command
+codeproof check-proof flag --artifact
+codeproof check-proof flag --color
+codeproof check-proof flag --config
+codeproof check-proof flag --format
+codeproof check-proof flag --otel-file
+codeproof check-proof flag --require-signature
+codeproof check-proof flag --require-verdict
+codeproof check-proof flag --verify-key
+codeproof command
+codeproof compare argument <BASELINE>
+codeproof compare argument <CURRENT>
+codeproof compare command
+codeproof compare flag --color
+codeproof compare flag --format
+codeproof compare flag --otel-file
+codeproof compare flag --output
+codeproof discover argument [PATH]
+codeproof discover command
+codeproof discover flag --color
+codeproof discover flag --config
+codeproof discover flag --force
+codeproof discover flag --format
+codeproof discover flag --otel-file
+codeproof discover flag --write
+codeproof doctor argument [PATH]
+codeproof doctor command
+codeproof doctor flag --color
+codeproof doctor flag --format
+codeproof doctor flag --otel-file
+codeproof eval agent command
+codeproof eval agent flag --color
+codeproof eval agent flag --contracts
+codeproof eval agent flag --otel-file
+codeproof eval agent flag --output
+codeproof eval agent flag --traces
+codeproof eval command
+codeproof eval compare command
+codeproof eval compare flag --baseline
+codeproof eval compare flag --baseline-name
+codeproof eval compare flag --color
+codeproof eval compare flag --confidence
+codeproof eval compare flag --dataset
+codeproof eval compare flag --location
+codeproof eval compare flag --max-regression
+codeproof eval compare flag --min-discordant
+codeproof eval compare flag --min-samples
+codeproof eval compare flag --model
+codeproof eval compare flag --model-file
+codeproof eval compare flag --model-version
+codeproof eval compare flag --otel-file
+codeproof eval compare flag --output
+codeproof eval compare flag --predictions
+codeproof eval compare flag --provider
+codeproof eval compare flag --scorer
+codeproof eval compare flag --seed
+codeproof eval compare flag --split
+codeproof eval compare flag --task
+codeproof eval compare flag --tolerance
+codeproof eval dataset command
+codeproof eval dataset flag --against
+codeproof eval dataset flag --color
+codeproof eval dataset flag --corpus-embeddings
+codeproof eval dataset flag --dataset
+codeproof eval dataset flag --embeddings
+codeproof eval dataset flag --manifest
+codeproof eval dataset flag --max-overlap
+codeproof eval dataset flag --max-semantic-overlap
+codeproof eval dataset flag --ngram
+codeproof eval dataset flag --otel-file
+codeproof eval dataset flag --output
+codeproof eval dataset flag --similarity
+codeproof eval flag --color
+codeproof eval flag --otel-file
+codeproof eval judge command
+codeproof eval judge flag --color
+codeproof eval judge flag --human
+codeproof eval judge flag --human-attestation
+codeproof eval judge flag --judge
+codeproof eval judge flag --min-agreement
+codeproof eval judge flag --min-calibration-n
+codeproof eval judge flag --model
+codeproof eval judge flag --name
+codeproof eval judge flag --otel-file
+codeproof eval judge flag --output
+codeproof eval judge flag --pass-label
+codeproof eval judge flag --prompt
+codeproof eval judge flag --queue
+codeproof eval judge flag --reviewer-key
+codeproof eval judge flag --rubric
+codeproof eval judge flag --subject
+codeproof eval model command
+codeproof eval model flag --api-key-env
+codeproof eval model flag --color
+codeproof eval model flag --confidence
+codeproof eval model flag --dataset
+codeproof eval model flag --endpoint
+codeproof eval model flag --endpoint-model
+codeproof eval model flag --location
+codeproof eval model flag --max-tokens
+codeproof eval model flag --min-samples
+codeproof eval model flag --min-score
+codeproof eval model flag --min-slice-n
+codeproof eval model flag --model
+codeproof eval model flag --model-file
+codeproof eval model flag --model-version
+codeproof eval model flag --otel-file
+codeproof eval model flag --output
+codeproof eval model flag --predictions
+codeproof eval model flag --provider
+codeproof eval model flag --request-timeout
+codeproof eval model flag --runner
+codeproof eval model flag --sampling-seed
+codeproof eval model flag --scorer
+codeproof eval model flag --slice-by
+codeproof eval model flag --split
+codeproof eval model flag --system
+codeproof eval model flag --task
+codeproof eval model flag --temperature
+codeproof eval model flag --tolerance
+codeproof eval model flag --usd-per-mtok-in
+codeproof eval model flag --usd-per-mtok-out
+codeproof eval perturb command
+codeproof eval perturb flag --color
+codeproof eval perturb flag --dataset
+codeproof eval perturb flag --near-miss-confidence
+codeproof eval perturb flag --otel-file
+codeproof eval perturb flag --output
+codeproof eval perturb flag --perturbation
+codeproof eval perturb flag --predictions
+codeproof eval perturb flag --scorer
+codeproof eval perturb flag --tolerance
+codeproof eval promote command
+codeproof eval promote flag --attestation
+codeproof eval promote flag --color
+codeproof eval promote flag --golden
+codeproof eval promote flag --otel-file
+codeproof eval promote flag --reviewed
+codeproof eval promote flag --reviewer-key
+codeproof eval sample-size command
+codeproof eval sample-size flag --color
+codeproof eval sample-size flag --confidence
+codeproof eval sample-size flag --margin
+codeproof eval sample-size flag --otel-file
+codeproof eval sample-size flag --p
+codeproof eval trials command
+codeproof eval trials flag --color
+codeproof eval trials flag --confidence
+codeproof eval trials flag --dataset
+codeproof eval trials flag --location
+codeproof eval trials flag --min-samples
+codeproof eval trials flag --min-score
+codeproof eval trials flag --model
+codeproof eval trials flag --model-file
+codeproof eval trials flag --model-version
+codeproof eval trials flag --otel-file
+codeproof eval trials flag --output
+codeproof eval trials flag --predictions
+codeproof eval trials flag --provider
+codeproof eval trials flag --scorer
+codeproof eval trials flag --seed
+codeproof eval trials flag --split
+codeproof eval trials flag --task
+codeproof eval trials flag --tolerance
+codeproof evidence command
+codeproof evidence flag --color
+codeproof evidence flag --from
+codeproof evidence flag --otel-file
+codeproof evidence flag --output
+codeproof explain argument <RULE>
+codeproof explain command
+codeproof explain flag --color
+codeproof explain flag --otel-file
+codeproof export command
+codeproof export flag --color
+codeproof export flag --otel-file
+codeproof export intelos command
+codeproof export intelos flag --bind
+codeproof export intelos flag --color
+codeproof export intelos flag --decision
+codeproof export intelos flag --detail
+codeproof export intelos flag --evidence-key
+codeproof export intelos flag --from
+codeproof export intelos flag --otel-file
+codeproof export intelos flag --output
+codeproof export intelos flag --repo
+codeproof export intelos flag --subject
+codeproof export intelos flag --task
+codeproof export intelos flag --verify-key
+codeproof flag --color
+codeproof flag --otel-file
+codeproof fleet command
+codeproof fleet flag --color
+codeproof fleet flag --otel-file
+codeproof fleet report command
+codeproof fleet report flag --color
+codeproof fleet report flag --evidence-key
+codeproof fleet report flag --format
+codeproof fleet report flag --log
+codeproof fleet report flag --otel-file
+codeproof fleet report flag --output
+codeproof fleet report flag --repos
+codeproof gate command
+codeproof gate flag --approval
+codeproof gate flag --approver-key
+codeproof gate flag --base-policy
+codeproof gate flag --changed-files
+codeproof gate flag --color
+codeproof gate flag --decision-out
+codeproof gate flag --diff
+codeproof gate flag --evidence-key
+codeproof gate flag --format
+codeproof gate flag --keyring
+codeproof gate flag --layer-key
+codeproof gate flag --layer-key-for
+codeproof gate flag --log
+codeproof gate flag --log-checkpoint
+codeproof gate flag --log-key
+codeproof gate flag --min-layer-version
+codeproof gate flag --otel-file
+codeproof gate flag --policy
+codeproof gate flag --policy-digest
+codeproof gate flag --repo
+codeproof gate flag --report
+codeproof gate flag --revoked
+codeproof gate flag --sign-key
+codeproof golden check command
+codeproof golden check flag --color
+codeproof golden check flag --lock
+codeproof golden check flag --otel-file
+codeproof golden check flag --output
+codeproof golden command
+codeproof golden flag --color
+codeproof golden flag --otel-file
+codeproof golden lock argument <FILES>...
+codeproof golden lock command
+codeproof golden lock flag --color
+codeproof golden lock flag --lock
+codeproof golden lock flag --name
+codeproof golden lock flag --otel-file
+codeproof impact argument [PATH]
+codeproof impact command
+codeproof impact flag --base
+codeproof impact flag --color
+codeproof impact flag --format
+codeproof impact flag --jobs
+codeproof impact flag --otel-file
+codeproof import aegisq argument <FILE>
+codeproof import aegisq command
+codeproof import aegisq flag --color
+codeproof import aegisq flag --max-age-days
+codeproof import aegisq flag --otel-file
+codeproof import aegisq flag --output
+codeproof import aegisq flag --per-finding
+codeproof import aegisq flag --strict
+codeproof import command
+codeproof import flag --color
+codeproof import flag --otel-file
+codeproof import formal argument <FILE>
+codeproof import formal command
+codeproof import formal flag --color
+codeproof import formal flag --name
+codeproof import formal flag --otel-file
+codeproof import formal flag --output
+codeproof import formal flag --spec
+codeproof import formal flag --subject
+codeproof import formal flag --tool
+codeproof import kyverno argument <FILE>
+codeproof import kyverno command
+codeproof import kyverno flag --color
+codeproof import kyverno flag --evidence
+codeproof import kyverno flag --otel-file
+codeproof import kyverno flag --output
+codeproof import kyverno flag --subject
+codeproof import opa argument <FILE>
+codeproof import opa command
+codeproof import opa flag --color
+codeproof import opa flag --evidence
+codeproof import opa flag --otel-file
+codeproof import opa flag --output
+codeproof import opa flag --subject
+codeproof import otel argument <FILE>
+codeproof import otel command
+codeproof import otel flag --color
+codeproof import otel flag --otel-file
+codeproof import otel flag --output
+codeproof index argument [PATH]
+codeproof index command
+codeproof index flag --color
+codeproof index flag --format
+codeproof index flag --jobs
+codeproof index flag --otel-file
+codeproof infra command
+codeproof infra flag --color
+codeproof infra flag --otel-file
+codeproof infra manifests argument <MANIFEST>
+codeproof infra manifests command
+codeproof infra manifests flag --allow-open-port
+codeproof infra manifests flag --color
+codeproof infra manifests flag --live
+codeproof infra manifests flag --name
+codeproof infra manifests flag --otel-file
+codeproof infra manifests flag --output
+codeproof infra manifests flag --require-digest
+codeproof infra manifests flag --skip
+codeproof infra probe command
+codeproof infra probe flag --color
+codeproof infra probe flag --otel-file
+codeproof infra probe flag --output
+codeproof infra probe flag --probes
+codeproof init argument [PATH]
+codeproof init command
+codeproof init flag --color
+codeproof init flag --force
+codeproof init flag --otel-file
+codeproof keygen command
+codeproof keygen flag --color
+codeproof keygen flag --otel-file
+codeproof keygen flag --out-dir
+codeproof lsp command
+codeproof lsp flag --color
+codeproof lsp flag --otel-file
+codeproof mcp command
+codeproof mcp flag --allow-exec
+codeproof mcp flag --allow-root
+codeproof mcp flag --color
+codeproof mcp flag --otel-file
+codeproof monitor command
+codeproof monitor flag --baseline
+codeproof monitor flag --color
+codeproof monitor flag --confidence
+codeproof monitor flag --current
+codeproof monitor flag --incident
+codeproof monitor flag --look
+codeproof monitor flag --max-drop
+codeproof monitor flag --otel-file
+codeproof monitor flag --output
+codeproof mutate argument [PATH]
+codeproof mutate command
+codeproof mutate flag --color
+codeproof mutate flag --config
+codeproof mutate flag --container-image
+codeproof mutate flag --container-runtime
+codeproof mutate flag --diff
+codeproof mutate flag --exec-mode
+codeproof mutate flag --filter
+codeproof mutate flag --format
+codeproof mutate flag --full-suite
+codeproof mutate flag --jobs
+codeproof mutate flag --max-mutants
+codeproof mutate flag --no-cache
+codeproof mutate flag --no-impact-scope
+codeproof mutate flag --otel-file
+codeproof mutate flag --output
+codeproof pack build argument <DIR>
+codeproof pack build command
+codeproof pack build flag --color
+codeproof pack build flag --otel-file
+codeproof pack build flag --output
+codeproof pack command
+codeproof pack flag --color
+codeproof pack flag --otel-file
+codeproof pack index argument <DIR>
+codeproof pack index command
+codeproof pack index flag --color
+codeproof pack index flag --name
+codeproof pack index flag --otel-file
+codeproof pack index flag --output
+codeproof pack install argument <SPEC>
+codeproof pack install command
+codeproof pack install flag --accept-any-licence
+codeproof pack install flag --allow-licence
+codeproof pack install flag --color
+codeproof pack install flag --index
+codeproof pack install flag --otel-file
+codeproof pack install flag --root
+codeproof pack install flag --trust
+codeproof pack search argument [QUERY]
+codeproof pack search command
+codeproof pack search flag --color
+codeproof pack search flag --index
+codeproof pack search flag --otel-file
+codeproof pack sign argument <BUNDLE>
+codeproof pack sign command
+codeproof pack sign flag --color
+codeproof pack sign flag --key
+codeproof pack sign flag --otel-file
+codeproof pack sign flag --publisher
+codeproof pack verify command
+codeproof pack verify flag --allow-licence
+codeproof pack verify flag --color
+codeproof pack verify flag --otel-file
+codeproof pack verify flag --output
+codeproof pack verify flag --root
+codeproof pack verify flag --trust
+codeproof policy command
+codeproof policy flag --color
+codeproof policy flag --otel-file
+codeproof policy resolve argument <LAYERS>...
+codeproof policy resolve command
+codeproof policy resolve flag --color
+codeproof policy resolve flag --layer-key
+codeproof policy resolve flag --otel-file
+codeproof policy resolve flag --output
+codeproof remediation command
+codeproof remediation flag --color
+codeproof remediation flag --fresh
+codeproof remediation flag --gate-key
+codeproof remediation flag --original
+codeproof remediation flag --otel-file
+codeproof remediation flag --output
+codeproof remediation flag --proposer-key
+codeproof remote argument [ROOT]
+codeproof remote command
+codeproof remote flag --cmesh
+codeproof remote flag --color
+codeproof remote flag --command
+codeproof remote flag --deadline
+codeproof remote flag --otel-file
+codeproof remote flag --output
+codeproof remote flag --require
+codeproof remote flag --timeout
+codeproof render command
+codeproof render flag --color
+codeproof render flag --format
+codeproof render flag --from
+codeproof render flag --otel-file
+codeproof render flag --output
+codeproof rules command
+codeproof rules flag --check
+codeproof rules flag --color
+codeproof rules flag --format
+codeproof rules flag --otel-file
+codeproof rules flag --sync-docs
+codeproof scan argument [PATH]
+codeproof scan command
+codeproof scan flag --color
+codeproof scan flag --config
+codeproof scan flag --diff
+codeproof scan flag --fail-on
+codeproof scan flag --format
+codeproof scan flag --jobs
+codeproof scan flag --no-cache
+codeproof scan flag --otel-file
+codeproof scan flag --output
+codeproof schema argument [NAME]
+codeproof schema command
+codeproof schema flag --check
+codeproof schema flag --color
+codeproof schema flag --list
+codeproof schema flag --otel-file
+codeproof schema flag --write
+codeproof seal argument <REPORT>
+codeproof seal command
+codeproof seal flag --color
+codeproof seal flag --otel-file
+codeproof seal flag --output
+codeproof seal flag --sign-key
+codeproof verify argument [PATH]
+codeproof verify command
+codeproof verify flag --affected
+codeproof verify flag --allow-remote-contracts
+codeproof verify flag --baseline
+codeproof verify flag --collect-coverage
+codeproof verify flag --color
+codeproof verify flag --config
+codeproof verify flag --container-image
+codeproof verify flag --container-runtime
+codeproof verify flag --contract-base-url
+codeproof verify flag --coverage
+codeproof verify flag --diff
+codeproof verify flag --exec-mode
+codeproof verify flag --filter
+codeproof verify flag --format
+codeproof verify flag --full-suite
+codeproof verify flag --jobs
+codeproof verify flag --max-mutants
+codeproof verify flag --mutate
+codeproof verify flag --no-artifact
+codeproof verify flag --no-cache
+codeproof verify flag --no-impact-scope
+codeproof verify flag --otel-file
+codeproof verify flag --output
+codeproof verify flag --run-contracts
+codeproof verify flag --sign-key
+codeproof verify flag --skip-tests
+codeproof watch argument [PATH]
+codeproof watch command
+codeproof watch flag --color
+codeproof watch flag --config
+codeproof watch flag --interval
+codeproof watch flag --max-cycles
+codeproof watch flag --max-mutants
+codeproof watch flag --mutate
+codeproof watch flag --otel-file

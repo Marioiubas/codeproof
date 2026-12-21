@@ -64,9 +64,9 @@ pub struct IntelosArgs {
     /// Public key the decision signature must verify against
     #[arg(long, requires = "decision")]
     pub verify_key: Option<PathBuf>,
-    /// Detail version: v1 (default: evidence kind, claim, interval method,
-    /// n, adjusted level, vacuity and integrity per check), or the
-    /// deprecated v1beta1 (the same under its preview name) and v1alpha1
+    /// Detail version: v1, the only one written since 1.0.0-rc.1 (evidence
+    /// kind, claim, interval method, n, adjusted level, vacuity and
+    /// integrity per check)
     #[arg(long, default_value = "v1")]
     pub detail: String,
     /// Public key a sealed report's signature is checked against (the
@@ -105,9 +105,11 @@ pub struct GateArgs {
     /// Public key that must have signed the approval
     #[arg(long)]
     pub approver_key: Option<PathBuf>,
-    /// Public key evidence reports must be signed with: each report's seal
-    /// (or a verification report's proof_hash) is checked against it, and
-    /// recorded as signed, sealed, unverified or broken in the decision
+    /// Public key each report's signature is checked against: a report's
+    /// seal (or a verification report's proof_hash) signed by it is graded
+    /// signed; one signed by another key, or unsigned, is graded sealed. Only
+    /// a policy with require_signed_evidence makes a signature by this key
+    /// mandatory
     #[arg(long)]
     pub evidence_key: Option<PathBuf>,
     /// Sign the decision record with this Ed25519 private key
@@ -445,7 +447,9 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     let mut reports = Vec::with_capacity(a.reports.len());
     let mut evidence = Vec::with_capacity(a.reports.len());
     for r in &a.reports {
-        let (report, integrity) = load_report_checked(r, a.evidence_key.as_deref())?;
+        let (mut report, mut integrity) = load_report_checked(r, a.evidence_key.as_deref())?;
+        // Evidence about this repository must be about its HEAD.
+        gate::check_evidence_freshness(r, &mut report, &mut integrity, &a.repo)?;
         reports.push(report);
         evidence.push(integrity);
     }
@@ -739,17 +743,13 @@ pub fn run_export(t: ExportTarget) -> Result<ExitCode> {
         detail: intelos::DetailVersion::parse(&a.detail)?,
         integrity: None,
     };
-    if let Some(warning) = opts.detail.deprecation() {
-        eprintln!("warning: {warning}");
-    }
     let env = match (&a.from, &a.decision) {
-        (Some(from), _) if opts.detail.per_check_evidence() => {
+        (Some(from), _) => {
             let (report, integrity) =
                 codeproof::accept::evidence::load_report_checked(from, a.evidence_key.as_deref())?;
             opts.integrity = Some(integrity.integrity);
             intelos::from_acceptance_report(&report, &opts)?
         }
-        (Some(from), _) => intelos::from_acceptance_report(&load_any_report(from)?, &opts)?,
         (None, Some(path)) => {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read {}", path.display()))?;
@@ -2374,7 +2374,8 @@ pub enum AuditCommand {
         /// Public key the checkpoint must be signed with
         #[arg(long)]
         key: Option<PathBuf>,
-        /// Key revocation list: a checkpoint signed by a revoked key fails
+        /// Key revocation list: a checkpoint, witness or logged record
+        /// signed by (or relying on) a revoked key fails
         #[arg(long)]
         revoked: Option<PathBuf>,
         /// Public key of a trusted witness; repeatable
@@ -2514,6 +2515,31 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                     witnesses,
                 },
             )?;
+            if v.valid
+                && let Some(p) = &revoked
+            {
+                // Every logged record, not just the checkpoint: a decision,
+                // approval or policy signed by (or relying on) a revoked key
+                // is not trusted, whenever it was logged (v1.0.0-rc.1).
+                let list = keys::RevocationList::load(p)?;
+                for e in translog::read(&log)?
+                    .iter()
+                    .filter(|e| e.kind != "revocation")
+                {
+                    let r: serde_json::Value =
+                        serde_json::from_str(&e.record).unwrap_or(serde_json::Value::Null);
+                    if let Some((what, id)) = translog::signing_keys(&r)
+                        .into_iter()
+                        .find(|(_, id)| list.is_revoked(id))
+                    {
+                        println!(
+                            "INVALID: entry {} ({}) relies on revoked key {id} ({what})",
+                            e.seq, e.kind
+                        );
+                        return Ok(ExitCode::from(1));
+                    }
+                }
+            }
             if v.valid {
                 println!(
                     "VALID: {} entries{}",

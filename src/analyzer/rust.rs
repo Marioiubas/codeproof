@@ -1,7 +1,7 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
-use crate::walk::{Links, Visit};
+use crate::walk::Links;
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -416,11 +416,64 @@ fn count_test_assertions_and_tautologies(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
-    crate::walk::preorder(body, |node, _| {
+    // Whether the node is in the body of a branch (a `match` arm, the block
+    // of an `if` or its `else`, the `else` block of a `let ... else`): a
+    // `panic!` there fails the test when its check does not hold, and is
+    // its oracle. A condition, a `let` initialiser and a closure or nested
+    // function are not branch bodies: a panic there checks nothing (it is
+    // caught, runs on another thread, or never runs).
+    #[derive(Clone, Copy)]
+    struct Ctx {
+        branched: bool,
+        /// Inside a closure, nested function or async block: nothing below
+        /// fails the test itself, however it branches.
+        nested: bool,
+        /// The children of the parent that are branch bodies.
+        bodies: [Option<usize>; 2],
+    }
+    let top = Ctx {
+        branched: false,
+        nested: false,
+        bodies: [None, None],
+    };
+    crate::walk::preorder_with(body, top, |node, ctx| {
+        let nested = ctx.nested
+            || matches!(
+                node.kind(),
+                "closure_expression" | "function_item" | "async_block"
+            );
+        let here = !nested
+            && (node.kind() == "match_arm"
+                || ctx.branched
+                || ctx.bodies.contains(&Some(node.id())));
         count += assertions_at(node, source, file, fn_name, h, out);
-        Visit::Descend
+        if here && is_failing_macro(node, source) {
+            count += 1;
+        }
+        let field = |f: &str| node.child_by_field_name(f).map(|c| c.id());
+        let bodies = match node.kind() {
+            "if_expression" => [field("consequence"), field("alternative")],
+            "let_declaration" => [field("alternative"), None],
+            // `else { .. }` or `else if ..`: its child is the branch body.
+            "else_clause" => [node.named_child(0).map(|c| c.id()), None],
+            _ => [None, None],
+        };
+        Some(Ctx {
+            branched: here,
+            nested,
+            bodies,
+        })
     });
     count
+}
+
+/// `panic!(...)`, `unreachable!(...)`.
+fn is_failing_macro(node: Node<'_>, source: &str) -> bool {
+    node.kind() == "macro_invocation"
+        && node.child_by_field_name("macro").is_some_and(|m| {
+            let m = node_text(m, source).trim();
+            matches!(m.rsplit("::").next().unwrap_or(m), "panic" | "unreachable")
+        })
 }
 
 /// The assertions `node` itself makes (its descendants are counted

@@ -30,8 +30,11 @@ fn compute_quality_metrics_inner(
     };
 
     let mut all_functions = Vec::new();
+    let declared_tests = crate::analyzer::declared_test_modules(files);
     for file in files {
-        if Language::is_test_file(Path::new(&file.rel_path)) {
+        if Language::is_test_file(Path::new(&file.rel_path))
+            || declared_tests.contains(&file.rel_path)
+        {
             continue;
         }
         let Ok(tree) = crate::analyzer::parse_guarded(file.language, &file.source) else {

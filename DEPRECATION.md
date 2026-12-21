@@ -30,8 +30,11 @@ contracts, and they change only in the ways this page allows.
    artifact version it ever wrote within the current major format, and
    refuses a newer or unknown format with a message naming that version.
    It never guesses at a format it does not know. The suite tests one
-   artifact of every kind written by every release since 0.23
-   (`fixtures/compat/`).
+   artifact of every kind written by releases 0.23, 0.27, 0.31 to 0.35
+   and 0.39 (`fixtures/compat/`), each made by that release's own binary.
+   There is no fixture from 0.24 to 0.26, 0.28 to 0.30 or 0.36 to 0.38,
+   and none of a verification report older than 0.23: those formats are
+   covered only by the schema version each artifact names.
 4. **Formats change only with their version.** Any change to a format, even
    a new optional field, gets a new version: several formats are sealed by a
    digest over their known fields, and several reject unknown fields, so an
@@ -46,13 +49,17 @@ contracts, and they change only in the ways this page allows.
 
 ## Current deprecations
 
-| What | Deprecated in | Removed no earlier than | Use instead |
-|---|---|---|---|
-| `export intelos --detail v1alpha1` (`detail.spec` = `intelligence.os/evidence/v1alpha1`) | 0.35 | 0.37 | `--detail v1`, the default |
-| `export intelos --detail v1beta1` (`detail.spec` = `intelligence.os/evidence/v1beta1`) | 0.35 | 0.37 | `--detail v1`, the default: the same content under its final name |
+None.
+
+## Removed
+
+| What | Deprecated in | Removed no earlier than | Removed in | Use instead |
+|---|---|---|---|---|
+| `export intelos --detail v1alpha1` (`detail.spec` = `intelligence.os/evidence/v1alpha1`) | 0.35 | 0.37 | 1.0.0-rc.1 | `--detail v1`, the default |
+| `export intelos --detail v1beta1` (`detail.spec` = `intelligence.os/evidence/v1beta1`) | 0.35 | 0.37 | 1.0.0-rc.1 | `--detail v1`, the default: the same content under its final name |
 
 Envelopes already written with either detail version remain readable
-(`Envelope::validate` accepts them) after the export options are removed.
+(`Envelope::validate` accepts them); only writing them was removed.
 
 Outputs without a schema yet, and so not covered by rule 3: the workspace
 report (`verify --format json` at a workspace root), attestations, the pack

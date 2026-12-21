@@ -1,0 +1,77 @@
+{
+  "source": "codeproof",
+  "subject": "release:demo-auth@2ff98ff2c3738aec1a29d2fb7b5504a5cd8e34b9",
+  "kind": "release_policy",
+  "status": "inconclusive",
+  "title": "CodeProof gate: ACCEPT under policy compat v1.0.0 (exported as inconclusive: policy digest not pinned)",
+  "detail": {
+    "binds": {
+      "files": {
+        "/tmp/claude-0/s/360719680444/scratchpad/compat039/acceptance-report.json": "b3f4310d27de528f1a2c3b0b1f868ea39dfec8587872e11b0df5a626b4c1eedf",
+        "/tmp/claude-0/s/360719680444/scratchpad/compat039/policy.toml": "a6112d7d3d6097809892d8fa23232fbd1f1a8a27000912c7238e16a6315b6ae6",
+        "/tmp/claude-0/s/360719680444/scratchpad/compat039/verification-report.json": "060c8533033e51030b196930c6911c2684525a9319164e77de03f3fbb23baca1"
+      }
+    },
+    "checks": [
+      {
+        "evidence": [
+          "tests.suite"
+        ],
+        "reasons": [],
+        "requirement": "suite",
+        "status": "pass"
+      }
+    ],
+    "decision": "ACCEPT",
+    "decision_sha256": "009eb72a53d15b2f2f1bb5714c34a33d9e20c0d2bce9b7bc8b57d1277b2dd711",
+    "evidence_integrity": [
+      {
+        "digest": "sha256:b3f4310d27de528f1a2c3b0b1f868ea39dfec8587872e11b0df5a626b4c1eedf",
+        "integrity": "unverified",
+        "path": "/tmp/claude-0/s/360719680444/scratchpad/compat039/acceptance-report.json"
+      }
+    ],
+    "generated_at": "2026-12-21T16:07:07.225005756Z",
+    "limitations": [
+      "policy digest was not pinned (--policy-digest): the policy file is trusted as found",
+      "/tmp/claude-0/s/360719680444/scratchpad/compat039/acceptance-report.json is unverified: the acceptance report carries no seal (`codeproof accept seal`)",
+      "not bound to a git commit (no --repo): Intelligence OS cannot mark this record stale when the code changes",
+      "the decision signature was not verified at export (no --verify-key); Intelligence OS does not verify it"
+    ],
+    "multiplicity": [],
+    "policy": {
+      "id": "compat",
+      "sha256": "a6112d7d3d6097809892d8fa23232fbd1f1a8a27000912c7238e16a6315b6ae6",
+      "version": "1.0.0"
+    },
+    "protection": {
+      "approved_by": "reviewer",
+      "approver_key_id": "b3c3854657ed6dd1",
+      "changed_paths_checked": true,
+      "changed_paths_from": "diff:HEAD~1",
+      "outcome": "satisfied",
+      "policy_digest_pinned": false,
+      "protected_changes": [
+        "golden/data.txt"
+      ]
+    },
+    "run_id": "009eb72a53d15b2f2f1bb5714c34a33d9e20c0d2bce9b7bc8b57d1277b2dd711",
+    "schema_version": "1.0.0",
+    "signature": {
+      "algorithm": "ed25519",
+      "key_id": "edd691360ba133be",
+      "signature_hex": "f49781f1675449325f238f46acd61a9e488e65c2978784b477910132f7664731f61dbb8b7ec9b9d684baa35df3c141f909ba43a46d0a263e1dc3e931d67dc002",
+      "verified_at_export": false
+    },
+    "spec": "intelligence.os/evidence/v1",
+    "subjects": [
+      {
+        "kind": "software",
+        "name": "demo-auth",
+        "sha256": "1ff285423ae0176780d5f58976c3e5636eb4bed053d7c8deb85137b28bdf61a8",
+        "version": "2ff98ff2c3738aec1a29d2fb7b5504a5cd8e34b9"
+      }
+    ],
+    "tool_version": "0.39.0"
+  }
+}

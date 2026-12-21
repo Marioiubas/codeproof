@@ -242,7 +242,7 @@ pub struct AcceptanceReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
     /// Digest of the report as written, and optionally a signature over it
-    /// (`codeproof accept seal`). Reports without one are unverified.
+    /// (`codeproof seal`). Reports without one are unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal: Option<ReportSeal>,
 }
@@ -416,10 +416,90 @@ pub fn claims_proof(s: &str) -> bool {
         .any(|w| PROOF_WORDS.iter().any(|p| w.eq_ignore_ascii_case(p)))
 }
 
+/// Characters that render as nothing (format controls, fillers, variation
+/// selectors, tag characters) or only decorate the letter before them
+/// (combining marks): a forger can put them inside a word without changing
+/// how it reads, so they are removed before a word is judged.
+fn is_invisible_or_mark(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
+        | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FEFF}' | '\u{FFA0}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}'
+        | '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}'
+        | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}'
+        | '\u{FE20}'..='\u{FE2F}')
+}
+
+/// Whether the word `w` (invisibles removed, look-alikes folded) could be
+/// `target` spelt with letters outside ASCII that no fold list names
+/// (mathematical letters, small capitals, letter-like symbols): it has a
+/// character outside ASCII, about as many characters as `target` (one more
+/// or fewer, for an invisible no list names), and its ASCII letters appear
+/// in `target` in the same order. `région` is not `claim`, and `Île` is not
+/// `proof`; `c\u{217C}aim` is `claim`.
+fn could_spell(w: &str, target: &str) -> bool {
+    if w.is_ascii() {
+        return false;
+    }
+    let n = w.chars().count();
+    if n + 1 < target.len() || n > target.len() + 1 {
+        return false;
+    }
+    let mut t = target.chars();
+    w.chars()
+        .filter(char::is_ascii_alphabetic)
+        .all(|c| t.any(|x| x.eq_ignore_ascii_case(&c)))
+}
+
+fn clean(s: &str) -> String {
+    fold_lookalikes(
+        &s.chars()
+            .filter(|c| !is_invisible_or_mark(*c))
+            .collect::<String>(),
+    )
+}
+
 /// Whether an attribute key names a claim: `claim` in any case, ignoring
-/// surrounding blanks and look-alike letters.
+/// surrounding blanks, invisible characters and look-alike letters; any key
+/// whose ASCII letters alone spell `claim`; and any key that could be
+/// `claim` spelt in letters outside ASCII ([`could_spell`]). Other keys with
+/// characters outside ASCII (`région`) are ordinary attributes (1.0.0-rc.1
+/// review: every non-ASCII key used to count as a claim).
 fn is_claim_key(k: &str) -> bool {
-    fold_lookalikes(k).trim().eq_ignore_ascii_case("claim")
+    let c = clean(k);
+    let c = c.trim();
+    if c.eq_ignore_ascii_case("claim") || could_spell(c, "claim") {
+        return true;
+    }
+    let letters: String = k
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    letters == "claim"
+}
+
+/// Whether a claim value claims proof: [`claims_proof`] after invisible
+/// characters are removed, or a word that could be a proof word spelt in
+/// letters outside ASCII ([`could_spell`]). Text such as
+/// `measured – 95% CI` is not a proof claim because it has a dash.
+fn value_claims_proof(v: &str) -> bool {
+    let c = clean(v);
+    claims_proof(&c)
+        || c.split(|ch: char| !ch.is_alphanumeric())
+            .any(|w| PROOF_WORDS.iter().any(|p| could_spell(w, p)))
+}
+
+/// Whether the attribute `key = value` is a proof claim that only a passing
+/// formal check may make: a claim key ([`is_claim_key`]) whose value claims
+/// proof ([`value_claims_proof`]). Plain claims such as `estimated`, and
+/// claims in other scripts that spell no proof word, are not proof claims.
+#[doc(hidden)]
+pub fn is_proof_claim(key: &str, value: &str) -> bool {
+    is_claim_key(key) && value_claims_proof(value)
 }
 
 /// Why a statistical check cannot carry a PASS or INFO: an estimate without `n`,
@@ -459,7 +539,7 @@ pub fn enforce_evidence_kinds(r: &mut AcceptanceReport) {
         } else {
             c.attributes
                 .iter()
-                .filter(|(k, v)| is_claim_key(k) && claims_proof(v))
+                .filter(|(k, v)| is_proof_claim(k, v))
                 .map(|(k, _)| k.clone())
                 .collect()
         };
@@ -675,7 +755,7 @@ pub fn load_any_report(path: &Path) -> Result<AcceptanceReport> {
 
 /// Demotes every passing or informational check: evidence that cannot be
 /// shown to be the report its producer wrote proves nothing.
-fn demote(r: &mut AcceptanceReport, reason: &str) {
+pub(crate) fn demote(r: &mut AcceptanceReport, reason: &str) {
     for c in &mut r.checks {
         if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
             c.verdict = CheckVerdict::Inconclusive;
@@ -736,7 +816,7 @@ pub fn report_from_str(
         match r.seal.clone() {
             None => {
                 integrity.note =
-                    Some("the acceptance report carries no seal (`codeproof accept seal`)".into());
+                    Some("the acceptance report carries no seal (`codeproof seal`)".into());
             }
             Some(seal) => {
                 if r.content_digest()? != seal.digest {

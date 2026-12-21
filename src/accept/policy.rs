@@ -10,7 +10,7 @@
 
 use super::evidence::{AcceptanceReport, Check, CheckVerdict, EvidenceKind, SubjectKind};
 use crate::model::EvidenceLevel;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -169,6 +169,65 @@ pub struct Policy {
     pub protect: Protect,
 }
 
+/// Puts `[protect].paths` in the form the gate matches changed paths in
+/// (repository-relative, `/`-separated, no leading `./`), so a pattern
+/// cannot silently match nothing (v1.0.0-rc.1):
+///
+/// - `\\` is a path separator, and leading `/`, `.` and empty segments are
+///   dropped: `./golden/**`, `/golden/**`, `golden/./**` and `golden\\**`
+///   mean `golden/**`; `..` is refused (1.0.0-rc.1 review);
+/// - a pattern ending in `/`, or with no glob metacharacter, names a
+///   directory as well as a file: `golden`, `golden/` also match
+///   `golden/**`, while `golden` still matches a file of that name;
+/// - a pattern that is empty after stripping (`/`, `./`) protects
+///   everything.
+///
+/// Invalid globs are an error.
+fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |p: String| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    for raw in paths {
+        // A backslash is a path separator here (Windows spelling), not a
+        // glob escape; `.` and empty segments are dropped; `..` cannot name
+        // anything inside the project and is refused (1.0.0-rc.1 review).
+        let slashed = raw.trim().replace('\\', "/");
+        let dir_like = slashed.ends_with('/') || slashed.ends_with("/.");
+        let mut segs: Vec<&str> = Vec::new();
+        for seg in slashed.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => bail!(
+                    "[protect] path `{raw}` uses `..`; protect paths are relative to the project root and cannot leave it"
+                ),
+                s => segs.push(s),
+            }
+        }
+        let joined = segs.join("/");
+        let p = joined.as_str();
+        if p.is_empty() {
+            push("**".into());
+            continue;
+        }
+        let literal = !p.contains(['*', '?', '[', ']', '{', '}']);
+        if dir_like {
+            push(format!("{p}/**"));
+        } else if literal {
+            push(p.to_string());
+            push(format!("{p}/**"));
+        } else {
+            push(p.to_string());
+        }
+    }
+    for p in &out {
+        Glob::new(p).with_context(|| format!("invalid [protect] path pattern `{p}`"))?;
+    }
+    Ok(out)
+}
+
 /// A policy plus the digest of the exact bytes it was parsed from.
 #[derive(Debug, Clone)]
 pub struct LoadedPolicy {
@@ -179,8 +238,9 @@ pub struct LoadedPolicy {
 
 impl Policy {
     pub fn parse(text: &str) -> Result<Self> {
-        let p: Policy = toml::from_str(text).context("Invalid release policy")?;
+        let mut p: Policy = toml::from_str(text).context("Invalid release policy")?;
         p.validate()?;
+        p.protect.paths = normalise_protect_paths(&p.protect.paths)?;
         Ok(p)
     }
 

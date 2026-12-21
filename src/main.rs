@@ -939,7 +939,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         md.push_str(&format!(
                             "- **INCONCLUSIVE** `{}` — not analysed: {}\n",
                             term::md_inline(p),
-                            term::md_inline(r)
+                            term::md_text(r)
                         ));
                     }
                     for f in &scan.findings {
@@ -948,7 +948,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                             f.severity.label(),
                             term::md_inline(&f.file),
                             f.line,
-                            term::md_inline(&f.message)
+                            term::md_text(&f.message)
                         ));
                     }
                     md
@@ -1205,6 +1205,21 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 .with_context(|| format!("Failed to read current {}", current.display()))?;
             let base_rep: VerificationReport = serde_json::from_str(&base_raw)?;
             let curr_rep: VerificationReport = serde_json::from_str(&curr_raw)?;
+            // A report edited after it was written must not be diffed as if
+            // it were evidence: `check-proof` refuses it, so does `compare`
+            // (1.0.0-rc.1 audit).
+            for (rep, path) in [(&base_rep, &baseline), (&curr_rep, &current)] {
+                let actual = codeproof::artifact::compute_canonical_proof_hash(rep)?;
+                if actual != rep.proof_hash {
+                    anyhow::bail!(
+                        "{}: proof_hash does not match the report's content (expected {}, found {:?}); \
+                         the report was changed after it was written",
+                        path.display(),
+                        actual,
+                        rep.proof_hash
+                    );
+                }
+            }
             let diff = compare_reports(&base_rep, &curr_rep);
 
             let rendered = match format {

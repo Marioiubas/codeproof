@@ -438,7 +438,14 @@ fn walk<'t>(
         }
         "function_declaration" => {
             let name = fun_name(node, source);
-            if let Some((kind, via)) = junit_test(node, source) {
+            if let Some((kind, via)) = junit_test(node, source).map(|(kind, via)| {
+                // `@Disabled`/`@Ignore` on the class skips every test it
+                // declares.
+                match super::decl::jvm_enclosing_class_skip(node, links, source, "kotlin") {
+                    Some(skip) if kind != TestKind::Skipped => (TestKind::Skipped, skip),
+                    _ => (kind, via),
+                }
+            }) {
                 let mut extra = common::preceding_comments(node, links, source);
                 let anns = annotations(node, source);
                 // JUnit 4 `@Test(expected = E::class)` fails unless E is thrown.
@@ -492,7 +499,18 @@ fn record<'t>(
         source,
         file,
         Family::Kotlin,
-        &|n| assertion_in(n, source, &memo),
+        &|n| {
+            // `throw AssertionError("...")`: the test fails explicitly.
+            if matches!(n.kind(), "jump_expression" | "throw_expression") {
+                let t = node_text(n, source).trim();
+                if let Some(rest) = t.strip_prefix("throw")
+                    && rest.trim_start().starts_with("AssertionError")
+                {
+                    return Assertion::Yes;
+                }
+            }
+            assertion_in(n, source, &memo)
+        },
         h,
         &|n| written_callee(n, source),
         out,
@@ -642,7 +660,13 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         root,
         &bodies,
         |c, s: &mut common::CallSummary| {
-            if matches!(assertion_in(c, source, &memo), Assertion::Yes) {
+            // Only an assertion that is not tautological
+            // (`assertEquals(v, v)`) checks something; a chain is read at
+            // its end.
+            if matches!(assertion_in(c, source, &memo), Assertion::Yes)
+                && !crate::dataflow::helpers::is_chain_receiver(c, source)
+                && crate::dataflow::helpers::checks_something(c, source, Family::Kotlin)
+            {
                 s.asserts = true;
             }
             if let Some((f, _)) = call_parts(c, source) {

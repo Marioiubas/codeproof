@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0.0",
+  "tool_version": "0.39.0",
+  "decided_at": "2026-12-21T16:07:07.225005756Z",
+  "outcome": "accept",
+  "policy": {
+    "name": "compat",
+    "version": "1.0.0",
+    "digest": "sha256:a6112d7d3d6097809892d8fa23232fbd1f1a8a27000912c7238e16a6315b6ae6",
+    "path": "/tmp/claude-0/s/360719680444/scratchpad/compat039/policy.toml"
+  },
+  "subjects": [
+    {
+      "kind": "software",
+      "name": "demo-auth",
+      "version": "2ff98ff2c3738aec1a29d2fb7b5504a5cd8e34b9",
+      "digest": "sha256:1ff285423ae0176780d5f58976c3e5636eb4bed053d7c8deb85137b28bdf61a8"
+    }
+  ],
+  "sources": [
+    {
+      "kind": "report",
+      "path": "/tmp/claude-0/s/360719680444/scratchpad/compat039/verification-report.json",
+      "digest": "sha256:060c8533033e51030b196930c6911c2684525a9319164e77de03f3fbb23baca1"
+    },
+    {
+      "kind": "report",
+      "path": "/tmp/claude-0/s/360719680444/scratchpad/compat039/acceptance-report.json",
+      "digest": "sha256:b3f4310d27de528f1a2c3b0b1f868ea39dfec8587872e11b0df5a626b4c1eedf"
+    }
+  ],
+  "evidence": [
+    {
+      "path": "/tmp/claude-0/s/360719680444/scratchpad/compat039/acceptance-report.json",
+      "digest": "sha256:b3f4310d27de528f1a2c3b0b1f868ea39dfec8587872e11b0df5a626b4c1eedf",
+      "integrity": "unverified",
+      "note": "the acceptance report carries no seal (`codeproof accept seal`)"
+    }
+  ],
+  "protection": {
+    "outcome": "satisfied",
+    "policy_digest_pinned": false,
+    "changed_paths_checked": true,
+    "changed_paths_from": "diff:HEAD~1",
+    "protected_changes": [
+      "golden/data.txt"
+    ],
+    "approved_by": "reviewer",
+    "approver_key_id": "b3c3854657ed6dd1"
+  },
+  "rules": [
+    {
+      "rule": "suite",
+      "outcome": "satisfied",
+      "matched_checks": [
+        "tests.suite"
+      ],
+      "reasons": []
+    }
+  ],
+  "reasons": [],
+  "warnings": [
+    "policy digest was not pinned (--policy-digest): the policy file is trusted as found",
+    "/tmp/claude-0/s/360719680444/scratchpad/compat039/acceptance-report.json is unverified: the acceptance report carries no seal (`codeproof accept seal`)"
+  ],
+  "decision_digest": "sha256:009eb72a53d15b2f2f1bb5714c34a33d9e20c0d2bce9b7bc8b57d1277b2dd711",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "edd691360ba133be",
+    "signature_hex": "f49781f1675449325f238f46acd61a9e488e65c2978784b477910132f7664731f61dbb8b7ec9b9d684baa35df3c141f909ba43a46d0a263e1dc3e931d67dc002"
+  }
+}

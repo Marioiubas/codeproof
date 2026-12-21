@@ -47,6 +47,7 @@ pub(super) fn collect_java_assertion_helpers(
             if !anns
                 .iter()
                 .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
+                && !crate::analyzer::decl::java_junit3_test(node, source)
                 && let (Some(name), Some(body)) = (
                     node.child_by_field_name("name"),
                     node.child_by_field_name("body"),
@@ -274,42 +275,55 @@ pub(super) fn visit_java_tests(
     void_methods: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
-    crate::walk::preorder_with(root, in_interface, |node, &in_interface| {
-        if node.kind() == "interface_declaration" {
-            return Some(true);
-        }
-        if !in_interface && node.kind() == "method_declaration" {
-            let anns = collect_java_method_annotations(node, source);
-            let is_test = anns
-                .iter()
-                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
-            let is_skipped = anns.iter().any(|a| {
-                a.starts_with("@Disabled")
-                    || a.starts_with("@Ignore")
-                    || crate::analyzer::decl::java_test_annotation(a)
-                        == Some(crate::model::TestKind::Skipped)
-            });
-            if is_test && !is_skipped {
-                let method_name = node
-                    .child_by_field_name("name")
-                    .map(|n| node_text(n, source).trim())
-                    .unwrap_or("<anonymous>");
-                if let Some(body) = node.child_by_field_name("body") {
-                    analyze_java_test_body(
-                        body,
-                        source,
-                        file,
-                        method_name,
-                        helpers,
-                        void_methods,
-                        out,
-                    );
-                }
-                return None;
+    // (in an interface, in a class skipped as a whole)
+    crate::walk::preorder_with(
+        root,
+        (in_interface, false),
+        |node, &(in_interface, class_skipped)| {
+            if node.kind() == "interface_declaration" {
+                return Some((true, class_skipped));
             }
-        }
-        Some(in_interface)
-    });
+            if node.kind() == "class_declaration" {
+                let skipped = class_skipped
+                    || crate::analyzer::decl::jvm_annotations(node, source)
+                        .iter()
+                        .any(|a| crate::analyzer::decl::annotation_skips("java", a));
+                return Some((in_interface, skipped));
+            }
+            if !in_interface && node.kind() == "method_declaration" {
+                let anns = collect_java_method_annotations(node, source);
+                let is_test = anns
+                    .iter()
+                    .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
+                    || crate::analyzer::decl::java_junit3_test(node, source);
+                let is_skipped = anns.iter().any(|a| {
+                    a.starts_with("@Disabled")
+                        || a.starts_with("@Ignore")
+                        || crate::analyzer::decl::java_test_annotation(a)
+                            == Some(crate::model::TestKind::Skipped)
+                }) || (is_test && class_skipped);
+                if is_test && !is_skipped {
+                    let method_name = node
+                        .child_by_field_name("name")
+                        .map(|n| node_text(n, source).trim())
+                        .unwrap_or("<anonymous>");
+                    if let Some(body) = node.child_by_field_name("body") {
+                        analyze_java_test_body(
+                            body,
+                            source,
+                            file,
+                            method_name,
+                            helpers,
+                            void_methods,
+                            out,
+                        );
+                    }
+                    return None;
+                }
+            }
+            Some((in_interface, class_skipped))
+        },
+    );
 }
 
 pub(super) fn collect_java_method_annotations(method: Node<'_>, source: &str) -> Vec<String> {

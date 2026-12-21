@@ -132,7 +132,7 @@ A bearer token with three dot-separated parts is validated as a JWT:
 An organisation can set a floor that teams and repositories can only raise:
 
 ```bash
-codeproof attest sign org.toml --purpose policy-layer --sign-key org.pem
+codeproof attest sign org.toml --purpose policy-layer --key org.pem
 codeproof gate --base-policy org.toml --base-policy team.toml \
   --layer-key org.pub.pem --policy codeproof-policy.toml --report evidence.json
 ```
@@ -214,7 +214,7 @@ A revocation list holds one key id (hex) per line, with `#` comments.
 |---|---|
 | `gate` | refuses (exit 2) when the evidence key, approver key, a layer key or its own signing key is listed |
 | `check-decision` | reports a decision signed by a listed key as not valid |
-| `audit verify-log` | fails a checkpoint signed by a listed key |
+| `audit verify-log` | fails a checkpoint or witness signed by a listed key, and any logged record (decision, approval, policy) signed by or relying on one |
 
 Rotation is manual:
 

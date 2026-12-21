@@ -1,0 +1,27 @@
+{
+  "schema": "codeproof-pack/1",
+  "manifest": {
+    "pack": {
+      "schema_version": "1",
+      "name": "compat-pack",
+      "version": "1.0.0",
+      "kinds": [
+        "benchmark"
+      ],
+      "licence": "CC-BY-4.0",
+      "summary": "compatibility fixture"
+    },
+    "provenance": {
+      "source": "generated"
+    }
+  },
+  "content_digest": "sha256:c7358ae66196ffb9d47a07e53fe02e288fc904f5f68e57d772bc32901958dcdf",
+  "files": [
+    {
+      "path": "data/set.jsonl",
+      "sha256": "sha256:cf16e00875f1b1cf92aaf012a4201c1d7a5d2f8fbdaace448caec1845ee2ee64",
+      "size": 36,
+      "text": "{\"id\":1,\"input\":\"a\",\"expected\":\"a\"}\n"
+    }
+  ]
+}
