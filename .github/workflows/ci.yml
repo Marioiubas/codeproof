@@ -73,7 +73,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           choco install sqlite --no-progress -y
-          echo "C:\Program Files\Git\bin" >> "$GITHUB_PATH"
+          printf '%s\n' 'C:\Program Files\Git\bin' >> "$GITHUB_PATH"
 
       - name: Check formatting
         run: cargo fmt --check
@@ -194,7 +194,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           choco install sqlite --no-progress -y
-          echo "C:\Program Files\Git\bin" >> "$GITHUB_PATH"
+          printf '%s\n' 'C:\Program Files\Git\bin' >> "$GITHUB_PATH"
 
       - name: Run test shard
         run: scripts/test-shards.sh run "${{ matrix.shard }}" "$TEST_SHARDS" "shard-${{ matrix.shard }}.txt"
