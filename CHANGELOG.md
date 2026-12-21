@@ -29,6 +29,10 @@ Audit closure and freeze. A four-area adversarial audit of 0.39.0, each finding 
 - **Medium:** coverage naming a file outside the project was read (E2); `[protect]` paths spelt `golden`, `golden/`, `./golden/**` or `/golden/**` protected nothing (A4); a Kani summary with unreachable properties read as proven (A6); the envelope's `model_evaluation` status ignored the report verdict (A7); contract output, mutant file names and scan messages reached the terminal and Markdown unescaped (O2–O4); report formats omitted gate reasons (O5); a tautological helper earned credit (S4); focused and unawaited findings were outside the thresholds (S5); several test spellings were not recognised (S6); explicit failures were not oracles (S9); out-of-line Rust test modules and Go testdata were analysed as production code (S10).
 - **Low:** the HTTP API named its root in successful replies (E3); look-alike proof claims (A5); OPA `{}` passed (A8); `gate --evidence-key` help (A9); AegisQ `--max-age-days` with no date passed (A10); `audit verify-log --revoked` ignored record keys (A11); `compare` (O6); a wrong flag in OPERATIONS.md (O7); compat claims (O8); stale bench counts in the README and BENCHMARK_METHODOLOGY (O9); `codeproof accept seal` in two doc comments and the acceptance-report schema description (O10); the GitLab `check_name` for an unanalysed file is now `CP100` (O11).
 
+- `interrupting_a_local_run_kills_the_test_command` failed when the suite was started in the background of a non-interactive shell. That shell starts its children with SIGINT ignored, and CodeProof deliberately keeps an ignored SIGINT ignored. The test now starts CodeProof with SIGINT at its default action.
+
+Test suite growth: 731 to 781 tests (+6.8%) in 60 binaries; the baseline moves to 0.39.0.
+
 ### Known limitations (documented, not fixed)
 - Ginkgo is not modelled (S7); bare JVM/.NET assertion forms are credited (S8); JS namespace helpers can borrow credit (S11); an `expect` in an unreturned callback counts (S12). See CP003 in [docs/RULES.md](docs/RULES.md).
 

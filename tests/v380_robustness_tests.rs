@@ -1450,14 +1450,24 @@ fn interrupting_a_local_run_kills_the_test_command() {
             pid_file.display()
         ),
     );
-    let mut child = bin()
-        .args(["--color", "never", "verify"])
+    let mut cmd = bin();
+    cmd.args(["--color", "never", "verify"])
         .arg(project.path())
         .arg("--no-artifact")
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::null());
+    // A signal ignored when CodeProof starts stays ignored (`nohup`), and a
+    // test run in the background of a non-interactive shell inherits SIGINT
+    // ignored: start CodeProof with the default action, as a terminal would.
+    // SAFETY: `signal` is async-signal-safe and touches no shared state.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
     let sleeper: i32 = wait_for_file(&pid_file, &mut child).trim().parse().unwrap();
     // SAFETY: plain signal delivery to the child we spawned.
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
