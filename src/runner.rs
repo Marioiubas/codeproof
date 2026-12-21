@@ -525,8 +525,14 @@ fn kill_process_group(pgid: libc::pid_t) {
     unsafe {
         libc::kill(-pgid, libc::SIGKILL);
     }
+    // macOS `kill(-pgid)` is not atomic with `fork`: a member forked while
+    // the group is being signalled can appear after the signal. Sweep the
+    // group until it has had no live member for several passes (bounded),
+    // not just one, which can come before the late member is listed.
     #[cfg(target_os = "macos")]
-    for _ in 0..20 {
+    let mut quiet = 0;
+    #[cfg(target_os = "macos")]
+    for _ in 0..100 {
         let mut pids = [0 as libc::pid_t; 1024];
         // SAFETY: the buffer is valid for its full byte length.
         let n = unsafe {
@@ -549,7 +555,10 @@ fn kill_process_group(pgid: libc::pid_t) {
                 }
             }
         }
-        if !signalled {
+        // Only zombies (or nothing) left: stop after a few quiet passes,
+        // long enough for a member forked during the kill to be listed.
+        quiet = if signalled { 0 } else { quiet + 1 };
+        if quiet >= 4 {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
