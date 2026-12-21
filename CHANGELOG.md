@@ -43,7 +43,7 @@ An adversarial review of the rc.1 changes found nine more defects in the fixes t
 - **G1:** `pack verify` did not hold the lock's name, version and licence to the signed bundle. They must match, and the licence check judges the signed licence.
 - **G2:** `[protect]` paths spelt `golden\data` or `golden/./data` matched nothing. Backslashes are separators, `.` segments are dropped, and `..` is refused.
 
-Test suite growth: 731 to 781 tests (+6.8%) in 60 binaries; the baseline moves to 0.39.0.
+Test suite growth: 731 to 790 tests (+8.1%) in 60 binaries; the baseline moves to 0.39.0.
 
 ### Known limitations (documented, not fixed)
 - Ginkgo is not modelled (S7); bare JVM/.NET assertion forms are credited (S8); JS namespace helpers can borrow credit (S11); an `expect` in an unreturned callback counts (S12). See CP003 in [docs/RULES.md](docs/RULES.md).

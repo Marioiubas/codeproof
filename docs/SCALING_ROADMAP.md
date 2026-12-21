@@ -897,7 +897,7 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **Deprecations removed.** Envelope details v1beta1 and v1alpha1, deprecated since 0.35. Envelopes written with them are still read.
 - **Compatibility fixtures** cover 0.23, 0.27, 0.31–0.35 and 0.39 (the 0.39 set was written by the 0.39.0 binary). 0.36–0.38 have none, and DEPRECATION.md now says so instead of claiming every release since 0.23.
 - **Upgrade note:** `gate` treats evidence about the gated repository that is not about `HEAD`, or whose tree changed since, as stale (INCONCLUSIVE). That includes uncommitted edits to tracked files since `verify`, and, for a verification report, a commit the repository does not contain (a shallow clone).
-- **Suite growth:** the baseline moves to 0.39.0 (731 tests, 56 binaries). This release has 781 tests in 60 binaries (+6.8%).
+- **Suite growth:** the baseline moves to 0.39.0 (731 tests, 56 binaries). This release has 790 tests in 60 binaries (+8.1%).
 
 ### 1.0 criterion → version
 
