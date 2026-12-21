@@ -41,6 +41,7 @@ pub use tsconfig::strip_jsonc;
 use crate::analyzer::node_text;
 use crate::dataflow::helpers::FileHelpers;
 use crate::language::Language;
+use crate::walk::Links;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -126,21 +127,23 @@ fn unquote(s: &str) -> String {
 
 /// Reads a file's definitions and imports.
 pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSymbols {
+    let fam = Links::new(root);
+    let fam = &fam;
     let mut s = FileSymbols::default();
     let mut binds: BTreeMap<String, usize> = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         match language {
-            Language::Python => python_node(n, source, &mut s, &mut binds),
+            Language::Python => python_node(n, fam, source, &mut s, &mut binds),
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
-                js_node(n, source, &mut s, &mut binds)
+                js_node(n, fam, source, &mut s, &mut binds)
             }
             Language::Java => java_node(n, source, &mut s, &mut binds),
             Language::Go => go_node(n, source, &mut s, &mut binds),
-            Language::Kotlin => kotlin_node(n, source, &mut s, &mut binds),
+            Language::Kotlin => kotlin_node(n, fam, source, &mut s, &mut binds),
             Language::CSharp => csharp_node(n, source, &mut s, &mut binds),
             Language::Ruby => ruby_node(n, source, &mut s, &mut binds),
-            Language::Rust => rust_mod::rust_node(n, source, &mut s, &mut binds),
+            Language::Rust => rust_mod::rust_node(n, fam, source, &mut s, &mut binds),
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
@@ -157,12 +160,13 @@ pub fn file_symbols(language: Language, root: Node<'_>, source: &str) -> FileSym
         .collect();
     s.imports
         .sort_by(|a, b| (a.line, &a.local).cmp(&(b.line, &b.local)));
-    s.redefined = redefined_functions(language, root, source);
+    s.redefined = redefined_functions(language, fam, source);
     s
 }
 
 /// See [`FileSymbols::redefined`].
-fn redefined_functions(language: Language, root: Node<'_>, source: &str) -> BTreeSet<String> {
+fn redefined_functions(language: Language, fam: &Links<'_>, source: &str) -> BTreeSet<String> {
+    let root = fam.root();
     let js = matches!(
         language,
         Language::JavaScript | Language::TypeScript | Language::Tsx
@@ -177,7 +181,7 @@ fn redefined_functions(language: Language, root: Node<'_>, source: &str) -> BTre
         let parent_kind = |up: usize| {
             let mut p = Some(n);
             for _ in 0..up {
-                p = p.and_then(|x| x.parent());
+                p = p.and_then(|x| fam.parent(x));
             }
             p.map(|x| x.kind())
         };
@@ -236,46 +240,44 @@ fn bind(binds: &mut BTreeMap<String, usize>, name: &str) {
 
 /// Every identifier a binding target names (`a`, `a, b`, `[a, *b]`,
 /// `{a, b: c}`), skipping attributes, subscripts and object keys.
-fn bind_targets(n: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
-    match n.kind() {
-        "identifier" | "shorthand_property_identifier_pattern" => bind(binds, node_text(n, source)),
-        "attribute" | "subscript" | "member_expression" | "subscript_expression" => {}
-        "pair_pattern" => {
-            if let Some(v) = n.child_by_field_name("value") {
-                bind_targets(v, source, binds);
+fn bind_targets(target: Node<'_>, source: &str, binds: &mut BTreeMap<String, usize>) {
+    // A heap stack, children pushed last-first: the targets are visited in
+    // document order however deep the pattern nests.
+    let mut stack = vec![target];
+    let mut kids = Vec::new();
+    while let Some(n) = stack.pop() {
+        kids.clear();
+        match n.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                bind(binds, node_text(n, source))
             }
-        }
-        "assignment_pattern" | "default_parameter" | "typed_default_parameter" => {
-            if let Some(l) = n
-                .child_by_field_name("left")
-                .or_else(|| n.child_by_field_name("name"))
-            {
-                bind_targets(l, source, binds);
+            "attribute" | "subscript" | "member_expression" | "subscript_expression" => {}
+            "pair_pattern" => kids.extend(n.child_by_field_name("value")),
+            "assignment_pattern" | "default_parameter" | "typed_default_parameter" => kids.extend(
+                n.child_by_field_name("left")
+                    .or_else(|| n.child_by_field_name("name")),
+            ),
+            "typed_parameter" => {
+                let mut w = n.walk();
+                kids.extend(n.named_children(&mut w).next());
             }
-        }
-        "typed_parameter" => {
-            let mut w = n.walk();
-            if let Some(c) = n.named_children(&mut w).next() {
-                bind_targets(c, source, binds);
-            }
-        }
-        _ => {
-            let mut w = n.walk();
-            for c in n.named_children(&mut w) {
+            _ => {
+                let mut w = n.walk();
                 // Type annotations and default values bind nothing.
-                if matches!(c.kind(), "type" | "type_annotation") {
-                    continue;
-                }
-                bind_targets(c, source, binds);
+                kids.extend(
+                    n.named_children(&mut w)
+                        .filter(|c| !matches!(c.kind(), "type" | "type_annotation")),
+                );
             }
         }
+        stack.extend(kids.iter().rev());
     }
 }
 
 /// True for a definition at the top level of a module, possibly decorated
 /// or exported.
-fn top_level(n: Node<'_>) -> bool {
-    let mut p = n.parent();
+fn top_level<'t>(n: Node<'t>, fam: &Links<'t>) -> bool {
+    let mut p = fam.parent(n);
     while let Some(x) = p.filter(|x| {
         matches!(
             x.kind(),
@@ -285,13 +287,14 @@ fn top_level(n: Node<'_>) -> bool {
                 | "variable_declaration"
         )
     }) {
-        p = x.parent();
+        p = fam.parent(x);
     }
     p.is_none_or(|x| matches!(x.kind(), "module" | "program"))
 }
 
-fn python_node(
-    n: Node<'_>,
+fn python_node<'t>(
+    n: Node<'t>,
+    fam: &Links<'t>,
     source: &str,
     s: &mut FileSymbols,
     binds: &mut BTreeMap<String, usize>,
@@ -301,7 +304,7 @@ fn python_node(
             if let Some(name) = n.child_by_field_name("name") {
                 let name = node_text(name, source).trim().to_string();
                 bind(binds, &name);
-                if n.kind() == "function_definition" && top_level(n) {
+                if n.kind() == "function_definition" && top_level(n, fam) {
                     s.defined.insert(name);
                 }
             }
@@ -422,13 +425,19 @@ fn js_is_function(v: Node<'_>) -> bool {
     )
 }
 
-fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<String, usize>) {
+fn js_node<'t>(
+    n: Node<'t>,
+    fam: &Links<'t>,
+    source: &str,
+    s: &mut FileSymbols,
+    binds: &mut BTreeMap<String, usize>,
+) {
     match n.kind() {
         "function_declaration" | "generator_function_declaration" | "class_declaration" => {
             if let Some(name) = n.child_by_field_name("name") {
                 let name = node_text(name, source).trim().to_string();
                 bind(binds, &name);
-                if n.kind() != "class_declaration" && top_level(n) {
+                if n.kind() != "class_declaration" && top_level(n, fam) {
                     s.defined.insert(name);
                 }
             }
@@ -470,7 +479,7 @@ fn js_node(n: Node<'_>, source: &str, s: &mut FileSymbols, binds: &mut BTreeMap<
                 bind_targets(name, source, binds);
             }
             if js_is_function(value) && name.kind() == "identifier" {
-                if top_level(n) {
+                if top_level(n, fam) {
                     s.defined.insert(node_text(name, source).trim().to_string());
                 }
                 return;
@@ -823,8 +832,9 @@ fn capitalized(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
-fn kotlin_node(
-    n: Node<'_>,
+fn kotlin_node<'t>(
+    n: Node<'t>,
+    fam: &Links<'t>,
     source: &str,
     s: &mut FileSymbols,
     binds: &mut BTreeMap<String, usize>,
@@ -834,8 +844,8 @@ fn kotlin_node(
             let t = node_text(n, source).trim().trim_matches('`');
             // Capitalized names (classes of the package used without an
             // import) and the names of called functions.
-            let callee = n
-                .parent()
+            let callee = fam
+                .parent(n)
                 .is_some_and(|p| p.kind() == "call_expression" && p.child(0) == Some(n));
             if capitalized(t) || callee {
                 s.references.insert(t.to_string());

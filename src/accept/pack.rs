@@ -196,6 +196,14 @@ fn safe_rel(p: &str) -> bool {
     if p.is_empty() || p.contains('\\') || p.contains('\0') {
         return false;
     }
+    // Judged the same on every platform: `C:x` is a plain name on Unix but
+    // a drive-relative path on Windows. A reserved device name (`aux.rs`)
+    // cannot be written as a file on Windows.
+    if !crate::paths::is_portable_relative(p)
+        || (cfg!(windows) && crate::paths::has_reserved_windows_component(p))
+    {
+        return false;
+    }
     Path::new(p)
         .components()
         .all(|c| matches!(c, Component::Normal(_)))

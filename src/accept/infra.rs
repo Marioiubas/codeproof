@@ -32,7 +32,7 @@ use crate::accept::evidence::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
@@ -113,9 +113,7 @@ fn attempt(p: &Probe, dir: &Path) -> Attempt {
         return Attempt::Unknown("could not create an output file".into());
     };
     let start = Instant::now();
-    let child = Command::new("sh")
-        .arg("-c")
-        .arg(&p.command)
+    let child = crate::runner::shell_command(&p.command)
         .stdin(Stdio::null())
         .stdout(file)
         .stderr(Stdio::null())

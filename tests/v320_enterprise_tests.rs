@@ -645,7 +645,9 @@ fn lsp_session(chunks: Vec<(Hook, Value)>) -> (i32, Vec<Value>) {
 #[test]
 fn the_language_server_publishes_and_clears_diagnostics() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    // A canonical path, written without the `\\?\` prefix Windows adds: that
+    // is the form a `file:` URI maps back to.
+    let root = codeproof::paths::canonicalize(dir.path()).unwrap();
     let test_file = root.join("test my app.py");
     std::fs::write(&test_file, "def test_x():\n    pass\n").unwrap();
     let uri = codeproof::lsp::path_to_uri(&test_file);
@@ -988,6 +990,9 @@ mod debug_pass {
         );
     }
 
+    // Unix only: reaching the project through a symbolic link needs the
+    // create-symlink privilege on Windows. The path logic it relies on is
+    // covered on every platform by `paths::tests`.
     // @req(CP-60)
     #[cfg(unix)]
     #[test]
@@ -1300,7 +1305,6 @@ fn an_out_of_range_test_timeout_is_refused() {
 }
 
 // @req(CP-60)
-#[cfg(unix)]
 #[test]
 fn the_configured_test_timeout_bounds_the_test_command() {
     let dir = timeout_project("test_timeout_secs = 1\n");

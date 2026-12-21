@@ -67,6 +67,8 @@ pub mod cache;
 #[doc(hidden)]
 pub mod compare;
 #[doc(hidden)]
+pub mod confined;
+#[doc(hidden)]
 pub mod contracts;
 #[doc(hidden)]
 pub mod dataflow;
@@ -79,9 +81,13 @@ pub mod doctor;
 #[doc(hidden)]
 pub mod exec;
 #[doc(hidden)]
+pub mod fuzzing;
+#[doc(hidden)]
 pub mod git;
 #[doc(hidden)]
 pub mod git_diff;
+#[doc(hidden)]
+pub mod interrupt;
 #[doc(hidden)]
 pub mod language;
 #[doc(hidden)]
@@ -97,6 +103,8 @@ pub mod oidc;
 #[doc(hidden)]
 pub mod packs;
 #[doc(hidden)]
+pub mod paths;
+#[doc(hidden)]
 pub mod perf;
 #[doc(hidden)]
 pub mod results_import;
@@ -110,3 +118,5 @@ pub mod sched;
 pub mod telemetry;
 #[doc(hidden)]
 pub mod term;
+/// Iterative syntax-tree traversal (heap, not call stack).
+pub mod walk;

@@ -92,16 +92,18 @@ fn test_isolated_container_config_hardening_validation_and_fail_closed_probing()
             .any(|w| w == ["--security-opt", "no-new-privileges:true"])
     );
     assert!(args.windows(2).any(|w| w == ["--pids-limit", "256"]));
-    assert!(
-        args.iter()
-            .any(|a| a == "-v" || a == "/tmp/codeproof-ws:/workspace")
-    );
+    assert!(args.windows(2).any(|w| w
+        == [
+            "--mount",
+            "type=bind,source=/tmp/codeproof-ws,target=/workspace"
+        ]));
     assert!(args.iter().any(|a| a == "NODE_V8_COVERAGE=/workspace/.cov"));
     assert!(!args.iter().any(|a| a.contains("OPENAI_API_KEY")));
     assert!(!args.iter().any(|a| a.starts_with("PATH=")));
     // `--` terminates option parsing immediately before the image reference
     let image_pos = args.iter().position(|a| a == "node:24-alpine").unwrap();
     assert_eq!(args[image_pos - 1], "--");
+    // Unix only: the container runs as the caller's uid:gid, a POSIX notion.
     #[cfg(unix)]
     {
         let expected = format!("{}:{}", unsafe { libc::getuid() }, unsafe {

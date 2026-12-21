@@ -359,7 +359,8 @@ kind = "sqlite"
 db_path = "{}"
 query = "SELECT 1;"
 "#,
-            outside_db.display()
+            // A TOML basic string: a Windows path's `\` must be escaped.
+            outside_db.display().to_string().replace('\\', "\\\\")
         ),
     )
     .unwrap();

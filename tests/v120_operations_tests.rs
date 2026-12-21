@@ -334,7 +334,6 @@ fn injection_suites_report_resistance_per_category() {
 
 // @req(CP-39)
 #[test]
-#[cfg(unix)]
 fn infrastructure_probes() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("probes.toml");

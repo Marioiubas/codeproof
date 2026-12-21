@@ -1,6 +1,7 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use crate::walk::{Visit, preorder, preorder_with};
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -12,25 +13,49 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &crate::dataflow::helpers::java_file_helpers(root, source).with_package(package);
-    walk(root, source, file, is_test_file, false, h, out);
+    analyze_with(root, source, file, is_test_file, h, out);
 }
 
-fn walk(
-    node: Node<'_>,
+/// The syntax rules over `root` with the file's helpers already built.
+pub(crate) fn analyze_with(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) {
+    let links = crate::walk::Links::new(root);
+    preorder_with(root, false, |node, in_interface| {
+        walk(
+            node,
+            &links,
+            source,
+            file,
+            is_test_file,
+            *in_interface,
+            h,
+            out,
+        )
+    });
+}
+
+/// Reads one node; returns whether its children are in an interface, or
+/// `None` to skip them.
+#[allow(clippy::too_many_arguments)]
+fn walk<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
     in_interface: bool,
     h: &FileHelpers,
     out: &mut FileAnalysis,
-) {
+) -> Option<bool> {
     match node.kind() {
         "interface_declaration" => {
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                walk(child, source, file, is_test_file, true, h, out);
-            }
-            return;
+            return Some(true);
         }
         "method_declaration" => {
             let method_name = node
@@ -52,7 +77,7 @@ fn walk(
 
             if is_test_method {
                 let mut req_ids = extract_requirement_ids(&method_name);
-                for comment in collect_preceding_comments(node, source) {
+                for comment in collect_preceding_comments(node, links, source) {
                     for id in extract_requirement_ids(&comment) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
@@ -109,7 +134,7 @@ fn walk(
                     requirement_ids: req_ids,
                     kind: test_kind.unwrap_or_default(),
                 });
-                return;
+                return None;
             }
 
             if !is_test_file && !in_interface {
@@ -149,22 +174,23 @@ fn walk(
                             source,
                         ));
                     } else {
-                        walk_prod_body(body, source, file, &method_name, is_override, out);
+                        preorder(body, |n, _| {
+                            prod_issues_at(n, source, file, &method_name, is_override, out);
+                            Visit::Descend
+                        });
                     }
                 }
-                return;
+                return None;
             }
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, in_interface, h, out);
-    }
+    Some(in_interface)
 }
 
-fn walk_prod_body(
+/// Reports a placeholder throw or a swallowed exception at one node of a
+/// production method body.
+fn prod_issues_at(
     node: Node<'_>,
     source: &str,
     file: &str,
@@ -227,11 +253,6 @@ fn walk_prod_body(
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk_prod_body(child, source, file, method_name, is_override, out);
-    }
 }
 
 /// Counts the assertions in a test body: library assertions (any
@@ -239,7 +260,28 @@ fn walk_prod_body(
 /// and calls to helpers that assert, from this file or its package. A
 /// fluent chain (`assertThat(x).isEqualTo(y)`) counts once.
 fn count_java_assertions(
+    body: Node<'_>,
+    source: &str,
+    file: &str,
+    method_name: &str,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> usize {
+    let mut count = 0;
+    // Each node is handed its parent by the traversal: `Node::parent`
+    // searches down from the root, which would make a deep body quadratic.
+    // The body's own parent is the method, never a call.
+    preorder_with(body, None, |node, parent: &Option<Node<'_>>| {
+        count += java_assertions_at(node, *parent, source, file, method_name, h, out);
+        Some(Some(node))
+    });
+    count
+}
+
+/// The assertions `node` itself makes, reporting a tautological one.
+fn java_assertions_at(
     node: Node<'_>,
+    parent: Option<Node<'_>>,
     source: &str,
     file: &str,
     method_name: &str,
@@ -248,7 +290,7 @@ fn count_java_assertions(
 ) -> usize {
     let mut count = 0;
 
-    let is_chain_inner = node.parent().is_some_and(|p| {
+    let is_chain_inner = parent.is_some_and(|p| {
         p.kind() == "method_invocation"
             && p.child_by_field_name("object")
                 .is_some_and(|o| o.id() == node.id())
@@ -277,10 +319,6 @@ fn count_java_assertions(
         }
     }
 
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_java_assertions(child, source, file, method_name, h, out);
-    }
     count
 }
 
@@ -314,13 +352,17 @@ fn is_empty_java_block(block: Node<'_>) -> bool {
     true
 }
 
-fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_preceding_comments<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> Vec<String> {
     let mut comments = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = links.prev_sibling(node);
     while let Some(prev) = cur {
         if prev.kind() == "line_comment" || prev.kind() == "block_comment" {
             comments.push(node_text(prev, source).to_string());
-            cur = prev.prev_sibling();
+            cur = links.prev_sibling(prev);
         } else {
             break;
         }

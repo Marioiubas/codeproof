@@ -22,7 +22,6 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// How a prediction is compared with the expected value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -254,13 +253,11 @@ pub fn load_predictions(path: &Path) -> Result<Predictions> {
     })
 }
 
-/// Runs a user-supplied runner: `sh -c CMD` with `CODEPROOF_DATASET` and
+/// Runs a user-supplied runner: `sh -c CMD` (see `runner::shell_command` for Windows) with `CODEPROOF_DATASET` and
 /// `CODEPROOF_PREDICTIONS` set. The runner must write prediction lines to
 /// `CODEPROOF_PREDICTIONS`. Returns the exit status success flag.
 pub fn run_runner(cmd: &str, dataset: &Path, predictions: &Path) -> Result<bool> {
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
+    let status = crate::runner::shell_command(cmd)
         .env("CODEPROOF_DATASET", dataset)
         .env("CODEPROOF_PREDICTIONS", predictions)
         .status()

@@ -1,16 +1,20 @@
-use super::decl::{JsDeclaration, js_declaration, js_shadowed_roots};
+use super::decl::{JsDeclaration, JsFile, js_declaration};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase, TestKind};
+use crate::walk::{Visit, preorder, preorder_with};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
 /// What a file's tests can assert through.
-struct Ctx {
+struct Ctx<'t> {
     helpers: FileHelpers,
-    /// Declaration roots the file binds itself: calls to them are not tests.
-    shadowed: BTreeSet<String>,
+    /// Parent and sibling links of the file's tree, built once.
+    links: crate::walk::Links<'t>,
+    /// Declaration roots the file binds itself, at the top level or around
+    /// a call: calls to them are not tests.
+    js: JsFile,
     /// Names destructured from an assertion module (`const { equal } =
     /// require('node:assert')`), with what each stands for.
     aliases: std::collections::BTreeMap<String, String>,
@@ -25,25 +29,41 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let helpers = crate::dataflow::helpers::js_file_helpers(root, source).with_package(package);
-    let shadowed = js_shadowed_roots(root, source);
     let aliases = crate::dataflow::helpers::js_assertion_aliases(root, source);
+    analyze_with(root, source, file, is_test_file, helpers, aliases, out);
+}
+
+/// The syntax rules over `root` with the file's helpers and assertion
+/// aliases already built.
+pub(crate) fn analyze_with(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    helpers: FileHelpers,
+    aliases: std::collections::BTreeMap<String, String>,
+    out: &mut FileAnalysis,
+) {
     let ctx = Ctx {
         helpers,
-        shadowed,
+        links: crate::walk::Links::new(root),
+        js: JsFile::new(root, source),
         aliases,
     };
     let first = out.tests.len();
     let mut state = Focus::default();
-    walk(
-        root,
-        source,
-        file,
-        is_test_file,
-        &ctx,
-        Scope::default(),
-        &mut state,
-        out,
-    );
+    preorder_with(root, Scope::default(), |node, scope| {
+        walk(
+            node,
+            source,
+            file,
+            is_test_file,
+            &ctx,
+            *scope,
+            &mut state,
+            out,
+        )
+    });
     // A focused test or suite stops every other test in the file from
     // running: those are skipped for traceability, whatever they assert.
     if state.any {
@@ -69,34 +89,31 @@ struct Focus {
     per_test: Vec<bool>,
 }
 
+/// Reads one node; returns the scope its children are in, or `None` to
+/// skip them.
 #[allow(clippy::too_many_arguments)]
-fn walk(
-    node: Node<'_>,
+fn walk<'t>(
+    node: Node<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
-    ctx: &Ctx,
+    ctx: &Ctx<'t>,
     scope: Scope,
     focus: &mut Focus,
     out: &mut FileAnalysis,
-) {
+) -> Option<Scope> {
     match node.kind() {
         "call_expression" => {
-            if let Some(decl) = js_declaration(node, source, &|r| ctx.shadowed.contains(r)) {
+            if let Some(decl) = js_declaration(node, source, &ctx.js) {
                 if decl.suite {
-                    let inner = suite_scope(node, &decl, scope, focus, source, file, out);
-                    let mut cursor = node.walk();
-                    for child in node.children(&mut cursor) {
-                        walk(child, source, file, is_test_file, ctx, inner, focus, out);
-                    }
-                } else {
-                    let tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
-                    let focused = scope.focused || decl.kind == TestKind::Focused;
-                    focus.any |= focused;
-                    focus.per_test.push(focused);
-                    out.tests.push(tc);
+                    return Some(suite_scope(node, &decl, scope, focus, source, file, out));
                 }
-                return;
+                let tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                let focused = scope.focused || decl.kind == TestKind::Focused;
+                focus.any |= focused;
+                focus.per_test.push(focused);
+                out.tests.push(tc);
+                return None;
             }
         }
         "function_declaration" | "method_definition" => {
@@ -170,11 +187,7 @@ fn walk(
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, ctx, scope, focus, out);
-    }
+    Some(scope)
 }
 
 /// Reports a skipped or focused `describe` and returns the scope its body
@@ -222,20 +235,21 @@ fn suite_scope(
     }
 }
 
-fn extract_js_test(
-    node: Node<'_>,
-    decl: &JsDeclaration<'_>,
+fn extract_js_test<'t>(
+    node: Node<'t>,
+    decl: &JsDeclaration<'t>,
     scope: Scope,
     source: &str,
     file: &str,
-    ctx: &Ctx,
+    ctx: &Ctx<'t>,
     out: &mut FileAnalysis,
 ) -> TestCase {
     let callee_text = decl.callee.as_str();
     let test_name = decl.name.clone();
     let skipped = scope.skipped || !decl.active();
     let mut req_ids = extract_requirement_ids(&test_name);
-    let mut prev_anchor = node.prev_sibling();
+    let links = &ctx.links;
+    let mut prev_anchor = links.prev_sibling(node);
     while let Some(prev) = prev_anchor {
         if prev.kind() == "comment" {
             for id in extract_requirement_ids(node_text(prev, source)) {
@@ -243,15 +257,15 @@ fn extract_js_test(
                     req_ids.push(id);
                 }
             }
-            prev_anchor = prev.prev_sibling();
+            prev_anchor = links.prev_sibling(prev);
         } else {
             break;
         }
     }
-    if let Some(parent) = node.parent()
+    if let Some(parent) = links.parent(node)
         && parent.kind() == "expression_statement"
     {
-        let mut prev_stmt = parent.prev_sibling();
+        let mut prev_stmt = links.prev_sibling(parent);
         while let Some(prev) = prev_stmt {
             if prev.kind() == "comment" {
                 for id in extract_requirement_ids(node_text(prev, source)) {
@@ -259,7 +273,7 @@ fn extract_js_test(
                         req_ids.push(id);
                     }
                 }
-                prev_stmt = prev.prev_sibling();
+                prev_stmt = links.prev_sibling(prev);
             } else {
                 break;
             }
@@ -300,8 +314,10 @@ fn extract_js_test(
     }
 
     let mut assertions = 0;
-    let unawaited_before = count_kind(out, FindingKind::UnawaitedAssertion);
-    let body = decl.body.map(|b| resolve_function_reference(b, source));
+    let findings_before = out.findings.len();
+    let body = decl
+        .body
+        .map(|b| resolve_function_reference(b, links.root(), source));
     if let Some(callback) = body.as_ref() {
         for id in extract_requirement_ids(node_text(*callback, source)) {
             if !req_ids.contains(&id) {
@@ -314,7 +330,7 @@ fn extract_js_test(
             *callback, *callback, source, file, &test_name, ctx, &builders, out,
         );
         if !decl.table {
-            assertions += count_completion_handoffs(*callback, source);
+            assertions += count_completion_handoffs(*callback, links, source);
         }
         let mock_calls = count_js_mock_calls(*callback, source);
         if !skipped && mock_calls >= 2 && mock_calls >= assertions {
@@ -334,7 +350,9 @@ fn extract_js_test(
 
     // A test whose only checks are unawaited already has CP017, which
     // names the fix; CP003 would report the same gap twice.
-    let only_unawaited = count_kind(out, FindingKind::UnawaitedAssertion) > unawaited_before;
+    let only_unawaited = out.findings[findings_before..]
+        .iter()
+        .any(|f| f.kind == FindingKind::UnawaitedAssertion);
     if !skipped && assertions == 0 && !only_unawaited {
         out.findings.push(make_finding(
             FindingKind::AssertionlessTest,
@@ -364,7 +382,11 @@ fn extract_js_test(
 /// `server.close(done)`. The test then fails if that code reports an error
 /// through the callback, or never calls it. Calling `done()` directly, or
 /// passing it to a timer, asserts nothing.
-fn count_completion_handoffs(callback: Node<'_>, source: &str) -> usize {
+fn count_completion_handoffs<'t>(
+    callback: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> usize {
     if !matches!(
         callback.kind(),
         "function_expression" | "function" | "arrow_function"
@@ -389,7 +411,7 @@ fn count_completion_handoffs(callback: Node<'_>, source: &str) -> usize {
     let mut stack = vec![body];
     while let Some(n) = stack.pop() {
         if n.kind() == "arguments"
-            && let Some(call) = n.parent()
+            && let Some(call) = links.parent(n)
             && let Some(func) = call.child_by_field_name("function")
         {
             let callee = node_text(func, source).trim();
@@ -428,38 +450,61 @@ fn count_completion_handoffs(callback: Node<'_>, source: &str) -> usize {
 
 /// Locals bound to a supertest-style request builder
 /// (`var test = request(app).post('/')`), whose `.expect(...)` asserts.
-fn collect_request_builders(node: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
-    if node.kind() == "variable_declarator"
-        && let (Some(name), Some(value)) = (
-            node.child_by_field_name("name"),
-            node.child_by_field_name("value"),
-        )
-    {
-        let value = node_text(value, source).trim_start();
-        if ["request(", "supertest(", "request.agent(", "chai.request("]
-            .iter()
-            .any(|p| value.starts_with(p))
+fn collect_request_builders(root: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+    preorder(root, |node, _| {
+        if node.kind() == "variable_declarator"
+            && let (Some(name), Some(value)) = (
+                node.child_by_field_name("name"),
+                node.child_by_field_name("value"),
+            )
         {
-            out.insert(node_text(name, source).trim().to_string());
+            let value = node_text(value, source).trim_start();
+            if ["request(", "supertest(", "request.agent(", "chai.request("]
+                .iter()
+                .any(|p| value.starts_with(p))
+            {
+                out.insert(node_text(name, source).trim().to_string());
+            }
         }
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_request_builders(child, source, out);
-    }
+        Visit::Descend
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
-fn count_js_assertions(
-    node: Node<'_>,
-    callback: Node<'_>,
+fn count_js_assertions<'t>(
+    node: Node<'t>,
+    callback: Node<'t>,
     source: &str,
     file: &str,
     test_name: &str,
-    ctx: &Ctx,
+    ctx: &Ctx<'t>,
     builders: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) -> usize {
+    let mut count = 0;
+    preorder(node, |n, _| {
+        let (here, inside) =
+            js_assertions_at(n, callback, source, file, test_name, ctx, builders, out);
+        count += here;
+        if inside { Visit::Descend } else { Visit::Skip }
+    });
+    count
+}
+
+/// The assertions `node` itself makes, reporting a tautological or
+/// unawaited one, and whether its children may hold more (an assertion is
+/// not searched for nested ones).
+#[allow(clippy::too_many_arguments)]
+fn js_assertions_at<'t>(
+    node: Node<'t>,
+    callback: Node<'t>,
+    source: &str,
+    file: &str,
+    test_name: &str,
+    ctx: &Ctx<'t>,
+    builders: &BTreeSet<String>,
+    out: &mut FileAnalysis,
+) -> (usize, bool) {
     let mut count = 0;
 
     if node.kind() == "call_expression"
@@ -485,7 +530,7 @@ fn count_js_assertions(
 
         if is_expect_chain {
             let full: &str = &full_owned;
-            if settles_later(fn_text) && !is_awaited_or_returned(node, callback) {
+            if settles_later(fn_text) && !is_awaited_or_returned(node, callback, &ctx.links) {
                 // Jest/Vitest check `.resolves`/`.rejects` only when the
                 // test waits for them; otherwise the test ends first.
                 out.findings.push(make_finding(
@@ -500,7 +545,7 @@ fn count_js_assertions(
                     ),
                     source,
                 ));
-                return count;
+                return (count, false);
             }
             if assertion::is_tautological(Family::JavaScript, full) {
                 out.findings.push(make_finding(
@@ -518,7 +563,7 @@ fn count_js_assertions(
             } else {
                 count += 1;
             }
-            return count;
+            return (count, false);
         } else if is_assert_call {
             let full: &str = &full_owned;
             if asserts_literal_true(node, fn_text)
@@ -539,7 +584,7 @@ fn count_js_assertions(
             } else {
                 count += 1;
             }
-            return count;
+            return (count, false);
         }
     }
 
@@ -572,28 +617,20 @@ fn count_js_assertions(
             } else {
                 count += 1;
             }
-            return count;
+            return (count, false);
         }
     }
 
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_js_assertions(child, callback, source, file, test_name, ctx, builders, out);
-    }
-    count
+    (count, true)
 }
 
 /// `it("x", checkAdd)`: the body of a function the file declares at the
 /// top level under that name, or the identifier itself when there is none.
-fn resolve_function_reference<'a>(body: Node<'a>, source: &str) -> Node<'a> {
+fn resolve_function_reference<'a>(body: Node<'a>, root: Node<'a>, source: &str) -> Node<'a> {
     if body.kind() != "identifier" {
         return body;
     }
     let name = node_text(body, source).trim();
-    let mut root = body;
-    while let Some(p) = root.parent() {
-        root = p;
-    }
     let mut w = root.walk();
     for item in root.named_children(&mut w) {
         let item = if item.kind() == "export_statement" {
@@ -631,10 +668,6 @@ fn resolve_function_reference<'a>(body: Node<'a>, source: &str) -> Node<'a> {
     body
 }
 
-fn count_kind(out: &FileAnalysis, kind: FindingKind) -> usize {
-    out.findings.iter().filter(|f| f.kind == kind).count()
-}
-
 /// `expect(p).resolves.…` and `.rejects.…`: assertions on a promise.
 fn settles_later(callee: &str) -> bool {
     let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
@@ -645,9 +678,13 @@ fn settles_later(callee: &str) -> bool {
 /// returned, or is the expression body of the test's own arrow function,
 /// before the enclosing statement or function ends. An inner arrow's
 /// value (`xs.forEach((x) => expect(p).resolves...)`) is dropped.
-fn is_awaited_or_returned(node: Node<'_>, callback: Node<'_>) -> bool {
+fn is_awaited_or_returned<'t>(
+    node: Node<'t>,
+    callback: Node<'t>,
+    links: &crate::walk::Links<'t>,
+) -> bool {
     let mut child = node;
-    let mut cur = node.parent();
+    let mut cur = links.parent(node);
     while let Some(p) = cur {
         match p.kind() {
             "await_expression" | "return_statement" => return true,
@@ -667,7 +704,7 @@ fn is_awaited_or_returned(node: Node<'_>, callback: Node<'_>) -> bool {
             _ => {}
         }
         child = p;
-        cur = p.parent();
+        cur = links.parent(p);
     }
     false
 }
@@ -702,29 +739,29 @@ fn is_empty_statement_block(block: Node<'_>) -> bool {
     true
 }
 
-fn count_js_mock_calls(node: Node<'_>, source: &str) -> usize {
-    if node.kind() == "call_expression"
-        && let Some(func) = node.child_by_field_name("function")
-    {
-        let txt = node_text(func, source);
-        if txt.contains("jest.mock")
-            || txt.contains("vi.mock")
-            || txt.contains("jest.fn")
-            || txt.contains("vi.fn")
-            || txt.contains("sinon.stub")
-            || txt.ends_with(".mockReturnValue")
-            || txt.ends_with(".mockResolvedValue")
-            || txt.ends_with(".mockImplementation")
-        {
-            // Count a chained setup like `jest.fn().mockReturnValue(5)` once.
-            return 1;
-        }
-    }
+fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
     let mut count = 0;
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_js_mock_calls(child, source);
-    }
+    preorder(root, |node, _| {
+        if node.kind() == "call_expression"
+            && let Some(func) = node.child_by_field_name("function")
+        {
+            let txt = node_text(func, source);
+            if txt.contains("jest.mock")
+                || txt.contains("vi.mock")
+                || txt.contains("jest.fn")
+                || txt.contains("vi.fn")
+                || txt.contains("sinon.stub")
+                || txt.ends_with(".mockReturnValue")
+                || txt.ends_with(".mockResolvedValue")
+                || txt.ends_with(".mockImplementation")
+            {
+                // Count a chained setup like `jest.fn().mockReturnValue(5)` once.
+                count += 1;
+                return Visit::Skip;
+            }
+        }
+        Visit::Descend
+    });
     count
 }
 

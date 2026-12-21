@@ -15,6 +15,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# bash for every `run:` step: GitHub runs it as `bash -eo pipefail`, so a
+# failing command before a pipe (`cmd | tee`) fails the step. Without a
+# `shell`, Linux steps run as `bash -e` (no pipefail) and Windows steps in
+# PowerShell.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   verify:
     permissions:
@@ -23,9 +31,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # Every step uses bash, also on Windows (Git Bash), where `run:` would
+    # otherwise default to PowerShell and ignore a failing command that is
+    # not the last one in a step. See docs/WINDOWS.md.
+    defaults:
+      run:
+        shell: bash
     steps:
+      # .gitattributes already turns end-of-line conversion off; this also
+      # covers files checked out before it is read, so fixtures and every
+      # hash over them are byte-identical to Linux and macOS.
+      - name: Check out byte for byte on Windows
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -43,6 +66,15 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y sqlite3
 
+      - name: Ensure sqlite3 CLI and Git's sh on PATH on Windows
+        # Test commands run through Git for Windows' `sh` (docs/WINDOWS.md).
+        # Only Git\bin is added: Git\usr\bin holds a `link.exe` that would
+        # shadow the MSVC linker.
+        if: runner.os == 'Windows'
+        run: |
+          choco install sqlite --no-progress -y
+          printf '%s\n' 'C:\Program Files\Git\bin' >> "$GITHUB_PATH"
+
       - name: Check formatting
         run: cargo fmt --check
 
@@ -52,8 +84,7 @@ jobs:
       - name: Check the build without the optional language grammars
         run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
 
-      - name: Run unit and integration tests
-        run: cargo test --locked --no-fail-fast
+      # The test suite itself runs in the sharded `test` job below.
 
       - name: Run CodeProof Bench (regression, dev, and every rule measured)
         # The accuracy suite fails when a rule or (rule, language) pair has
@@ -81,17 +112,51 @@ jobs:
           fi
 
       - name: Self-verify CodeProof with CodeProof
-        run: cargo run --locked -- verify .
+        # The report's "Test Suite" line carries how long verify's own test
+        # run took; it goes to the job summary so its growth is visible.
+        # The copy goes outside the tree: a file written there while verify
+        # runs would change the inputs it hashed, and check-proof would then
+        # rightly call the proof stale.
+        #
+        # On Windows, requirements whose mapped tests are Unix-only (process
+        # groups, symlinks, file modes, containers) are correctly reported as
+        # never observed running, so the verdict there is INCONCLUSIVE (exit
+        # 3). That is accepted on Windows only, and shown as a notice; any
+        # other exit, and any non-zero exit on Linux or macOS, fails the job.
+        run: |
+          set +e
+          cargo run --locked -- --color never verify . | tee "$RUNNER_TEMP/self-verify.txt"
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -eq 3 ] && [ "$RUNNER_OS" = Windows ]; then
+            echo "::notice title=Self-verify (Windows)::INCONCLUSIVE: Unix-only tests are not compiled on Windows"
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+          {
+            echo "### Self-verify (${{ matrix.os }})"
+            echo
+            grep -E 'Test Suite' "$RUNNER_TEMP/self-verify.txt" | sed 's/^ *//'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify SHA-256 proof artifact
         run: cargo run --locked -- check-proof .
 
       - name: Generate SARIF report
-        run: cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
+        # Exit 3 accepted on Windows only, as in the self-verify step.
+        run: |
+          set +e
+          cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && ! { [ "$code" -eq 3 ] && [ "$RUNNER_OS" = Windows ]; }; then
+            exit "$code"
+          fi
 
       - name: Show SARIF results on failure
         if: failure()
-        run: python3 -c 'import json,sys; d=json.load(open("codeproof.sarif")); [print(r["ruleId"], r["level"], r["message"]["text"][:400]) for r in d["runs"][0]["results"]]' || true
+        # Windows runners have `python`, not `python3`.
+        run: $(command -v python3 || command -v python) -c 'import json,sys; d=json.load(open("codeproof.sarif")); [print(r["ruleId"], r["level"], r["message"]["text"][:400]) for r in d["runs"][0]["results"]]' || true
 
       - name: Upload SARIF to code scanning
         # Fork PRs get a read-only token, so only upload from this repository.
@@ -104,6 +169,125 @@ jobs:
       - name: Verify crates.io package archive
         if: matrix.os == 'ubuntu-latest'
         run: cargo package --locked --allow-dirty
+
+  # --- Test sharding (v0.38) -------------------------------------------
+  # The suite runs in TEST_SHARDS shards per OS (scripts/test-shards.sh deals
+  # the test targets out by name); `test-shards` checks that on every OS each
+  # target ran in exactly one shard. To add an OS, add it to `os` here AND to
+  # EXPECTED_OS in `test-shards`: the check fails if an expected OS uploaded
+  # nothing (all its jobs failed early) or an unexpected one uploaded lists.
+  test:
+    name: tests (${{ matrix.os }}, shard ${{ matrix.shard }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        shard: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    env:
+      TEST_SHARDS: 3
+    # bash on every OS, as in `verify` (docs/WINDOWS.md).
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out byte for byte on Windows
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: shard-${{ matrix.shard }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+
+      - name: Ensure sqlite3 CLI on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+
+      - name: Ensure sqlite3 CLI and Git's sh on PATH on Windows
+        if: runner.os == 'Windows'
+        run: |
+          choco install sqlite --no-progress -y
+          printf '%s\n' 'C:\Program Files\Git\bin' >> "$GITHUB_PATH"
+
+      - name: Run test shard
+        run: scripts/test-shards.sh run "${{ matrix.shard }}" "$TEST_SHARDS" "shard-${{ matrix.shard }}.txt"
+
+      - name: Record the targets this shard ran
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-shard-${{ matrix.os }}-${{ matrix.shard }}
+          path: shard-${{ matrix.shard }}.txt
+          if-no-files-found: ignore
+
+  test-shards:
+    name: every test ran in exactly one shard
+    needs: test
+    # Runs when a shard failed too, but not when the run was cancelled (a
+    # newer push supersedes it), which leaves no shard lists to check.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      # Must list exactly the `os` values of the `test` matrix above.
+      EXPECTED_OS: "ubuntu-latest macos-latest windows-latest"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test-shard-*
+          path: shards
+
+      - name: Check the shards partition the test targets on each OS
+        # Every OS in EXPECTED_OS must have all three lists, together naming
+        # every target exactly once.
+        run: |
+          # shellcheck disable=SC2086 # EXPECTED_OS is a list of words
+          scripts/test-shards.sh check-os 3 shards $EXPECTED_OS
+
+  # --- Suite-growth gate (v0.38) ---------------------------------------
+  # Fails when the number of tests grew more than 20% over the last release
+  # (.github/suite-baseline.json) unless the changelog's top section has a
+  # line starting "Test suite growth:" that says why. Test counts, not
+  # durations, are gated: durations on shared runners are too noisy.
+  suite-growth:
+    name: test suite growth
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Count tests and compare with the last release
+        env:
+          # The binaries are counted by cargo's `Running ` lines, which a
+          # colour code would split.
+          CARGO_TERM_COLOR: never
+        run: |
+          if ! cargo test --locked --lib --bins --tests -- --list > test-list.txt 2> test-list.err; then
+            tail -n 40 test-list.err
+            df -h .
+            exit 1
+          fi
+          binaries=$(grep -c 'Running ' test-list.err)
+          cargo run --locked --example suite_growth -- --baseline .github/suite-baseline.json \
+            --list test-list.txt --changelog CHANGELOG.md --binaries "$binaries" | tee -a "$GITHUB_STEP_SUMMARY"
 
   isolation:
     name: live container isolation
@@ -321,3 +505,56 @@ jobs:
         run: |
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
           ./actionlint -color
+
+  fuzz:
+    # Continuous fuzzing (v0.38, 1.0 criterion 5): every target runs for
+    # 60 s from the committed seeds. A crash, a hang (over 10 s; 30 s for
+    # the front ends) or an OOM fails the job and its input is uploaded; it
+    # becomes a file under fuzz/regressions/<target>/ before it is fixed
+    # (docs/FUZZING.md).
+    name: fuzz (${{ matrix.target }}, 60 s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [frontend, config, policy, approval, decision, report, pack, translog, http, lsp, mcp]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: nightly-2026-12-01
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          shared-key: fuzz-${{ matrix.target == 'frontend' && 'none' || 'address' }}
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+
+      - name: Fuzz ${{ matrix.target }} for 60 s
+        env:
+          TARGET: ${{ matrix.target }}
+          # The analysis threads' 256 MB stacks make AddressSanitizer ten
+          # times slower on the front ends, where it only checks unsafe Rust.
+          SANITIZER: ${{ matrix.target == 'frontend' && 'none' || 'address' }}
+          # Up to five analysis stages each parse the file, and each parse
+          # may spend its 3 s budget on input a grammar cannot recover from.
+          TIMEOUT: ${{ matrix.target == 'frontend' && '30' || '10' }}
+        run: |
+          # New inputs go to a scratch directory; the committed seeds stay as they are.
+          mkdir -p "$RUNNER_TEMP/corpus"
+          cargo +nightly-2026-12-01 fuzz run --sanitizer "$SANITIZER" "$TARGET" "$RUNNER_TEMP/corpus" "fuzz/corpus/$TARGET" -- \
+            -max_total_time=60 -timeout="$TIMEOUT" -rss_limit_mb=4096 -print_final_stats=1
+
+      - name: Upload the crashing input
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore

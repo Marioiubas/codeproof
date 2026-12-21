@@ -330,8 +330,13 @@ fn read_request(
     stream: &TcpStream,
     deadline: Instant,
 ) -> std::result::Result<Request, (u16, String)> {
-    let mut reader =
-        BufReader::new(DeadlineReader { stream, deadline }.take((MAX_HEADERS + MAX_BODY) as u64));
+    read_request_from(DeadlineReader { stream, deadline })
+}
+
+/// Parses one request from `input`, which is read at most up to the
+/// header and body limits. Shared by the server and the fuzz targets.
+fn read_request_from(input: impl Read) -> std::result::Result<Request, (u16, String)> {
+    let mut reader = BufReader::new(input.take((MAX_HEADERS + MAX_BODY) as u64));
     let mut head = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -842,31 +847,41 @@ impl Drop for Release<'_> {
 }
 
 fn analyse(req: &Request, cfg: &HttpConfig, shared: &Shared, caller: Caller) -> Reply {
+    let parsed = match analysis_request(req, cfg) {
+        Ok(p) => p,
+        Err(reply) => return reply,
+    };
+    analyse_parsed(parsed, cfg, shared, caller)
+}
+
+/// The body of a `POST /v1`, parsed and with every path confined to the
+/// root, or the reply that refuses it.
+fn analysis_request(req: &Request, cfg: &HttpConfig) -> std::result::Result<ApiRequest, Reply> {
     let json_type = req
         .header("content-type")
         .and_then(|v| v.split(';').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
     if !json_type {
-        return Reply::error(
+        return Err(Reply::error(
             415,
             "invalid_request",
             "Content-Type must be application/json",
-        );
+        ));
     }
     let mut parsed: ApiRequest = match serde_json::from_slice(&req.body) {
         Ok(r) => r,
         Err(e) => {
-            return Reply::error(
+            return Err(Reply::error(
                 400,
                 "invalid_request",
                 &format!("request is not valid JSON: {e}"),
-            );
+            ));
         }
     };
     if let Some(root) = &cfg.root
         && let Err(e) = confine(&mut parsed.params, root)
     {
-        return Reply::json(
+        return Err(Reply::json(
             403,
             &serde_json::to_value(error_response(
                 parsed.id.clone(),
@@ -874,8 +889,12 @@ fn analyse(req: &Request, cfg: &HttpConfig, shared: &Shared, caller: Caller) -> 
                 format!("{e:#}"),
             ))
             .unwrap_or(Value::Null),
-        );
+        ));
     }
+    Ok(parsed)
+}
+
+fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller: Caller) -> Reply {
     let slot = match caller {
         Caller::Tenant(i) => {
             let n = &shared.in_flight[i];
@@ -1341,4 +1360,41 @@ pub fn bind(addr: &str, cfg: &HttpConfig) -> Result<TcpListener> {
         .with_context(|| format!("--listen expects IP:PORT, got {addr:?}"))?;
     check_bind(&sock, cfg)?;
     TcpListener::bind(sock).with_context(|| format!("cannot listen on {sock}"))
+}
+
+/// Fuzz entry (see [`crate::fuzzing`]): reads one request from `data` as
+/// the server reads it from a socket, then authenticates and routes it and,
+/// for `POST /v1`, parses and confines its body, all without a socket, a
+/// worker or a file write. `root` must not exist, so no path resolves.
+pub(crate) fn fuzz_exchange(data: &[u8], root: &Path) {
+    let Ok(req) = read_request_from(data) else {
+        return;
+    };
+    let _ = req
+        .header("traceparent")
+        .and_then(crate::telemetry::parse_traceparent);
+    let _ = route_label(Some(&req));
+    let tenants = HttpConfig {
+        tenants: vec![Tenant {
+            name: "fuzz".into(),
+            token: "fuzz-token".into(),
+            rate_per_minute: 60,
+            max_in_flight: 1,
+            weight: 1,
+        }],
+        root: Some(root.to_path_buf()),
+        ..HttpConfig::default()
+    };
+    let loopback = HttpConfig {
+        root: Some(root.to_path_buf()),
+        ..HttpConfig::default()
+    };
+    for cfg in [&tenants, &loopback] {
+        if authenticate(&req, cfg).is_ok()
+            && req.method == "POST"
+            && req.target.split('?').next() == Some("/v1")
+        {
+            let _ = analysis_request(&req, cfg);
+        }
+    }
 }

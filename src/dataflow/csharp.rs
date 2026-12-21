@@ -11,7 +11,8 @@
 
 use super::*;
 use crate::analyzer::common::Assertion;
-use crate::analyzer::csharp::{assertion_at, written_callee};
+use crate::analyzer::csharp::{assertion_in, written_callee};
+use crate::walk::Links;
 
 /// Runs CP009, CP012 and CP013 over the C# tests the analyzer found.
 pub fn analyze_csharp_tests(
@@ -25,48 +26,51 @@ pub fn analyze_csharp_tests(
     if tests.is_empty() {
         return;
     }
-    let cx = Cs::new(root, source, h);
-    let in_test = |pos: usize, body: &Node<'_>| (body.start_byte()..body.end_byte()).contains(&pos);
-    // Stubbing outside every test (set-up, field initialisers) applies to
-    // all of them: decided once per stub, not once per test.
-    let outside = |list: &[(String, usize)]| -> Vec<bool> {
-        list.iter()
-            .map(|(_, pos)| !tests.iter().any(|o| in_test(*pos, &o.body)))
-            .collect()
-    };
-    let (stubs_outside, real_outside) = (outside(&cx.stubs), outside(&cx.real));
-    let members_outside: Vec<bool> = cx
-        .members
+    let links = Links::new(root);
+    let cx = Cs::new(root, &links, source, h);
+    // Stubbing outside every test (set-up, property and field
+    // initialisers) applies to all of them; stubbing inside a test, to
+    // that test.
+    let bodies: Vec<std::ops::Range<usize>> = tests
         .iter()
-        .map(|(_, _, pos)| !tests.iter().any(|o| in_test(*pos, &o.body)))
+        .map(|t| t.body.start_byte()..t.body.end_byte())
         .collect();
-    for t in tests {
+    let placed = |list: &[(String, usize)]| {
+        let positions: Vec<usize> = list.iter().map(|(_, pos)| *pos).collect();
+        Placed::new(&positions, &bodies)
+    };
+    let (stubs_placed, real_placed) = (placed(&cx.stubs), placed(&cx.real));
+    let members_positions: Vec<usize> = cx.members.iter().map(|(_, _, pos)| *pos).collect();
+    let members_placed = Placed::new(&members_positions, &bodies);
+    for (t, body) in tests.iter().zip(&bodies) {
         let mut st = St::default();
-        let applies = |list: &[(String, usize)], out: &[bool]| -> BTreeSet<String> {
-            list.iter()
-                .zip(out)
-                .filter(|((_, pos), o)| **o || in_test(*pos, &t.body))
-                .map(|((m, _), _)| m.clone())
+        let applies = |list: &[(String, usize)], placed: &Placed| -> BTreeSet<String> {
+            placed
+                .applying(body.clone())
+                .map(|i| list[i].0.clone())
                 .collect()
         };
-        let real = applies(&cx.real, &real_outside);
-        st.stubbed = applies(&cx.stubs, &stubs_outside)
+        let real = applies(&cx.real, &real_placed);
+        st.stubbed = applies(&cx.stubs, &stubs_placed)
             .into_iter()
             .filter(|m| !real.contains(m))
             .collect();
         for r in &real {
             st.spies.insert(r.clone(), BTreeSet::new());
         }
-        for ((m, member, pos), o) in cx.members.iter().zip(&members_outside) {
-            if (*o || in_test(*pos, &t.body))
-                && let Some(set) = st.spies.get_mut(m)
-            {
+        for i in members_placed.applying(body.clone()) {
+            let (m, member, _) = &cx.members[i];
+            if let Some(set) = st.spies.get_mut(m) {
                 set.insert(member.clone());
             }
         }
-        cx.seed_enclosing(t.node, &mut st);
-        collect_escaped(&cx, t.body, &mut st.escaped);
+        cx.seed_enclosing(t.node, &links, &mut st);
+        collect_escaped(&cx, t.body, &links, &mut st.escaped);
         cx.body(t.body, &mut st);
+        // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
+        if st.budget.exceeded() {
+            continue;
+        }
         // `[ExpectedException(typeof(E))]`: the call is expected to throw.
         if t.checked_outside
             || has_unseen_assertion(t.body, &st.flow, &|d| {
@@ -107,15 +111,14 @@ struct Cs<'a> {
     real: Vec<(String, usize)>,
     /// The members those stubs give behaviour: (mock, member, position).
     members: Vec<(String, String, usize)>,
-    /// What [`Cs::seed_enclosing`] found for a class, by the class bodies
-    /// around the test and the mocks stubbed where it runs: computed once
-    /// per class, not once per test.
-    seeds: std::cell::RefCell<BTreeMap<SeedKey, Seed>>,
+    /// What [`Cs::seed_enclosing`] found for a class, by the mocks stubbed
+    /// where the test runs and the innermost class body around it (which
+    /// fixes the classes around that): computed once per class, not once
+    /// per test.
+    seeds: std::cell::RefCell<BTreeMap<BTreeSet<String>, std::collections::HashMap<usize, Seed>>>,
+    /// Chain walks of [`assertion_in`], shared across the file's nodes.
+    chains: crate::analyzer::common::ChainMemo,
 }
-
-/// The class bodies around a test, and the mocks and spy members stubbed
-/// where it runs.
-type SeedKey = (Vec<usize>, BTreeSet<String>);
 
 /// The bindings a test starts from (see [`Cs::seed_enclosing`]).
 #[derive(Clone)]
@@ -123,6 +126,8 @@ struct Seed {
     env: BTreeMap<String, ValueOrigin>,
     mocks: BTreeMap<String, String>,
     holders: BTreeSet<String>,
+    /// Working them out went past the depth bound (see [`MAX_EVAL_DEPTH`]).
+    too_deep: bool,
 }
 
 #[derive(Default)]
@@ -144,6 +149,7 @@ struct St<'a> {
     /// Every name bound so far, in order (see the branch statements).
     bound: Vec<String>,
     flow: Flow<'a>,
+    budget: Budget,
 }
 
 /// Classes of the base class library and test libraries: constructing one
@@ -383,23 +389,26 @@ fn is_lambda(n: Node<'_>) -> bool {
 /// The local or field a receiver chain starts from (`repo` for
 /// `repo.Find(1).Name`, `this._repo.Find(1)`).
 fn root_ident(n: Node<'_>, source: &str) -> Option<String> {
-    match n.kind() {
-        "identifier" => Some(text(n, source).to_string()),
-        "member_access_expression" => {
-            let e = n.child_by_field_name("expression")?;
-            if e.kind() == "this_expression" {
-                return n
-                    .child_by_field_name("name")
-                    .map(|x| text(x, source).to_string());
+    let mut n = n;
+    loop {
+        match n.kind() {
+            "identifier" => return Some(text(n, source).to_string()),
+            "member_access_expression" => {
+                let e = n.child_by_field_name("expression")?;
+                if e.kind() == "this_expression" {
+                    return n
+                        .child_by_field_name("name")
+                        .map(|x| text(x, source).to_string());
+                }
+                n = e;
             }
-            root_ident(e, source)
+            "invocation_expression" => n = n.child_by_field_name("function")?,
+            "parenthesized_expression" | "await_expression" | "postfix_unary_expression" => {
+                n = n.named_child(0)?;
+            }
+            "element_access_expression" => n = n.child_by_field_name("expression")?,
+            _ => return None,
         }
-        "invocation_expression" => root_ident(n.child_by_field_name("function")?, source),
-        "parenthesized_expression" | "await_expression" | "postfix_unary_expression" => {
-            root_ident(n.named_child(0)?, source)
-        }
-        "element_access_expression" => root_ident(n.child_by_field_name("expression")?, source),
-        _ => None,
     }
 }
 
@@ -507,7 +516,12 @@ fn statements(n: Node<'_>) -> Vec<Node<'_>> {
 }
 
 impl<'a> Cs<'a> {
-    fn new(root: Node<'_>, source: &'a str, h: &'a helpers::FileHelpers) -> Self {
+    fn new<'t>(
+        root: Node<'t>,
+        links: &Links<'t>,
+        source: &'a str,
+        h: &'a helpers::FileHelpers,
+    ) -> Self {
         let mut declared = BTreeSet::new();
         let mut production = BTreeSet::new();
         let mut stubs = Vec::new();
@@ -553,10 +567,10 @@ impl<'a> Cs<'a> {
                 }
                 "invocation_expression" => {
                     let mut names = BTreeSet::new();
-                    collect_stubbed(n, source, &mut names);
+                    collect_stubbed(n, links, source, &mut names);
                     // `m.Setup(…).CallBase()`: the stub runs the real
                     // method; it gives no stubbed value.
-                    if !names.is_empty() && !chain_calls_base(n, source) {
+                    if !names.is_empty() && !chain_calls_base(n, links, source) {
                         stubs.extend(names.into_iter().map(|m| (m, n.start_byte())));
                         members.extend(
                             stubbed_members(n, source)
@@ -568,7 +582,7 @@ impl<'a> Cs<'a> {
                 _ => {}
             }
             let mut names = BTreeSet::new();
-            collect_real(n, source, &mut names);
+            collect_real(n, links, source, &mut names);
             real.extend(names.into_iter().map(|m| (m, n.start_byte())));
         }
         if h.production_indexed {
@@ -583,48 +597,69 @@ impl<'a> Cs<'a> {
             real,
             members,
             seeds: Default::default(),
+            chains: Default::default(),
         }
     }
 
     /// Fields of the test class, and what its constructor and set-up
     /// methods assign to them: production objects and mocks the test can
     /// use. Anything else stays unknown.
-    fn seed_enclosing(&self, test: Node<'_>, st: &mut St<'_>) {
-        let mut classes = Vec::new();
-        let mut cur = test.parent();
-        while let Some(p) = cur {
-            if p.kind() == "declaration_list" {
-                classes.push(p);
-            }
-            cur = p.parent();
-        }
+    fn seed_enclosing<'t>(&self, test: Node<'t>, links: &Links<'t>, st: &mut St<'_>) {
         // The seed depends only on the classes and on which mocks and spy
         // members are stubbed (a field read from a stubbed mock is a
-        // mocked value).
+        // mocked value). The classes are read outermost first, each from
+        // the seed of the classes around it: a class's seed is worked out
+        // once (per behaviour) and extended for the classes nested in it,
+        // not worked out again from the top for every test.
         let mut behaviour = st.stubbed.clone();
         for (spy, members) in &st.spies {
             behaviour.insert(format!("\0{spy}"));
             behaviour.extend(members.iter().map(|m| format!("\0{spy}.{m}")));
         }
-        let key = (
-            classes.iter().map(|c| c.id()).collect::<Vec<_>>(),
-            behaviour,
-        );
-        if let Some(seed) = self.seeds.borrow().get(&key) {
-            st.env = seed.env.clone();
-            st.mocks = seed.mocks.clone();
-            st.holders = seed.holders.clone();
-            return;
+        // The class bodies still to read, innermost first, up to the
+        // nearest one already seeded.
+        let mut pending: Vec<Node<'t>> = Vec::new();
+        let start = {
+            let seeds = self.seeds.borrow();
+            let known = seeds.get(&behaviour);
+            let mut start = None;
+            for p in links
+                .ancestors(test)
+                .filter(|p| p.kind() == "declaration_list")
+            {
+                if let Some(seed) = known.and_then(|k| k.get(&p.id())) {
+                    start = Some(seed.clone());
+                    break;
+                }
+                pending.push(p);
+            }
+            start
+        };
+        if let Some(seed) = start {
+            st.env = seed.env;
+            st.mocks = seed.mocks;
+            st.holders = seed.holders;
+            if seed.too_deep {
+                st.budget.abstain();
+            }
         }
-        self.seed_classes(&classes, st);
-        self.seeds.borrow_mut().insert(
-            key,
-            Seed {
-                env: st.env.clone(),
-                mocks: st.mocks.clone(),
-                holders: st.holders.clone(),
-            },
-        );
+        let Some(innermost) = pending.first().copied() else {
+            return;
+        };
+        self.seed_classes(&pending, st);
+        self.seeds
+            .borrow_mut()
+            .entry(behaviour)
+            .or_default()
+            .insert(
+                innermost.id(),
+                Seed {
+                    env: st.env.clone(),
+                    mocks: st.mocks.clone(),
+                    holders: st.holders.clone(),
+                    too_deep: st.budget.exceeded(),
+                },
+            );
     }
 
     fn seed_classes(&self, classes: &[Node<'_>], st: &mut St<'_>) {
@@ -807,7 +842,20 @@ impl<'a> Cs<'a> {
         st.env.insert(name, origin);
     }
 
+    /// One statement, following nested statements within the test's
+    /// [`Budget`].
     fn stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)
+    where
+        'a: 't,
+    {
+        if !st.budget.enter() {
+            return;
+        }
+        self.stmt_at(n, st);
+        st.budget.leave();
+    }
+
+    fn stmt_at<'t>(&self, n: Node<'t>, st: &mut St<'t>)
     where
         'a: 't,
     {
@@ -913,7 +961,7 @@ impl<'a> Cs<'a> {
     }
 
     fn is_assertion(&self, n: Node<'_>) -> bool {
-        matches!(assertion_at(n, self.source), Assertion::Yes)
+        matches!(assertion_in(n, self.source, &self.chains), Assertion::Yes)
     }
 
     fn expr_stmt<'t>(&self, e: Node<'t>, at: Node<'t>, st: &mut St<'t>)
@@ -921,13 +969,15 @@ impl<'a> Cs<'a> {
         'a: 't,
     {
         let source = self.source;
-        match e.kind() {
-            "await_expression" => {
-                if let Some(inner) = e.named_child(0) {
-                    self.expr_stmt(inner, at, st);
-                }
-                return;
+        // `await f()` is the statement `f()`.
+        let mut e = e;
+        while e.kind() == "await_expression" {
+            match e.named_child(0) {
+                Some(inner) => e = inner,
+                None => return,
             }
+        }
+        match e.kind() {
             "assignment_expression" => {
                 let op = e
                     .child_by_field_name("operator")
@@ -1161,6 +1211,15 @@ impl<'a> Cs<'a> {
     /// An assertion operand: an NUnit constraint (`Is.EqualTo(5)`,
     /// `Is.Not.Null`) is built from its arguments.
     fn eval_operand(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        if !st.budget.enter() {
+            return ValueOrigin::Unknown;
+        }
+        let o = self.operand(n, st);
+        st.budget.leave();
+        o
+    }
+
+    fn operand(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
         let source = self.source;
         if matches!(
             n.kind(),
@@ -1201,8 +1260,27 @@ impl<'a> Cs<'a> {
         self.eval(n, st)
     }
 
+    /// The origin of an expression. Iterative over operators, brackets,
+    /// interpolated strings, casts and `await` (see [`eval_joined`]); a
+    /// receiver and a call recurse within the test's [`Budget`].
     fn eval(&self, n: Node<'_>, st: &St<'_>) -> ValueOrigin {
+        eval_joined(&st.budget, n, join_strict, |n, work| {
+            self.eval_step(n, st, work)
+        })
+    }
+
+    /// One node of [`Cs::eval`]: its value, or [`ValueOrigin::LocalPure`]
+    /// after pushing the operands whose join it is.
+    fn eval_step<'t>(&self, n: Node<'t>, st: &St<'_>, work: &mut Vec<Node<'t>>) -> ValueOrigin {
         let source = self.source;
+        // `n`'s value is the operand's, when there is one.
+        let forward = |c: Option<Node<'t>>, work: &mut Vec<Node<'t>>| match c {
+            Some(c) => {
+                work.push(c);
+                ValueOrigin::LocalPure
+            }
+            None => ValueOrigin::Unknown,
+        };
         match n.kind() {
             "integer_literal"
             | "real_literal"
@@ -1216,24 +1294,21 @@ impl<'a> Cs<'a> {
             | "default_expression"
             | "sizeof_expression" => ValueOrigin::LocalPure,
             "interpolated_string_expression" => {
-                let mut out = ValueOrigin::LocalPure;
                 let mut w = n.walk();
                 for c in n.named_children(&mut w) {
                     if c.kind() == "interpolation" {
                         let mut w2 = c.walk();
-                        for e in c.named_children(&mut w2) {
-                            if !matches!(
+                        work.extend(c.named_children(&mut w2).filter(|e| {
+                            !matches!(
                                 e.kind(),
                                 "interpolation_brace"
                                     | "interpolation_alignment_clause"
                                     | "interpolation_format_clause"
-                            ) {
-                                out = join_strict(out, self.eval(e, st));
-                            }
-                        }
+                            )
+                        }));
                     }
                 }
-                out
+                ValueOrigin::LocalPure
             }
             "identifier" => {
                 let name = text(n, source);
@@ -1252,12 +1327,9 @@ impl<'a> Cs<'a> {
                 ValueOrigin::Unknown
             }
             "parenthesized_expression" | "binary_expression" | "conditional_expression" => {
-                let mut out = ValueOrigin::LocalPure;
                 let mut w = n.walk();
-                for c in n.named_children(&mut w) {
-                    out = join_strict(out, self.eval(c, st));
-                }
-                out
+                work.extend(n.named_children(&mut w));
+                ValueOrigin::LocalPure
             }
             "prefix_unary_expression" => {
                 if n.child(0)
@@ -1265,18 +1337,10 @@ impl<'a> Cs<'a> {
                 {
                     return ValueOrigin::Unknown;
                 }
-                n.named_child(0)
-                    .map(|c| self.eval(c, st))
-                    .unwrap_or(ValueOrigin::Unknown)
+                forward(n.named_child(0), work)
             }
-            "cast_expression" => n
-                .child_by_field_name("value")
-                .map(|v| self.eval(v, st))
-                .unwrap_or(ValueOrigin::Unknown),
-            "await_expression" | "checked_expression" => n
-                .named_child(0)
-                .map(|v| self.eval(v, st))
-                .unwrap_or(ValueOrigin::Unknown),
+            "cast_expression" => forward(n.child_by_field_name("value"), work),
+            "await_expression" | "checked_expression" => forward(n.named_child(0), work),
             "member_access_expression" => {
                 let (Some(e), Some(name)) = (
                     n.child_by_field_name("expression"),
@@ -1416,7 +1480,7 @@ fn is_library_type(name: &str) -> bool {
 /// Mocks given behaviour by this call: `holder.Setup(…)`,
 /// `sub.Find(1).Returns(x)`, `A.CallTo(() => fake.Find(1)).Returns(x)`,
 /// and `var m = Mock.Of<T>(x => …)`.
-fn collect_stubbed(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+fn collect_stubbed<'t>(n: Node<'t>, links: &Links<'t>, source: &str, out: &mut BTreeSet<String>) {
     let Some((name, recv)) = inv_parts(n, source) else {
         return;
     };
@@ -1449,7 +1513,7 @@ fn collect_stubbed(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
         }
         "Of" if recv.is_some_and(|r| text(r, source) == "Mock") && !args_of(n).is_empty() => {
             // `var repo = Mock.Of<IRepo>(r => r.Find(1) == user)`.
-            out.extend(bound_name(n, source));
+            out.extend(bound_name(n, links, source));
         }
         _ => {}
     }
@@ -1457,9 +1521,9 @@ fn collect_stubbed(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
 
 /// True when the stubbing chain around `n` makes the stub run the real
 /// method (`m.Setup(…).CallBase()`, `A.CallTo(…).CallsBaseMethod()`).
-fn chain_calls_base(n: Node<'_>, source: &str) -> bool {
+fn chain_calls_base<'t>(n: Node<'t>, links: &Links<'t>, source: &str) -> bool {
     let mut top = n;
-    while let Some(p) = top.parent().filter(|p| {
+    while let Some(p) = links.parent(top).filter(|p| {
         matches!(
             p.kind(),
             "member_access_expression" | "invocation_expression"
@@ -1534,8 +1598,8 @@ fn stubbed_members(n: Node<'_>, source: &str) -> Vec<(String, String)> {
 }
 
 /// The local, field or property the value around `n` is bound to.
-fn bound_name(n: Node<'_>, source: &str) -> Option<String> {
-    let mut p = n.parent();
+fn bound_name<'t>(n: Node<'t>, links: &Links<'t>, source: &str) -> Option<String> {
+    let mut p = links.parent(n);
     while let Some(x) = p {
         match x.kind() {
             "variable_declarator" => {
@@ -1549,7 +1613,7 @@ fn bound_name(n: Node<'_>, source: &str) -> Option<String> {
                     .and_then(|l| plain_name(l, source));
             }
             "expression_statement" | "block" | "declaration_list" => return None,
-            _ => p = x.parent(),
+            _ => p = links.parent(x),
         }
     }
     None
@@ -1561,14 +1625,14 @@ fn bound_name(n: Node<'_>, source: &str) -> Option<String> {
 /// `m.Setup(…).CallBase()`, `A.CallTo(…).CallsBaseMethod()`,
 /// `A.Fake<T>(o => o.CallsBaseMethods())`. They are spies: what they return
 /// is not a stubbed value.
-fn collect_real(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
+fn collect_real<'t>(n: Node<'t>, links: &Links<'t>, source: &str, out: &mut BTreeSet<String>) {
     match n.kind() {
         "object_creation_expression" => {
             if is_holder_creation(n, source)
                 && n.child_by_field_name("initializer")
                     .is_some_and(|i| text(i, source).contains("CallBase"))
             {
-                out.extend(bound_name(n, source));
+                out.extend(bound_name(n, links, source));
             }
         }
         "assignment_expression" => {
@@ -1587,17 +1651,17 @@ fn collect_real(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
             Some(("ForPartsOf" | "ForTypeForwardingTo", Some(r)))
                 if text(r, source) == "Substitute" =>
             {
-                out.extend(bound_name(n, source));
+                out.extend(bound_name(n, links, source));
             }
             Some(("CallsBaseMethods", _)) => {
                 // `A.Fake<T>(o => o.CallsBaseMethods())`.
-                let mut p = n.parent();
+                let mut p = links.parent(n);
                 while let Some(x) = p {
                     if matches!(inv_parts(x, source), Some(("Fake", Some(_)))) {
-                        out.extend(bound_name(x, source));
+                        out.extend(bound_name(x, links, source));
                         break;
                     }
-                    p = x.parent();
+                    p = links.parent(x);
                 }
             }
             Some(("CallBase" | "CallsBaseMethod" | "CallsWrappedMethod", Some(r))) => {
@@ -1638,7 +1702,7 @@ fn collect_real(n: Node<'_>, source: &str, out: &mut BTreeSet<String>) {
 /// compound assignments, assignments inside lambdas, `ref`/`out`
 /// arguments, call arguments and receivers of calls that are not
 /// assertions or pure methods.
-fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
+fn collect_escaped<'t>(cx: &Cs<'_>, body: Node<'t>, links: &Links<'t>, out: &mut BTreeSet<String>) {
     let source = cx.source;
     // (node, inside a lambda that may run later, inside an assertion)
     let mut stack = vec![(body, false, false)];
@@ -1672,7 +1736,7 @@ fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                         }
                     }
                 }
-                if (op != "=" || in_lambda || !assigned_in_place(n, body, source))
+                if (op != "=" || in_lambda || !assigned_in_place(n, body, links, source))
                     && let Some(r) = left.and_then(|l| root_ident(l, source))
                 {
                     out.insert(r);
@@ -1710,7 +1774,7 @@ fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
         }
         let assert = in_assert || cx.is_assertion(n);
         let nested =
-            in_lambda || (is_lambda(n) && n.id() != body.id() && !runs_in_place(n, source));
+            in_lambda || (is_lambda(n) && n.id() != body.id() && !runs_in_place(n, links, source));
         let mut w = n.walk();
         for c in n.children(&mut w) {
             stack.push((c, nested, assert));
@@ -1723,15 +1787,18 @@ fn collect_escaped(cx: &Cs<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
 /// loop, `try`, `using` or `switch` statement, or the in-place lambda of an
 /// `Assert.Multiple` statement. A local function, any other lambda and any
 /// enclosing expression are not followed.
-fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
-    let Some(mut cur) = n.parent().filter(|p| p.kind() == "expression_statement") else {
+fn assigned_in_place<'t>(n: Node<'t>, body: Node<'t>, links: &Links<'t>, source: &str) -> bool {
+    let Some(mut cur) = links
+        .parent(n)
+        .filter(|p| p.kind() == "expression_statement")
+    else {
         return false;
     };
     loop {
         if cur.id() == body.id() {
             return true;
         }
-        let Some(p) = cur.parent() else {
+        let Some(p) = links.parent(cur) else {
             return false;
         };
         let ok = match p.kind() {
@@ -1753,11 +1820,12 @@ fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
             | "catch_clause"
             | "finally_clause"
             | "expression_statement" => true,
-            "lambda_expression" | "anonymous_method_expression" => runs_in_place(p, source),
+            "lambda_expression" | "anonymous_method_expression" => runs_in_place(p, links, source),
             "argument" | "argument_list" => is_lambda(cur) || cur.kind() == "argument",
             "invocation_expression" => {
                 cur.kind() == "argument_list"
-                    && p.parent()
+                    && links
+                        .parent(p)
                         .is_some_and(|g| g.kind() == "expression_statement")
             }
             _ => false,
@@ -1770,12 +1838,12 @@ fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
 }
 
 /// `Assert.Multiple(() => { … })` runs its lambda in place.
-fn runs_in_place(lambda: Node<'_>, source: &str) -> bool {
-    lambda
-        .parent()
+fn runs_in_place<'t>(lambda: Node<'t>, links: &Links<'t>, source: &str) -> bool {
+    links
+        .parent(lambda)
         .filter(|p| p.kind() == "argument")
-        .and_then(|p| p.parent())
-        .and_then(|l| l.parent())
+        .and_then(|p| links.parent(p))
+        .and_then(|l| links.parent(l))
         .and_then(|c| inv_parts(c, source))
         .is_some_and(|(name, r)| {
             matches!(name, "Multiple" | "MultipleAsync")

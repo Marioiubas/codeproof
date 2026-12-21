@@ -92,46 +92,58 @@ pub(super) fn collect_python_imports(root: Node<'_>, source: &str) -> PyImportTa
     table
 }
 
+/// Analyses every test function under `root`, in document order.
+/// Iterative: a test function is not searched for nested tests.
 pub(super) fn visit_python_tests(
-    node: Node<'_>,
+    root: Node<'_>,
     source: &str,
     file: &str,
     imports: &PyImportTable,
     out: &mut FileAnalysis,
 ) {
-    if node.kind() == "function_definition" {
+    let fam = crate::walk::Links::new(root);
+    crate::walk::preorder(root, |node, _| {
+        if node.kind() != "function_definition" {
+            return Visit::Descend;
+        }
         let fn_name = node
             .child_by_field_name("name")
             .map(|n| node_text(n, source).trim().to_string())
             .unwrap_or_default();
-        if helpers::python_is_test_function(node, source, file)
-            && let Some(body) = node.child_by_field_name("body")
+        let Some(body) = node
+            .child_by_field_name("body")
+            .filter(|_| helpers::python_is_test_function(node, &fam, source, file))
+        else {
+            return Visit::Descend;
+        };
+        let mut decorators = Vec::new();
+        if let Some(parent) = fam.parent(node)
+            && parent.kind() == "decorated_definition"
         {
-            let mut decorators = Vec::new();
-            if let Some(parent) = node.parent()
-                && parent.kind() == "decorated_definition"
-            {
-                let mut dw = parent.walk();
-                for ch in parent.children(&mut dw) {
-                    if ch.kind() == "decorator" {
-                        decorators.push(node_text(ch, source).trim().to_string());
-                    }
+            let mut dw = parent.walk();
+            for ch in parent.children(&mut dw) {
+                if ch.kind() == "decorator" {
+                    decorators.push(node_text(ch, source).trim().to_string());
                 }
             }
-            let is_skipped = decorators
-                .iter()
-                .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"));
-            if !is_skipped {
-                analyze_python_test_body(body, source, file, &fn_name, &decorators, imports, out);
-            }
-            return;
         }
-    }
-
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        visit_python_tests(ch, source, file, imports, out);
-    }
+        let is_skipped = decorators
+            .iter()
+            .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"));
+        if !is_skipped {
+            analyze_python_test_body(
+                node,
+                body,
+                source,
+                file,
+                &fn_name,
+                &decorators,
+                imports,
+                out,
+            );
+        }
+        Visit::Skip
+    });
 }
 
 pub(super) struct PyTestState<'a> {
@@ -145,9 +157,12 @@ pub(super) struct PyTestState<'a> {
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+    budget: Budget,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_python_test_body<'a>(
+    func: Node<'a>,
     body: Node<'a>,
     source: &'a str,
     file: &str,
@@ -171,12 +186,10 @@ pub(super) fn analyze_python_test_body<'a>(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
+        budget: Budget::default(),
     };
 
-    if let Some(params) = body
-        .parent()
-        .and_then(|fn_n| fn_n.child_by_field_name("parameters"))
-    {
+    if let Some(params) = func.child_by_field_name("parameters") {
         let mut pw = params.walk();
         for p in params.named_children(&mut pw) {
             if p.kind() == "identifier" {
@@ -195,6 +208,10 @@ pub(super) fn analyze_python_test_body<'a>(
     }
 
     analyze_python_block(body, source, imports, &mut state);
+    // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
+    if state.budget.exceeded() {
+        return;
+    }
 
     let mut has_non_pure_assertion = false;
     let mut has_real_prod_assertion = false;
@@ -303,7 +320,22 @@ fn py_try_expects_raise(stmt: Node<'_>, source: &str) -> bool {
     last_fails && has_except
 }
 
+/// Analyses the statements of a block, following nested blocks within the
+/// test's [`Budget`].
 pub(super) fn analyze_python_block<'a>(
+    block: Node<'a>,
+    source: &'a str,
+    imports: &PyImportTable,
+    state: &mut PyTestState<'a>,
+) {
+    if !state.budget.enter() {
+        return;
+    }
+    python_block(block, source, imports, state);
+    state.budget.leave();
+}
+
+fn python_block<'a>(
     block: Node<'a>,
     source: &'a str,
     imports: &PyImportTable,
@@ -459,11 +491,28 @@ pub(super) fn analyze_python_block<'a>(
     }
 }
 
+/// The origin of a Python expression. Iterative over operators,
+/// brackets, collections, attribute and subscript accesses, and builtin
+/// conversions (see [`eval_joined`]).
 pub(super) fn eval_py_expr(
     node: Node<'_>,
     source: &str,
     imports: &PyImportTable,
     state: &PyTestState<'_>,
+) -> ValueOrigin {
+    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+        eval_py_step(n, source, imports, state, work)
+    })
+}
+
+/// One node of [`eval_py_expr`]: its value, or [`ValueOrigin::LocalPure`]
+/// after pushing the operands whose join it is.
+fn eval_py_step<'t>(
+    node: Node<'t>,
+    source: &str,
+    imports: &PyImportTable,
+    state: &PyTestState<'_>,
+    work: &mut Vec<Node<'t>>,
 ) -> ValueOrigin {
     match node.kind() {
         "integer" | "float" | "string" | "true" | "false" | "none" => ValueOrigin::LocalPure,
@@ -495,19 +544,17 @@ pub(super) fn eval_py_expr(
         | "dictionary"
         | "set"
         | "pair" => {
-            let mut out = ValueOrigin::LocalPure;
             let mut w = node.walk();
-            for ch in node.named_children(&mut w) {
-                out = out.join(eval_py_expr(ch, source, imports, state));
-            }
-            out
+            work.extend(node.named_children(&mut w));
+            ValueOrigin::LocalPure
         }
         "attribute" | "subscript" => {
             if let Some(obj) = node
                 .child_by_field_name("object")
                 .or_else(|| node.child_by_field_name("value"))
             {
-                eval_py_expr(obj, source, imports, state)
+                work.push(obj);
+                ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
             }
@@ -522,7 +569,19 @@ pub(super) fn eval_py_expr(
                 fn_txt,
                 "len" | "str" | "int" | "float" | "bool" | "list" | "dict"
             ) {
-                return eval_py_call_args_origin(node, source, imports, state);
+                // The join of the arguments; no argument is unknown (see
+                // `eval_py_call_args_origin`).
+                let Some(args) = node.child_by_field_name("arguments") else {
+                    return ValueOrigin::Unknown;
+                };
+                let before = work.len();
+                let mut w = args.walk();
+                work.extend(args.named_children(&mut w));
+                return if work.len() == before {
+                    ValueOrigin::Unknown
+                } else {
+                    ValueOrigin::LocalPure
+                };
             }
             if state.patched_symbols.contains(leaf)
                 || state.patched_symbols.contains(fn_txt)
@@ -545,7 +604,8 @@ pub(super) fn eval_py_expr(
                 && h.returns_its_receiver(leaf)
                 && let Some(recv) = func.child_by_field_name("object")
             {
-                return eval_py_expr(recv, source, imports, state);
+                work.push(recv);
+                return ValueOrigin::LocalPure;
             }
             ValueOrigin::Unknown
         }
@@ -755,60 +815,62 @@ pub(super) fn collect_py_escaped(
     nested: bool,
     out: &mut BTreeSet<String>,
 ) {
-    match node.kind() {
-        "nonlocal_statement" | "global_statement" => {
-            let mut ids = Vec::new();
-            collect_py_identifiers(node, source, &mut ids);
-            out.extend(ids);
-        }
-        "assignment" | "augmented_assignment" if nested => {
-            if let Some(left) = node.child_by_field_name("left") {
-                match py_mutated_root(left, source) {
-                    Some(root) => {
-                        out.insert(root);
-                    }
-                    None => {
-                        let mut ids = Vec::new();
-                        collect_py_identifiers(left, source, &mut ids);
-                        out.extend(ids);
+    // Iterative, never bounded: a write missed here would leave a local
+    // looking constant (a CP009 false positive).
+    crate::walk::preorder_with(node, nested, |node, &nested| {
+        match node.kind() {
+            "nonlocal_statement" | "global_statement" => {
+                let mut ids = Vec::new();
+                collect_py_identifiers(node, source, &mut ids);
+                out.extend(ids);
+            }
+            "assignment" | "augmented_assignment" if nested => {
+                if let Some(left) = node.child_by_field_name("left") {
+                    match py_mutated_root(left, source) {
+                        Some(root) => {
+                            out.insert(root);
+                        }
+                        None => {
+                            let mut ids = Vec::new();
+                            collect_py_identifiers(left, source, &mut ids);
+                            out.extend(ids);
+                        }
                     }
                 }
             }
-        }
-        "call" if nested => {
-            if let Some(root) = py_mutating_call_root(node, source) {
-                out.insert(root);
+            "call" if nested => {
+                if let Some(root) = py_mutating_call_root(node, source) {
+                    out.insert(root);
+                }
             }
+            _ => {}
         }
-        _ => {}
-    }
-    let nested = nested
-        || matches!(
-            node.kind(),
-            "function_definition"
-                | "lambda"
-                | "for_statement"
-                | "while_statement"
-                | "if_statement"
-                | "try_statement"
-                | "match_statement"
-        );
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_py_escaped(ch, source, nested, out);
-    }
+        Some(
+            nested
+                || matches!(
+                    node.kind(),
+                    "function_definition"
+                        | "lambda"
+                        | "for_statement"
+                        | "while_statement"
+                        | "if_statement"
+                        | "try_statement"
+                        | "match_statement"
+                ),
+        )
+    });
 }
 
+/// The distinct identifiers under `node`, in document order.
 pub(super) fn collect_py_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    if node.kind() == "identifier" {
+    crate::walk::preorder(node, |node, _| {
+        if node.kind() != "identifier" {
+            return Visit::Descend;
+        }
         let name = node_text(node, source).trim();
         if !name.is_empty() && !out.iter().any(|x| x == name) {
             out.push(name.to_string());
         }
-        return;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_py_identifiers(ch, source, out);
-    }
+        Visit::Skip
+    });
 }

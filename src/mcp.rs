@@ -11,6 +11,7 @@ use crate::git_diff::compute_diff_scope;
 use crate::language::Language;
 use crate::model::ExecutionMode;
 use crate::mutation::{MutationOptions, run_mutation_testing};
+use crate::paths::PathExt as _;
 use crate::verifier::{VerifyOptions, scan_only, suggest_remediations, verify_project};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -64,7 +65,7 @@ struct JsonRpcError {
 /// Resolves a client-requested path and rejects any traversal or symlink escape outside `allow_root`.
 pub fn resolve_allowed_path(allow_root: &Path, requested: &str) -> Result<PathBuf> {
     let canonical_root = allow_root
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("Failed to canonicalize allow_root {}", allow_root.display()))?;
     let raw = PathBuf::from(requested);
     let candidate = if raw.is_absolute() {
@@ -73,9 +74,9 @@ pub fn resolve_allowed_path(allow_root: &Path, requested: &str) -> Result<PathBu
         canonical_root.join(raw)
     };
     let canonical_target = candidate
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("Path does not exist or cannot be resolved: {requested}"))?;
-    if !canonical_target.starts_with(&canonical_root) {
+    if !crate::paths::is_inside(&canonical_root, &canonical_target) {
         anyhow::bail!(
             "Access denied: `{requested}` resolves outside allowed workspace root `{}`",
             canonical_root.display()
@@ -94,9 +95,14 @@ pub fn serve_stdio() -> Result<()> {
 pub fn serve_stdio_with_config(cfg: &McpConfig) -> Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
+    serve_lines(stdin.lock(), io::BufWriter::new(stdout.lock()), cfg)
+}
 
-    for line_res in stdin.lock().lines() {
+/// Serves line-delimited JSON-RPC from `input` to `out` until end of input:
+/// the loop of [`serve_stdio_with_config`], over any reader and writer.
+#[doc(hidden)]
+pub fn serve_lines(input: impl BufRead, mut out: impl Write, cfg: &McpConfig) -> Result<()> {
+    for line_res in input.lines() {
         let line = line_res.context("Failed reading MCP stdin line")?;
         let trimmed = line.trim();
         if trimmed.is_empty() {

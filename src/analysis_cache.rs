@@ -22,13 +22,22 @@ use std::path::{Path, PathBuf};
 pub const RULESET_VERSION: &str = "2026-12-analysis-2";
 
 /// Default cache directory: `$CODEPROOF_CACHE_DIR/analysis`,
-/// `$XDG_CACHE_HOME/codeproof/analysis` or `~/.cache/codeproof/analysis`.
+/// `$XDG_CACHE_HOME/codeproof/analysis`, on Windows
+/// `%LOCALAPPDATA%\codeproof\analysis`, or `~/.cache/codeproof/analysis`.
 pub fn default_cache_dir() -> Option<PathBuf> {
     let base = std::env::var_os("CODEPROOF_CACHE_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("XDG_CACHE_HOME")
                 .map(PathBuf::from)
+                .map(|p| p.join("codeproof"))
+        })
+        .or_else(|| {
+            // Windows sets no `HOME` outside a Unix-like shell.
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|_| cfg!(windows))
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
                 .map(|p| p.join("codeproof"))
         })
         .or_else(|| {

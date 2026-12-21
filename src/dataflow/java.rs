@@ -34,34 +34,30 @@ pub fn analyze_java_dataflow_with_package(
 /// Names of non-test methods in this file whose body asserts. A test that
 /// calls such a helper is asserting through it (e.g. `assertRoundTrip(x)`).
 pub(super) fn collect_java_assertion_helpers(
-    node: Node<'_>,
+    root: Node<'_>,
     source: &str,
     out: &mut BTreeSet<String>,
 ) {
-    if node.kind() == "method_declaration" {
-        let anns = collect_java_method_annotations(node, source);
-        if !anns
-            .iter()
-            .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
-            && let (Some(name), Some(body)) = (
-                node.child_by_field_name("name"),
-                node.child_by_field_name("body"),
-            )
-        {
-            let text = node_text(body, source);
-            if text.contains("assert")
-                || text.contains("fail(")
-                || text.contains("verify(")
-                || text.contains("expect(")
+    // Read once for the file: a body's own text holds its nested
+    // methods' too, so reading each body would be quadratic in nesting.
+    let words = helpers::WordsAt::new(source, &["assert", "fail(", "verify(", "expect("]);
+    crate::walk::preorder(root, |node, _| {
+        if node.kind() == "method_declaration" {
+            let anns = collect_java_method_annotations(node, source);
+            if !anns
+                .iter()
+                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
+                && let (Some(name), Some(body)) = (
+                    node.child_by_field_name("name"),
+                    node.child_by_field_name("body"),
+                )
+                && words.within(body)
             {
                 out.insert(node_text(name, source).trim().to_string());
             }
         }
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_java_assertion_helpers(ch, source, out);
-    }
+        Visit::Descend
+    });
 }
 
 /// True for a call that is an assertion: a JUnit/TestNG/Hamcrest assert, a
@@ -162,56 +158,63 @@ pub(super) fn collect_java_escaped_locals(
         collect_java_identifiers(n, source, &mut ids);
         out.extend(ids);
     };
-    // Calls inside an assertion only read their operands
-    // (`assertEquals(3, s.length())`); they do not make a local escape.
-    if node.kind() == "method_invocation" && is_java_assertion_call(node, source, helpers) {
-        return;
-    }
-    match node.kind() {
-        "update_expression" => mark_ids(node, out),
-        "assignment_expression" => {
-            let op = node
-                .child_by_field_name("operator")
-                .map(|o| node_text(o, source).trim())
-                .unwrap_or("=");
-            if op != "="
-                && let Some(left) = node.child_by_field_name("left")
-            {
-                mark_ids(left, out);
-            }
+    // Iterative, never bounded: a write missed here would leave a local
+    // looking constant (a CP009 false positive).
+    crate::walk::preorder(node, |node, _| {
+        // Calls inside an assertion only read their operands
+        // (`assertEquals(3, s.length())`); they do not make a local escape.
+        if node.kind() == "method_invocation" && is_java_assertion_call(node, source, helpers) {
+            return Visit::Skip;
         }
-        "lambda_expression" => mark_ids(node, out),
-        "method_invocation" => {
-            if let Some(obj) = node.child_by_field_name("object")
-                && obj.kind() == "identifier"
-            {
-                out.insert(node_text(obj, source).trim().to_string());
+        match node.kind() {
+            "update_expression" => mark_ids(node, out),
+            "assignment_expression" => {
+                let op = node
+                    .child_by_field_name("operator")
+                    .map(|o| node_text(o, source).trim())
+                    .unwrap_or("=");
+                if op != "="
+                    && let Some(left) = node.child_by_field_name("left")
+                {
+                    mark_ids(left, out);
+                }
             }
-            if let Some(args) = node.child_by_field_name("arguments") {
-                let mut w = args.walk();
-                for a in args.named_children(&mut w) {
-                    if a.kind() == "identifier" {
-                        out.insert(node_text(a, source).trim().to_string());
+            // Every identifier of the lambda is marked: nothing below it
+            // can add one (and descending would mark nested lambdas again,
+            // quadratic in their depth).
+            "lambda_expression" => {
+                mark_ids(node, out);
+                return Visit::Skip;
+            }
+            "method_invocation" => {
+                if let Some(obj) = node.child_by_field_name("object")
+                    && obj.kind() == "identifier"
+                {
+                    out.insert(node_text(obj, source).trim().to_string());
+                }
+                if let Some(args) = node.child_by_field_name("arguments") {
+                    let mut w = args.walk();
+                    for a in args.named_children(&mut w) {
+                        if a.kind() == "identifier" {
+                            out.insert(node_text(a, source).trim().to_string());
+                        }
                     }
                 }
             }
-        }
-        "object_creation_expression" => {
-            if let Some(args) = node.child_by_field_name("arguments") {
-                let mut w = args.walk();
-                for a in args.named_children(&mut w) {
-                    if a.kind() == "identifier" {
-                        out.insert(node_text(a, source).trim().to_string());
+            "object_creation_expression" => {
+                if let Some(args) = node.child_by_field_name("arguments") {
+                    let mut w = args.walk();
+                    for a in args.named_children(&mut w) {
+                        if a.kind() == "identifier" {
+                            out.insert(node_text(a, source).trim().to_string());
+                        }
                     }
                 }
             }
+            _ => {}
         }
-        _ => {}
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_java_escaped_locals(ch, source, helpers, out);
-    }
+        Visit::Descend
+    });
 }
 
 /// True when the call (or the root of its fluent chain) is a known assertion
@@ -259,8 +262,11 @@ pub(super) fn eval_java_chain_args(
     out
 }
 
+/// Analyses every `@Test` method under `root`, in document order; methods
+/// of an interface are not tests. Iterative: a test is not searched for
+/// nested tests.
 pub(super) fn visit_java_tests(
-    node: Node<'_>,
+    root: Node<'_>,
     source: &str,
     file: &str,
     in_interface: bool,
@@ -268,40 +274,42 @@ pub(super) fn visit_java_tests(
     void_methods: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
-    if node.kind() == "interface_declaration" {
-        let mut w = node.walk();
-        for ch in node.children(&mut w) {
-            visit_java_tests(ch, source, file, true, helpers, void_methods, out);
+    crate::walk::preorder_with(root, in_interface, |node, &in_interface| {
+        if node.kind() == "interface_declaration" {
+            return Some(true);
         }
-        return;
-    }
-    if !in_interface && node.kind() == "method_declaration" {
-        let anns = collect_java_method_annotations(node, source);
-        let is_test = anns
-            .iter()
-            .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
-        let is_skipped = anns.iter().any(|a| {
-            a.starts_with("@Disabled")
-                || a.starts_with("@Ignore")
-                || crate::analyzer::decl::java_test_annotation(a)
-                    == Some(crate::model::TestKind::Skipped)
-        });
-        if is_test && !is_skipped {
-            let method_name = node
-                .child_by_field_name("name")
-                .map(|n| node_text(n, source).trim())
-                .unwrap_or("<anonymous>");
-            if let Some(body) = node.child_by_field_name("body") {
-                analyze_java_test_body(body, source, file, method_name, helpers, void_methods, out);
+        if !in_interface && node.kind() == "method_declaration" {
+            let anns = collect_java_method_annotations(node, source);
+            let is_test = anns
+                .iter()
+                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
+            let is_skipped = anns.iter().any(|a| {
+                a.starts_with("@Disabled")
+                    || a.starts_with("@Ignore")
+                    || crate::analyzer::decl::java_test_annotation(a)
+                        == Some(crate::model::TestKind::Skipped)
+            });
+            if is_test && !is_skipped {
+                let method_name = node
+                    .child_by_field_name("name")
+                    .map(|n| node_text(n, source).trim())
+                    .unwrap_or("<anonymous>");
+                if let Some(body) = node.child_by_field_name("body") {
+                    analyze_java_test_body(
+                        body,
+                        source,
+                        file,
+                        method_name,
+                        helpers,
+                        void_methods,
+                        out,
+                    );
+                }
+                return None;
             }
-            return;
         }
-    }
-
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        visit_java_tests(ch, source, file, in_interface, helpers, void_methods, out);
-    }
+        Some(in_interface)
+    });
 }
 
 pub(super) fn collect_java_method_annotations(method: Node<'_>, source: &str) -> Vec<String> {
@@ -330,6 +338,7 @@ pub(super) struct JavaTestState<'a> {
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
+    budget: Budget,
 }
 
 pub(super) fn analyze_java_test_body<'a>(
@@ -350,8 +359,13 @@ pub(super) fn analyze_java_test_body<'a>(
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
+        budget: Budget::default(),
     };
     analyze_java_block(body, source, &mut state);
+    // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
+    if state.budget.exceeded() {
+        return;
+    }
     // A `void` method returns nothing to discard.
     state.ignored_calls.retain(|(_, sym, _)| {
         let base = sym.rsplit('.').next().unwrap_or(sym);
@@ -430,11 +444,21 @@ pub(super) fn analyze_java_block<'a>(
     }
 }
 
+/// Analyses one statement, following nested statements within the test's
+/// [`Budget`].
 pub(super) fn analyze_java_stmt<'a>(
     stmt: Node<'a>,
     source: &'a str,
     state: &mut JavaTestState<'a>,
 ) {
+    if !state.budget.enter() {
+        return;
+    }
+    java_stmt(stmt, source, state);
+    state.budget.leave();
+}
+
+fn java_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut JavaTestState<'a>) {
     match stmt.kind() {
         "local_variable_declaration" => {
             let mut w = stmt.walk();
@@ -548,11 +572,37 @@ pub(super) fn is_tautological_java_text(text: &str) -> bool {
     super::assertion::is_tautological(super::assertion::Family::Java, text)
 }
 
+/// The origin of a Java expression. Iterative over operators, brackets,
+/// casts, array initialisers, lambda bodies, field and array accesses and
+/// library calls (see [`eval_joined`]); a method of a local constant
+/// recurses into its receiver, within the test's [`Budget`].
 pub(super) fn eval_java_expr(
     node: Node<'_>,
     source: &str,
     state: &JavaTestState<'_>,
 ) -> ValueOrigin {
+    eval_joined(&state.budget, node, ValueOrigin::join, |n, work| {
+        eval_java_step(n, source, state, work)
+    })
+}
+
+/// One node of [`eval_java_expr`]: its value, or [`ValueOrigin::LocalPure`]
+/// after pushing the operands whose join it is.
+fn eval_java_step<'t>(
+    node: Node<'t>,
+    source: &str,
+    state: &JavaTestState<'_>,
+    work: &mut Vec<Node<'t>>,
+) -> ValueOrigin {
+    // The join of a call's arguments; none is a constant (as in
+    // `eval_java_args`).
+    let join_args = |call: Node<'t>, work: &mut Vec<Node<'t>>| {
+        if let Some(args) = call.child_by_field_name("arguments") {
+            let mut w = args.walk();
+            work.extend(args.named_children(&mut w));
+        }
+        ValueOrigin::LocalPure
+    };
     match node.kind() {
         "decimal_integer_literal"
         | "hex_integer_literal"
@@ -574,19 +624,17 @@ pub(super) fn eval_java_expr(
         | "ternary_expression"
         | "array_initializer"
         | "array_creation_expression" => {
-            let mut out = ValueOrigin::LocalPure;
             let mut w = node.walk();
-            for ch in node.named_children(&mut w) {
-                if ch.kind() == "type_identifier" {
-                    continue;
-                }
-                out = out.join(eval_java_expr(ch, source, state));
-            }
-            out
+            work.extend(
+                node.named_children(&mut w)
+                    .filter(|ch| ch.kind() != "type_identifier"),
+            );
+            ValueOrigin::LocalPure
         }
         "lambda_expression" => {
             if let Some(body) = node.child_by_field_name("body") {
-                eval_java_expr(body, source, state)
+                work.push(body);
+                ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
             }
@@ -603,7 +651,8 @@ pub(super) fn eval_java_expr(
                 .child_by_field_name("object")
                 .or_else(|| node.child_by_field_name("array"))
             {
-                eval_java_expr(obj, source, state)
+                work.push(obj);
+                ValueOrigin::LocalPure
             } else {
                 ValueOrigin::Unknown
             }
@@ -633,7 +682,7 @@ pub(super) fn eval_java_expr(
                     | "BigDecimal"
                     | "BigInteger"
             ) {
-                eval_java_args(node, source, state)
+                join_args(node, work)
             } else {
                 ValueOrigin::ProductionDerived
             }
@@ -644,7 +693,7 @@ pub(super) fn eval_java_expr(
                 .map(|n| node_text(n, source).trim())
                 .unwrap_or("");
             if is_java_assertion_name(method_name) {
-                return eval_java_args(node, source, state);
+                return join_args(node, work);
             }
             if let Some(obj) = node.child_by_field_name("object") {
                 let obj_txt = node_text(obj, source).trim();
@@ -666,27 +715,25 @@ pub(super) fn eval_java_expr(
                         | "Assertions"
                         | "Assert"
                 ) {
-                    return eval_java_args(node, source, state);
+                    return join_args(node, work);
                 }
-                let obj_origin = eval_java_expr(obj, source, state);
-                if obj_origin == ValueOrigin::LocalPure
-                    && matches!(
-                        method_name,
-                        "length"
-                            | "size"
-                            | "isEmpty"
-                            | "equals"
-                            | "toString"
-                            | "charAt"
-                            | "substring"
-                            | "trim"
-                            | "get"
-                            | "contains"
-                            | "toUpperCase"
-                            | "toLowerCase"
-                    )
+                if matches!(
+                    method_name,
+                    "length"
+                        | "size"
+                        | "isEmpty"
+                        | "equals"
+                        | "toString"
+                        | "charAt"
+                        | "substring"
+                        | "trim"
+                        | "get"
+                        | "contains"
+                        | "toUpperCase"
+                        | "toLowerCase"
+                ) && eval_java_expr(obj, source, state) == ValueOrigin::LocalPure
                 {
-                    return eval_java_args(node, source, state);
+                    return join_args(node, work);
                 }
             }
             ValueOrigin::ProductionDerived
@@ -742,16 +789,16 @@ pub(super) fn java_ignored_prod_call(call: Node<'_>, source: &str) -> Option<Str
     Some(name.to_string())
 }
 
+/// The distinct identifiers under `node`, in document order.
 pub(super) fn collect_java_identifiers(node: Node<'_>, source: &str, out: &mut Vec<String>) {
-    if node.kind() == "identifier" {
+    crate::walk::preorder(node, |node, _| {
+        if node.kind() != "identifier" {
+            return Visit::Descend;
+        }
         let name = node_text(node, source).trim();
         if !name.is_empty() && !out.iter().any(|x| x == name) {
             out.push(name.to_string());
         }
-        return;
-    }
-    let mut w = node.walk();
-    for ch in node.children(&mut w) {
-        collect_java_identifiers(ch, source, out);
-    }
+        Visit::Skip
+    });
 }

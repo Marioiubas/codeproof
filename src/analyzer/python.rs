@@ -2,6 +2,7 @@ use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, 
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -17,18 +18,34 @@ pub fn analyze(
     // Overrides within this file (the package index has the rest).
     h.overridden
         .extend(hp::python_overridden(&hp::python_classes(root, source)));
-    let h = &h;
-    walk(root, source, file, is_test_file, h, out);
+    analyze_with(root, source, file, is_test_file, &h, out);
 }
 
-fn walk(
-    node: Node<'_>,
+/// The syntax rules over `root` with the file's helpers already built.
+pub(crate) fn analyze_with(
+    root: Node<'_>,
     source: &str,
     file: &str,
     is_test_file: bool,
     h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let fam = crate::walk::Links::new(root);
+    preorder(root, |node, _| {
+        walk(node, &fam, source, file, is_test_file, h, out)
+    });
+}
+
+/// Reads one node; says whether to read its children.
+fn walk<'t>(
+    node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> Visit {
     match node.kind() {
         "function_definition" => {
             let fn_name = node
@@ -36,13 +53,14 @@ fn walk(
                 .map(|n| node_text(n, source).to_string())
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
-            let decorators = collect_python_decorators(node, source);
-            let is_test_fn = crate::dataflow::helpers::python_is_test_function(node, source, file);
+            let decorators = collect_python_decorators(node, fam, source);
+            let is_test_fn =
+                crate::dataflow::helpers::python_is_test_function(node, fam, source, file);
             let is_skipped = decorators.iter().any(|d| is_unconditional_python_skip(d));
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
-                let mut tagged_text: Vec<String> = collect_preceding_comments(node, source);
+                let mut tagged_text: Vec<String> = collect_preceding_comments(node, fam, source);
                 if let Some(body) = node.child_by_field_name("body") {
                     tagged_text.push(node_text(body, source).to_string());
                 }
@@ -111,7 +129,7 @@ fn walk(
                     requirement_ids: req_ids,
                     kind: crate::model::TestKind::Normal,
                 });
-                return;
+                return Visit::Skip;
             }
 
             if !is_test_file {
@@ -132,11 +150,12 @@ fn walk(
                 }
                 // A base-class default that a subclass overrides is meant
                 // to be replaced (`JSONProvider.dumps`, `BaseAdapter.send`).
-                let overridden = crate::dataflow::helpers::python_enclosing_class(node, source)
-                    .is_some_and(|c| h.overridden.contains(&format!("{c}.{fn_name}")));
+                let overridden =
+                    crate::dataflow::helpers::python_enclosing_class(node, fam, source)
+                        .is_some_and(|c| h.overridden.contains(&format!("{c}.{fn_name}")));
                 if let Some(body) = node.child_by_field_name("body")
                     && is_placeholder_python_block(body, source)
-                    && !is_interface_declaration(node, source)
+                    && !is_interface_declaration(node, fam, source)
                     && !overridden
                     && !is_deliberate_python_default(&fn_name, body, source)
                 {
@@ -175,21 +194,36 @@ fn walk(
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk(child, source, file, is_test_file, h, out);
-    }
+    Visit::Descend
 }
 
 fn count_python_assertions(
-    node: Node<'_>,
+    body: Node<'_>,
     source: &str,
     file: &str,
     fn_name: &str,
     h: &FileHelpers,
     out: &mut FileAnalysis,
 ) -> usize {
+    let mut count = 0;
+    preorder(body, |node, _| {
+        let (here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
+        count += here;
+        if inside { Visit::Descend } else { Visit::Skip }
+    });
+    count
+}
+
+/// The assertions `node` itself makes, reporting a tautological one, and
+/// whether its children may hold more.
+fn python_assertions_at(
+    node: Node<'_>,
+    source: &str,
+    file: &str,
+    fn_name: &str,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> (usize, bool) {
     let mut count = 0;
 
     match node.kind() {
@@ -226,46 +260,49 @@ fn count_python_assertions(
                         source,
                     ));
                     // Its arguments hold nothing further to count.
-                    return count;
+                    return (count, false);
                 }
                 count += 1;
             }
         }
         _ => {}
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_python_assertions(child, source, file, fn_name, h, out);
-    }
-    count
+    (count, true)
 }
 
 /// Comment lines directly above a test function (above its decorators, if
 /// any), where `# @req(ID)` tags are conventionally written.
-fn collect_preceding_comments(fn_node: Node<'_>, source: &str) -> Vec<String> {
-    let anchor = match fn_node.parent() {
+fn collect_preceding_comments<'t>(
+    fn_node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+) -> Vec<String> {
+    let anchor = match fam.parent(fn_node) {
         Some(p) if p.kind() == "decorated_definition" => p,
         _ => fn_node,
     };
     let mut comments = Vec::new();
     // Only a contiguous comment block ending on the line just above counts.
     let mut next_row = anchor.start_position().row;
-    let mut cur = anchor.prev_sibling();
+    let mut cur = fam.prev_sibling(anchor);
     while let Some(prev) = cur {
         if prev.kind() != "comment" || prev.end_position().row + 1 != next_row {
             break;
         }
         comments.push(node_text(prev, source).to_string());
         next_row = prev.start_position().row;
-        cur = prev.prev_sibling();
+        cur = fam.prev_sibling(prev);
     }
     comments
 }
 
-fn collect_python_decorators(fn_node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_python_decorators<'t>(
+    fn_node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(parent) = fn_node.parent()
+    if let Some(parent) = fam.parent(fn_node)
         && parent.kind() == "decorated_definition"
     {
         let mut cursor = parent.walk();
@@ -281,8 +318,12 @@ fn collect_python_decorators(fn_node: Node<'_>, source: &str) -> Vec<String> {
 /// A placeholder body is the declaration itself, not missing code, for
 /// `@abstractmethod` / `@overload` methods and for any method of a `Protocol`
 /// or `ABC` class.
-fn is_interface_declaration(fn_node: Node<'_>, source: &str) -> bool {
-    let decorators = collect_python_decorators(fn_node, source);
+fn is_interface_declaration<'t>(
+    fn_node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+) -> bool {
+    let decorators = collect_python_decorators(fn_node, fam, source);
     if decorators.iter().any(|d| {
         let d = d.trim_start_matches('@').trim();
         let name = d.rsplit('.').next().unwrap_or(d);
@@ -297,7 +338,7 @@ fn is_interface_declaration(fn_node: Node<'_>, source: &str) -> bool {
     }) {
         return true;
     }
-    let mut cur = fn_node.parent();
+    let mut cur = fam.parent(fn_node);
     while let Some(n) = cur {
         if n.kind() == "class_definition" {
             let Some(supers) = n.child_by_field_name("superclasses") else {
@@ -313,7 +354,7 @@ fn is_interface_declaration(fn_node: Node<'_>, source: &str) -> bool {
                     matches!(base, "Protocol" | "ABC" | "ABCMeta")
                 });
         }
-        cur = n.parent();
+        cur = fam.parent(n);
     }
     false
 }
@@ -452,25 +493,24 @@ fn is_placeholder_python_block(block: Node<'_>, source: &str) -> bool {
     }
 }
 
-fn count_python_mocks(node: Node<'_>, source: &str) -> usize {
+fn count_python_mocks(root: Node<'_>, source: &str) -> usize {
     let mut count = 0;
-    if node.kind() == "call"
-        && let Some(func) = node.child_by_field_name("function")
-    {
-        let txt = node_text(func, source);
-        if txt.ends_with("MagicMock")
-            || txt == "Mock"
-            || txt.ends_with(".Mock")
-            || txt.contains("monkeypatch.setattr")
-            || txt == "patch"
-            || txt.ends_with(".patch")
+    preorder(root, |node, _| {
+        if node.kind() == "call"
+            && let Some(func) = node.child_by_field_name("function")
         {
-            count += 1;
+            let txt = node_text(func, source);
+            if txt.ends_with("MagicMock")
+                || txt == "Mock"
+                || txt.ends_with(".Mock")
+                || txt.contains("monkeypatch.setattr")
+                || txt == "patch"
+                || txt.ends_with(".patch")
+            {
+                count += 1;
+            }
         }
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_python_mocks(child, source);
-    }
+        Visit::Descend
+    });
     count
 }

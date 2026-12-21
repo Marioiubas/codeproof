@@ -1,0 +1,5 @@
+Content-Length: 87
+
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///tmp/x%20y"}}Content-Length: 52
+
+{"jsonrpc":"2.0","method":"initialized","params":{}}

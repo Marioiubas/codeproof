@@ -744,7 +744,6 @@ fn a_stale_report_cannot_claim_to_be_latest_when_a_log_orders_them() {
 }
 
 // @req(CP-62)
-#[cfg(unix)]
 #[test]
 fn signed_reports_are_ordered_by_their_signed_time() {
     use CheckVerdict::{Fail, Pass};
@@ -1205,7 +1204,6 @@ fn saves_in_a_burst_are_scanned_once() {
 // ---------------------------------------------------------------------------
 // OIDC.
 
-#[cfg(unix)]
 mod oidc {
     use super::*;
     use codeproof::oidc::{OidcConfig, Validator};
@@ -1685,7 +1683,6 @@ mod oidc {
 // Regressions from the 0.34 debug pass.
 
 // @req(CP-62)
-#[cfg(unix)]
 #[test]
 fn a_timed_out_request_keeps_its_tenant_slot_until_the_worker_is_done() {
     let dir = tempfile::tempdir().unwrap();
@@ -1805,7 +1802,6 @@ fn a_converted_verification_report_keeps_its_own_time() {
 }
 
 // @req(CP-62)
-#[cfg(unix)]
 #[test]
 fn the_language_server_exits_while_its_input_is_still_open() {
     use std::process::Stdio;
@@ -1885,7 +1881,6 @@ fn an_overlong_header_line_does_not_desynchronise_frames() {
 }
 
 // @req(CP-62)
-#[cfg(unix)]
 #[test]
 fn a_cached_token_expires_like_any_other() {
     use oidc_support::*;
@@ -1915,7 +1910,6 @@ fn a_cached_token_expires_like_any_other() {
 }
 
 /// A minimal Ed25519 signer for tests outside the `oidc` module.
-#[cfg(unix)]
 mod oidc_support {
     use super::*;
     pub fn now() -> i64 {

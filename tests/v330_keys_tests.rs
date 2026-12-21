@@ -8,7 +8,9 @@ use codeproof::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, Subject, SubjectKind,
 };
 use codeproof::accept::{keys, policy_layers, translog};
-use codeproof::artifact::{sign_message_ed25519, verify_message_ed25519};
+use codeproof::artifact::sign_message_ed25519;
+#[cfg(unix)]
+use codeproof::artifact::verify_message_ed25519;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,7 +73,9 @@ fn id(p: &Path) -> String {
 // ---------------------------------------------------------------- signers
 
 /// A `command:` signer backed by `key`; with `lie_with`, it reports `key`'s
-/// public key but signs with another one.
+/// public key but signs with another one. Unix only, like the tests that use
+/// it: the signer is a `#!/bin/sh` script run as an executable, which
+/// Windows cannot do.
 #[cfg(unix)]
 fn command_signer(dir: &Path, name: &str, key: &Path, lie_with: Option<&Path>) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -1047,6 +1051,9 @@ fn checkpoint_witnesses_are_counted_and_refuse_a_rewritten_log() {
 
 // ---------------------------------------------------------------- locks
 
+// Unix only: whether a lock's writer is gone is checked with `kill(pid, 0)`
+// and the PID namespace; on Windows a stale lock is never taken over
+// automatically (`process_gone` is false there) and is removed by hand.
 // @req(CP-61)
 #[cfg(unix)]
 #[test]
@@ -1582,6 +1589,7 @@ fn the_gate_log_anchor_and_its_serial_floors_resist_tampering() {
     assert_eq!(code, Some(2), "{o}");
 }
 
+// Unix only: the hanging signer is a `#!/bin/sh` script run as an executable.
 // @req(CP-61)
 #[cfg(unix)]
 #[test]

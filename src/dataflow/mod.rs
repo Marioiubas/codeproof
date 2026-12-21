@@ -6,6 +6,7 @@
 use crate::analyzer::{ScannedFile, make_finding, node_text};
 use crate::language::Language;
 use crate::model::{Confidence, FileAnalysis, FindingKind, Severity};
+use crate::walk::Visit;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tree_sitter::Node;
@@ -29,6 +30,151 @@ pub use python::*;
 pub use ruby::*;
 pub use rust::*;
 pub use ts::*;
+
+/// How deep the data-flow evaluators and statement walks of one test may
+/// recurse.
+///
+/// Every walk over a syntax tree in this module is either iterative (the
+/// collectors: identifiers, escaped and written locals, assertions, tests)
+/// or bounded by this depth, so the depth of a file's syntax tree costs
+/// heap, never call stack. The evaluators fold operator chains, brackets
+/// and member accesses on an explicit work list (see [`eval_joined`]);
+/// what still recurses — a statement nested in a statement, a receiver
+/// whose value is transformed rather than passed through
+/// (`x.to_string()`), a nested matcher — counts against this bound.
+///
+/// Real tests nest a few levels. A test that goes past the bound is not
+/// judged: [`Budget::exceeded`] is set, and the test's caller reports
+/// nothing for it. Abstaining only ever removes findings: an evaluator
+/// past the bound returns [`ValueOrigin::Unknown`], and the whole test is
+/// then dropped, so no partial result (an assertion not recorded, a
+/// write not seen, a mock join) can ever make a finding appear.
+pub(crate) const MAX_EVAL_DEPTH: usize = 200;
+
+/// Things placed in a file (stubs, by position) and the test bodies:
+/// which apply to a given test, those outside every test body and those
+/// inside its own, found without looking at every thing for every test.
+pub(super) struct Placed {
+    /// Indices of the things outside every test body, in order.
+    outside: Vec<usize>,
+    /// (position, index) of every thing, by position.
+    by_pos: Vec<(usize, usize)>,
+}
+
+impl Placed {
+    pub(super) fn new(positions: &[usize], bodies: &[std::ops::Range<usize>]) -> Self {
+        // The union of the bodies, as disjoint sorted ranges.
+        let mut sorted: Vec<std::ops::Range<usize>> =
+            bodies.iter().filter(|r| !r.is_empty()).cloned().collect();
+        sorted.sort_by_key(|r| r.start);
+        let mut union: Vec<std::ops::Range<usize>> = Vec::new();
+        for r in sorted {
+            match union.last_mut() {
+                Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                _ => union.push(r),
+            }
+        }
+        let in_some_body = |pos: usize| {
+            let i = union.partition_point(|r| r.end <= pos);
+            union.get(i).is_some_and(|r| r.contains(&pos))
+        };
+        let outside = (0..positions.len())
+            .filter(|&i| !in_some_body(positions[i]))
+            .collect();
+        let mut by_pos: Vec<(usize, usize)> = positions
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, p)| (p, i))
+            .collect();
+        by_pos.sort_unstable();
+        Placed { outside, by_pos }
+    }
+
+    /// Indices of the things that apply to a test whose body is `body`:
+    /// those outside every test body, then those inside `body`.
+    pub(super) fn applying(
+        &self,
+        body: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let from = self.by_pos.partition_point(|&(p, _)| p < body.start);
+        let to = self.by_pos.partition_point(|&(p, _)| p < body.end);
+        self.outside
+            .iter()
+            .copied()
+            .chain(self.by_pos[from..to.max(from)].iter().map(|&(_, i)| i))
+    }
+}
+
+/// The recursion depth of one test's evaluators and statement walks
+/// (see [`MAX_EVAL_DEPTH`]). Interior mutability: the evaluators take the
+/// test state by shared reference.
+#[derive(Debug, Default)]
+pub(super) struct Budget {
+    depth: std::cell::Cell<usize>,
+    exceeded: std::cell::Cell<bool>,
+}
+
+impl Budget {
+    /// Enters one level. False, and the budget is marked exceeded, when
+    /// the bound is reached: the caller then abstains without recursing.
+    /// Every `true` must be matched by one [`Budget::leave`].
+    pub(super) fn enter(&self) -> bool {
+        let d = self.depth.get();
+        if d >= MAX_EVAL_DEPTH {
+            self.exceeded.set(true);
+            return false;
+        }
+        self.depth.set(d + 1);
+        true
+    }
+
+    /// Leaves the level [`Budget::enter`] entered.
+    pub(super) fn leave(&self) {
+        self.depth.set(self.depth.get().saturating_sub(1));
+    }
+
+    /// Marks the test as not analysable (see [`MAX_EVAL_DEPTH`]).
+    pub(super) fn abstain(&self) {
+        self.exceeded.set(true);
+    }
+
+    /// True when some walk of the test went past the bound: the test must
+    /// be reported as having no findings.
+    pub(super) fn exceeded(&self) -> bool {
+        self.exceeded.get()
+    }
+}
+
+/// Evaluates `root` without recursing on the syntax tree: the value of a
+/// node is the join of what `step` returns for it and the values of the
+/// nodes `step` pushes onto the work list. An operator, a bracket or a
+/// member access whose value is the join of its operands pushes them and
+/// returns [`ValueOrigin::LocalPure`] (the identity of both joins); a
+/// leaf returns its value. Both joins are commutative, associative and
+/// idempotent, so the order the work list is drained in does not matter.
+///
+/// `step` may still call the evaluator for an operand whose value it
+/// transforms rather than joins; each such call enters `budget` once, and
+/// past the bound the evaluation is [`ValueOrigin::Unknown`] and the test
+/// abstains (see [`MAX_EVAL_DEPTH`]).
+pub(super) fn eval_joined<'t>(
+    budget: &Budget,
+    root: Node<'t>,
+    join: fn(ValueOrigin, ValueOrigin) -> ValueOrigin,
+    mut step: impl FnMut(Node<'t>, &mut Vec<Node<'t>>) -> ValueOrigin,
+) -> ValueOrigin {
+    if !budget.enter() {
+        return ValueOrigin::Unknown;
+    }
+    let mut out = ValueOrigin::LocalPure;
+    let mut work = vec![root];
+    while let Some(n) = work.pop() {
+        out = join(out, step(n, &mut work));
+    }
+    budget.leave();
+    out
+}
 
 /// Provenance of a value inside a test block across TS/JS, Rust, and Python.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

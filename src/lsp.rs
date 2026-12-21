@@ -19,6 +19,7 @@
 //! changes within `CODEPROOF_LSP_DEBOUNCE_MS` (default 200 ms) of each
 //! other is one scan, run once the burst is quiet.
 
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -204,10 +205,18 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         [b'/', d, b':', ..] if d.is_ascii_alphabetic() => s[1..].to_string(),
         _ => s,
     };
+    // Windows paths use `\`, so the result compares equal to the path the
+    // file was opened by (`C:/x` and `C:\x` name the same file, but are
+    // different `PathBuf`s).
+    #[cfg(windows)]
+    let s = s.replace('/', "\\");
     Some(PathBuf::from(s))
 }
 
 pub fn path_to_uri(p: &Path) -> String {
+    // A canonical Windows path carries the `\\?\` verbatim prefix, which has
+    // no `file:` URI form: `\\?\C:\x` is written as `file:///C:/x`.
+    let p = crate::paths::strip_verbatim_path(p.to_path_buf());
     let s = p.to_string_lossy().replace('\\', "/");
     let mut out = String::from("file://");
     if !s.starts_with('/') {
@@ -240,7 +249,7 @@ pub fn diagnostics(root: &Path) -> Result<Vec<(PathBuf, Vec<Value>)>> {
     // the editor has open.
     let project = crate::verifier::resolve_project_root(root)?;
     let root = match root
-        .canonicalize()
+        .canonical()
         .ok()
         .and_then(|c| project.strip_prefix(&c).ok().map(|rel| root.join(rel)))
     {

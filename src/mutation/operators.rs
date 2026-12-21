@@ -69,13 +69,11 @@ fn generate_mutants_inner(
         };
 
         let mut candidates = Vec::new();
-        collect_node_mutants(
+        collect_mutants(
             tree.root_node(),
             file.language,
             &file.rel_path,
             &file.source,
-            false,
-            false,
             &mut candidates,
         );
 
@@ -126,45 +124,57 @@ fn generate_mutants_inner(
     }
 }
 
-fn collect_node_mutants(
-    node: Node<'_>,
+/// Every mutant candidate in the file under `root`, in document order.
+fn collect_mutants(
+    root: Node<'_>,
     lang: Language,
     file: &str,
     source: &str,
-    in_test_mod: bool,
-    in_fn_body: bool,
     out: &mut Vec<Mutant>,
 ) {
+    let fam = crate::walk::Links::new(root);
+    crate::walk::preorder_with(root, false, |node, in_fn_body| {
+        collect_node_mutants(node, &fam, lang, file, source, *in_fn_body, out)
+    });
+}
+
+/// The mutants at one node; returns whether its children are in a
+/// function body, or `None` to skip them.
+fn collect_node_mutants<'t>(
+    node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    lang: Language,
+    file: &str,
+    source: &str,
+    in_fn_body: bool,
+    out: &mut Vec<Mutant>,
+) -> Option<bool> {
     // Skip #[cfg(test)] and #[test] items in Rust
     if lang == Language::Rust && (node.kind() == "mod_item" || node.kind() == "function_item") {
-        let mut prev = node.prev_sibling();
+        let mut prev = fam.prev_sibling(node);
         while let Some(p) = prev {
             if p.kind() == "attribute_item" {
                 let txt = p.utf8_text(source.as_bytes()).unwrap_or("");
                 if crate::language::rust_cfg_is_test(txt) || txt.contains("test]") {
-                    return;
+                    return None;
                 }
             } else if p.kind() != "line_comment" && p.kind() != "block_comment" {
                 break;
             }
-            prev = p.prev_sibling();
+            prev = fam.prev_sibling(p);
         }
-    }
-
-    if in_test_mod {
-        return;
     }
 
     let entering_fn_body = match lang {
         Language::Rust => {
             node.kind() == "block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     p.kind() == "function_item" || p.kind() == "closure_expression"
                 })
         }
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             node.kind() == "statement_block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "function_declaration"
@@ -176,13 +186,13 @@ fn collect_node_mutants(
         }
         Language::Python => {
             node.kind() == "block"
-                && node
-                    .parent()
+                && fam
+                    .parent(node)
                     .is_some_and(|p| p.kind() == "function_definition")
         }
         Language::Go => {
             node.kind() == "block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "function_declaration" | "method_declaration" | "func_literal"
@@ -191,7 +201,7 @@ fn collect_node_mutants(
         }
         Language::Java => {
             node.kind() == "block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "method_declaration" | "constructor_declaration" | "lambda_expression"
@@ -201,7 +211,7 @@ fn collect_node_mutants(
         Language::Kotlin => node.kind() == "function_body",
         Language::CSharp => {
             matches!(node.kind(), "block" | "arrow_expression_clause")
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "method_declaration"
@@ -214,8 +224,8 @@ fn collect_node_mutants(
         }
         Language::Ruby => {
             node.kind() == "body_statement"
-                && node
-                    .parent()
+                && fam
+                    .parent(node)
                     .is_some_and(|p| matches!(p.kind(), "method" | "singleton_method"))
         }
     };
@@ -237,10 +247,7 @@ fn collect_node_mutants(
         }
     }
 
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_node_mutants(child, lang, file, source, in_test_mod, active_body, out);
-    }
+    Some(active_body)
 }
 
 fn c_like_binary_replacement(op: &str, allow_add: bool) -> Option<(&'static str, &'static str)> {
@@ -575,4 +582,55 @@ fn push_mutant(
         operator: operator.to_string(),
         description: format!("{file}:{line}:{column} `{original}` -> `{replacement}`"),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deep_files(n: usize) -> Vec<ScannedFile> {
+        let (o, c) = ("(".repeat(n), ")".repeat(n));
+        vec![
+            ScannedFile {
+                abs_path: "src/deep.rs".into(),
+                rel_path: "src/deep.rs".to_string(),
+                language: Language::Rust,
+                source: format!(
+                    "fn deep(a: i32, b: i32) -> bool {{\n    let x = {o}a > b{c};\n    x && a <= b\n}}\n"
+                ),
+            },
+            ScannedFile {
+                abs_path: "src/deep.js".into(),
+                rel_path: "src/deep.js".to_string(),
+                language: Language::JavaScript,
+                source: format!(
+                    "function deep(a, b) {{\n  const x = {o}a > b{c};\n  return x && a <= b;\n}}\n"
+                ),
+            },
+        ]
+    }
+
+    fn summary(g: &GeneratedMutants) -> Vec<String> {
+        g.selected
+            .iter()
+            .map(|m| format!("{} {} {} {}", m.file, m.line, m.operator, m.replacement))
+            .collect()
+    }
+
+    // @req(CP-66)
+    #[test]
+    fn mutants_of_a_50k_deep_file_are_found_on_an_8mb_stack() {
+        let shallow = generate_mutants_inner(&deep_files(1), None, 100, None, &|_| true);
+        let deep = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| {
+                let g = generate_mutants_inner(&deep_files(60_000), None, 100, None, &|_| true);
+                summary(&g)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(shallow.selected.len() >= 6, "{:?}", summary(&shallow));
+        assert_eq!(deep, summary(&shallow));
+    }
 }

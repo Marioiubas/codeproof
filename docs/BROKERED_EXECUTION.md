@@ -25,6 +25,9 @@ CODEPROOF_BROKER=/opt/broker/bin/broker CODEPROOF_BROKER_NETWORK=crates-io \
 3. A request is written: `argv = ["sh", "-c", <command>]`, the copy as the
    workspace, the named egress ids and nothing else (no credentials, no MCP
    servers), `wall_secs` = the CodeProof timeout, the host's policy digest.
+   The `sh` is the broker sandbox's own, so the request is the same
+   whatever OS CodeProof runs on; trusted-local execution on Windows picks
+   its shell differently (see [WINDOWS.md](WINDOWS.md)).
 4. `broker exec --request --result` runs from the copy. Its stdout and
    stderr are the command's.
 5. The result decides the outcome: `succeeded` passes, `timed_out`/`expired`

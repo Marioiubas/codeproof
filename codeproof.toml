@@ -537,3 +537,11 @@ criticality = "critical"
 files = ["src/bench.rs", "src/bench/cases.rs", "src/dataflow/kotlin.rs", "src/dataflow/csharp.rs", "src/dataflow/ruby.rs", "src/index/mod.rs", "src/index/rust_mod.rs", "src/index/tsconfig.rs", "src/index/cache.rs", "src/index/reach.rs", "src/packs.rs", "src/dataflow/helpers.rs"]
 tests = ["CP-65"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-66"
+title = "Robustness: no walker recurses in proportion to syntax-tree depth, so a 50,000-level nested file is analysed on an 8 MB stack; continuous fuzzing of every front end, loader and protocol parser with each crash kept as a regression test; Windows paths (drive letters, UNC and verbatim prefixes, reserved device names, case collisions) and command execution; isolated mode on a copy of the tree; a kill during mutate leaves the original tree untouched; SARIF validated against the 2.1.0 schema; and a bounded, sharded CI test suite"
+criticality = "critical"
+files = ["src/walk.rs", "src/analyzer/mod.rs", "src/dataflow/mod.rs", "src/paths.rs", "src/runner.rs", "src/language.rs"]
+tests = ["CP-66"]
+min_assertions = 10

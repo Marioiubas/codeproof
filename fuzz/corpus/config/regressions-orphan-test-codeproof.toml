@@ -1,0 +1,20 @@
+# Regression fixture: SUM-1's only test lives in src/orphan.rs, which has no
+# `mod orphan;` line, so cargo never compiles it. The suite still passes
+# (another test runs), but SUM-1 must NOT be reported as verified.
+[project]
+name = "orphan-test"
+test_command = "cargo test"
+
+[[requirements]]
+id = "SUM-1"
+title = "Addition"
+files = ["src/lib.rs"]
+tests = ["SUM-1"]
+min_assertions = 1
+
+[[requirements]]
+id = "MUL-1"
+title = "Multiplication"
+files = ["src/lib.rs"]
+tests = ["MUL-1"]
+min_assertions = 1

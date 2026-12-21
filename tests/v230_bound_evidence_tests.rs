@@ -3,6 +3,9 @@
 //! remediation must be judged as strictly and on new evidence; compare
 //! sees removed requirements; check-proof sees every input file.
 
+#[path = "support/demo_report.rs"]
+mod demo_report;
+
 use codeproof::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, Integrity, Subject, SubjectKind,
     load_report_checked,
@@ -348,11 +351,12 @@ fn a_gate_can_require_every_report_to_be_signed() {
     for (report, want) in [(&unsealed, "unverified"), (&by_other, "sealed")] {
         let out = gate(report);
         assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        // Read the reason from the decision, not the JSON text, where a
+        // Windows path's backslashes are escaped.
+        let d: Decision = serde_json::from_slice(&out.stdout).unwrap();
+        let wanted = format!("requires signed evidence but {}", report.display());
         assert!(
-            text(&out).contains(&format!(
-                "requires signed evidence but {}",
-                report.display()
-            )),
+            d.reasons.iter().any(|r| r.contains(&wanted)),
             "{}",
             text(&out)
         );
@@ -384,8 +388,7 @@ fn a_gate_can_require_every_report_to_be_signed() {
 fn signed_verification_reports_are_signed_evidence() {
     let dir = tempfile::tempdir().unwrap();
     let (key, pubkey) = keypair(dir.path(), "ci");
-    let original =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/demo-auth/.codeproof/report.json");
+    let original = demo_report::demo_auth_report();
     let mut vr: VerificationReport =
         serde_json::from_str(&std::fs::read_to_string(&original).unwrap()).unwrap();
     codeproof::artifact::sign_report_ed25519(&mut vr, &key).unwrap();
@@ -488,8 +491,7 @@ fn a_remediation_must_be_judged_as_strictly_and_on_new_evidence() {
 }
 
 fn report(ids: &[&str], verdict: Verdict, config_digest: &str) -> VerificationReport {
-    let original =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/demo-auth/.codeproof/report.json");
+    let original = demo_report::demo_auth_report();
     let mut vr: VerificationReport =
         serde_json::from_str(&std::fs::read_to_string(&original).unwrap()).unwrap();
     let template = vr.requirements[0].clone();

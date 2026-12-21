@@ -2,6 +2,9 @@
 //! blocks, reports inconclusive, or errors. Each test reproduces one audit
 //! finding (docs/AUDIT_0.22.md) and pins the fail-closed outcome.
 
+#[path = "support/demo_report.rs"]
+mod demo_report;
+
 use codeproof::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, Subject, SubjectKind,
     load_any_report,
@@ -197,11 +200,16 @@ fn protected_paths_with_non_ascii_names_are_still_protected() {
     write(root, "README.md", "x\n");
     commit_all(root, "base");
     write(root, "policy/ovérride.toml", "allow = true\n");
-    // Git quotes a name with `"` even with core.quotePath=false; only
-    // NUL-separated output reports it as-is.
-    write(root, "policy/a\"b.toml", "allow = true\n");
-    // An unprotected file whose name starts with a quote is not an error.
-    write(root, "\"ok.txt", "x\n");
+    // Windows forbids `"` in file names, so there a quoted name cannot be
+    // in the work tree; the non-ASCII name is still checked.
+    let quotes = !cfg!(windows);
+    if quotes {
+        // Git quotes a name with `"` even with core.quotePath=false; only
+        // NUL-separated output reports it as-is.
+        write(root, "policy/a\"b.toml", "allow = true\n");
+        // An unprotected file whose name starts with a quote is not an error.
+        write(root, "\"ok.txt", "x\n");
+    }
     commit_all(root, "change");
     let policy = dir.path().join("gate-policy.toml");
     std::fs::write(&policy, "[policy]\nname = \"p\"\nrequire_all_checks_pass = true\n\n[protect]\npaths = [\"policy/**\"]\n").unwrap();
@@ -235,10 +243,12 @@ fn protected_paths_with_non_ascii_names_are_still_protected() {
         text.contains("ovérride"),
         "the protected path is named: {text}"
     );
-    assert!(
-        text.contains("a\"b.toml"),
-        "the quoted-name path is named: {text}"
-    );
+    if quotes {
+        assert!(
+            text.contains("a\"b.toml"),
+            "the quoted-name path is named: {text}"
+        );
+    }
 }
 
 // @req(CP-50)
@@ -289,8 +299,7 @@ fn misspelt_policy_and_config_keys_are_reported() {
 #[test]
 fn reports_are_trusted_only_as_far_as_their_integrity_holds() {
     let dir = tempfile::tempdir().unwrap();
-    let original =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/demo-auth/.codeproof/report.json");
+    let original = demo_report::demo_auth_report();
     let sealed = load_any_report(&original).unwrap();
     assert!(
         sealed

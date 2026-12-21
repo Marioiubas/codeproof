@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "0.37.0"
+version = "0.38.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -18,6 +18,7 @@ exclude = [
     "examples/**",
     ".github/**",
     ".cargo/**",
+    "fuzz/**",
     "codeproof.toml",
 ]
 
@@ -52,6 +53,10 @@ schemars = { version = "1.2", features = ["jiff02"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Job objects: the Windows counterpart of killing a test command's process group.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 # Each language family added in 0.30 links a large tree-sitter grammar (C# alone is

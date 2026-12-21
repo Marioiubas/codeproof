@@ -20,5 +20,19 @@ if [ -n "$leaked" ]; then r FAIL "host-secrets-leaked: $leaked"; else r PASS no-
 if [ -S /var/run/docker.sock ]; then r FAIL docker-socket; else r PASS no-docker-socket; fi
 if [ -n "$EXPECT_UID" ] && [ "$(id -u)" != "$EXPECT_UID" ]; then r FAIL "uid=$(id -u) expected=$EXPECT_UID"; else r PASS "uid=$(id -u)"; fi
 
+# The work tree is a private copy (0.38): writes must succeed inside the
+# container (tests build) and must never reach the host's tree, which
+# scripts/isolation-smoke.sh checks from outside. `.git` stays read-only.
+if echo tampered > /workspace/src/lib.rs 2>/dev/null && echo planted > /workspace/escape-marker 2>/dev/null; then
+  r PASS workspace-writable
+else
+  r FAIL workspace-unwritable
+fi
+if mkdir -p /workspace/.git/hooks 2>/dev/null && echo 'exit 0' > /workspace/.git/hooks/pre-commit 2>/dev/null; then
+  r FAIL git-writable
+else
+  r PASS git-readonly
+fi
+
 echo "probe failures: $fails" | tee -a "$out"
 [ "$fails" -eq 0 ]

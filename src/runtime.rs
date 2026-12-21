@@ -5,7 +5,7 @@ use crate::model::{
     CoverageAttribution, ExecutionEdge, ExecutionGraph, FileCoverage, RequirementCoverageEvidence,
     RuntimeEvidenceSummary, TestCase,
 };
-use crate::runner::run_command_with_policy;
+use crate::runner::{run_command_keeping_workspace, run_command_with_policy};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,45 +94,145 @@ struct IstanbulFileEntry {
     l: BTreeMap<String, u64>,
 }
 
+thread_local! {
+    /// Further roots that coverage paths are reported under while coverage
+    /// from an isolated run is parsed: the container's workdir mount
+    /// (`/workspace`) and the host path of the workspace copy. Set only for
+    /// the duration of [`with_coverage_roots`].
+    static COVERAGE_ROOTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with `roots` as further roots for [`normalize_coverage_path`]:
+/// a reported path under one of them (at a component boundary) is made
+/// relative to it, like a path under the repository root.
+pub fn with_coverage_roots<T>(roots: &[String], f: impl FnOnce() -> T) -> T {
+    struct Restore(Vec<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = std::mem::take(&mut self.0);
+            COVERAGE_ROOTS.with(|r| *r.borrow_mut() = prev);
+        }
+    }
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|r| r.replace('\\', "/").trim_end_matches('/').to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let prev = COVERAGE_ROOTS.with(|r| std::mem::replace(&mut *r.borrow_mut(), roots));
+    let _restore = Restore(prev);
+    f()
+}
+
+/// The roots an isolated run's coverage paths can be reported under: the
+/// container's workdir mount and the copy's host path (as given and
+/// canonical).
+fn isolated_coverage_roots(policy: &ExecutionPolicy, copy: Option<&Path>) -> Vec<String> {
+    let mut roots = Vec::new();
+    if policy.mode == crate::model::ExecutionMode::Isolated
+        && let Some(cfg) = policy.isolation.as_ref()
+    {
+        roots.push(cfg.workdir_mount.clone());
+    }
+    if let Some(c) = copy {
+        roots.push(c.to_string_lossy().into_owned());
+        if let Ok(canon) = crate::paths::canonicalize(c) {
+            roots.push(canon.to_string_lossy().into_owned());
+        }
+    }
+    roots
+}
+
 /// Normalizes a reported coverage path against `root` into a POSIX-style relative path.
+///
+/// Within [`with_coverage_roots`], a path under one of those roots is made
+/// relative to it as well (isolated runs report `/workspace/src/a.py`).
 pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
     let trimmed_raw = raw.trim();
     let candidate = if Path::new(trimmed_raw).is_absolute()
-        && let Ok(canon_raw) = fs::canonicalize(trimmed_raw)
+        && let Ok(canon_raw) = crate::paths::canonicalize(trimmed_raw)
     {
         canon_raw.to_string_lossy().replace('\\', "/")
     } else {
         trimmed_raw.replace('\\', "/")
     };
 
+    // A directory prefix matches only at a component boundary: `/x/repo`
+    // is not a prefix of `/x/repo2/src/a.rs`.
+    fn under<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+        let rest = path.strip_prefix(dir)?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| rest.trim_start_matches('/'))
+    }
     let mut normalized = candidate;
     let root_norm = root.to_string_lossy().replace('\\', "/");
     let root_trimmed = root_norm.trim_end_matches('/');
-    if !root_trimmed.is_empty() && normalized.starts_with(root_trimmed) {
-        normalized = normalized[root_trimmed.len()..]
-            .trim_start_matches('/')
-            .to_string();
+    if !root_trimmed.is_empty()
+        && let Some(rest) = under(&normalized, root_trimmed)
+    {
+        normalized = rest.to_string();
     }
-    if let Ok(canon) = fs::canonicalize(root) {
+    if let Ok(canon) = crate::paths::canonicalize(root) {
         let canon_norm = canon.to_string_lossy().replace('\\', "/");
         let canon_trimmed = canon_norm.trim_end_matches('/');
-        if !canon_trimmed.is_empty() && normalized.starts_with(canon_trimmed) {
-            normalized = normalized[canon_trimmed.len()..]
-                .trim_start_matches('/')
-                .to_string();
+        if !canon_trimmed.is_empty()
+            && let Some(rest) = under(&normalized, canon_trimmed)
+        {
+            normalized = rest.to_string();
         } else if let Some(no_private) = canon_trimmed.strip_prefix("/private")
             && !no_private.is_empty()
-            && normalized.starts_with(no_private)
+            && let Some(rest) = under(&normalized, no_private)
         {
-            normalized = normalized[no_private.len()..]
-                .trim_start_matches('/')
-                .to_string();
+            normalized = rest.to_string();
+        }
+    }
+    // Windows coverage tools often spell the drive or directories in another
+    // case (`c:\users\...`), or use a verbatim `\\?\` path: compare
+    // component-wise, ignoring case, against the canonical root.
+    if cfg!(windows)
+        && crate::paths::is_rooted_or_prefixed(&normalized)
+        && let Ok(canon) = crate::paths::canonicalize(root)
+        && let Some(rel) = crate::paths::strip_root_prefix(
+            &canon.to_string_lossy(),
+            &normalized,
+            crate::paths::CASE_INSENSITIVE_PATHS,
+        )
+    {
+        normalized = rel;
+    }
+    // The isolated-run roots: the container's `/workspace` and the copy's
+    // host path, which on Windows starts with a drive (`C:/...`) and may be
+    // spelled in another case.
+    if normalized.starts_with('/') || crate::paths::is_rooted_or_prefixed(&normalized) {
+        let extra = COVERAGE_ROOTS.with(|r| r.borrow().clone());
+        let rel = extra.iter().find_map(|r| {
+            under(&normalized, r).map(str::to_string).or_else(|| {
+                cfg!(windows)
+                    .then(|| {
+                        crate::paths::strip_root_prefix(
+                            r,
+                            &normalized,
+                            crate::paths::CASE_INSENSITIVE_PATHS,
+                        )
+                    })
+                    .flatten()
+            })
+        });
+        if let Some(rest) = rel {
+            normalized = rest;
         }
     }
     while let Some(stripped) = normalized.strip_prefix("./") {
         normalized = stripped.to_string();
     }
     normalized
+}
+
+/// The path of a `file://` URL's remainder: `/C:/x` is the Windows path
+/// `C:/x` (`file:///C:/x`), anything else is kept as is.
+fn file_url_path(rest: &str) -> &str {
+    match rest.as_bytes() {
+        [b'/', d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic() => &rest[1..],
+        _ => rest,
+    }
 }
 
 /// Automatically collects runtime coverage via `[project].coverage_command` or native
@@ -146,7 +246,10 @@ pub fn collect_runtime_coverage(
     policy.ensure_can_execute()?;
 
     if let Some(ref cov_cmd) = config.project.coverage_command {
-        let exec = run_command_with_policy(cov_cmd, root, policy, None, &[])?;
+        // Isolated mode runs on a copy of the tree: the coverage output is
+        // read from the copy, as that is where the command wrote it.
+        let (exec, workspace) = run_command_keeping_workspace(cov_cmd, root, policy, None, &[])?;
+        let out_root = workspace.as_ref().map_or(root, |w| w.path());
         if exec.timed_out {
             anyhow::bail!("Coverage command timed out: `{cov_cmd}`");
         }
@@ -179,7 +282,7 @@ pub fn collect_runtime_coverage(
             CANDIDATES
                 .iter()
                 .map(Path::new)
-                .find(|rel| root.join(rel).exists())
+                .find(|rel| out_root.join(rel).exists())
                 .map(Path::to_path_buf)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
@@ -187,7 +290,25 @@ pub fn collect_runtime_coverage(
                     )
                 })?
         };
-        return load_runtime_coverage(root, &cov_rel);
+        let Some(ws) = workspace else {
+            return load_runtime_coverage(root, &cov_rel);
+        };
+        // The output is read from the copy, which the container could
+        // write: never through a link, only a regular file, of bounded size
+        // (`crate::confined`). Paths in it are under the container's
+        // workdir (`/workspace/src/a.py`), the copy, or relative; they are
+        // mapped back onto the repository, and source files are read from
+        // the repository, not the copy. The report is named by where it
+        // would be in the tree, as the copy is deleted.
+        let in_copy = ws.path().join(&cov_rel);
+        let roots = isolated_coverage_roots(policy, Some(ws.path()));
+        let mut loaded = with_coverage_roots(&roots, || {
+            load_coverage_from(root, &in_copy, Some(ws.path()))
+        })?;
+        if loaded.summary.report_path == in_copy.display().to_string() {
+            loaded.summary.report_path = root.join(&cov_rel).display().to_string();
+        }
+        return Ok(loaded);
     }
 
     collect_node_per_test_v8_coverage(root, tests, policy)
@@ -217,8 +338,25 @@ fn collect_node_per_test_v8_coverage(
         );
     }
 
+    // The per-test commands are quoted for a POSIX shell. On Windows, a
+    // local run without `sh.exe` falls back to `cmd.exe`, where `'` is not a
+    // quote: a test name with `&` would start a second command and the
+    // pattern would never match. Refuse rather than mis-run.
+    if cfg!(windows)
+        && policy.mode == crate::model::ExecutionMode::TrustedLocal
+        && crate::runner::windows_sh(std::env::var_os("PATH"), std::env::var_os("ProgramFiles"))
+            .is_none()
+    {
+        anyhow::bail!(
+            "Cannot auto-collect per-test coverage on Windows without a POSIX `sh` (Git for Windows): the commands are quoted for sh, not cmd.exe. Install Git for Windows or configure `[project].coverage_command`."
+        );
+    }
+
     let mut all_v8_docs: Vec<String> = Vec::new();
     let mut edges: Vec<ExecutionEdge> = Vec::new();
+    // In isolated mode the scripts' URLs are under the container's workdir.
+    let isolated = policy.mode == crate::model::ExecutionMode::Isolated;
+    let roots = isolated_coverage_roots(policy, None);
 
     for tc in node_tests {
         let cov_dir = tempfile::tempdir().context("Failed to create temp NODE_V8_COVERAGE dir")?;
@@ -270,7 +408,14 @@ fn collect_node_per_test_v8_coverage(
             .collect();
         entries.sort();
         for p in entries {
-            if let Ok(raw) = fs::read_to_string(&p) {
+            if isolated {
+                // Mounted into the container: read back confined.
+                test_docs.push(crate::confined::read_confined_to_string(
+                    cov_dir.path(),
+                    &p,
+                    crate::confined::MAX_COVERAGE_BYTES,
+                )?);
+            } else if let Ok(raw) = fs::read_to_string(&p) {
                 test_docs.push(raw);
             }
         }
@@ -279,7 +424,9 @@ fn collect_node_per_test_v8_coverage(
         }
 
         let refs: Vec<&str> = test_docs.iter().map(|s| s.as_str()).collect();
-        let per_test_summary = parse_v8_coverage_json(root, cov_dir.path(), &refs)?;
+        let per_test_summary = with_coverage_roots(&roots, || {
+            parse_v8_coverage_json(root, cov_dir.path(), &refs)
+        })?;
         let req_ids: Vec<String> = if tc.requirement_ids.is_empty() {
             vec![String::new()]
         } else {
@@ -312,7 +459,9 @@ fn collect_node_per_test_v8_coverage(
     }
 
     let doc_refs: Vec<&str> = all_v8_docs.iter().map(|s| s.as_str()).collect();
-    let mut summary = parse_v8_coverage_json(root, Path::new("auto:node_v8_per_test"), &doc_refs)?;
+    let mut summary = with_coverage_roots(&roots, || {
+        parse_v8_coverage_json(root, Path::new("auto:node_v8_per_test"), &doc_refs)
+    })?;
     summary.source_format = "node_v8_per_test".to_string();
     summary.report_path = "auto:node_v8_per_test".to_string();
     summary.attribution = CoverageAttribution::PerTest;
@@ -350,7 +499,34 @@ pub fn load_runtime_coverage(root: &Path, path: &Path) -> Result<LoadedRuntimeCo
     } else {
         root.join(path)
     };
-    if resolved.is_dir() {
+    load_coverage_from(root, &resolved, None)
+}
+
+/// Loads the coverage at `resolved`, with paths in it relative to `root`.
+/// With `confine`, `resolved` was written by an untrusted run in that
+/// directory: it must lie inside it, and every file is read with
+/// [`crate::confined::read_confined`] (no links, regular files only, at
+/// most [`crate::confined::MAX_COVERAGE_BYTES`] each).
+fn load_coverage_from(
+    root: &Path,
+    resolved: &Path,
+    confine: Option<&Path>,
+) -> Result<LoadedRuntimeCoverage> {
+    let read = |p: &Path| -> Result<String> {
+        match confine {
+            Some(c) => {
+                crate::confined::read_confined_to_string(c, p, crate::confined::MAX_COVERAGE_BYTES)
+            }
+            None => fs::read_to_string(p)
+                .with_context(|| format!("Failed to read coverage report {}", p.display())),
+        }
+    };
+    let is_dir = match confine {
+        Some(c) => crate::confined::is_confined_dir(c, resolved),
+        None => resolved.is_dir(),
+    };
+    let resolved = resolved.to_path_buf();
+    if is_dir {
         let mut json_docs = Vec::new();
         let mut entries: Vec<_> = fs::read_dir(&resolved)
             .with_context(|| format!("Failed to read coverage directory {}", resolved.display()))?
@@ -360,7 +536,9 @@ pub fn load_runtime_coverage(root: &Path, path: &Path) -> Result<LoadedRuntimeCo
             .collect();
         entries.sort();
         for entry in entries {
-            if let Ok(raw) = fs::read_to_string(&entry) {
+            if confine.is_some() {
+                json_docs.push(read(&entry)?);
+            } else if let Ok(raw) = fs::read_to_string(&entry) {
                 json_docs.push(raw);
             }
         }
@@ -372,8 +550,7 @@ pub fn load_runtime_coverage(root: &Path, path: &Path) -> Result<LoadedRuntimeCo
         });
     }
 
-    let content = fs::read_to_string(&resolved)
-        .with_context(|| format!("Failed to read coverage report {}", resolved.display()))?;
+    let content = read(&resolved)?;
     let trimmed = content.trim_start();
     if trimmed.starts_with('{') {
         if let Ok(per_test_doc) = serde_json::from_str::<PerTestCoverageDocument>(trimmed)
@@ -461,7 +638,7 @@ pub fn parse_v8_coverage_json(
                 continue;
             };
             let decoded = percent_decode_path(file_url_rest);
-            let rel = normalize_coverage_path(root, &decoded);
+            let rel = normalize_coverage_path(root, file_url_path(&decoded));
             if rel.starts_with('/') || rel.contains("node_modules/") {
                 continue;
             }
@@ -1151,6 +1328,28 @@ fn test_matches_patterns(tc: &TestCase, req: &RequirementSpec) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    // @req(CP-66)
+    #[test]
+    fn a_windows_file_url_names_a_drive_path() {
+        // `file:///C:/x` (V8 on Windows) is `C:/x`, not `/C:/x`.
+        assert_eq!(file_url_path("/C:/ci/repo/a.mjs"), "C:/ci/repo/a.mjs");
+        assert_eq!(file_url_path("/d:\\repo\\a.mjs"), "d:\\repo\\a.mjs");
+        // POSIX paths and other shapes are unchanged.
+        assert_eq!(file_url_path("/home/u/a.mjs"), "/home/u/a.mjs");
+        assert_eq!(file_url_path("/C:"), "/C:");
+        assert_eq!(file_url_path("/1:/x"), "/1:/x");
+        // With the copy root registered, such a path maps into the repository.
+        with_coverage_roots(&["C:\\ci\\repo".to_string()], || {
+            assert_eq!(
+                normalize_coverage_path(
+                    Path::new("/elsewhere"),
+                    file_url_path("/C:/ci/repo/src/a.mjs")
+                ),
+                "src/a.mjs"
+            );
+        });
+    }
 
     #[test]
     fn parses_lcov_with_lines_and_branches_as_aggregate_only() {

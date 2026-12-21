@@ -1,6 +1,7 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
+use crate::walk::{Links, Visit};
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -12,32 +13,115 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let h = &crate::dataflow::helpers::rust_file_helpers(root, source).with_package(package);
-    walk(root, source, file, is_test_file, false, h, out);
+    analyze_with(root, source, file, is_test_file, h, out);
 }
 
-fn walk(
-    node: Node<'_>,
+/// The syntax rules over `root` with the file's helpers already built.
+pub(crate) fn analyze_with(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    is_test_file: bool,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) {
+    // One heap stack drives both walkers, in the pre-order a recursive
+    // descent would take: `Item` frames read items, `Body` frames read a
+    // function body for production issues.
+    let mut stack = vec![Frame::Item {
+        node: root,
+        in_test_context: is_test_file,
+        in_trait_item: false,
+    }];
+    let mut kids = Vec::new();
+    let fam = &Links::new(root);
+    while let Some(frame) = stack.pop() {
+        let at = stack.len();
+        match frame {
+            Frame::Item {
+                node,
+                in_test_context,
+                in_trait_item,
+            } => walk(
+                node,
+                fam,
+                source,
+                file,
+                in_test_context,
+                in_trait_item,
+                h,
+                out,
+                &mut stack,
+            ),
+            Frame::Body {
+                node,
+                in_test_context,
+                fn_name,
+            } => walk_body_for_prod_issues(
+                node,
+                source,
+                file,
+                in_test_context,
+                &fn_name,
+                out,
+                &mut stack,
+            ),
+        }
+        // Children were pushed in document order: reverse them so the
+        // first is visited first.
+        kids.clear();
+        kids.extend(stack.drain(at..));
+        stack.extend(kids.drain(..).rev());
+    }
+}
+
+/// A pending visit of the Rust walker.
+enum Frame<'t> {
+    Item {
+        node: Node<'t>,
+        in_test_context: bool,
+        in_trait_item: bool,
+    },
+    Body {
+        node: Node<'t>,
+        in_test_context: bool,
+        fn_name: std::rc::Rc<str>,
+    },
+}
+
+/// Reads one item-level node; schedules its children on `stack`, in
+/// document order.
+#[allow(clippy::too_many_arguments)]
+fn walk<'t>(
+    node: Node<'t>,
+    fam: &Links<'t>,
     source: &str,
     file: &str,
     in_test_context: bool,
     in_trait_item: bool,
     h: &FileHelpers,
     out: &mut FileAnalysis,
+    stack: &mut Vec<Frame<'t>>,
 ) {
+    let item = |node: Node<'t>, in_test_context: bool, in_trait_item: bool| Frame::Item {
+        node,
+        in_test_context,
+        in_trait_item,
+    };
     match node.kind() {
         "mod_item" => {
-            let is_cfg_test = has_cfg_test_attribute(node, source);
+            let is_cfg_test = has_cfg_test_attribute(node, fam, source);
             let next_test_ctx = in_test_context || is_cfg_test;
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                walk(child, source, file, next_test_ctx, false, h, out);
+                stack.push(item(child, next_test_ctx, false));
             }
             return;
         }
         "trait_item" => {
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
-                walk(child, source, file, in_test_context, true, h, out);
+                stack.push(item(child, in_test_context, true));
             }
             return;
         }
@@ -98,7 +182,7 @@ fn walk(
                 .map(|n| node_text(n, source).to_string())
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
-            let attrs = collect_preceding_attributes(node, source);
+            let attrs = collect_preceding_attributes(node, fam, source);
             let test_kind = attrs
                 .iter()
                 .find_map(|a| super::decl::rust_test_attribute(a));
@@ -108,7 +192,7 @@ fn walk(
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
-                for comment in collect_preceding_comments(node, source) {
+                for comment in collect_preceding_comments(node, fam, source) {
                     for id in extract_requirement_ids(&comment) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
@@ -196,7 +280,7 @@ fn walk(
 
                 // Check empty function block outside trait default methods
                 if !in_trait_item
-                    && !in_trait_impl(node)
+                    && !in_trait_impl(node, fam)
                     && fn_name != "drop"
                     && let Some(body) = node.child_by_field_name("body")
                     && is_empty_block(body, source)
@@ -216,9 +300,13 @@ fn walk(
                 }
             }
 
-            // Recurse into function body for macro placeholders / swallowed errors
+            // Visit the function body for macro placeholders / swallowed errors
             if let Some(body) = node.child_by_field_name("body") {
-                walk_body_for_prod_issues(body, source, file, in_test_context, &fn_name, h, out);
+                stack.push(Frame::Body {
+                    node: body,
+                    in_test_context,
+                    fn_name: fn_name.into(),
+                });
             }
             return;
         }
@@ -227,19 +315,22 @@ fn walk(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk(child, source, file, in_test_context, in_trait_item, h, out);
+        stack.push(item(child, in_test_context, in_trait_item));
     }
 }
 
-fn walk_body_for_prod_issues(
-    node: Node<'_>,
+/// Reads one node of a function body; schedules its children on `stack`,
+/// in document order (a nested item goes back to the item walker).
+fn walk_body_for_prod_issues<'t>(
+    node: Node<'t>,
     source: &str,
     file: &str,
     in_test_context: bool,
-    fn_name: &str,
-    h: &FileHelpers,
+    shared: &std::rc::Rc<str>,
     out: &mut FileAnalysis,
+    stack: &mut Vec<Frame<'t>>,
 ) {
+    let fn_name: &str = shared;
     if !in_test_context {
         match node.kind() {
             "macro_invocation" => {
@@ -301,14 +392,40 @@ fn walk_body_for_prod_issues(
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         if child.kind() == "mod_item" || child.kind() == "function_item" {
-            walk(child, source, file, in_test_context, false, h, out);
+            stack.push(Frame::Item {
+                node: child,
+                in_test_context,
+                in_trait_item: false,
+            });
         } else {
-            walk_body_for_prod_issues(child, source, file, in_test_context, fn_name, h, out);
+            stack.push(Frame::Body {
+                node: child,
+                in_test_context,
+                fn_name: shared.clone(),
+            });
         }
     }
 }
 
 fn count_test_assertions_and_tautologies(
+    body: Node<'_>,
+    source: &str,
+    file: &str,
+    fn_name: &str,
+    h: &FileHelpers,
+    out: &mut FileAnalysis,
+) -> usize {
+    let mut count = 0;
+    crate::walk::preorder(body, |node, _| {
+        count += assertions_at(node, source, file, fn_name, h, out);
+        Visit::Descend
+    });
+    count
+}
+
+/// The assertions `node` itself makes (its descendants are counted
+/// separately), reporting a tautological one.
+fn assertions_at(
     node: Node<'_>,
     source: &str,
     file: &str,
@@ -361,11 +478,6 @@ fn count_test_assertions_and_tautologies(
     {
         count += 1;
     }
-
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        count += count_test_assertions_and_tautologies(child, source, file, fn_name, h, out);
-    }
     count
 }
 
@@ -388,23 +500,23 @@ fn is_empty_block(block: Node<'_>, source: &str) -> bool {
     true
 }
 
-fn collect_preceding_attributes(node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_preceding_attributes<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> Vec<String> {
     let mut attrs = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = fam.prev_sibling(node);
     while let Some(prev) = cur {
         match prev.kind() {
             "attribute_item" => attrs.push(node_text(prev, source).to_string()),
             "line_comment" | "block_comment" => {}
             _ => break,
         }
-        cur = prev.prev_sibling();
+        cur = fam.prev_sibling(prev);
     }
     attrs
 }
 
-fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_preceding_comments<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> Vec<String> {
     let mut comments = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = fam.prev_sibling(node);
     while let Some(prev) = cur {
         match prev.kind() {
             "line_comment" | "block_comment" => {
@@ -413,13 +525,13 @@ fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
             "attribute_item" => {}
             _ => break,
         }
-        cur = prev.prev_sibling();
+        cur = fam.prev_sibling(prev);
     }
     comments
 }
 
-fn has_cfg_test_attribute(node: Node<'_>, source: &str) -> bool {
-    collect_preceding_attributes(node, source)
+fn has_cfg_test_attribute<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> bool {
+    collect_preceding_attributes(node, fam, source)
         .into_iter()
         .any(|attr| crate::language::rust_cfg_is_test(&attr))
 }
@@ -427,14 +539,9 @@ fn has_cfg_test_attribute(node: Node<'_>, source: &str) -> bool {
 /// True for a function in an `impl Trait for Type` block. The trait fixes
 /// the method's signature, so an empty body is a choice the trait allows
 /// (`fn flush(&self) {}` on a logger that never buffers), not a stub.
-fn in_trait_impl(func: Node<'_>) -> bool {
-    let mut p = func.parent();
-    while let Some(n) = p {
-        match n.kind() {
-            "impl_item" => return n.child_by_field_name("trait").is_some(),
-            "function_item" | "source_file" => return false,
-            _ => p = n.parent(),
-        }
-    }
-    false
+fn in_trait_impl<'t>(func: Node<'t>, fam: &Links<'t>) -> bool {
+    fam.nearest(crate::walk::fact::RUST_IMPL_OR_FN, func, |n| {
+        matches!(n.kind(), "impl_item" | "function_item" | "source_file")
+    })
+    .is_some_and(|n| n.kind() == "impl_item" && n.child_by_field_name("trait").is_some())
 }

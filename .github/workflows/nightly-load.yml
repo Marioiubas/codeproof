@@ -18,6 +18,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# `bash -eo pipefail`: a failing load generator or soak test piped into
+# `tee` or `tail` fails its step (plain `run:` has no pipefail).
+defaults:
+  run:
+    shell: bash
+
 jobs:
   load:
     runs-on: ubuntu-latest
@@ -78,6 +84,14 @@ jobs:
 
       - name: LSP warm diagnostics (10,000 files)
         run: ./target/release/examples/lsp_bench --files 10000 --runs 10 --target-ms 300 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Soak (20,000 mixed and malformed requests, in-process)
+        # The PR suite runs the same test with 1,000 requests
+        # (tests/v380_soak_tests.rs): no thread or descriptor leak, bounded
+        # memory, and the server still answers afterwards.
+        env:
+          CODEPROOF_SOAK_REQUESTS: "20000"
+        run: cargo test --locked --release --test v380_soak_tests -- --nocapture 2>&1 | tail -n 40
 
       - name: Server log
         if: always()

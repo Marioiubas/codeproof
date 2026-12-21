@@ -1,5 +1,8 @@
-use crate::exec::{ExecutionPolicy, probe_container_runtime, redact_secrets, sanitized_env};
+use crate::exec::{
+    ExecutionPolicy, IsolatedWorkspace, probe_container_runtime, redact_secrets, sanitized_env,
+};
 use crate::model::{ExecutionMode, TestRunSummary};
+use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
 use std::io::Read;
 use std::path::Path;
@@ -47,9 +50,14 @@ impl CommandExecution {
     }
 }
 
-/// Runs `command` in `working_dir` via `sh -c` under `policy`, using hardened container
+/// Runs `command` in `working_dir` via [`shell_command`] (`sh -c` on Unix) under `policy`, using hardened container
 /// isolation (for `ExecutionMode::Isolated`) or sanitized host env with process-group kill
 /// and bounded pipe buffers (for `ExecutionMode::TrustedLocal`).
+///
+/// In `ExecutionMode::Isolated` the container works on a private copy of
+/// `working_dir` (see [`IsolatedWorkspace`]), which is removed when this
+/// returns: use [`run_command_keeping_workspace`] to read what the command
+/// wrote (coverage, results files).
 pub fn run_command_with_policy(
     command: &str,
     working_dir: &Path,
@@ -57,13 +65,28 @@ pub fn run_command_with_policy(
     timeout_override: Option<Duration>,
     extra_env: &[(&str, &Path)],
 ) -> Result<CommandExecution> {
+    run_command_keeping_workspace(command, working_dir, policy, timeout_override, extra_env)
+        .map(|(exec, _workspace)| exec)
+}
+
+/// [`run_command_with_policy`], also returning the copy the command ran on
+/// in `ExecutionMode::Isolated` (`None` in the other modes, where it ran in
+/// `working_dir` itself), so that outputs it wrote can be read from there.
+/// The copy is deleted when the returned workspace is dropped.
+pub fn run_command_keeping_workspace(
+    command: &str,
+    working_dir: &Path,
+    policy: &ExecutionPolicy,
+    timeout_override: Option<Duration>,
+    extra_env: &[(&str, &Path)],
+) -> Result<(CommandExecution, Option<IsolatedWorkspace>)> {
     policy.ensure_can_execute()?;
 
     let timeout = timeout_override.unwrap_or(policy.timeout);
     let max_bytes = policy.max_output_bytes.max(1024);
-    let start = Instant::now();
 
     let mut container_cleanup: Option<(&'static str, String)> = None;
+    let mut isolated_workspace: Option<IsolatedWorkspace> = None;
     // Brokered: the staged workspace and the request/result files live
     // until the result is read.
     let mut brokered: Option<(tempfile::TempDir, std::path::PathBuf)> = None;
@@ -89,7 +112,7 @@ pub fn run_command_with_policy(
         std::fs::create_dir(&ws)?;
         crate::broker_exec::stage_workspace(working_dir, &ws)?;
         // The broker requires the workspace, canonical, as its working directory.
-        let ws = ws.canonicalize()?;
+        let ws = ws.canonical()?;
         let env: Vec<(String, String)> = policy
             .allow_env_passthrough
             .iter()
@@ -118,31 +141,53 @@ pub fn run_command_with_policy(
             .as_ref()
             .context("ExecutionMode::Isolated missing ContainerIsolationConfig")?;
         let rt = probe_container_runtime(cfg.runtime)?;
+        // Containers a killed CodeProof could not remove (see
+        // docs/ISOLATED_EXECUTION.md): once per process.
+        crate::exec::sweep_stale_containers(rt);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let container_name = format!("codeproof-{}-{nanos}", std::process::id());
-        let args = cfg.build_run_args(
+        // The container never sees the original tree writable: it works on
+        // a private copy (S11). Paths the caller gave inside the tree are
+        // moved into the copy.
+        let ws = IsolatedWorkspace::copy_of(working_dir)?;
+        let rebased: Vec<(&str, std::path::PathBuf)> = extra_env
+            .iter()
+            .map(|(k, p)| match p.strip_prefix(working_dir) {
+                Ok(rel) => (*k, ws.path().join(rel)),
+                Err(_) => (*k, p.to_path_buf()),
+            })
+            .collect();
+        let rebased: Vec<(&str, &Path)> = rebased.iter().map(|(k, p)| (*k, p.as_path())).collect();
+        let args = cfg.build_isolated_run_args(
             &container_name,
             command,
-            working_dir,
-            extra_env,
+            &ws,
+            &rebased,
             &policy.allow_env_passthrough,
         )?;
+        isolated_workspace = Some(ws);
         container_cleanup = Some((rt.binary(), container_name));
         let mut c = Command::new(rt.binary());
-        c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.arg("-c")
-            .arg(command)
-            .current_dir(working_dir)
-            .env_clear()
-            .envs(sanitized_env(extra_env, &policy.allow_env_passthrough))
+        // Stdin is a pipe held open until the run ends: see
+        // `crate::exec::CONTAINER_WRAPPER`.
+        c.args(&args)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        c
+    } else {
+        let mut c = shell_command(command);
+        c.current_dir(working_dir)
+            .env_clear()
+            .envs(sanitized_env(extra_env, &policy.allow_env_passthrough));
+        // Windows programs (cargo, node, cmd itself) fail without the system
+        // variables a cleared environment drops; none of them is a secret.
+        #[cfg(windows)]
+        c.envs(windows_system_env(std::env::vars()));
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     };
 
@@ -152,11 +197,32 @@ pub fn run_command_with_policy(
         cmd.process_group(0);
     }
 
+    // Undone if CodeProof is interrupted (SIGINT, SIGTERM) while the
+    // command runs: see `crate::interrupt`.
+    let _container_registration = container_cleanup.as_ref().map(|(bin, name)| {
+        crate::interrupt::register(crate::interrupt::Cleanup::Container {
+            runtime: (*bin).to_string(),
+            name: name.clone(),
+        })
+    });
+
+    // The deadline, and the reported duration, run from the spawn: copying
+    // or staging a workspace before it must not count as the command's time.
+    let spawned_at = Instant::now();
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Failed to spawn test command: {command}"))?;
+    #[cfg(unix)]
+    let _group_registration =
+        crate::interrupt::register(crate::interrupt::Cleanup::ProcessGroup(child.id() as i32));
+    // The Windows counterpart of the process group: every process the
+    // command starts joins this job, and the whole job is killed below.
+    #[cfg(windows)]
+    let job = win_job::Job::new().filter(|j| j.assign(&child));
 
     let child_pid = child.id();
+    // Held, never written, until the run is over (isolated mode only).
+    let container_stdin = child.stdin.take();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -171,7 +237,11 @@ pub fn run_command_with_policy(
 
     let wait_res = child
         .wait_timeout(wait_for)
-        .with_context(|| format!("Failed waiting on test command: {command}"))?;
+        .with_context(|| format!("Failed waiting on test command: {command}"));
+    // Interrupted: the command was killed by the cleanup, which ends the
+    // process; report nothing about the run meanwhile.
+    crate::interrupt::park_if_interrupted();
+    let wait_res = wait_res?;
 
     let (mut timed_out, exit_code) = match wait_res {
         Some(status) => (false, status.code().unwrap_or(1)),
@@ -186,15 +256,25 @@ pub fn run_command_with_policy(
     // output pipes open, or keep writing to the tree.
     #[cfg(unix)]
     kill_process_group(child_pid as libc::pid_t);
+    #[cfg(windows)]
+    if let Some(job) = &job {
+        job.kill();
+    }
     let _ = child_pid;
-    if timed_out && let Some((bin, name)) = container_cleanup {
+    drop(container_stdin);
+    // `--rm` removes a container that exits; one whose client was killed
+    // (timeout) or that is still being torn down is removed here, before
+    // its workspace copy is deleted.
+    if let Some((bin, name)) = container_cleanup
+        && (timed_out || exit_code != 0)
+    {
         let _ = Command::new(bin).args(["rm", "-f", &name]).output();
     }
 
     // Reader joins are bounded by what is left of the deadline (plus a short
     // grace for buffered output): a pipe still held open is a timeout, never
     // a pass.
-    let deadline = start + wait_for + Duration::from_secs(2);
+    let deadline = spawned_at + wait_for + Duration::from_secs(2);
     let mut recv = |rx: std::sync::mpsc::Receiver<(String, bool)>| {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
@@ -222,20 +302,215 @@ pub fn run_command_with_policy(
         exit_code = outcome.exit_code;
         broker_evidence = outcome.evidence_digest;
     }
-    let duration_ms = start.elapsed().as_millis() as u64;
+    // `docker run` / `podman run` exit 125 when the runtime itself fails
+    // (an invalid mount, a missing image, a daemon error): the command
+    // never ran, which is an execution error, not a failing test. (A test
+    // command that itself exits 125 is reported the same way: never a pass.)
+    if isolated_workspace.is_some() && !timed_out && exit_code == 125 {
+        anyhow::bail!(
+            "The container runtime could not run the command (exit 125): {}",
+            redact_secrets(&tail_lines(&stderr, 12))
+        );
+    }
+    let duration_ms = spawned_at.elapsed().as_millis() as u64;
     let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
 
-    Ok(CommandExecution {
-        exit_code,
-        passed: !timed_out && exit_code == 0,
-        timed_out,
-        zero_tests_detected,
-        output_truncated: out_trunc || err_trunc,
-        duration_ms,
-        stdout,
-        stderr,
-        broker_evidence,
-    })
+    Ok((
+        CommandExecution {
+            exit_code,
+            passed: !timed_out && exit_code == 0,
+            timed_out,
+            zero_tests_detected,
+            output_truncated: out_trunc || err_trunc,
+            duration_ms,
+            stdout,
+            stderr,
+            broker_evidence,
+        },
+        isolated_workspace,
+    ))
+}
+
+/// The command that runs a shell `command` line: `sh -c COMMAND` on Unix.
+/// On Windows, `sh -c COMMAND` with the `sh.exe` found on `PATH` (Git for
+/// Windows puts one there) or in `%ProgramFiles%\Git\bin`, so the same
+/// `test_command` means the same on every platform; without one,
+/// `cmd.exe /d /s /c "COMMAND"`. See docs/WINDOWS.md.
+pub fn shell_command(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        match windows_sh(std::env::var_os("PATH"), std::env::var_os("ProgramFiles")) {
+            Some(sh) => {
+                let mut c = Command::new(sh);
+                c.arg("-c").arg(command);
+                c
+            }
+            None => {
+                use std::os::windows::process::CommandExt;
+                let mut c = Command::new("cmd.exe");
+                c.args(["/d", "/s", "/c"]);
+                if command.contains(['\n', '\r']) {
+                    // cmd runs only the first line of a multi-line command,
+                    // which could pass while the rest never ran: fail it.
+                    c.raw_arg(
+                        "\"echo codeproof: cmd.exe cannot run a multi-line command; install Git for Windows so sh.exe is available 1>&2 & exit 1\"",
+                    );
+                } else {
+                    // `/s` strips exactly the outer quotes, so the line
+                    // reaches cmd unchanged whatever quotes it contains.
+                    c.raw_arg(format!("\"{command}\""));
+                }
+                c
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    }
+}
+
+/// Which `sh.exe` runs commands on Windows: the first in `path` (entries
+/// separated by `;`), else `<program_files>\Git\bin\sh.exe`; `None` when
+/// neither exists. Takes its inputs as arguments so it can be tested on
+/// any platform.
+pub fn windows_sh(
+    path: Option<std::ffi::OsString>,
+    program_files: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let from_path = path.into_iter().flat_map(|p| {
+        p.to_string_lossy()
+            .split(';')
+            .map(|d| d.trim().trim_matches('"'))
+            // Only absolute entries: a relative one (`.`, `tools`) resolves
+            // against the working directory, which is the scanned
+            // repository, so a committed `sh.exe` would run.
+            .filter(|d| is_absolute_dir(d))
+            .map(|d| std::path::Path::new(d).join("sh.exe"))
+            .collect::<Vec<_>>()
+    });
+    let git = program_files.map(|p| {
+        std::path::Path::new(&p)
+            .join("Git")
+            .join("bin")
+            .join("sh.exe")
+    });
+    from_path.chain(git).find(|c| c.is_file())
+}
+
+/// Whether a PATH entry is absolute: `C:\\…` or `C:/…`, a UNC `\\\\server…`,
+/// or (for tests on Unix) `/…`. Drive-relative `C:x` is not.
+fn is_absolute_dir(d: &str) -> bool {
+    let b = d.as_bytes();
+    d.starts_with("\\\\")
+        || d.starts_with("//")
+        || d.starts_with('/')
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/'))
+}
+
+/// The Windows system variables a command needs after `env_clear`
+/// (`SystemRoot`, `ComSpec`, `PATHEXT`, the profile and program
+/// directories, ...), taken from `vars`. None of them carries a secret;
+/// names are matched without regard to case, as Windows does.
+pub fn windows_system_env(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    const NEEDED: &[&str] = &[
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "OS",
+        "USERPROFILE",
+        "USERNAME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "ALLUSERSPROFILE",
+        "PUBLIC",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+    ];
+    vars.filter(|(k, _)| NEEDED.contains(&k.to_ascii_uppercase().as_str()))
+        .collect()
+}
+
+#[cfg(windows)]
+mod win_job {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+
+    /// A job object that kills every process in it when killed or closed.
+    pub struct Job(HANDLE);
+
+    impl Job {
+        pub fn new() -> Option<Self> {
+            // SAFETY: plain Win32 calls on a handle this struct owns; the
+            // limit struct is zero-initialised (valid for this C struct) and
+            // passed with its exact size.
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if h.is_null() {
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    h,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(h);
+                    return None;
+                }
+                Some(Self(h))
+            }
+        }
+
+        /// Puts `child` (and so everything it starts from now on) in the job.
+        /// A process the child started before this call is not in it: the
+        /// window is the few instructions between spawn and assignment.
+        pub fn assign(&self, child: &std::process::Child) -> bool {
+            // SAFETY: both handles are valid for the duration of the call.
+            unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) != 0 }
+        }
+
+        pub fn kill(&self) {
+            // SAFETY: the handle is owned and open.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: closing the handle this struct owns, once.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 /// SIGKILL every process left in group `pgid`.
@@ -250,8 +525,14 @@ fn kill_process_group(pgid: libc::pid_t) {
     unsafe {
         libc::kill(-pgid, libc::SIGKILL);
     }
+    // macOS `kill(-pgid)` is not atomic with `fork`: a member forked while
+    // the group is being signalled can appear after the signal. Sweep the
+    // group until it has had no live member for several passes (bounded),
+    // not just one, which can come before the late member is listed.
     #[cfg(target_os = "macos")]
-    for _ in 0..20 {
+    let mut quiet = 0;
+    #[cfg(target_os = "macos")]
+    for _ in 0..100 {
         let mut pids = [0 as libc::pid_t; 1024];
         // SAFETY: the buffer is valid for its full byte length.
         let n = unsafe {
@@ -274,7 +555,10 @@ fn kill_process_group(pgid: libc::pid_t) {
                 }
             }
         }
-        if !signalled {
+        // Only zombies (or nothing) left: stop after a few quiet passes,
+        // long enough for a member forked during the kill to be listed.
+        quiet = if signalled { 0 } else { quiet + 1 };
+        if quiet >= 4 {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -348,5 +632,111 @@ fn tail_lines(text: &str, max_lines: usize) -> String {
         text.trim().to_string()
     } else {
         lines[lines.len() - max_lines..].join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @req(CP-66)
+    #[test]
+    fn windows_system_variables_are_kept_by_name_in_any_case() {
+        let vars = [
+            ("SystemRoot", "C:\\Windows"),
+            ("COMSPEC", "C:\\Windows\\system32\\cmd.exe"),
+            ("pathext", ".COM;.EXE"),
+            ("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+            ("GITHUB_TOKEN", "ghp_x"),
+            ("AWS_SECRET_ACCESS_KEY", "x"),
+            ("RANDOM", "1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let kept: Vec<String> = windows_system_env(vars.into_iter())
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            kept,
+            ["SystemRoot", "COMSPEC", "pathext", "ProgramFiles(x86)"]
+        );
+    }
+
+    // @req(CP-66)
+    #[test]
+    fn the_windows_shell_is_found_on_path_then_under_git() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, git) = (d.path().join("a"), d.path().join("b"), d.path().join("pf"));
+        for dir in [&a, &b, &git.join("Git").join("bin")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(b.join("sh.exe"), "").unwrap();
+        std::fs::write(git.join("Git").join("bin").join("sh.exe"), "").unwrap();
+        let path = |dirs: &[&std::path::Path]| {
+            Some(std::ffi::OsString::from(
+                dirs.iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ))
+        };
+        // The first `sh.exe` on PATH wins over Git's.
+        assert_eq!(
+            windows_sh(path(&[&a, &b]), Some(git.clone().into())),
+            Some(b.join("sh.exe"))
+        );
+        // Not on PATH: Git for Windows' own.
+        assert_eq!(
+            windows_sh(path(&[&a]), Some(git.clone().into())),
+            Some(git.join("Git").join("bin").join("sh.exe"))
+        );
+        // Neither: `cmd.exe` is used instead.
+        assert_eq!(windows_sh(path(&[&a]), None), None);
+        assert_eq!(windows_sh(None, None), None);
+        // A relative PATH entry is never searched, even when it names a
+        // directory holding `sh.exe`: it would resolve against the scanned
+        // repository. (Built as a `../..`-path to `b` from the working
+        // directory, on Unix where both are on one root.)
+        #[cfg(unix)]
+        {
+            let cwd = std::env::current_dir().unwrap();
+            let up = "../".repeat(cwd.components().count() - 1);
+            let rel = format!("{up}{}", b.display().to_string().trim_start_matches('/'));
+            assert!(std::path::Path::new(&rel).join("sh.exe").is_file());
+            assert_eq!(windows_sh(Some(rel.clone().into()), None), None, "{rel}");
+            assert_eq!(windows_sh(Some(format!(".;{rel}").into()), None), None);
+        }
+        for (d, abs) in [
+            (r"C:\Windows", true),
+            ("c:/git/bin", true),
+            (r"\\srv\share\bin", true),
+            ("/usr/bin", true),
+            (".", false),
+            ("tools", false),
+            (r"C:tools", false),
+            (r"..\bin", false),
+        ] {
+            assert_eq!(is_absolute_dir(d), abs, "{d}");
+        }
+    }
+
+    // @req(CP-66)
+    #[test]
+    fn commands_run_through_sh_c_or_cmd_on_windows() {
+        let c = shell_command("echo hi");
+        let prog = c.get_program().to_string_lossy().into_owned();
+        let args: Vec<_> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(windows) && prog == "cmd.exe" {
+            assert_eq!(args, ["/d", "/s", "/c", "\"echo hi\""]);
+        } else if cfg!(windows) {
+            assert!(prog.to_ascii_lowercase().ends_with("sh.exe"), "{prog}");
+            assert_eq!(args, ["-c", "echo hi"]);
+        } else {
+            assert_eq!(prog, "sh");
+            assert_eq!(args, ["-c", "echo hi"]);
+        }
     }
 }

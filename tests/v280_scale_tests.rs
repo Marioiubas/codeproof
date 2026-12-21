@@ -344,6 +344,7 @@ fn workspace_members_must_be_plain_directories_inside_it() {
     ] {
         assert!(validate(root.path(), &bad).is_err(), "{bad:?} accepted");
     }
+    // Unix only: a symbolic link needs the create-symlink privilege on Windows.
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("/tmp", root.path().join("link")).unwrap();
@@ -584,6 +585,7 @@ fn files_outside_every_member_keep_a_workspace_from_passing() {
     assert_eq!(r["unowned"][0], "codeproof.toml");
 }
 
+// Unix only: a symbolic link needs the create-symlink privilege on Windows.
 // @req(CP-56)
 #[cfg(unix)]
 #[test]
@@ -615,6 +617,8 @@ fn a_symlinked_cache_directory_is_never_pruned_through() {
     }
 }
 
+// Unix only: a FIFO (`mkfifo`) is a POSIX file type with no Windows
+// counterpart in the filesystem.
 // @req(CP-56)
 #[cfg(unix)]
 #[test]

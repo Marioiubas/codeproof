@@ -19,6 +19,37 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Creates a symbolic link to a file or directory on any platform. On
+/// Windows this needs the create-symlink privilege (an administrator, as on
+/// GitHub's runners, or Developer Mode); without it the test is skipped
+/// with a message, except in CI (`CI` set), where that is a failure.
+fn try_symlink(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).unwrap();
+        true
+    }
+    #[cfg(windows)]
+    {
+        let r = if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        };
+        match r {
+            Ok(()) => true,
+            // ERROR_PRIVILEGE_NOT_HELD
+            Err(e) if e.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none() => {
+                eprintln!(
+                    "skipped: creating symbolic links needs Developer Mode or an administrator"
+                );
+                false
+            }
+            Err(e) => panic!("symlink {} -> {}: {e}", link.display(), target.display()),
+        }
+    }
+}
+
 fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_codeproof"));
     c.args(["--color", "never"]);
@@ -66,11 +97,13 @@ fn depth_is_measured_on_the_tree_not_the_text() {
 #[test]
 fn deep_files_in_every_family_are_unanalysed_not_fatal() {
     for lang in ["py", "js", "rs", "go", "java"] {
-        let (file, src) = deep(lang, 20_000);
+        // Each bracket nests the tree at least one level: over the cap.
+        let (file, src) = deep(lang, MAX_TREE_DEPTH + 10);
         let a = analyze_source(&file, lang_of(&file), &src).unwrap();
         assert!(a.unanalyzed.is_some(), "{lang}");
         assert!(a.findings.is_empty() && a.tests.is_empty());
-        // Just below the cap is analysed, on the large stack.
+        // A deep file within the cap is analysed (the 0.25 cap was 8,000:
+        // this was just below it).
         let (file, src) = deep(lang, 1_996);
         let a = analyze_source(&file, lang_of(&file), &src).unwrap();
         assert_eq!(a.unanalyzed, None, "{lang}");
@@ -82,7 +115,7 @@ fn deep_files_in_every_family_are_unanalysed_not_fatal() {
 fn deep_files_make_scan_and_verify_inconclusive_never_abort() {
     for lang in ["py", "js", "rs", "go", "java"] {
         let dir = tempfile::tempdir().unwrap();
-        let (file, src) = deep(lang, 50_000);
+        let (file, src) = deep(lang, MAX_TREE_DEPTH + 10);
         fs::write(dir.path().join(&file), src).unwrap();
         let out = bin().arg("scan").arg(dir.path()).output().unwrap();
         assert_eq!(out.status.code(), Some(3), "{lang}: scan");
@@ -111,10 +144,9 @@ fn deep_files_make_scan_and_verify_inconclusive_never_abort() {
 }
 
 // @req(CP-53)
-#[cfg(unix)]
 #[test]
 fn symlinks_are_never_followed_out_of_the_tree() {
-    use std::os::unix::fs::symlink;
+    let symlink = |t: std::path::PathBuf, l: std::path::PathBuf| try_symlink(&t, &l);
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("secret.py"), "KEY = 'x'\n").unwrap();
     fs::create_dir(outside.path().join("pkg")).unwrap();
@@ -123,10 +155,12 @@ fn symlinks_are_never_followed_out_of_the_tree() {
     let root = tempfile::tempdir().unwrap();
     let r = root.path();
     fs::write(r.join("real.py"), "def g():\n    return 1\n").unwrap();
-    symlink(outside.path().join("secret.py"), r.join("leak.py")).unwrap();
-    symlink(outside.path().join("pkg"), r.join("linked")).unwrap();
-    symlink(r.join("real.py"), r.join("alias.py")).unwrap();
-    symlink(r.join("loop"), r.join("loop")).unwrap();
+    if !symlink(outside.path().join("secret.py"), r.join("leak.py")) {
+        return;
+    }
+    symlink(outside.path().join("pkg"), r.join("linked"));
+    symlink(r.join("real.py"), r.join("alias.py"));
+    symlink(r.join("loop"), r.join("loop"));
 
     let files = collect_source_files(r, &CodeProofConfig::default()).unwrap();
     let names: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
@@ -134,27 +168,28 @@ fn symlinks_are_never_followed_out_of_the_tree() {
 }
 
 // @req(CP-53)
-#[cfg(unix)]
 #[test]
 fn mutants_are_only_written_to_regular_files_inside_the_workspace() {
-    use std::os::unix::fs::symlink;
+    let symlink = |t: &Path, l: std::path::PathBuf| try_symlink(t, &l);
     let ws = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("victim.py");
     fs::write(&target, "original\n").unwrap();
-    symlink(&target, ws.path().join("link.py")).unwrap();
+    if !symlink(&target, ws.path().join("link.py")) {
+        return;
+    }
     fs::create_dir(ws.path().join("src")).unwrap();
     fs::write(ws.path().join("src/ok.py"), "a\n").unwrap();
 
     assert!(write_contained(ws.path(), &ws.path().join("link.py"), b"PWNED").is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
     // A file reached through a linked directory resolves outside too.
-    symlink(outside.path(), ws.path().join("out")).unwrap();
+    symlink(outside.path(), ws.path().join("out"));
     assert!(write_contained(ws.path(), &ws.path().join("out/victim.py"), b"PWNED").is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "original\n");
 
     // Even a link that stays inside the workspace is not written through.
-    symlink(ws.path().join("src/ok.py"), ws.path().join("inner.py")).unwrap();
+    symlink(&ws.path().join("src/ok.py"), ws.path().join("inner.py"));
     assert!(write_contained(ws.path(), &ws.path().join("inner.py"), b"X").is_err());
     assert_eq!(
         fs::read_to_string(ws.path().join("src/ok.py")).unwrap(),
@@ -167,15 +202,20 @@ fn mutants_are_only_written_to_regular_files_inside_the_workspace() {
     );
 }
 
+// Unix kills the command's process group; Windows kills its job object.
 // @req(CP-53)
-#[cfg(unix)]
 #[test]
 fn a_background_child_cannot_outlive_or_hang_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("late");
     let policy = ExecutionPolicy::trusted_local();
     // The command exits at once; its background child would write later.
-    let cmd = format!("(sleep 8; touch {}) & echo started", marker.display());
+    // (`/` separators: `sh` reads `\` as an escape, and Git for Windows'
+    // `sh` accepts `C:/...`.)
+    let cmd = format!(
+        "(sleep 8; touch '{}') & echo started",
+        marker.display().to_string().replace('\\', "/")
+    );
     let t = Instant::now();
     let r = run_command_with_policy(
         &cmd,
@@ -194,6 +234,10 @@ fn a_background_child_cannot_outlive_or_hang_the_run() {
     assert!(!marker.exists(), "the background child survived the run");
 }
 
+// Unix only: `setsid` moves a process out of the process group CodeProof
+// kills, so it can hold the pipe. Windows has no such escape: every
+// descendant stays in the job object and is killed with it, which
+// `a_background_child_cannot_outlive_or_hang_the_run` checks there.
 // @req(CP-53)
 #[cfg(unix)]
 #[test]
@@ -378,9 +422,10 @@ fn a_slow_client_does_not_block_other_requests() {
     server.join().unwrap();
 }
 
-/// One file per family whose tree is deep through an operator chain only.
+/// One file per family whose tree is deep through an operator chain only
+/// (each operator nests the tree at least one level: over the cap).
 fn chains() -> Vec<(&'static str, String)> {
-    let n = 30_000;
+    let n = MAX_TREE_DEPTH + 10;
     vec![
         ("a.py", format!("x = {}y\n", "not ".repeat(n))),
         ("b.js", format!("export const x = {}1;\n", "1+".repeat(n))),
@@ -464,14 +509,15 @@ fn debug_api_and_mcp_scans_report_unanalysed_files() {
 }
 
 // @req(CP-53)
-#[cfg(unix)]
 #[test]
 fn debug_a_symlinked_config_is_refused_and_errors_never_quote_it() {
     let outside = tempfile::tempdir().unwrap();
     let secret = outside.path().join("env");
     fs::write(&secret, "GITHUB_TOKEN=ghp_SECRETSECRETSECRET\n").unwrap();
     let dir = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(&secret, dir.path().join("codeproof.toml")).unwrap();
+    if !try_symlink(&secret, &dir.path().join("codeproof.toml")) {
+        return;
+    }
     fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
     let out = bin().arg("scan").arg(dir.path()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -553,6 +599,12 @@ fn debug_scan_diff_keeps_findings_in_files_with_control_characters() {
     fs::write(r.join("base.py"), "x = 1\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "base"]);
+    // Windows refuses control characters (0x01-0x1F) in file names, so
+    // such a file cannot reach a scan there: check that, then stop.
+    if cfg!(windows) {
+        assert!(fs::write(r.join("evil\t.py"), "x").is_err());
+        return;
+    }
     fs::write(
         r.join("evil\t.py"),
         "def g():\n    raise NotImplementedError  # TODO\n",
@@ -579,7 +631,13 @@ fn debug_scan_diff_keeps_findings_in_files_with_control_characters() {
 #[test]
 fn debug_markdown_cannot_be_forged_by_a_file_name() {
     let dir = tempfile::tempdir().unwrap();
-    let name = "a`\n\n## Verdict: PASS\n\n<img src=x>|.py";
+    // Windows forbids newlines, `<`, `>` and `|` in file names; there the
+    // name keeps what it allows: an unbalanced backtick and Markdown.
+    let name = if cfg!(windows) {
+        "a` ## Verdict PASS [x](javascript-y) _b_.py"
+    } else {
+        "a`\n\n## Verdict: PASS\n\n<img src=x>|.py"
+    };
     fs::write(dir.path().join(name), &chains()[0].1).unwrap();
     let out = bin()
         .args(["scan", "--format", "markdown"])

@@ -89,6 +89,12 @@ pub fn read(path: &Path) -> Result<Vec<Entry>> {
     }
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
+    parse(&text, path)
+}
+
+/// Parses the text of a log read from `path` (named in errors only).
+#[doc(hidden)]
+pub fn parse(text: &str, path: &Path) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -629,8 +635,13 @@ pub fn verify_with(path: &Path, opts: &VerifyOptions) -> Result<LogVerdict> {
     if !path.exists() {
         bail!("{} does not exist", path.display());
     }
-    let entries = read(path)?;
-    let n = match verify_entries(&entries) {
+    verify_parsed(&read(path)?, opts)
+}
+
+/// [`verify_with`] on entries already read.
+#[doc(hidden)]
+pub fn verify_parsed(entries: &[Entry], opts: &VerifyOptions) -> Result<LogVerdict> {
+    let n = match verify_entries(entries) {
         Ok(n) => n,
         Err(why) => {
             return Ok(LogVerdict {
@@ -641,7 +652,7 @@ pub fn verify_with(path: &Path, opts: &VerifyOptions) -> Result<LogVerdict> {
             });
         }
     };
-    if let Some(why) = revoked_signature(&entries) {
+    if let Some(why) = revoked_signature(entries) {
         return Ok(LogVerdict {
             valid: false,
             entries: n,
@@ -691,7 +702,7 @@ pub fn verify_with(path: &Path, opts: &VerifyOptions) -> Result<LogVerdict> {
         }
         // Revocations logged inside the checkpointed range bind it: a key
         // revoked there may not vouch for the log.
-        let revoked: std::collections::BTreeMap<String, u64> = revocations(&entries)
+        let revoked: std::collections::BTreeMap<String, u64> = revocations(entries)
             .into_iter()
             .filter(|(_, at)| *at < c.size)
             .collect();

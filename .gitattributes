@@ -1,0 +1,12 @@
+# Check every file out byte for byte as committed, on every platform.
+#
+# Git for Windows (and GitHub's Windows runners) default to
+# core.autocrlf=true, which rewrites LF to CRLF on checkout. That would change
+# the bytes of fixtures, golden files, signed compatibility artifacts and the
+# accuracy corpus, and so every hash CodeProof computes over them (source tree
+# and input tree digests, proof artifacts, bench case provenance): the same
+# commit must hash the same on Linux, macOS and Windows. Some fixtures are
+# deliberately CRLF or mixed (C# cases taken from real repositories), so
+# normalising to LF would be wrong too. `-text` turns end-of-line conversion
+# off entirely; it changes nothing on Linux or macOS checkouts or in the index.
+* -text
