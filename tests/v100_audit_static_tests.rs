@@ -600,3 +600,71 @@ public class TotalTests {
 "#;
     helper_credit("tests/TotalTests.cs", Language::CSharp, src, "Real", "Fake");
 }
+
+// ---------------------------------------------------------------------
+// S10. Out-of-line Rust test modules are test code; Go testdata is not
+// analysed.
+// ---------------------------------------------------------------------
+
+// @req(CP-69)
+#[test]
+fn rust_out_of_line_cfg_test_modules_are_test_code() {
+    let lib = "pub fn total() -> u32 { 3 }\n\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod support;\npub mod x;\n";
+    let x = "pub fn y() -> u32 { 1 }\n\n#[cfg(test)]\nmod tests;\n";
+    // Test helpers: a stub and a placeholder are fine in test code.
+    let tests = "use super::*;\nuse crate::support::fake_clock;\n\n#[test]\nfn totals() {\n    assert_eq!(total(), fake_clock());\n}\n";
+    let support =
+        "pub fn fake_clock() -> u32 {\n    3\n}\n\npub fn unfinished() -> u32 {\n    todo!()\n}\n";
+    let x_tests = "#[test]\nfn y_is_one() {\n    assert_eq!(super::y(), 1);\n}\n\nfn mock_server() -> u32 {\n    unimplemented!()\n}\n";
+    let analyses = analyze_repo_bytes(&[
+        (
+            "Cargo.toml",
+            b"[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", lib.as_bytes()),
+        ("src/tests.rs", tests.as_bytes()),
+        ("src/support/mod.rs", support.as_bytes()),
+        ("src/x.rs", x.as_bytes()),
+        ("src/x/tests.rs", x_tests.as_bytes()),
+    ]);
+    for path in ["src/tests.rs", "src/support/mod.rs", "src/x/tests.rs"] {
+        let a = analyses.iter().find(|a| a.path == path).unwrap();
+        assert!(a.is_test_file, "{path} is declared by `#[cfg(test)] mod`");
+        assert_eq!(
+            count(a, FindingKind::PlaceholderImpl),
+            0,
+            "{path}: {:#?}",
+            a.findings
+        );
+        assert_eq!(
+            count(a, FindingKind::MockedProduction),
+            0,
+            "{path}: {:#?}",
+            a.findings
+        );
+    }
+    for path in ["src/lib.rs", "src/x.rs"] {
+        let a = analyses.iter().find(|a| a.path == path).unwrap();
+        assert!(!a.is_test_file, "{path}");
+    }
+}
+
+// @req(CP-69)
+#[test]
+fn go_testdata_directories_are_not_analysed() {
+    let fixture = "package broken\n\nfunc Charge() int {\n\tpanic(\"not implemented\")\n}\n";
+    let analyses = analyze_repo_bytes(&[
+        ("go.mod", b"module example.com/p\n"),
+        ("pay/testdata/broken.go", fixture.as_bytes()),
+        (
+            "pay/pay.go",
+            b"package pay\n\nfunc Pay() int { return 1 }\n",
+        ),
+    ]);
+    assert!(
+        analyses.iter().all(|a| !a.path.contains("testdata")),
+        "{:#?}",
+        analyses.iter().map(|a| &a.path).collect::<Vec<_>>()
+    );
+    assert!(analyses.iter().any(|a| a.path == "pay/pay.go"));
+}

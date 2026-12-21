@@ -457,6 +457,11 @@ pub fn collect_source_files_reporting(
         let Some(language) = Language::from_path(path) else {
             continue;
         };
+        // The go tool ignores `testdata/` directories: Go files there are
+        // fixtures (often deliberately broken), never built or tested.
+        if language == Language::Go && rel.split('/').any(|seg| seg == "testdata") {
+            continue;
+        }
 
         let source = match read_source_lossy(path) {
             Ok(s) => s,
@@ -481,6 +486,140 @@ pub fn collect_source_files_reporting(
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     unreadable.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     Ok((files, unreadable))
+}
+
+/// The Rust files that are test code by declaration rather than by name:
+/// the file of an out-of-line `#[cfg(test)] mod tests;` (`src/tests.rs`,
+/// `src/x/tests.rs`, `src/x/tests/mod.rs`) and every file of that module's
+/// directory. Their path alone does not say they are tests.
+pub fn declared_test_modules(files: &[ScannedFile]) -> std::collections::BTreeSet<String> {
+    use std::collections::BTreeSet;
+    let rust: BTreeSet<&str> = files
+        .iter()
+        .filter(|f| f.language == Language::Rust)
+        .map(|f| f.rel_path.as_str())
+        .collect();
+    let mut out = BTreeSet::new();
+    // Declarations found in test modules make more test modules: read
+    // until nothing new turns up (each file at most once).
+    let mut queue: Vec<&ScannedFile> = files
+        .iter()
+        .filter(|f| f.language == Language::Rust && f.source.contains("cfg(test)"))
+        .collect();
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    while let Some(f) = queue.pop() {
+        if !done.insert(f.rel_path.as_str()) {
+            continue;
+        }
+        let in_test = out.contains(&f.rel_path);
+        for (dir, name) in rust_test_mod_decls(f, in_test) {
+            let file = format!("{dir}{name}.rs");
+            let mod_rs = format!("{dir}{name}/mod.rs");
+            let sub = format!("{dir}{name}/");
+            let mut found = Vec::new();
+            for c in [&file, &mod_rs] {
+                if rust.contains(c.as_str()) {
+                    found.push(c.clone());
+                }
+            }
+            found.extend(
+                rust.iter()
+                    .filter(|p| p.starts_with(&sub))
+                    .map(|p| (*p).to_string()),
+            );
+            for p in found {
+                if out.insert(p.clone())
+                    && let Some(g) = files.iter().find(|g| g.rel_path == p)
+                {
+                    // A declared test module's own `mod x;` lines are test
+                    // modules too: read it (again, if read already).
+                    done.remove(g.rel_path.as_str());
+                    queue.push(g);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The out-of-line module declarations (`mod name;`) in `f` that are test
+/// code: under `#[cfg(test)]`, inside an inline `#[cfg(test)]` module, or
+/// any declaration when the whole file is test code (`all`). Each is the
+/// directory its file lives in (with a trailing `/`) and its name.
+fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
+    let Ok(tree) = parse_guarded(Language::Rust, &f.source) else {
+        return Vec::new();
+    };
+    let src = f.source.as_str();
+    let path = f.rel_path.as_str();
+    let (parent, file_name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = if parent.is_empty() {
+        String::new()
+    } else {
+        format!("{parent}/")
+    };
+    // Where this file's child modules live.
+    let base = match file_name {
+        "lib.rs" | "main.rs" | "mod.rs" => parent,
+        other => format!("{parent}{}/", other.trim_end_matches(".rs")),
+    };
+    let cfg_test = |item: Node<'_>| {
+        let mut prev = item.prev_named_sibling();
+        while let Some(p) = prev {
+            match p.kind() {
+                "attribute_item" => {
+                    let t: String = node_text(p, src)
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect();
+                    if t == "#[cfg(test)]" {
+                        return true;
+                    }
+                }
+                "line_comment" | "block_comment" => {}
+                _ => return false,
+            }
+            prev = p.prev_named_sibling();
+        }
+        false
+    };
+    let mut out = Vec::new();
+    // (node, module directory, inside a test module)
+    let mut stack = vec![(tree.root_node(), base, all)];
+    while let Some((n, dir, test)) = stack.pop() {
+        let mut w = n.walk();
+        for c in n.named_children(&mut w) {
+            if c.kind() != "mod_item" {
+                continue;
+            }
+            let Some(name) = c.child_by_field_name("name") else {
+                continue;
+            };
+            let name = node_text(name, src)
+                .trim()
+                .trim_start_matches("r#")
+                .to_string();
+            // A `#[path = "..."]` module lives elsewhere: not resolved.
+            let has_path_attr = {
+                let mut prev = c.prev_named_sibling();
+                let mut found = false;
+                while let Some(p) = prev.filter(|p| p.kind() == "attribute_item") {
+                    if node_text(p, src).contains("path") {
+                        found = true;
+                    }
+                    prev = p.prev_named_sibling();
+                }
+                found
+            };
+            let is_test = test || cfg_test(c);
+            match c.child_by_field_name("body") {
+                Some(body) => stack.push((body, format!("{dir}{name}/"), is_test)),
+                None if is_test && !has_path_attr => out.push((dir.clone(), name)),
+                None => {}
+            }
+        }
+    }
+    out
 }
 
 /// How a repository is analysed: the number of worker threads and where
@@ -640,6 +779,7 @@ pub fn analyze_repo_with(
     options: &AnalysisOptions,
 ) -> Result<(Vec<ScannedFile>, Vec<FileAnalysis>, AnalysisStats)> {
     let (files, unreadable) = collect_source_files_reporting(root, config)?;
+    let declared_tests = declared_test_modules(&files);
     let jobs = options.jobs;
     let cache = options
         .cache_dir
@@ -665,10 +805,15 @@ pub fn analyze_repo_with(
             }
             let package = packages.for_file(file);
             let package = package.as_ref();
+            let declared_test = declared_tests.contains(&file.rel_path);
             let key = cache.as_ref().map(|_| {
                 crate::analysis_cache::key(
                     file,
-                    &crate::analysis_cache::digest_debug(&package),
+                    &format!(
+                        "{}{}",
+                        crate::analysis_cache::digest_debug(&package),
+                        if declared_test { "#declared-test" } else { "" }
+                    ),
                     if matches!(
                         file.language,
                         Language::TypeScript | Language::Tsx | Language::JavaScript
@@ -684,7 +829,7 @@ pub fn analyze_repo_with(
             {
                 return (Ok(hit), true);
             }
-            let analysis = analyze_contained(file, &ts_helpers, package);
+            let analysis = analyze_contained(file, &ts_helpers, package, declared_test);
             if let (Some(c), Some(k), Ok(a)) = (&cache, &key, &analysis) {
                 c.put(k, a);
             }
@@ -735,6 +880,7 @@ fn analyze_contained(
     file: &ScannedFile,
     ts_helpers: &std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>,
     package: Option<&crate::dataflow::helpers::FileHelpers>,
+    declared_test: bool,
 ) -> Result<FileAnalysis> {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         analyze_source_with_helpers(
@@ -743,6 +889,7 @@ fn analyze_contained(
             &file.source,
             Some(ts_helpers),
             package,
+            declared_test,
         )
     }));
     match outcome {
@@ -763,7 +910,7 @@ fn analyze_contained(
 
 /// Parses and analyzes a single source file using its tree-sitter grammar.
 pub fn analyze_source(rel_path: &str, language: Language, source: &str) -> Result<FileAnalysis> {
-    with_large_stack(|| analyze_source_with_helpers(rel_path, language, source, None, None))
+    with_large_stack(|| analyze_source_with_helpers(rel_path, language, source, None, None, false))
 }
 
 /// [`analyze_source`] on the calling thread, with whatever stack it has.
@@ -774,7 +921,7 @@ pub fn analyze_source_on_this_thread(
     language: Language,
     source: &str,
 ) -> Result<FileAnalysis> {
-    analyze_source_with_helpers(rel_path, language, source, None, None)
+    analyze_source_with_helpers(rel_path, language, source, None, None, false)
 }
 
 /// The language front end alone, on the calling thread: parses `source`
@@ -1209,8 +1356,11 @@ fn analyze_source_with_helpers(
     source: &str,
     ts_helpers: Option<&std::collections::BTreeMap<(String, String), crate::dataflow::ValueOrigin>>,
     package: Option<&crate::dataflow::helpers::FileHelpers>,
+    declared_test: bool,
 ) -> Result<FileAnalysis> {
-    let is_test_file = Language::is_test_file(Path::new(rel_path));
+    // A file is test code by its path, or by a `#[cfg(test)] mod x;` that
+    // declares it (see [`declared_test_modules`]).
+    let is_test_file = declared_test || Language::is_test_file(Path::new(rel_path));
     // The project's own skip and focus names, for this file's analysis.
     let _markers = crate::packs::ProjectMarkers::enter(
         crate::packs::language_family(language),

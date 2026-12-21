@@ -154,9 +154,12 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     });
 
     let tests: Vec<TestCase> = analyses.iter().flat_map(|a| a.tests.clone()).collect();
+    let declared_tests = crate::analyzer::declared_test_modules(&scanned_files);
     let prod_files: Vec<String> = scanned_files
         .iter()
-        .filter(|f| !Language::is_test_file(Path::new(&f.rel_path)))
+        .filter(|f| {
+            !Language::is_test_file(Path::new(&f.rel_path)) && !declared_tests.contains(&f.rel_path)
+        })
         .map(|f| f.rel_path.clone())
         .collect();
 
