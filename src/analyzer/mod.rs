@@ -70,6 +70,11 @@ pub fn parse_guarded(
     language: Language,
     source: &str,
 ) -> std::result::Result<tree_sitter::Tree, String> {
+    match language {
+        Language::Python => python_indent_guard(source)?,
+        Language::Ruby => ruby_heredoc_guard(source)?,
+        _ => {}
+    }
     let mut parser = Parser::new();
     parser
         .set_language(&language.ts_language())
@@ -108,6 +113,227 @@ pub fn parse_guarded(
         ));
     }
     Ok(tree)
+}
+
+/// Indentation levels a Python file may open. CPython itself stops at
+/// 100; tree-sitter-python's scanner keeps one entry per open level and
+/// aborts the whole process (a failed C `assert`) once they no longer fit
+/// its 1 KB state buffer, from about 384 levels.
+pub const MAX_PYTHON_INDENT_LEVELS: usize = 256;
+
+/// Refuses a Python file that could open more than
+/// [`MAX_PYTHON_INDENT_LEVELS`] indentation levels, before it reaches the
+/// grammar's scanner. The scanner's levels are a strictly increasing run
+/// of the indentation widths it measures at line starts, in file order,
+/// so the longest strictly increasing run of those widths bounds them.
+/// The widths are measured as the scanner measures them (a space 1, a tab
+/// 8, `\r` and `\f` restart at 0, a backslash-newline carries on to the
+/// next line, 16-bit wrapping), for every line, including lines inside
+/// strings and comments: an over-estimate, never an under-estimate.
+/// Linear in the file (n log n for the run).
+pub fn python_indent_guard(source: &str) -> std::result::Result<(), String> {
+    /// What a line start makes of the width carried into it: nothing (no
+    /// indentation is measured), a fixed width, or the carried width plus
+    /// some more.
+    #[derive(Clone, Copy)]
+    enum Width {
+        None,
+        Fixed(u16),
+        Plus(u16),
+    }
+    impl Width {
+        fn at(self, carried: u16) -> Option<u16> {
+            match self {
+                Width::None => None,
+                Width::Fixed(w) => Some(w),
+                Width::Plus(w) => Some(carried.wrapping_add(w)),
+            }
+        }
+    }
+    let b = source.as_bytes();
+    let mut starts = vec![0usize];
+    starts.extend(
+        b.iter()
+            .enumerate()
+            .filter(|&(_, &c)| c == b'\n')
+            .map(|(i, _)| i + 1),
+    );
+    // Each line's width function, from the last line back, so that a
+    // backslash continuation composes with the next line's (already known)
+    // function in constant time.
+    let mut widths = vec![Width::None; starts.len()];
+    for (k, &start) in starts.iter().enumerate().rev() {
+        let (mut fixed, mut w) = (false, 0u16);
+        let mut i = start;
+        let width = loop {
+            let here = if fixed {
+                Width::Fixed(w)
+            } else {
+                Width::Plus(w)
+            };
+            match b.get(i) {
+                Some(b' ') => w = w.wrapping_add(1),
+                Some(b'\t') => w = w.wrapping_add(8),
+                Some(b'\r') | Some(b'\x0c') => (fixed, w) = (true, 0),
+                Some(b'\\') => {
+                    let mut j = i + 1;
+                    if b.get(j) == Some(&b'\r') {
+                        j += 1;
+                    }
+                    match b.get(j) {
+                        // Carried on to the next line start.
+                        Some(b'\n') => {
+                            break match widths.get(k + 1).copied().unwrap_or(Width::None) {
+                                Width::None => Width::None,
+                                Width::Fixed(v) => Width::Fixed(v),
+                                Width::Plus(v) if fixed => Width::Fixed(w.wrapping_add(v)),
+                                Width::Plus(v) => Width::Plus(w.wrapping_add(v)),
+                            };
+                        }
+                        None => break Width::Fixed(0),
+                        Some(_) => break Width::None,
+                    }
+                }
+                // The line ends with no indentation of its own: the next
+                // line start measures afresh.
+                Some(b'\n') => break Width::None,
+                None => break Width::Fixed(0),
+                Some(_) => break here,
+            }
+            i += 1;
+        };
+        widths[k] = width;
+    }
+    // Longest strictly increasing run of the nonzero widths (patience).
+    let mut tails: Vec<u16> = Vec::new();
+    for w in widths.iter().filter_map(|w| w.at(0)).filter(|&w| w > 0) {
+        let at = tails.partition_point(|&t| t < w);
+        if at == tails.len() {
+            tails.push(w);
+            if tails.len() > MAX_PYTHON_INDENT_LEVELS {
+                return Err(format!(
+                    "indented too deeply to analyse safely (more than {MAX_PYTHON_INDENT_LEVELS} indentation levels; Python allows 100)"
+                ));
+            }
+        } else {
+            tails[at] = w;
+        }
+    }
+    Ok(())
+}
+
+/// Bytes of tree-sitter-ruby's scanner state that the open heredocs
+/// (4 plus the delimiter's length each) and nested literals (5 each) may
+/// take. Past 1023 bytes the scanner can write one byte more than its
+/// 1 KB buffer, and tree-sitter aborts the process (a failed C `assert`);
+/// the limit leaves a wide margin below that.
+pub const MAX_RUBY_SCANNER_STATE: usize = 900;
+
+/// Refuses a Ruby file whose open heredocs could overflow the grammar's
+/// scanner state, before it reaches the scanner: heredoc delimiters
+/// hundreds of characters long, or many heredocs opened on one line,
+/// inside deeply nested string interpolation. Every `<<` counts as a
+/// heredoc start (in code, strings or comments alike), a delimiter's
+/// length is counted in bytes (at least its characters), and heredocs are
+/// grouped by the line their bodies start after; the nesting of literals
+/// is estimated by the nesting of `#{…}`. Linear in the file.
+pub fn ruby_heredoc_guard(source: &str) -> std::result::Result<(), String> {
+    let b = source.as_bytes();
+    if !source.contains("<<") {
+        return Ok(());
+    }
+    let n = b.len();
+    // The next newline and the next of each quote at or after a position,
+    // found by pointers that only move forward: the `<<`s come in order.
+    let find = |from: usize, at: &mut usize, c: u8| {
+        if *at < from || (*at < n && b[*at] != c) {
+            *at = from
+                + b[from.min(n)..]
+                    .iter()
+                    .position(|&x| x == c)
+                    .unwrap_or(n - from.min(n));
+        }
+        *at
+    };
+    let mut newline = 0usize;
+    let mut quotes = [0usize; 3];
+    let mut group = (usize::MAX, 0usize);
+    let mut heredocs = 0usize;
+    for i in 0..n.saturating_sub(1) {
+        if b[i] != b'<' || b[i + 1] != b'<' {
+            continue;
+        }
+        let mut j = i + 2;
+        if matches!(b.get(j), Some(b'-' | b'~')) {
+            j += 1;
+        }
+        let (len, end) = match b.get(j) {
+            Some(&c @ (b'\'' | b'"' | b'`')) => {
+                let q = match c {
+                    b'\'' => 0,
+                    b'"' => 1,
+                    _ => 2,
+                };
+                let close = find(j + 1, &mut quotes[q], c);
+                (close - (j + 1), close)
+            }
+            Some(_) => {
+                let run = b[j..]
+                    .iter()
+                    .take_while(|&&c| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80)
+                    .count();
+                (run, j + run)
+            }
+            None => (0, j),
+        };
+        if len == 0 {
+            continue;
+        }
+        let line = find(end.min(n), &mut newline, b'\n');
+        if line != group.0 {
+            group = (line, 0);
+        }
+        group.1 += 4 + len;
+        heredocs = heredocs.max(group.1);
+    }
+    if heredocs == 0 {
+        return Ok(());
+    }
+    // `#{` opens an interpolation; inside it, braces nest until the `}`
+    // that closes it.
+    let (mut open, mut deepest) = (Vec::<usize>::new(), 0usize);
+    let mut i = 0;
+    while i < n {
+        match b[i] {
+            b'#' if b.get(i + 1) == Some(&b'{') => {
+                open.push(0);
+                deepest = deepest.max(open.len());
+                i += 1;
+            }
+            b'{' => {
+                if let Some(top) = open.last_mut() {
+                    *top += 1;
+                }
+            }
+            b'}' => match open.last_mut() {
+                Some(0) => {
+                    open.pop();
+                }
+                Some(top) => *top -= 1,
+                None => {}
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    // The outermost literal, and one more for margin.
+    let literals = deepest + 2;
+    if heredocs + 5 * literals > MAX_RUBY_SCANNER_STATE {
+        return Err(format!(
+            "heredoc delimiters too long to analyse safely (the Ruby grammar's scanner state would exceed {MAX_RUBY_SCANNER_STATE} bytes)"
+        ));
+    }
+    Ok(())
 }
 
 /// The time a file of `len` bytes may take to parse: a few seconds, and a
@@ -1051,18 +1277,25 @@ fn analyze_source_with_helpers(
 /// on the finding line or the line immediately preceding it.
 fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
     let lines: Vec<&str> = source.lines().collect();
+    // What follows `codeproof:ignore` on each line, read once per line
+    // however many findings it has (all of them, in a file written on one
+    // line).
+    let mut markers: Vec<Option<Option<String>>> = vec![None; lines.len()];
+    let mut suppressed = |idx: Option<usize>, kind: FindingKind| -> bool {
+        let Some(i) = idx.filter(|&i| i < lines.len()) else {
+            return false;
+        };
+        markers[i]
+            .get_or_insert_with(|| suppression_marker(lines[i]))
+            .as_deref()
+            .is_some_and(|rest| marker_suppresses(rest, kind))
+    };
     let mut kept = Vec::with_capacity(analysis.findings.len());
 
     for finding in analysis.findings.drain(..) {
         let line_idx = finding.line.saturating_sub(1);
-        let current_line = lines.get(line_idx).copied().unwrap_or("");
-        let prev_line = line_idx
-            .checked_sub(1)
-            .and_then(|idx| lines.get(idx).copied())
-            .unwrap_or("");
-
-        if is_line_suppressed(current_line, finding.kind)
-            || is_line_suppressed(prev_line, finding.kind)
+        if suppressed(Some(line_idx), finding.kind)
+            || suppressed(line_idx.checked_sub(1), finding.kind)
         {
             analysis.suppressed_findings += 1;
         } else {
@@ -1073,12 +1306,20 @@ fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
     analysis.findings = kept;
 }
 
-fn is_line_suppressed(line: &str, kind: FindingKind) -> bool {
+/// What follows `codeproof:ignore` on `line` (lowercased), if it has one.
+fn suppression_marker(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
-    let Some(pos) = lower.find("codeproof:ignore") else {
-        return false;
-    };
-    let rest = lower[pos + "codeproof:ignore".len()..].trim_start();
+    let pos = lower.find("codeproof:ignore")?;
+    Some(
+        lower[pos + "codeproof:ignore".len()..]
+            .trim_start()
+            .to_string(),
+    )
+}
+
+/// True when the text after a `codeproof:ignore` marker covers `kind`:
+/// no list of rules, or one that names it.
+fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
     if let Some(after_bracket) = rest.strip_prefix('[')
         && let Some(end) = after_bracket.find(']')
     {
@@ -1310,7 +1551,10 @@ fn is_valid_req_id(token: &str) -> bool {
 }
 
 pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
-    node.utf8_text(source.as_bytes()).unwrap_or("")
+    // A slice of a `str` at char boundaries is valid UTF-8 already;
+    // `utf8_text` would validate it again, in time proportional to its
+    // length, for every call (quadratic over nested nodes' texts).
+    source.get(node.byte_range()).unwrap_or("")
 }
 
 pub(crate) fn first_line_snippet(node: Node<'_>, source: &str) -> String {
@@ -1507,19 +1751,23 @@ fn detect_weak_oracles(source: &str, rel_path: &str, analysis: &mut FileAnalysis
         return;
     }
     let lines: Vec<&str> = source.lines().collect();
+    // Each line classified once, however many tests span it (all of
+    // them, in a file written on one line).
+    let mut classified: Vec<Option<Option<OracleStrength>>> = vec![None; lines.len()];
     let mut new = Vec::new();
     for tc in &analysis.tests {
         if tc.skipped || tc.assertions == 0 || tc.end_line < tc.line {
             continue;
         }
-        let body = lines
-            .get(tc.line.saturating_sub(1)..tc.end_line.min(lines.len()))
-            .unwrap_or(&[]);
+        let range = tc.line.saturating_sub(1)..tc.end_line.min(lines.len());
+        let body = lines.get(range.clone()).unwrap_or(&[]);
         let mut weak = 0usize;
         let mut strong = 0usize;
         let mut first_weak: Option<(usize, &str)> = None;
         for (i, line) in body.iter().enumerate() {
-            match classify_assertion_line(line) {
+            let class =
+                *classified[range.start + i].get_or_insert_with(|| classify_assertion_line(line));
+            match class {
                 Some(OracleStrength::Weak) => {
                     weak += 1;
                     first_weak.get_or_insert((tc.line + i, line.trim()));

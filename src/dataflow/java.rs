@@ -38,6 +38,9 @@ pub(super) fn collect_java_assertion_helpers(
     source: &str,
     out: &mut BTreeSet<String>,
 ) {
+    // Read once for the file: a body's own text holds its nested
+    // methods' too, so reading each body would be quadratic in nesting.
+    let words = helpers::WordsAt::new(source, &["assert", "fail(", "verify(", "expect("]);
     crate::walk::preorder(root, |node, _| {
         if node.kind() == "method_declaration" {
             let anns = collect_java_method_annotations(node, source);
@@ -48,15 +51,9 @@ pub(super) fn collect_java_assertion_helpers(
                     node.child_by_field_name("name"),
                     node.child_by_field_name("body"),
                 )
+                && words.within(body)
             {
-                let text = node_text(body, source);
-                if text.contains("assert")
-                    || text.contains("fail(")
-                    || text.contains("verify(")
-                    || text.contains("expect(")
-                {
-                    out.insert(node_text(name, source).trim().to_string());
-                }
+                out.insert(node_text(name, source).trim().to_string());
             }
         }
         Visit::Descend

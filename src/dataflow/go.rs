@@ -28,6 +28,7 @@ pub(super) fn visit_go_tests(
     helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let go_names = crate::analyzer::decl::GoFileNames::new(root, source);
     crate::walk::preorder(root, |node, _| {
         if !matches!(node.kind(), "function_declaration" | "method_declaration") {
             return Visit::Descend;
@@ -50,15 +51,7 @@ pub(super) fn visit_go_tests(
                     .is_some_and(|p| node_text(p, source).contains("testing.T")));
 
         if is_go_test && let Some(body) = node.child_by_field_name("body") {
-            let names = match suite_receiver {
-                Some(r) => crate::analyzer::decl::GoTestNames::of_suite(
-                    node,
-                    source,
-                    r,
-                    helpers.go_suite_methods(),
-                ),
-                None => crate::analyzer::decl::GoTestNames::of(node, source),
-            };
+            let names = go_names.of(node, source, suite_receiver, helpers);
             analyze_go_test_body(body, source, file, fn_name, helpers, names, out);
             return Visit::Skip;
         }

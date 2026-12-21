@@ -51,6 +51,61 @@ pub use ts::*;
 /// write not seen, a mock join) can ever make a finding appear.
 pub(crate) const MAX_EVAL_DEPTH: usize = 200;
 
+/// Things placed in a file (stubs, by position) and the test bodies:
+/// which apply to a given test, those outside every test body and those
+/// inside its own, found without looking at every thing for every test.
+pub(super) struct Placed {
+    /// Indices of the things outside every test body, in order.
+    outside: Vec<usize>,
+    /// (position, index) of every thing, by position.
+    by_pos: Vec<(usize, usize)>,
+}
+
+impl Placed {
+    pub(super) fn new(positions: &[usize], bodies: &[std::ops::Range<usize>]) -> Self {
+        // The union of the bodies, as disjoint sorted ranges.
+        let mut sorted: Vec<std::ops::Range<usize>> =
+            bodies.iter().filter(|r| !r.is_empty()).cloned().collect();
+        sorted.sort_by_key(|r| r.start);
+        let mut union: Vec<std::ops::Range<usize>> = Vec::new();
+        for r in sorted {
+            match union.last_mut() {
+                Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                _ => union.push(r),
+            }
+        }
+        let in_some_body = |pos: usize| {
+            let i = union.partition_point(|r| r.end <= pos);
+            union.get(i).is_some_and(|r| r.contains(&pos))
+        };
+        let outside = (0..positions.len())
+            .filter(|&i| !in_some_body(positions[i]))
+            .collect();
+        let mut by_pos: Vec<(usize, usize)> = positions
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, p)| (p, i))
+            .collect();
+        by_pos.sort_unstable();
+        Placed { outside, by_pos }
+    }
+
+    /// Indices of the things that apply to a test whose body is `body`:
+    /// those outside every test body, then those inside `body`.
+    pub(super) fn applying(
+        &self,
+        body: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let from = self.by_pos.partition_point(|&(p, _)| p < body.start);
+        let to = self.by_pos.partition_point(|&(p, _)| p < body.end);
+        self.outside
+            .iter()
+            .copied()
+            .chain(self.by_pos[from..to.max(from)].iter().map(|&(_, i)| i))
+    }
+}
+
 /// The recursion depth of one test's evaluators and statement walks
 /// (see [`MAX_EVAL_DEPTH`]). Interior mutability: the evaluators take the
 /// test state by shared reference.

@@ -132,15 +132,17 @@ fn collect_mutants(
     source: &str,
     out: &mut Vec<Mutant>,
 ) {
+    let fam = crate::walk::Links::new(root);
     crate::walk::preorder_with(root, false, |node, in_fn_body| {
-        collect_node_mutants(node, lang, file, source, *in_fn_body, out)
+        collect_node_mutants(node, &fam, lang, file, source, *in_fn_body, out)
     });
 }
 
 /// The mutants at one node; returns whether its children are in a
 /// function body, or `None` to skip them.
-fn collect_node_mutants(
-    node: Node<'_>,
+fn collect_node_mutants<'t>(
+    node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
     lang: Language,
     file: &str,
     source: &str,
@@ -149,7 +151,7 @@ fn collect_node_mutants(
 ) -> Option<bool> {
     // Skip #[cfg(test)] and #[test] items in Rust
     if lang == Language::Rust && (node.kind() == "mod_item" || node.kind() == "function_item") {
-        let mut prev = node.prev_sibling();
+        let mut prev = fam.prev_sibling(node);
         while let Some(p) = prev {
             if p.kind() == "attribute_item" {
                 let txt = p.utf8_text(source.as_bytes()).unwrap_or("");
@@ -159,20 +161,20 @@ fn collect_node_mutants(
             } else if p.kind() != "line_comment" && p.kind() != "block_comment" {
                 break;
             }
-            prev = p.prev_sibling();
+            prev = fam.prev_sibling(p);
         }
     }
 
     let entering_fn_body = match lang {
         Language::Rust => {
             node.kind() == "block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     p.kind() == "function_item" || p.kind() == "closure_expression"
                 })
         }
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             node.kind() == "statement_block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "function_declaration"
@@ -184,13 +186,13 @@ fn collect_node_mutants(
         }
         Language::Python => {
             node.kind() == "block"
-                && node
-                    .parent()
+                && fam
+                    .parent(node)
                     .is_some_and(|p| p.kind() == "function_definition")
         }
         Language::Go => {
             node.kind() == "block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "function_declaration" | "method_declaration" | "func_literal"
@@ -199,7 +201,7 @@ fn collect_node_mutants(
         }
         Language::Java => {
             node.kind() == "block"
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "method_declaration" | "constructor_declaration" | "lambda_expression"
@@ -209,7 +211,7 @@ fn collect_node_mutants(
         Language::Kotlin => node.kind() == "function_body",
         Language::CSharp => {
             matches!(node.kind(), "block" | "arrow_expression_clause")
-                && node.parent().is_some_and(|p| {
+                && fam.parent(node).is_some_and(|p| {
                     matches!(
                         p.kind(),
                         "method_declaration"
@@ -222,8 +224,8 @@ fn collect_node_mutants(
         }
         Language::Ruby => {
             node.kind() == "body_statement"
-                && node
-                    .parent()
+                && fam
+                    .parent(node)
                     .is_some_and(|p| matches!(p.kind(), "method" | "singleton_method"))
         }
     };

@@ -24,6 +24,7 @@
 use super::cache::Probes;
 use super::{Abstention, FileSymbols, Import, ImportKind, IndexInput, LanguageStats, line_of};
 use crate::analyzer::node_text;
+use crate::walk::Links;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -75,26 +76,17 @@ fn bind(binds: &mut BTreeMap<String, usize>, name: &str) {
     super::bind(binds, name)
 }
 
-/// The names of the inline modules enclosing `n`, outermost first.
-fn inline_chain(n: Node<'_>, source: &str) -> Vec<String> {
-    let mut chain = Vec::new();
-    let mut p = n.parent();
-    while let Some(x) = p {
-        if x.kind() == "mod_item"
-            && let Some(name) = x.child_by_field_name("name")
-        {
-            chain.push(node_text(name, source).trim().to_string());
-        }
-        p = x.parent();
-    }
-    chain.reverse();
-    chain
+/// How many named inline modules enclose `n`.
+fn inline_depth<'t>(n: Node<'t>, fam: &Links<'t>) -> usize {
+    fam.inherited(crate::walk::fact::RUST_MOD_DEPTH, n, 0, |p, v| {
+        v + u32::from(p.kind() == "mod_item" && p.child_by_field_name("name").is_some())
+    }) as usize
 }
 
 /// The attributes written directly before `n`.
-fn preceding_attrs(n: Node<'_>, source: &str) -> Vec<String> {
+fn preceding_attrs<'t>(n: Node<'t>, fam: &Links<'t>, source: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut p = n.prev_named_sibling();
+    let mut p = fam.prev_named_sibling(n);
     while let Some(x) = p {
         match x.kind() {
             "attribute_item" | "inner_attribute_item" => {
@@ -103,24 +95,21 @@ fn preceding_attrs(n: Node<'_>, source: &str) -> Vec<String> {
             "line_comment" | "block_comment" => {}
             _ => break,
         }
-        p = x.prev_named_sibling();
+        p = fam.prev_named_sibling(x);
     }
     out
 }
 
 /// True for a free function: not a method of an `impl` or `trait`.
-fn is_free_fn(n: Node<'_>) -> bool {
-    let mut p = n.parent();
-    while let Some(x) = p {
-        match x.kind() {
-            "impl_item" | "trait_item" => return false,
-            "function_item" | "closure_expression" => return false,
-            "source_file" => return true,
-            _ => {}
+fn is_free_fn<'t>(n: Node<'t>, fam: &Links<'t>) -> bool {
+    // The nearest of these ancestors decides.
+    fam.inherited(crate::walk::fact::RUST_FREE_FN, n, 1, |p, v| {
+        match p.kind() {
+            "impl_item" | "trait_item" | "function_item" | "closure_expression" => 0,
+            "source_file" => 1,
+            _ => v,
         }
-        p = x.parent();
-    }
-    true
+    }) == 1
 }
 
 fn compact(s: &str) -> String {
@@ -128,8 +117,9 @@ fn compact(s: &str) -> String {
 }
 
 /// Reads one node of a Rust file into `s`.
-pub(super) fn rust_node(
-    n: Node<'_>,
+pub(super) fn rust_node<'t>(
+    n: Node<'t>,
+    fam: &Links<'t>,
     source: &str,
     s: &mut FileSymbols,
     binds: &mut BTreeMap<String, usize>,
@@ -137,7 +127,7 @@ pub(super) fn rust_node(
     match n.kind() {
         "function_item" => {
             if let Some(name) = n.child_by_field_name("name")
-                && is_free_fn(n)
+                && is_free_fn(n, fam)
             {
                 let name = node_text(name, source).trim().to_string();
                 bind(binds, &name);
@@ -168,7 +158,7 @@ pub(super) fn rust_node(
                 s.inline_mods.insert(name);
                 return;
             }
-            let path = preceding_attrs(n, source).iter().find_map(|a| {
+            let path = preceding_attrs(n, fam, source).iter().find_map(|a| {
                 let inner = a.trim_start_matches("#[").trim_end_matches(']').trim();
                 let rest = inner.strip_prefix("path")?.trim_start().strip_prefix('=')?;
                 Some(super::unquote(rest))
@@ -177,12 +167,12 @@ pub(super) fn rust_node(
                 name,
                 line: line_of(n),
                 path,
-                nested: !inline_chain(n, source).is_empty(),
+                nested: inline_depth(n, fam) > 0,
             });
         }
         "use_declaration" => {
             if let Some(arg) = n.child_by_field_name("argument") {
-                let depth = inline_chain(n, source).len();
+                let depth = inline_depth(n, fam);
                 let mut out = Vec::new();
                 use_tree(arg, source, "", &mut out);
                 for (path, local, kind) in out {

@@ -25,15 +25,27 @@ pub(crate) fn analyze_with(
     h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let links = crate::walk::Links::new(root);
     preorder_with(root, false, |node, in_interface| {
-        walk(node, source, file, is_test_file, *in_interface, h, out)
+        walk(
+            node,
+            &links,
+            source,
+            file,
+            is_test_file,
+            *in_interface,
+            h,
+            out,
+        )
     });
 }
 
 /// Reads one node; returns whether its children are in an interface, or
 /// `None` to skip them.
-fn walk(
-    node: Node<'_>,
+#[allow(clippy::too_many_arguments)]
+fn walk<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -65,7 +77,7 @@ fn walk(
 
             if is_test_method {
                 let mut req_ids = extract_requirement_ids(&method_name);
-                for comment in collect_preceding_comments(node, source) {
+                for comment in collect_preceding_comments(node, links, source) {
                     for id in extract_requirement_ids(&comment) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
@@ -340,13 +352,17 @@ fn is_empty_java_block(block: Node<'_>) -> bool {
     true
 }
 
-fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_preceding_comments<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> Vec<String> {
     let mut comments = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = links.prev_sibling(node);
     while let Some(prev) = cur {
         if prev.kind() == "line_comment" || prev.kind() == "block_comment" {
             comments.push(node_text(prev, source).to_string());
-            cur = prev.prev_sibling();
+            cur = links.prev_sibling(prev);
         } else {
             break;
         }

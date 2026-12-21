@@ -25,13 +25,14 @@ pub fn analyze_rust_dataflow_with_package(
 }
 
 pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
+    let links = crate::walk::Links::new(root);
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node.kind() {
             "use_declaration" => return true,
             "mod_item" => {
                 let mut w = node.walk();
-                let is_cfg_test = rust_preceding_attrs(node, source)
+                let is_cfg_test = rust_preceding_attrs(node, &links, source)
                     .iter()
                     .any(|a| crate::language::rust_cfg_is_test(a));
                 if !is_cfg_test {
@@ -42,7 +43,7 @@ pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
                 continue;
             }
             "function_item" => {
-                let is_test = rust_preceding_attrs(node, source)
+                let is_test = rust_preceding_attrs(node, &links, source)
                     .iter()
                     .any(|a| crate::analyzer::decl::rust_test_attribute(a).is_some());
                 if !is_test {
@@ -59,16 +60,20 @@ pub(super) fn has_rust_prod_context(root: Node<'_>, source: &str) -> bool {
     false
 }
 
-pub(super) fn rust_preceding_attrs(node: Node<'_>, source: &str) -> Vec<String> {
+pub(super) fn rust_preceding_attrs<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> Vec<String> {
     let mut attrs = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = links.prev_sibling(node);
     while let Some(sib) = cur {
         match sib.kind() {
             "attribute_item" => attrs.push(node_text(sib, source).trim().to_string()),
             "line_comment" | "block_comment" => {}
             _ => break,
         }
-        cur = sib.prev_sibling();
+        cur = links.prev_sibling(sib);
     }
     attrs
 }
@@ -83,11 +88,12 @@ pub(super) fn visit_rust_tests(
     helpers: &helpers::FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let links = crate::walk::Links::new(root);
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_item" {
             return Visit::Descend;
         }
-        let attrs = rust_preceding_attrs(node, source);
+        let attrs = rust_preceding_attrs(node, &links, source);
         let is_test = attrs
             .iter()
             .any(|a| crate::analyzer::decl::rust_test_attribute(a).is_some());
@@ -680,10 +686,23 @@ pub(super) fn split_rust_args_top_level(s: &str) -> Vec<&str> {
                 continue;
             }
             b'\'' => {
-                // A char literal: `'x'` (any one char) or `'\\...'`.
+                // A char literal: `'x'` (any one char) or an escape:
+                // `'\u{…}'`, `'\x..'`, or a backslash and one char
+                // (`'\''` is a quote, not the end of the literal).
                 if b.get(i + 1) == Some(&b'\\') {
-                    if let Some(off) = b[i + 2..].iter().position(|&x| x == b'\'') {
-                        i = i + 2 + off + 1;
+                    let j = i + 2;
+                    let end = match b.get(j) {
+                        Some(b'u') if b.get(j + 1) == Some(&b'{') => {
+                            b[j..].iter().position(|&x| x == b'}').map(|o| j + o + 1)
+                        }
+                        Some(b'x') => Some(j + 3),
+                        Some(_) => s[j..].chars().next().map(|e| j + e.len_utf8()),
+                        None => None,
+                    };
+                    if let Some(end) = end
+                        && b.get(end) == Some(&b'\'')
+                    {
+                        i = end + 1;
                         continue;
                     }
                 } else if let Some(ch) = s[i + 1..].chars().next() {

@@ -32,8 +32,30 @@ pub(crate) fn analyze_with<'t>(
     out: &mut FileAnalysis,
 ) -> Vec<crate::dataflow::DfTest<'t>> {
     let mut tests = Vec::new();
+    let links = crate::walk::Links::new(root);
+    // What the production rules read in each method.
+    let hits = if is_test_file {
+        Default::default()
+    } else {
+        common::subtree_hits(
+            root,
+            |n| matches!(n.kind(), "method" | "singleton_method").then_some(n),
+            |n| production_candidate(n, source),
+        )
+    };
     crate::walk::preorder_with(root, Scope::default(), |node, scope| {
-        walk(node, source, file, is_test_file, *scope, h, out, &mut tests)
+        walk(
+            node,
+            &links,
+            &hits,
+            source,
+            file,
+            is_test_file,
+            *scope,
+            h,
+            out,
+            &mut tests,
+        )
     });
     tests
 }
@@ -170,8 +192,8 @@ fn metadata(call: Node<'_>, source: &str) -> (bool, bool) {
 /// node rather than to its body. A comment above the first statement of a
 /// block or class is a child of the block (not a sibling of the
 /// statement), and so is one on the first line of a method or block body.
-fn comments_of(node: Node<'_>, source: &str) -> Vec<String> {
-    let mut out = common::preceding_comments(node, source);
+fn comments_of<'t>(node: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> Vec<String> {
+    let mut out = common::preceding_comments(node, links, source);
     let direct = |n: Node<'_>, out: &mut Vec<String>| {
         let mut w = n.walk();
         for c in n.children(&mut w) {
@@ -180,10 +202,10 @@ fn comments_of(node: Node<'_>, source: &str) -> Vec<String> {
             }
         }
     };
-    if node.prev_named_sibling().is_none()
-        && let Some(parent) = node.parent()
+    if links.prev_named_sibling(node).is_none()
+        && let Some(parent) = links.parent(node)
         && parent.kind() == "body_statement"
-        && let Some(owner) = parent.parent()
+        && let Some(owner) = links.parent(parent)
     {
         let mut w = owner.walk();
         for c in owner.children(&mut w) {
@@ -232,6 +254,8 @@ const CONTAINERS: &[&str] = &[
 #[allow(clippy::too_many_arguments)]
 fn walk<'t>(
     node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    hits: &common::SubtreeHits<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -309,7 +333,7 @@ fn walk<'t>(
                             body,
                             kind,
                             via,
-                            extra_text: comments_of(node, source),
+                            extra_text: comments_of(node, links, source),
                             hook_asserts: scope.hook_asserts,
                         },
                         source,
@@ -341,7 +365,7 @@ fn walk<'t>(
                         body: body.or(Some(node)),
                         kind,
                         via: "skip".into(),
-                        extra_text: comments_of(node, source),
+                        extra_text: comments_of(node, links, source),
                         hook_asserts: false,
                     },
                     source,
@@ -354,7 +378,7 @@ fn walk<'t>(
             }
         }
         "method" | "singleton_method" if !is_test_file => {
-            production_method(node, source, file, out);
+            production_method(node, hits, source, file, out);
         }
         _ => {}
     }
@@ -444,7 +468,24 @@ fn record<'t>(
     );
 }
 
-fn production_method(m: Node<'_>, source: &str, file: &str, out: &mut FileAnalysis) {
+/// A node [`production_method`] may report: a `raise`/`fail`, a rescue.
+fn production_candidate(n: Node<'_>, source: &str) -> bool {
+    match n.kind() {
+        "call" => {
+            call_parts(n, source).is_some_and(|(f, r)| r.is_none() && matches!(f, "raise" | "fail"))
+        }
+        "rescue" => n.is_named(),
+        _ => false,
+    }
+}
+
+fn production_method<'t>(
+    m: Node<'t>,
+    hits: &common::SubtreeHits<'t>,
+    source: &str,
+    file: &str,
+    out: &mut FileAnalysis,
+) {
     let name = m
         .child_by_field_name("name")
         .map(|n| node_text(n, source).trim().to_string())
@@ -460,7 +501,15 @@ fn production_method(m: Node<'_>, source: &str, file: &str, out: &mut FileAnalys
             source,
         ));
     }
-    for n in common::descendants(m) {
+    let all;
+    let nodes = match hits.get(&m.id()) {
+        Some(h) => h,
+        None => {
+            all = common::descendants(m);
+            &all
+        }
+    };
+    for &n in nodes {
         match n.kind() {
             "call" => {
                 // `raise NotImplementedError` alone is Ruby's abstract
@@ -530,36 +579,44 @@ fn is_unfinished_message(text: &str) -> bool {
 /// asserts, and what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers::default();
-    for n in common::descendants(root) {
-        if n.kind() != "method" {
-            continue;
-        }
-        let name = n
-            .child_by_field_name("name")
-            .map(|x| node_text(x, source).trim().to_string())
-            .unwrap_or_default();
-        if name.starts_with("test_") {
-            continue;
-        }
-        let mut asserts = false;
-        let mut callees = std::collections::BTreeSet::new();
-        let mut sites = std::collections::BTreeSet::new();
-        for c in common::descendants(n) {
+    let methods: Vec<(Node<'_>, String)> = common::descendants(root)
+        .into_iter()
+        .filter(|n| n.kind() == "method")
+        .map(|n| {
+            let name = n
+                .child_by_field_name("name")
+                .map(|x| node_text(x, source).trim().to_string())
+                .unwrap_or_default();
+            (n, name)
+        })
+        .filter(|(_, name)| !name.starts_with("test_"))
+        .collect();
+    // Every method read in one walk: a method nested in another is read
+    // once, and what it calls added to the outer one's.
+    let targets: std::collections::HashSet<usize> = methods.iter().map(|(n, _)| n.id()).collect();
+    let summaries = crate::walk::fold_subtrees(
+        root,
+        &targets,
+        |c, s: &mut common::CallSummary| {
             if matches!(assertion_at(c, source), Assertion::Yes) {
-                asserts = true;
+                s.asserts = true;
             }
             if let Some((f, None)) = call_parts(c, source) {
-                callees.insert(f.to_string());
+                s.callees.insert(f.to_string());
             }
             if let Some(w) = written_callee(c, source) {
-                sites.insert(w);
+                s.sites.insert(w);
             }
-        }
-        if asserts {
+        },
+        common::CallSummary::merge,
+    );
+    for (n, name) in methods {
+        let s = &summaries[&n.id()];
+        if s.asserts {
             h.asserting.insert(name);
         } else {
-            h.record_call_sites(&name, sites);
-            h.record_calls(&name, callees);
+            h.record_call_sites(&name, s.sites.clone());
+            h.record_calls(&name, s.callees.clone());
         }
     }
     h

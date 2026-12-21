@@ -1,7 +1,7 @@
 //! Kotlin: JUnit 4/5 and `kotlin.test` methods, Kotest specs, and the
 //! production rules (placeholders, swallowed exceptions, mocks).
 
-use super::common::{self, Assertion, FoundTest};
+use super::common::{self, Assertion, ChainMemo, FoundTest, Link};
 use super::{make_finding, node_text};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
@@ -32,8 +32,34 @@ pub(crate) fn analyze_with<'t>(
     out: &mut FileAnalysis,
 ) -> Vec<crate::dataflow::DfTest<'t>> {
     let mut tests = Vec::new();
+    let links = crate::walk::Links::new(root);
+    // What the production rules read in each function body.
+    let hits = if is_test_file {
+        Default::default()
+    } else {
+        common::subtree_hits(
+            root,
+            |n| {
+                (n.kind() == "function_declaration")
+                    .then(|| fun_body(n))
+                    .flatten()
+            },
+            |n| production_candidate(n, source),
+        )
+    };
     crate::walk::preorder_with(root, Ctx::default(), |node, ctx| {
-        walk(node, source, file, is_test_file, *ctx, h, out, &mut tests)
+        walk(
+            node,
+            &links,
+            &hits,
+            source,
+            file,
+            is_test_file,
+            *ctx,
+            h,
+            out,
+            &mut tests,
+        )
     });
     tests
 }
@@ -115,8 +141,9 @@ fn is_stdlib_check(name: &str) -> bool {
 }
 
 /// A call whose chain contains a library assertion, or a Kotest infix
-/// matcher (`x shouldBe y`).
-pub(crate) fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
+/// matcher (`x shouldBe y`). Chain walks are shared through `memo` (see
+/// [`ChainMemo`]), as the rules ask about every node of a body.
+pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Assertion {
     match n.kind() {
         "infix_expression" => {
             let op = n.child(1).map(|o| node_text(o, source)).unwrap_or("");
@@ -127,18 +154,25 @@ pub(crate) fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
         // The grammar reads `assertFailsWith<E> { … }` (type arguments and
         // a trailing lambda, no parentheses) as `assertFailsWith < E > {…}`.
         "binary_expression" => {
-            let mut left = n;
-            while let Some(l) = left.child_by_field_name("left") {
-                left = l;
-            }
-            let op = left
-                .next_sibling()
-                .map(|o| node_text(o, source))
-                .unwrap_or("");
-            if left.kind() == "identifier"
-                && op == "<"
-                && is_assertion_name(node_text(left, source))
-            {
+            // The innermost left operand: every operator of a left-nested
+            // chain (`a < b > c + d`) shares it.
+            let leaf_asserts = |leaf: Node<'_>, op: Option<Node<'_>>| {
+                leaf.kind() == "identifier"
+                    && op.map(|o| node_text(o, source)) == Some("<")
+                    && is_assertion_name(node_text(leaf, source))
+            };
+            let leftmost_asserts = memo.resolve(0, n, |x| match x.child_by_field_name("left") {
+                Some(l) if l.child_by_field_name("left").is_some() => Link::Next(l),
+                // The token after the leaf, read from the node holding it
+                // rather than climbing back up to it.
+                Some(l) => {
+                    let mut w = x.walk();
+                    let op = x.children(&mut w).skip_while(|c| *c != l).nth(1);
+                    Link::Done(leaf_asserts(l, op))
+                }
+                None => Link::Done(leaf_asserts(x, x.next_sibling())),
+            });
+            if leftmost_asserts {
                 return Assertion::Yes;
             }
         }
@@ -148,18 +182,25 @@ pub(crate) fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
             {
                 return Assertion::Yes;
             }
-            let mut cur = Some(n);
-            while let Some(c) = cur.filter(|c| c.kind() == "call_expression") {
+            let chain_asserts = memo.resolve(1, n, |c| {
                 if let Some((name, recv)) = call_parts(c, source)
                     && (is_assertion_name(name) || is_chained_check(name, recv))
                 {
-                    return Assertion::Yes;
+                    return Link::Done(true);
                 }
                 // Down the chain: `assertThat(x).isEqualTo(y)`.
-                cur = c
+                match c
                     .child(0)
                     .filter(|f| f.kind() == "navigation_expression")
-                    .and_then(|f| f.child(0));
+                    .and_then(|f| f.child(0))
+                    .filter(|r| r.kind() == "call_expression")
+                {
+                    Some(r) => Link::Next(r),
+                    None => Link::Done(false),
+                }
+            });
+            if chain_asserts {
+                return Assertion::Yes;
             }
         }
         _ => {}
@@ -322,6 +363,8 @@ fn kotest_container(call: Node<'_>, source: &str) -> Option<&'static str> {
 #[allow(clippy::too_many_arguments)]
 fn walk<'t>(
     node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    hits: &common::SubtreeHits<'t>,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -365,7 +408,7 @@ fn walk<'t>(
                     body: Some(body),
                     via: callee,
                     kind,
-                    extra_text: common::preceding_comments(node, source),
+                    extra_text: common::preceding_comments(node, links, source),
                     hook_asserts: false,
                 };
                 record(t, source, file, h, out, tests);
@@ -396,7 +439,7 @@ fn walk<'t>(
         "function_declaration" => {
             let name = fun_name(node, source);
             if let Some((kind, via)) = junit_test(node, source) {
-                let mut extra = common::preceding_comments(node, source);
+                let mut extra = common::preceding_comments(node, links, source);
                 let anns = annotations(node, source);
                 // JUnit 4 `@Test(expected = E::class)` fails unless E is thrown.
                 let expects_throw = anns.iter().any(|a| {
@@ -417,7 +460,7 @@ fn walk<'t>(
                 return None;
             }
             if !is_test_file && !ctx.in_interface {
-                production_fun(node, &name, source, file, out);
+                production_fun(node, &name, hits, source, file, out);
             }
         }
         _ => {}
@@ -443,19 +486,37 @@ fn record<'t>(
             checked_outside: t.hook_asserts,
         });
     }
+    let memo = ChainMemo::default();
     common::record_test(
         t,
         source,
         file,
         Family::Kotlin,
-        &|n| assertion_at(n, source),
+        &|n| assertion_in(n, source, &memo),
         h,
         &|n| written_callee(n, source),
         out,
     );
 }
 
-fn production_fun(fun: Node<'_>, name: &str, source: &str, file: &str, out: &mut FileAnalysis) {
+/// A node [`production_fun`] may report: a `TODO()` call, a throw, a
+/// catch block.
+fn production_candidate(n: Node<'_>, source: &str) -> bool {
+    match n.kind() {
+        "call_expression" => call_parts(n, source).is_some_and(|(f, r)| f == "TODO" && r.is_none()),
+        "jump_expression" | "throw_expression" | "catch_block" => true,
+        _ => false,
+    }
+}
+
+fn production_fun<'t>(
+    fun: Node<'t>,
+    name: &str,
+    hits: &common::SubtreeHits<'t>,
+    source: &str,
+    file: &str,
+    out: &mut FileAnalysis,
+) {
     let is_override = has_modifier(fun, source, "override");
     if common::is_mock_name(name) {
         out.findings.push(make_finding(
@@ -488,7 +549,15 @@ fn production_fun(fun: Node<'_>, name: &str, source: &str, file: &str, out: &mut
         ));
         return;
     }
-    for n in common::descendants(body) {
+    let all;
+    let nodes = match hits.get(&body.id()) {
+        Some(h) => h,
+        None => {
+            all = common::descendants(body);
+            &all
+        }
+    };
+    for &n in nodes {
         match n.kind() {
             "call_expression" => {
                 // `TODO()` throws `NotImplementedError`.
@@ -557,10 +626,35 @@ fn production_fun(fun: Node<'_>, name: &str, source: &str, file: &str, out: &mut
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers::default();
-    for n in common::descendants(root) {
-        if n.kind() != "function_declaration" || junit_test(n, source).is_some() {
-            continue;
-        }
+    let memo = ChainMemo::default();
+    let funs: Vec<Node<'_>> = common::descendants(root)
+        .into_iter()
+        .filter(|n| n.kind() == "function_declaration" && junit_test(*n, source).is_none())
+        .collect();
+    // Every body read in one walk: a function nested in another is read
+    // once, and what it calls added to the outer one's.
+    let bodies: std::collections::HashSet<usize> = funs
+        .iter()
+        .filter_map(|n| fun_body(*n))
+        .map(|b| b.id())
+        .collect();
+    let summaries = crate::walk::fold_subtrees(
+        root,
+        &bodies,
+        |c, s: &mut common::CallSummary| {
+            if matches!(assertion_in(c, source, &memo), Assertion::Yes) {
+                s.asserts = true;
+            }
+            if let Some((f, _)) = call_parts(c, source) {
+                s.callees.insert(f.to_string());
+            }
+            if let Some(w) = written_callee(c, source) {
+                s.sites.insert(w);
+            }
+        },
+        common::CallSummary::merge,
+    );
+    for n in funs {
         let name = fun_name(n, source);
         if returns_nothing(n, source) {
             h.no_return.insert(name.clone());
@@ -568,25 +662,12 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             h.returns_value.insert(name.clone());
         }
         let Some(body) = fun_body(n) else { continue };
-        let mut asserts = false;
-        let mut callees = std::collections::BTreeSet::new();
-        let mut sites = std::collections::BTreeSet::new();
-        for c in common::descendants(body) {
-            if matches!(assertion_at(c, source), Assertion::Yes) {
-                asserts = true;
-            }
-            if let Some((f, _)) = call_parts(c, source) {
-                callees.insert(f.to_string());
-            }
-            if let Some(w) = written_callee(c, source) {
-                sites.insert(w);
-            }
-        }
-        if asserts {
+        let s = &summaries[&body.id()];
+        if s.asserts {
             h.asserting.insert(name);
         } else {
-            h.record_call_sites(&name, sites);
-            h.record_calls(&name, callees);
+            h.record_call_sites(&name, s.sites.clone());
+            h.record_calls(&name, s.callees.clone());
         }
     }
     h

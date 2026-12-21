@@ -101,6 +101,7 @@ pub(super) fn visit_python_tests(
     imports: &PyImportTable,
     out: &mut FileAnalysis,
 ) {
+    let fam = crate::walk::Links::new(root);
     crate::walk::preorder(root, |node, _| {
         if node.kind() != "function_definition" {
             return Visit::Descend;
@@ -111,12 +112,12 @@ pub(super) fn visit_python_tests(
             .unwrap_or_default();
         let Some(body) = node
             .child_by_field_name("body")
-            .filter(|_| helpers::python_is_test_function(node, source, file))
+            .filter(|_| helpers::python_is_test_function(node, &fam, source, file))
         else {
             return Visit::Descend;
         };
         let mut decorators = Vec::new();
-        if let Some(parent) = node.parent()
+        if let Some(parent) = fam.parent(node)
             && parent.kind() == "decorated_definition"
         {
             let mut dw = parent.walk();
@@ -130,7 +131,16 @@ pub(super) fn visit_python_tests(
             .iter()
             .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"));
         if !is_skipped {
-            analyze_python_test_body(body, source, file, &fn_name, &decorators, imports, out);
+            analyze_python_test_body(
+                node,
+                body,
+                source,
+                file,
+                &fn_name,
+                &decorators,
+                imports,
+                out,
+            );
         }
         Visit::Skip
     });
@@ -150,7 +160,9 @@ pub(super) struct PyTestState<'a> {
     budget: Budget,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn analyze_python_test_body<'a>(
+    func: Node<'a>,
     body: Node<'a>,
     source: &'a str,
     file: &str,
@@ -177,10 +189,7 @@ pub(super) fn analyze_python_test_body<'a>(
         budget: Budget::default(),
     };
 
-    if let Some(params) = body
-        .parent()
-        .and_then(|fn_n| fn_n.child_by_field_name("parameters"))
-    {
+    if let Some(params) = func.child_by_field_name("parameters") {
         let mut pw = params.walk();
         for p in params.named_children(&mut pw) {
             if p.kind() == "identifier" {

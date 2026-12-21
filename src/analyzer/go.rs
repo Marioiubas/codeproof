@@ -25,14 +25,19 @@ pub(crate) fn analyze_with(
     h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
+    let links = crate::walk::Links::new(root);
+    let names = super::decl::GoFileNames::new(root, source);
     preorder(root, |node, _| {
-        walk(node, source, file, is_test_file, h, out)
+        walk(node, &links, &names, source, file, is_test_file, h, out)
     });
 }
 
 /// Reads one node; says whether to read its children.
-fn walk(
-    node: Node<'_>,
+#[allow(clippy::too_many_arguments)]
+fn walk<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    go_names: &super::decl::GoFileNames,
     source: &str,
     file: &str,
     is_test_file: bool,
@@ -61,7 +66,7 @@ fn walk(
 
             if is_go_test {
                 let mut req_ids = extract_requirement_ids(&fn_name);
-                for comment in collect_preceding_comments(node, source) {
+                for comment in collect_preceding_comments(node, links, source) {
                     for id in extract_requirement_ids(&comment) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
@@ -94,15 +99,7 @@ fn walk(
                             source,
                         ));
                     }
-                    let names = match suite_receiver.clone() {
-                        Some(r) => super::decl::GoTestNames::of_suite(
-                            node,
-                            source,
-                            r,
-                            h.go_suite_methods(),
-                        ),
-                        None => super::decl::GoTestNames::of(node, source),
-                    };
+                    let names = go_names.of(node, source, suite_receiver.clone(), h);
                     assertions = count_go_assertions(body, source, file, &fn_name, h, &names, out);
                 }
 
@@ -421,13 +418,17 @@ fn is_empty_go_block(block: Node<'_>) -> bool {
     true
 }
 
-fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_preceding_comments<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> Vec<String> {
     let mut comments = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = links.prev_sibling(node);
     while let Some(prev) = cur {
         if prev.kind() == "comment" {
             comments.push(node_text(prev, source).to_string());
-            cur = prev.prev_sibling();
+            cur = links.prev_sibling(prev);
         } else {
             break;
         }

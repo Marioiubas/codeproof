@@ -27,10 +27,11 @@ pub fn analyze_ruby_tests(
         return;
     }
     let cx = Rb::new(root, source, h);
+    let links = crate::walk::Links::new(root);
     for t in tests {
         let mut st = St::default();
-        cx.seed_enclosing(t.node, &mut st);
-        collect_escaped(&cx, t.body, &mut st.escaped);
+        cx.seed_enclosing(t.node, &links, &mut st);
+        collect_escaped(&cx, t.body, &links, &mut st.escaped);
         cx.body(t.body, &mut st);
         // Too deep to evaluate (see `MAX_EVAL_DEPTH`): not judged.
         if st.budget.exceeded() {
@@ -614,15 +615,11 @@ impl<'a> Rb<'a> {
     /// `let`/`subject` definitions and `before`/`setup` assignments of
     /// the groups around an example: production objects and doubles it
     /// can use. Anything else stays unknown.
-    fn seed_enclosing(&self, test: Node<'_>, st: &mut St<'_>) {
-        let mut bodies = Vec::new();
-        let mut cur = test.parent();
-        while let Some(p) = cur {
-            if matches!(p.kind(), "body_statement" | "block_body") {
-                bodies.push(p);
-            }
-            cur = p.parent();
-        }
+    fn seed_enclosing<'t>(&self, test: Node<'t>, links: &crate::walk::Links<'t>, st: &mut St<'_>) {
+        let mut bodies: Vec<Node<'t>> = links
+            .ancestors(test)
+            .filter(|p| matches!(p.kind(), "body_statement" | "block_body"))
+            .collect();
         bodies.reverse();
         // The seed depends only on the groups around the example: computed
         // once per group, not once per example.
@@ -1456,11 +1453,32 @@ impl<'a> Rb<'a> {
 /// Locals mutated or handed to other code within the example: compound
 /// assignments, `<<`, assignments inside blocks, call arguments and
 /// receivers of calls that are not assertions or pure methods.
-fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
+fn collect_escaped<'t>(
+    cx: &Rb<'_>,
+    body: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    out: &mut BTreeSet<String>,
+) {
     let source = cx.source;
-    // (node, inside a block that may run later, inside an assertion)
-    let mut stack = vec![(body, false, false)];
-    while let Some((n, in_block, in_assert)) = stack.pop() {
+    // (node, inside a block that may run later, inside an assertion,
+    // inside an argument of a call or a container that may keep it)
+    let mut stack = vec![(body, false, false, false)];
+    while let Some((n, in_block, in_assert, kept)) = stack.pop() {
+        // `f(x)`, `f(key: x)`, `f([x])`, `{ list: a }`, `[a]`: `x` and `a`
+        // are reachable through the call or the container. Not the name
+        // of a method called (`f(g.h)`).
+        if kept
+            && matches!(n.kind(), "identifier" | "instance_variable")
+            && links.parent(n).is_none_or(|p| {
+                p.kind() != "call"
+                    || p.child_by_field_name("method")
+                        .is_none_or(|m| m.id() != n.id())
+            })
+        {
+            out.insert(text(n, source).to_string());
+        }
+        // The child whose whole subtree is kept, if any.
+        let mut keeps: Option<Node<'t>> = None;
         match n.kind() {
             // A block captures what it reads.
             "identifier" | "instance_variable" if in_block => {
@@ -1482,7 +1500,8 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                 // `a, b = …`: a multiple assignment; and an assignment the
                 // statement walk does not follow (`ok and called = true`).
                 if let Some(l) = left
-                    && (l.kind() == "left_assignment_list" || !assigned_in_place(n, body, source))
+                    && (l.kind() == "left_assignment_list"
+                        || !assigned_in_place(n, body, links, source))
                 {
                     for d in std::iter::once(l).chain(crate::analyzer::common::descendants(l)) {
                         if matches!(d.kind(), "identifier" | "instance_variable") {
@@ -1498,19 +1517,7 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
                 }
             }
             // `{ list: a }`, `[a]`: `a` is reachable through the container.
-            "array" | "hash" if !in_assert => {
-                for d in crate::analyzer::common::descendants(n) {
-                    if matches!(d.kind(), "identifier" | "instance_variable")
-                        && d.parent().is_none_or(|p| {
-                            p.kind() != "call"
-                                || p.child_by_field_name("method")
-                                    .is_none_or(|m| m.id() != d.id())
-                        })
-                    {
-                        out.insert(text(d, source).to_string());
-                    }
-                }
-            }
+            "array" | "hash" if !in_assert => keeps = Some(n),
             "binary" => {
                 if n.child_by_field_name("operator")
                     .is_some_and(|o| text(o, source) == "<<")
@@ -1523,7 +1530,7 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
             }
             "element_reference" if !in_assert => {
                 // `h[:k] = v` reaches here through its assignment.
-                if n.parent().is_some_and(|p| {
+                if links.parent(n).is_some_and(|p| {
                     matches!(p.kind(), "assignment" | "operator_assignment")
                         && p.child_by_field_name("left")
                             .is_some_and(|l| l.id() == n.id())
@@ -1534,20 +1541,9 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
             }
             // An assertion reads its operands.
             "call" if !in_assert && !cx.is_assertion(n) => {
-                for a in args_of(n) {
-                    // `f(x)`, `f(key: x)`, `f([x])`.
-                    for d in std::iter::once(a).chain(crate::analyzer::common::descendants(a)) {
-                        if matches!(d.kind(), "identifier" | "instance_variable")
-                            && d.parent().is_none_or(|p| {
-                                p.kind() != "call"
-                                    || p.child_by_field_name("method")
-                                        .is_none_or(|m| m.id() != d.id())
-                            })
-                        {
-                            out.insert(text(d, source).to_string());
-                        }
-                    }
-                }
+                // Every argument (the argument list holds nothing else
+                // that names a variable).
+                keeps = n.child_by_field_name("arguments");
                 if let Some((m, Some(r))) = call_parts(n, source)
                     && !PURE_METHODS.contains(&m)
                     && let Some(root) = root_name(r, source)
@@ -1561,10 +1557,11 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
         let nested = in_block
             || (matches!(n.kind(), "block" | "do_block" | "lambda")
                 && n.id() != body.id()
-                && !runs_in_place(n, source));
+                && !runs_in_place(n, links, source));
+        let kept_here = kept || keeps == Some(n);
         let mut w = n.walk();
         for c in n.children(&mut w) {
-            stack.push((c, nested, assert));
+            stack.push((c, nested, assert, kept_here || keeps == Some(c)));
         }
     }
 }
@@ -1573,9 +1570,14 @@ fn collect_escaped(cx: &Rb<'_>, body: Node<'_>, out: &mut BTreeSet<String>) {
 /// `body` reaches: every node between them is a body, a branch, loop,
 /// `begin`/`rescue`/`ensure` clause or modifier (as its body, not its
 /// condition), or the block of an in-place call made as a statement.
-fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
+fn assigned_in_place<'t>(
+    n: Node<'t>,
+    body: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> bool {
     let mut cur = n;
-    while let Some(p) = cur.parent() {
+    while let Some(p) = links.parent(cur) {
         if cur.id() == body.id() {
             return true;
         }
@@ -1601,11 +1603,11 @@ fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
                 p.child_by_field_name("condition") != Some(cur)
                     && p.child_by_field_name("value") != Some(cur)
             }
-            "do_block" | "block" => p.id() == body.id() || runs_in_place(p, source),
+            "do_block" | "block" => p.id() == body.id() || runs_in_place(p, links, source),
             // The call owning an in-place block, itself a statement.
             "call" => {
                 p.child_by_field_name("block") == Some(cur)
-                    && p.parent().is_some_and(|g| {
+                    && links.parent(p).is_some_and(|g| {
                         matches!(
                             g.kind(),
                             "body_statement" | "then" | "else" | "ensure" | "begin" | "block_body"
@@ -1623,9 +1625,9 @@ fn assigned_in_place(n: Node<'_>, body: Node<'_>, source: &str) -> bool {
 }
 
 /// The block of `aggregate_failures`, `travel_to`, `each`, …: run in place.
-fn runs_in_place(block: Node<'_>, source: &str) -> bool {
-    block
-        .parent()
+fn runs_in_place<'t>(block: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
+    links
+        .parent(block)
         .and_then(|c| call_parts(c, source))
         .is_some_and(|(m, _)| INLINE_BLOCKS.contains(&m))
 }

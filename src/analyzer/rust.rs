@@ -1,7 +1,7 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
-use crate::walk::Visit;
+use crate::walk::{Links, Visit};
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -34,6 +34,7 @@ pub(crate) fn analyze_with(
         in_trait_item: false,
     }];
     let mut kids = Vec::new();
+    let fam = &Links::new(root);
     while let Some(frame) = stack.pop() {
         let at = stack.len();
         match frame {
@@ -43,6 +44,7 @@ pub(crate) fn analyze_with(
                 in_trait_item,
             } => walk(
                 node,
+                fam,
                 source,
                 file,
                 in_test_context,
@@ -92,6 +94,7 @@ enum Frame<'t> {
 #[allow(clippy::too_many_arguments)]
 fn walk<'t>(
     node: Node<'t>,
+    fam: &Links<'t>,
     source: &str,
     file: &str,
     in_test_context: bool,
@@ -107,7 +110,7 @@ fn walk<'t>(
     };
     match node.kind() {
         "mod_item" => {
-            let is_cfg_test = has_cfg_test_attribute(node, source);
+            let is_cfg_test = has_cfg_test_attribute(node, fam, source);
             let next_test_ctx = in_test_context || is_cfg_test;
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
@@ -179,7 +182,7 @@ fn walk<'t>(
                 .map(|n| node_text(n, source).to_string())
                 .unwrap_or_else(|| "<anonymous>".to_string());
 
-            let attrs = collect_preceding_attributes(node, source);
+            let attrs = collect_preceding_attributes(node, fam, source);
             let test_kind = attrs
                 .iter()
                 .find_map(|a| super::decl::rust_test_attribute(a));
@@ -189,7 +192,7 @@ fn walk<'t>(
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
-                for comment in collect_preceding_comments(node, source) {
+                for comment in collect_preceding_comments(node, fam, source) {
                     for id in extract_requirement_ids(&comment) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
@@ -277,7 +280,7 @@ fn walk<'t>(
 
                 // Check empty function block outside trait default methods
                 if !in_trait_item
-                    && !in_trait_impl(node)
+                    && !in_trait_impl(node, fam)
                     && fn_name != "drop"
                     && let Some(body) = node.child_by_field_name("body")
                     && is_empty_block(body, source)
@@ -497,23 +500,23 @@ fn is_empty_block(block: Node<'_>, source: &str) -> bool {
     true
 }
 
-fn collect_preceding_attributes(node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_preceding_attributes<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> Vec<String> {
     let mut attrs = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = fam.prev_sibling(node);
     while let Some(prev) = cur {
         match prev.kind() {
             "attribute_item" => attrs.push(node_text(prev, source).to_string()),
             "line_comment" | "block_comment" => {}
             _ => break,
         }
-        cur = prev.prev_sibling();
+        cur = fam.prev_sibling(prev);
     }
     attrs
 }
 
-fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
+fn collect_preceding_comments<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> Vec<String> {
     let mut comments = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = fam.prev_sibling(node);
     while let Some(prev) = cur {
         match prev.kind() {
             "line_comment" | "block_comment" => {
@@ -522,13 +525,13 @@ fn collect_preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
             "attribute_item" => {}
             _ => break,
         }
-        cur = prev.prev_sibling();
+        cur = fam.prev_sibling(prev);
     }
     comments
 }
 
-fn has_cfg_test_attribute(node: Node<'_>, source: &str) -> bool {
-    collect_preceding_attributes(node, source)
+fn has_cfg_test_attribute<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> bool {
+    collect_preceding_attributes(node, fam, source)
         .into_iter()
         .any(|attr| crate::language::rust_cfg_is_test(&attr))
 }
@@ -536,14 +539,9 @@ fn has_cfg_test_attribute(node: Node<'_>, source: &str) -> bool {
 /// True for a function in an `impl Trait for Type` block. The trait fixes
 /// the method's signature, so an empty body is a choice the trait allows
 /// (`fn flush(&self) {}` on a logger that never buffers), not a stub.
-fn in_trait_impl(func: Node<'_>) -> bool {
-    let mut p = func.parent();
-    while let Some(n) = p {
-        match n.kind() {
-            "impl_item" => return n.child_by_field_name("trait").is_some(),
-            "function_item" | "source_file" => return false,
-            _ => p = n.parent(),
-        }
-    }
-    false
+fn in_trait_impl<'t>(func: Node<'t>, fam: &Links<'t>) -> bool {
+    fam.nearest(crate::walk::fact::RUST_IMPL_OR_FN, func, |n| {
+        matches!(n.kind(), "impl_item" | "function_item" | "source_file")
+    })
+    .is_some_and(|n| n.kind() == "impl_item" && n.child_by_field_name("trait").is_some())
 }

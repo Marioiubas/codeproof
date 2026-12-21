@@ -499,7 +499,12 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
 
 /// True for a method taking `&mut self` whose return type is `&mut Self`
 /// or `&mut` the type of its `impl` block.
-fn rust_returns_receiver(func: Node<'_>, ret: Node<'_>, source: &str) -> bool {
+fn rust_returns_receiver<'t>(
+    func: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    ret: Node<'t>,
+    source: &str,
+) -> bool {
     let compact = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let ret = compact(node_text(ret, source));
     let Some(target) = ret.strip_prefix("&mut") else {
@@ -514,23 +519,27 @@ fn rust_returns_receiver(func: Node<'_>, ret: Node<'_>, source: &str) -> bool {
     if target == "Self" {
         return true;
     }
-    let mut p = func.parent();
-    while let Some(n) = p {
-        if n.kind() == "impl_item" {
-            return n.child_by_field_name("type").is_some_and(|t| {
+    links
+        .nearest(crate::walk::fact::RUST_IMPL, func, |n| {
+            n.kind() == "impl_item"
+        })
+        .is_some_and(|n| {
+            n.child_by_field_name("type").is_some_and(|t| {
                 let ty = compact(node_text(t, source));
                 ty == target || ty.split('<').next() == Some(target)
-            });
-        }
-        p = n.parent();
-    }
-    false
+            })
+        })
 }
 
 /// True for a method taking `self` or `mut self` by value, declared to
 /// return `Self` (or its `impl` type), whose body ends in `self` and
 /// returns nothing else.
-fn rust_moves_receiver_back(func: Node<'_>, ret: Node<'_>, source: &str) -> bool {
+fn rust_moves_receiver_back<'t>(
+    func: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    ret: Node<'t>,
+    source: &str,
+) -> bool {
     let compact = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let ret = compact(node_text(ret, source));
     let params = func
@@ -545,21 +554,17 @@ fn rust_moves_receiver_back(func: Node<'_>, ret: Node<'_>, source: &str) -> bool
     if !by_value {
         return false;
     }
-    let self_type = ret == "Self" || {
-        let mut p = func.parent();
-        let mut found = false;
-        while let Some(n) = p {
-            if n.kind() == "impl_item" {
-                found = n.child_by_field_name("type").is_some_and(|t| {
+    let self_type = ret == "Self"
+        || links
+            .nearest(crate::walk::fact::RUST_IMPL, func, |n| {
+                n.kind() == "impl_item"
+            })
+            .is_some_and(|n| {
+                n.child_by_field_name("type").is_some_and(|t| {
                     let ty = compact(node_text(t, source));
                     ty == ret || ty.split('<').next() == Some(ret.as_str())
-                });
-                break;
-            }
-            p = n.parent();
-        }
-        found
-    };
+                })
+            });
     let Some(body) = func.child_by_field_name("body") else {
         return false;
     };
@@ -592,12 +597,44 @@ fn rust_moves_receiver_back(func: Node<'_>, ret: Node<'_>, source: &str) -> bool
     })
 }
 
-fn rust_text_asserts(text: &str) -> bool {
-    text.contains("assert") || text.contains("panic!") || text.contains("unreachable!")
+/// Where each of a few words occurs in a whole file, so that a node's
+/// text can be asked about without reading it again: nested functions
+/// would otherwise read the innermost text once per level.
+pub(crate) struct WordsAt {
+    words: &'static [&'static str],
+    at: Vec<Vec<usize>>,
 }
+
+impl WordsAt {
+    /// `words` must be words none of which can overlap itself (so the
+    /// non-overlapping matches are all of them).
+    pub(crate) fn new(source: &str, words: &'static [&'static str]) -> Self {
+        WordsAt {
+            words,
+            at: words
+                .iter()
+                .map(|w| source.match_indices(w).map(|(i, _)| i).collect())
+                .collect(),
+        }
+    }
+
+    /// True when the text of `n` holds one of the words.
+    pub(crate) fn within(&self, n: Node<'_>) -> bool {
+        let (start, end) = (n.start_byte(), n.end_byte());
+        self.at.iter().zip(self.words).any(|(at, w)| {
+            let i = at.partition_point(|&p| p < start);
+            at.get(i).is_some_and(|&p| p + w.len() <= end)
+        })
+    }
+}
+
+/// The words that make a Rust body an asserting one.
+const RUST_ASSERT_WORDS: &[&str] = &["assert", "panic!", "unreachable!"];
 
 /// Collects Rust helpers (functions and `macro_rules!`) from a parsed file.
 pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
+    let links = crate::walk::Links::new(root);
+    let words = WordsAt::new(source, RUST_ASSERT_WORDS);
     let mut h = FileHelpers::default();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -605,7 +642,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             "function_item" => {
                 if let Some(name) = n.child_by_field_name("name") {
                     let name = node_text(name, source).trim().to_string();
-                    let attrs = rust_preceding_attrs(n, source);
+                    let attrs = rust_preceding_attrs(n, &links, source);
                     let is_test = attrs.iter().any(|a| a.contains("test"));
                     if !is_test {
                         match n.child_by_field_name("return_type") {
@@ -615,7 +652,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             // A builder method (`fn min_depth(&mut self, ..)
                             // -> &mut WalkBuilder`) hands back its receiver:
                             // discarding that discards nothing.
-                            Some(t) if rust_returns_receiver(n, t, source) => {
+                            Some(t) if rust_returns_receiver(n, &links, t, source) => {
                                 h.no_return.insert(name.clone());
                                 h.returns_receiver.insert(name.clone());
                             }
@@ -623,7 +660,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             // hands back its receiver too, but by value:
                             // dropping it loses it, so the call still
                             // returns a value.
-                            Some(t) if rust_moves_receiver_back(n, t, source) => {
+                            Some(t) if rust_moves_receiver_back(n, &links, t, source) => {
                                 h.moves_receiver.insert(name.clone());
                                 h.returns_receiver.insert(name.clone());
                             }
@@ -632,7 +669,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             }
                         }
                         if let Some(body) = n.child_by_field_name("body")
-                            && rust_text_asserts(node_text(body, source))
+                            && words.within(body)
                         {
                             h.asserting.insert(name);
                         }
@@ -641,7 +678,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             }
             "macro_definition" => {
                 if let Some(name) = n.child_by_field_name("name")
-                    && rust_text_asserts(node_text(n, source))
+                    && words.within(n)
                 {
                     h.asserting_macros
                         .insert(node_text(name, source).trim().to_string());
@@ -759,6 +796,8 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // Non-`void` methods and what each `return` gives back, to find the
     // fluent ones (see [`java_fluent`]).
     let mut fluent_candidates: Vec<(String, Vec<JavaReturn>)> = Vec::new();
+    // The helper methods (not tests), in the order they are recorded.
+    let mut found: Vec<(String, Node<'_>)> = Vec::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "method_declaration"
@@ -784,40 +823,47 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 .iter()
                 .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
             if !is_test && let Some(body) = n.child_by_field_name("body") {
-                let mut asserts = false;
-                let mut callees = BTreeSet::new();
-                let mut sites = BTreeSet::new();
-                let mut inner = vec![body];
-                while let Some(c) = inner.pop() {
-                    if c.kind() == "method_invocation" {
-                        if is_java_assertion_call(c, source, &none) {
-                            asserts = true;
-                        }
-                        if let Some(m) = c.child_by_field_name("name") {
-                            let m = node_text(m, source).trim().to_string();
-                            sites.insert(match c.child_by_field_name("object") {
-                                Some(o) => format!("{}.{m}", as_written(node_text(o, source))),
-                                None => m.clone(),
-                            });
-                            callees.insert(m);
-                        }
-                    }
-                    let mut w = c.walk();
-                    inner.extend(c.children(&mut w));
-                }
-                if asserts {
-                    h.asserting.insert(name);
-                } else {
-                    let (raised, calls) =
-                        unconditional_effects(body, source, &|s| s.kind() == "throw_statement");
-                    record_unconditional(&mut h, &name, raised, calls);
-                    h.record_call_sites(&name, sites);
-                    h.record_calls(&name, callees);
-                }
+                found.push((name, body));
             }
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
+    }
+    // Every body read in one walk: a method nested in another (in an
+    // anonymous class) is read once, and what it calls added to the outer
+    // one's.
+    let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b)| b.id()).collect();
+    let summaries = crate::walk::fold_subtrees(
+        root,
+        &bodies,
+        |c, s: &mut crate::analyzer::common::CallSummary| {
+            if c.kind() == "method_invocation" {
+                if is_java_assertion_call(c, source, &none) {
+                    s.asserts = true;
+                }
+                if let Some(m) = c.child_by_field_name("name") {
+                    let m = node_text(m, source).trim().to_string();
+                    s.sites.insert(match c.child_by_field_name("object") {
+                        Some(o) => format!("{}.{m}", as_written(node_text(o, source))),
+                        None => m.clone(),
+                    });
+                    s.callees.insert(m);
+                }
+            }
+        },
+        crate::analyzer::common::CallSummary::merge,
+    );
+    for (name, body) in found {
+        let s = &summaries[&body.id()];
+        if s.asserts {
+            h.asserting.insert(name);
+        } else {
+            let (raised, calls) =
+                unconditional_effects(body, source, &|s| s.kind() == "throw_statement");
+            record_unconditional(&mut h, &name, raised, calls);
+            h.record_call_sites(&name, s.sites.clone());
+            h.record_calls(&name, s.callees.clone());
+        }
     }
     let fluent = java_fluent(&fluent_candidates);
     for (name, _) in fluent_candidates {
@@ -1024,7 +1070,12 @@ pub fn java_counts_as_assertion(call: Node<'_>, source: &str, helpers: &BTreeSet
 /// in another function, and, for a method, inside a test class (named
 /// `Test*`, or deriving from a `*TestCase`/`Test*` base). This keeps
 /// `Flask.test_client()` or a `test_apps` fixture from counting as tests.
-pub fn python_is_test_function(node: Node<'_>, source: &str, file: &str) -> bool {
+pub fn python_is_test_function<'t>(
+    node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+    file: &str,
+) -> bool {
     let Some(name) = node.child_by_field_name("name") else {
         return false;
     };
@@ -1034,7 +1085,7 @@ pub fn python_is_test_function(node: Node<'_>, source: &str, file: &str) -> bool
     if file.rsplit('/').next() == Some("conftest.py") {
         return false;
     }
-    let mut outer = node.parent();
+    let mut outer = fam.parent(node);
     if let Some(p) = outer.filter(|p| p.kind() == "decorated_definition") {
         let mut w = p.walk();
         let is_fixture = p
@@ -1063,7 +1114,7 @@ pub fn python_is_test_function(node: Node<'_>, source: &str, file: &str) -> bool
                     || bases.contains("TestCase")
                     || bases.contains("Test");
             }
-            _ => outer = p.parent(),
+            _ => outer = fam.parent(p),
         }
     }
     true
@@ -1148,8 +1199,12 @@ pub fn python_overridden(classes: &[(String, Vec<String>, Vec<String>)]) -> BTre
 }
 
 /// The name of the class a function is a method of, if any.
-pub fn python_enclosing_class(node: Node<'_>, source: &str) -> Option<String> {
-    let mut cur = node.parent();
+pub fn python_enclosing_class<'t>(
+    node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+) -> Option<String> {
+    let mut cur = fam.parent(node);
     while let Some(p) = cur {
         match p.kind() {
             "class_definition" => {
@@ -1158,7 +1213,7 @@ pub fn python_enclosing_class(node: Node<'_>, source: &str) -> Option<String> {
                     .map(|n| node_text(n, source).trim().to_string());
             }
             "function_definition" => return None,
-            _ => cur = p.parent(),
+            _ => cur = fam.parent(p),
         }
     }
     None
@@ -1212,6 +1267,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         foreign: python_stdlib_bindings(root, source),
         ..FileHelpers::default()
     };
+    let fam = crate::walk::Links::new(root);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "function_definition"
@@ -1219,7 +1275,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 (n.child_by_field_name("name"), n.child_by_field_name("body"))
         {
             let name = node_text(name, source).trim().to_string();
-            if !python_is_test_function(n, source, "") {
+            if !python_is_test_function(n, &fam, source, "") {
                 let mut asserts = false;
                 let mut callees = BTreeSet::new();
                 let mut sites = BTreeSet::new();
@@ -1418,6 +1474,8 @@ fn js_function_body(v: Node<'_>) -> Option<Node<'_>> {
 /// asserts, and what each calls.
 pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers::default();
+    // The named functions, in the order they are recorded.
+    let mut found: Vec<(String, Node<'_>)> = Vec::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         let named_body = match n.kind() {
@@ -1453,39 +1511,44 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 "identifier" | "property_identifier" | "shorthand_property_identifier"
             )
         {
-            let name = node_text(name, source).trim().to_string();
-            let mut asserts = false;
-            let mut callees = BTreeSet::new();
-            let mut sites = BTreeSet::new();
-            let mut inner = vec![body];
-            while let Some(c) = inner.pop() {
-                if c.kind() == "call_expression"
-                    && let Some(f) = c.child_by_field_name("function")
-                {
-                    let text = node_text(f, source).trim();
-                    if js_callee_asserts(text) {
-                        asserts = true;
-                    }
-                    callees.insert(base_name(text).to_string());
-                    sites.insert(as_written(text));
-                }
-                let mut w = c.walk();
-                inner.extend(c.children(&mut w));
-            }
-            if asserts {
-                h.asserting.insert(name);
-            } else {
-                if body.kind() == "statement_block" {
-                    let (raised, calls) =
-                        unconditional_effects(body, source, &|s| s.kind() == "throw_statement");
-                    record_unconditional(&mut h, &name, raised, calls);
-                }
-                h.record_call_sites(&name, sites);
-                h.record_calls(&name, callees);
-            }
+            found.push((node_text(name, source).trim().to_string(), body));
         }
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
+    }
+    // Every body read in one walk: a function nested in another is read
+    // once, and what it calls added to the outer one's.
+    let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b)| b.id()).collect();
+    let summaries = crate::walk::fold_subtrees(
+        root,
+        &bodies,
+        |c, s: &mut crate::analyzer::common::CallSummary| {
+            if c.kind() == "call_expression"
+                && let Some(f) = c.child_by_field_name("function")
+            {
+                let text = node_text(f, source).trim();
+                if js_callee_asserts(text) {
+                    s.asserts = true;
+                }
+                s.callees.insert(base_name(text).to_string());
+                s.sites.insert(as_written(text));
+            }
+        },
+        crate::analyzer::common::CallSummary::merge,
+    );
+    for (name, body) in found {
+        let s = &summaries[&body.id()];
+        if s.asserts {
+            h.asserting.insert(name);
+        } else {
+            if body.kind() == "statement_block" {
+                let (raised, calls) =
+                    unconditional_effects(body, source, &|s| s.kind() == "throw_statement");
+                record_unconditional(&mut h, &name, raised, calls);
+            }
+            h.record_call_sites(&name, s.sites.clone());
+            h.record_calls(&name, s.callees.clone());
+        }
     }
     h.foreign = js_package_bindings(root, source);
     h.foreign

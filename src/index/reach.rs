@@ -39,6 +39,7 @@ use crate::analyzer::ScannedFile;
 use crate::git_diff::DiffScope;
 use crate::language::Language;
 use crate::model::Mutant;
+use crate::walk::Links;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tree_sitter::Node;
@@ -281,23 +282,23 @@ const TYPE_KINDS: &[&str] = &[
 /// `override`, C# `override`), a method of a JavaScript object literal
 /// (handed to a framework), or a JavaScript default export, which an
 /// importer calls under a name of its own.
-fn dispatched(n: Node<'_>, language: Language, source: &str) -> bool {
+fn dispatched<'t>(n: Node<'t>, fam: &Links<'t>, language: Language, source: &str) -> bool {
     match language {
         Language::Go => return n.kind() == "method_declaration",
         Language::Rust => {
-            let mut p = n.parent();
-            while let Some(x) = p {
-                match x.kind() {
-                    "impl_item" => return x.child_by_field_name("trait").is_some(),
-                    "function_item" | "closure_expression" | "source_file" => return false,
-                    _ => {}
-                }
-                p = x.parent();
-            }
-            return false;
+            return fam
+                .nearest(crate::walk::fact::RUST_IMPL_FN_OR_CLOSURE, n, |x| {
+                    matches!(
+                        x.kind(),
+                        "impl_item" | "function_item" | "closure_expression" | "source_file"
+                    )
+                })
+                .is_some_and(|x| {
+                    x.kind() == "impl_item" && x.child_by_field_name("trait").is_some()
+                });
         }
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
-            let parent = n.parent();
+            let parent = fam.parent(n);
             if n.kind() == "method_definition" && parent.is_some_and(|p| p.kind() == "object") {
                 return true;
             }
@@ -315,7 +316,7 @@ fn dispatched(n: Node<'_>, language: Language, source: &str) -> bool {
                         return true;
                     }
                 }
-                up = x.parent();
+                up = fam.parent(x);
             }
         }
         Language::Kotlin | Language::CSharp => {
@@ -332,8 +333,13 @@ fn dispatched(n: Node<'_>, language: Language, source: &str) -> bool {
         }
         _ => {}
     }
-    let mut p = n.parent();
-    while let Some(x) = p {
+    // The nearest function, anonymous object or type decides.
+    let owner = fam.nearest(crate::walk::fact::REACH_OWNER, n, |x| {
+        function_name(x, language, source).is_some()
+            || matches!(x.kind(), "object_creation_expression" | "object_literal")
+            || TYPE_KINDS.contains(&x.kind())
+    });
+    if let Some(x) = owner {
         if function_name(x, language, source).is_some() {
             return false;
         }
@@ -367,7 +373,6 @@ fn dispatched(n: Node<'_>, language: Language, source: &str) -> bool {
             }
             _ => {}
         }
-        p = x.parent();
     }
     false
 }
@@ -376,7 +381,7 @@ fn dispatched(n: Node<'_>, language: Language, source: &str) -> bool {
 /// run time (Python `getattr(obj, "do_" + cmd)`, `globals()[name]`; Ruby
 /// `send(name)`; JavaScript `obj[name]()`): any of its functions may be
 /// the one called, so all of them are in scope.
-fn dynamic_dispatch(root: Node<'_>, language: Language, source: &str) -> bool {
+fn dynamic_dispatch<'t>(root: Node<'t>, fam: &Links<'t>, language: Language, source: &str) -> bool {
     let literal = |n: Node<'_>| -> bool {
         match n.kind() {
             "string" => {
@@ -438,7 +443,7 @@ fn dynamic_dispatch(root: Node<'_>, language: Language, source: &str) -> bool {
                 Language::JavaScript | Language::TypeScript | Language::Tsx,
                 "subscript_expression",
             ) => {
-                let called = n.parent().is_some_and(|p| match p.kind() {
+                let called = fam.parent(n).is_some_and(|p| match p.kind() {
                     "call_expression" => p.child_by_field_name("function") == Some(n),
                     "member_expression" => p.child_by_field_name("property").is_some_and(|q| {
                         matches!(
@@ -487,13 +492,13 @@ fn inert_attribute(text: &str) -> bool {
 }
 
 /// True when a decorator, annotation or attribute precedes `n`.
-fn decorated(n: Node<'_>, language: Language, source: &str) -> bool {
+fn decorated<'t>(n: Node<'t>, fam: &Links<'t>, language: Language, source: &str) -> bool {
     match language {
-        Language::Python => n
-            .parent()
+        Language::Python => fam
+            .parent(n)
             .is_some_and(|p| p.kind() == "decorated_definition"),
         Language::Rust => {
-            let mut p = n.prev_named_sibling();
+            let mut p = fam.prev_named_sibling(n);
             while let Some(x) = p {
                 match x.kind() {
                     "attribute_item" => {
@@ -504,7 +509,7 @@ fn decorated(n: Node<'_>, language: Language, source: &str) -> bool {
                     "line_comment" | "block_comment" => {}
                     _ => break,
                 }
-                p = x.prev_named_sibling();
+                p = fam.prev_named_sibling(x);
             }
             false
         }
@@ -522,7 +527,7 @@ fn decorated(n: Node<'_>, language: Language, source: &str) -> bool {
                 }
             });
             inner
-                || n.prev_named_sibling().is_some_and(|p| {
+                || fam.prev_named_sibling(n).is_some_and(|p| {
                     matches!(p.kind(), "decorator" | "annotation" | "attribute_list")
                 })
         }
@@ -588,6 +593,7 @@ fn spans_of(file: &ScannedFile) -> Vec<FnSpan> {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let fam = Links::new(tree.root_node());
     let dynamic = matches!(
         file.language,
         Language::Python
@@ -595,7 +601,7 @@ fn spans_of(file: &ScannedFile) -> Vec<FnSpan> {
             | Language::JavaScript
             | Language::TypeScript
             | Language::Tsx
-    ) && dynamic_dispatch(tree.root_node(), file.language, &file.source);
+    ) && dynamic_dispatch(tree.root_node(), &fam, file.language, &file.source);
     // (node, inside a named function)
     let mut stack = vec![(tree.root_node(), false)];
     while let Some((n, inside)) = stack.pop() {
@@ -611,8 +617,8 @@ fn spans_of(file: &ScannedFile) -> Vec<FnSpan> {
                 implicit: dynamic
                     || constructor
                     || implicit_name(name, file.language)
-                    || decorated(n, file.language, &file.source)
-                    || dispatched(n, file.language, &file.source),
+                    || decorated(n, &fam, file.language, &file.source)
+                    || dispatched(n, &fam, file.language, &file.source),
                 top: !inside,
             });
         }
@@ -633,15 +639,16 @@ fn inline_tests(file: &ScannedFile) -> Vec<(usize, usize)> {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let fam = Links::new(tree.root_node());
     let mut stack = vec![tree.root_node()];
     while let Some(n) = stack.pop() {
         if matches!(n.kind(), "function_item" | "mod_item") {
-            let mut p = n.prev_named_sibling();
+            let mut p = fam.prev_named_sibling(n);
             let mut test = false;
             while let Some(x) = p.filter(|x| x.kind() == "attribute_item") {
                 let t = crate::analyzer::node_text(x, &file.source);
                 test |= t.contains("test");
-                p = x.prev_named_sibling();
+                p = fam.prev_named_sibling(x);
             }
             if test {
                 out.push((n.start_byte(), n.end_byte()));

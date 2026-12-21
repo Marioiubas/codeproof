@@ -85,15 +85,17 @@ fn collect_function_complexities(
     source: &str,
     out: &mut Vec<FunctionComplexity>,
 ) {
+    let fam = crate::walk::Links::new(root);
     preorder(root, |node, _| {
-        function_complexity_at(node, lang, file, source, out)
+        function_complexity_at(node, &fam, lang, file, source, out)
     });
 }
 
 /// Records the complexity of a function at `node`; says whether to look
 /// inside it (functions are not searched for nested ones).
-fn function_complexity_at(
-    node: Node<'_>,
+fn function_complexity_at<'t>(
+    node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
     lang: Language,
     file: &str,
     source: &str,
@@ -101,7 +103,7 @@ fn function_complexity_at(
 ) -> Visit {
     // Skip #[cfg(test)] modules and #[test] functions in Rust
     if lang == Language::Rust && (node.kind() == "mod_item" || node.kind() == "function_item") {
-        let mut prev = node.prev_sibling();
+        let mut prev = fam.prev_sibling(node);
         while let Some(p) = prev {
             if p.kind() == "attribute_item" {
                 let txt = p.utf8_text(source.as_bytes()).unwrap_or("");
@@ -111,7 +113,7 @@ fn function_complexity_at(
             } else if p.kind() != "line_comment" && p.kind() != "block_comment" {
                 break;
             }
-            prev = p.prev_sibling();
+            prev = fam.prev_sibling(p);
         }
     }
 
