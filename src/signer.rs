@@ -183,6 +183,27 @@ fn verify_with_pem(message: &[u8], sig: &[u8], pem: &[u8]) -> Result<bool> {
     crate::artifact::verify_message_ed25519(message, &id, &hex::encode(sig), key_file.path())
 }
 
+/// Spawns `cmd`, retrying briefly while the program is "text file busy".
+///
+/// On Linux a script that was just written can be refused with `ETXTBSY`
+/// for a moment: another thread's fork inherited the writer's descriptor
+/// and holds it until that child execs. The window is short, so a few
+/// retries over about a second cover it; any other error is returned at
+/// once.
+fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut wait = std::time::Duration::from_millis(5);
+    for _ in 0..8 {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(wait);
+                wait *= 2;
+            }
+            other => return other,
+        }
+    }
+    cmd.spawn()
+}
+
 /// Runs `prog op`, feeding `input` on stdin; bounded in time and output.
 fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut cmd = Command::new(prog);
@@ -193,8 +214,7 @@ fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
     // Its own process group, so a timeout also stops anything it started.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd
-        .spawn()
+    let mut child = spawn_retrying_busy(&mut cmd)
         .with_context(|| format!("Failed to run signer {}", prog.display()))?;
     let pid = child.id();
     let kill_group = || {
