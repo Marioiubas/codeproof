@@ -289,6 +289,15 @@ jobs:
           cargo run --locked --example suite_growth -- --baseline .github/suite-baseline.json \
             --list test-list.txt --changelog CHANGELOG.md --binaries "$binaries" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Every threat-model citation is a test cargo runs
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo test --locked --lib --bins --tests -- --list --ignored > ignored-list.txt 2> /dev/null
+          cargo run --locked --example threat_model_cites -- docs/THREAT_MODEL.md \
+            test-list.txt ignored-list.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+
   isolation:
     name: live container isolation
     runs-on: ubuntu-latest

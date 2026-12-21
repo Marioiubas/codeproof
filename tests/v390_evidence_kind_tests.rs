@@ -918,6 +918,120 @@ fn a_forged_envelope_claiming_proof_for_non_formal_evidence_is_refused() {
     }
 }
 
+/// Review finding (0.39): the envelope check matched only the exact word
+/// `proven` on non-formal evidence, and only a statistical PASS.
+// @req(CP-67)
+#[test]
+fn an_envelope_check_refuses_every_proof_spelling_and_a_bare_statistical_info() {
+    for d in [DetailVersion::V1Beta1, DetailVersion::V1] {
+        // A formal check that did not pass claims nothing.
+        for verdict in [CheckVerdict::Fail, CheckVerdict::Inconclusive] {
+            let c = Check::new("proof.x", "x", EvidenceKind::Formal).verdict(verdict);
+            let env = intelos::from_acceptance_report(
+                &report(SubjectKind::Software, vec![c]),
+                &export_opts(d),
+            )
+            .unwrap();
+            for claim in ["proven", "PROVEN", "proved", "provably"] {
+                let mut raw = serde_json::to_value(&env).unwrap();
+                raw["detail"]["evidence"][0]["claim"] = json!(claim);
+                let forged: Envelope = serde_json::from_value(raw).unwrap();
+                let err = forged.validate().unwrap_err().to_string();
+                assert!(err.contains("only when it passes"), "{d:?} {claim}: {err}");
+            }
+        }
+        // A statistical INFO needs the same estimate as a PASS.
+        let mut c = Check::new("model.accuracy", "accuracy", EvidenceKind::Statistical)
+            .verdict(CheckVerdict::Info);
+        c.estimate = estimate(2);
+        let err = intelos::from_acceptance_report(
+            &report(SubjectKind::Software, vec![c]),
+            &export_opts(d),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("is info") && err.contains("dataset digest"),
+            "{err}"
+        );
+    }
+}
+
+/// Review finding (0.39): look-alike letters, invisible characters and a
+/// differently cased key slipped a proof claim past the reader.
+// @req(CP-67)
+#[test]
+fn look_alike_and_recased_proof_claims_are_removed_on_read_and_seal() {
+    let variants = [
+        ("claim", "pro\u{200B}ven"),
+        ("claim", "\u{FF50}\u{FF52}\u{FF4F}\u{FF56}\u{FF45}\u{FF4E}"),
+        ("claim", "pr\u{043E}ven"),
+        ("claim", "a proof for all inputs"),
+        ("Claim", "proven"),
+        ("CLAIM", "Proved"),
+        (" claim", "proven"),
+        ("cl\u{0430}im", "proven"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (i, (key, value)) in variants.iter().enumerate() {
+        let mut c = Check::new("obs.x", "x", EvidenceKind::Observed).verdict(CheckVerdict::Pass);
+        c.attributes
+            .insert((*key).to_string(), (*value).to_string());
+        let raw = serde_json::to_string(&report(SubjectKind::Software, vec![c])).unwrap();
+        let (read, _) = report_from_str(&raw, Path::new("forged.json"), None).unwrap();
+        let rc = &read.checks[0];
+        assert_eq!(rc.verdict, CheckVerdict::Inconclusive, "{key:?}={value:?}");
+        assert!(
+            rc.attributes
+                .keys()
+                .all(|k| !k.trim().eq_ignore_ascii_case("claim")),
+            "{key:?}: {:?}",
+            rc.attributes
+        );
+
+        // `codeproof seal` holds the report to its evidence kind before it
+        // seals it, so a forged claim is never sealed as if it were real.
+        let path = dir.path().join(format!("r{i}.json"));
+        std::fs::write(&path, &raw).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .arg("seal")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sealed: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let attrs = &sealed["checks"][0]["attributes"];
+        assert!(
+            attrs
+                .as_object()
+                .is_none_or(|m| m.keys().all(|k| !k.trim().eq_ignore_ascii_case("claim"))),
+            "{attrs}"
+        );
+        assert!(
+            sealed["checks"][0]["verdict"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case("inconclusive")),
+            "{sealed}"
+        );
+    }
+    // A passing formal check keeps its claim; `unproven` and `provenance`
+    // are not proof words.
+    assert!(codeproof::accept::evidence::claims_proof("pro\u{200B}ven"));
+    assert!(!codeproof::accept::evidence::claims_proof(
+        "unproven provenance"
+    ));
+    let mut f = Check::new("proof.x", "x", EvidenceKind::Formal).verdict(CheckVerdict::Pass);
+    f.attributes
+        .insert("claim".into(), "proven within scope".into());
+    let raw = serde_json::to_string(&report(SubjectKind::Software, vec![f])).unwrap();
+    let (read, _) = report_from_str(&raw, Path::new("formal.json"), None).unwrap();
+    assert_eq!(read.checks[0].attributes["claim"], "proven within scope");
+}
+
 // @req(CP-67)
 #[test]
 fn software_verification_reports_never_claim_proof_in_any_format() {

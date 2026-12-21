@@ -568,6 +568,9 @@ pub fn run_seal(a: SealArgs) -> Result<ExitCode> {
                 a.report.display()
             )
         })?;
+    // Never seal what reading the report would refuse to believe: a forged
+    // proof claim or a bare statistical pass is held to its evidence kind first.
+    codeproof::accept::evidence::enforce_evidence_kinds(&mut report);
     report.seal(a.sign_key.as_deref())?;
     let out = a.output.as_ref().unwrap_or(&a.report);
     write_or_print(&format!("{}\n", report.to_json()?), Some(out))?;

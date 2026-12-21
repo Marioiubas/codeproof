@@ -6,11 +6,11 @@ Every tagged release from v0.39.0 on publishes, next to the archives:
 | --- | --- |
 | `codeproof-<tag>-<target>.tar.gz` | the binary, `LICENSE`, `README.md`, `CHANGELOG.md` |
 | `codeproof-<tag>-<target>.cdx.json` | CycloneDX 1.5 SBOM of the crates that target's binary is built from |
-| `SHA256SUMS.txt` | SHA-256 of every archive and SBOM |
+| `SHA256SUMS.txt` | SHA-256 of every archive, SBOM and `install.sh` |
 | `SHA256SUMS.txt.sigstore.json` | keyless Sigstore signature of `SHA256SUMS.txt` (cosign bundle) |
-| `install.sh` | the installer |
+| `install.sh` | the installer (listed in `SHA256SUMS.txt`, so the signature covers it) |
 
-GitHub also stores, for the same files, a SLSA build provenance attestation (archives, SBOMs and `SHA256SUMS.txt`) and a CycloneDX SBOM attestation (each archive bound to its SBOM). All signatures come from short-lived Sigstore certificates issued to the `release.yml` workflow of `Marioiubas/codeproof` running on the release tag; there is no long-lived signing key to steal or rotate.
+GitHub also stores, for the same files, a SLSA build provenance attestation (archives, SBOMs, `install.sh` and `SHA256SUMS.txt`) and a CycloneDX SBOM attestation (each archive bound to its SBOM). All signatures come from short-lived Sigstore certificates issued to the `release.yml` workflow of `Marioiubas/codeproof` running on the release tag; there is no long-lived signing key to steal or rotate.
 
 The steps below use `v0.39.0` and `x86_64-unknown-linux-musl`; substitute your tag and target. Steps 1 and 2 are enough to trust a download; steps 3 to 5 add provenance, the SBOM and an independent rebuild.
 
@@ -45,7 +45,7 @@ Expected output: `Verified OK`. The identity pins the repository, the workflow f
   --certificate-identity-regexp '^https://github\.com/Marioiubas/codeproof/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 ```
 
-The bundle carries the signing certificate and the Rekor transparency-log entry, so the check works offline once cosign has its Sigstore trust root. `install.sh` runs this check automatically when `cosign` is on `PATH`; set `CODEPROOF_REQUIRE_SIGNATURE=1` to make it fail when cosign or the bundle is missing.
+The bundle carries the signing certificate and the Rekor transparency-log entry, so the check works offline once cosign has its Sigstore trust root. `install.sh` runs this check automatically when `cosign` is on `PATH`, and for v0.39.0 and later refuses a release whose bundle is missing; set `CODEPROOF_REQUIRE_SIGNATURE=1` to make it fail when cosign itself is missing. Before piping `install.sh` to a shell, you can check it the same way: download it with `SHA256SUMS.txt` and its bundle, verify the bundle (step 2), then `sha256sum --check --ignore-missing SHA256SUMS.txt`.
 
 ## 3. Verify the build provenance (GitHub attestation)
 

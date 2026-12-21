@@ -257,14 +257,19 @@ jobs:
           pattern: archive-*
           merge-multiple: true
 
+      # The installer users pipe to a shell ships among the checksummed,
+      # signed and attested files, not beside them.
+      - name: Add the installer to the release files
+        run: cp scripts/install.sh dist/install.sh
+
       - name: Generate SHA-256 checksums
         working-directory: dist
         run: |
           set -- *.cdx.json
           test "$#" -eq 5
-          sha256sum -- *.tar.gz *.cdx.json > SHA256SUMS.txt
+          sha256sum -- *.tar.gz *.cdx.json install.sh > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          test "$(wc -l < SHA256SUMS.txt)" -eq 10
+          test "$(wc -l < SHA256SUMS.txt)" -eq 11
 
       - name: Verify install script against the built archives
         run: |
@@ -320,6 +325,7 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/*.cdx.json
+            dist/install.sh
             dist/SHA256SUMS.txt
 
       # One SBOM attestation per archive, binding it to that target's SBOM.
@@ -372,5 +378,5 @@ jobs:
             dist/*.cdx.json
             dist/SHA256SUMS.txt
             dist/SHA256SUMS.txt.sigstore.json
-            scripts/install.sh
+            dist/install.sh
           generate_release_notes: true

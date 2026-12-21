@@ -372,13 +372,54 @@ pub fn overall_verdict(checks: &[Check]) -> CheckVerdict {
 }
 
 /// Words that claim proof, which only formal evidence may use.
-const PROOF_WORDS: [&str; 3] = ["proven", "proved", "provably"]; // formal only
+const PROOF_WORDS: [&str; 4] = ["proven", "proved", "provably", "proof"]; // formal only
+
+/// Folds the look-alikes a forger could use to slip past a word match into
+/// plain ASCII: invisible format characters (zero-width spaces and joiners,
+/// soft hyphens, the byte-order mark) are dropped, fullwidth Latin letters
+/// and the Cyrillic and Greek letters that look like Latin ones become their
+/// Latin twins.
+fn fold_lookalikes(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\u{00AD}'
+            | '\u{034F}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{FEFF}' => None,
+            '\u{FF21}'..='\u{FF3A}' => char::from_u32(c as u32 - 0xFF21 + 'A' as u32),
+            '\u{FF41}'..='\u{FF5A}' => char::from_u32(c as u32 - 0xFF41 + 'a' as u32),
+            'а' | 'А' | 'α' | 'Α' => Some('a'),
+            'е' | 'Е' | 'ε' | 'Ε' => Some('e'),
+            'о' | 'О' | 'ο' | 'Ο' => Some('o'),
+            'р' | 'Р' | 'ρ' | 'Ρ' => Some('p'),
+            'ѵ' | 'Ѵ' | 'ν' | 'Ν' => Some('v'),
+            'у' | 'У' | 'γ' => Some('y'),
+            'к' | 'К' | 'κ' | 'Κ' => Some('k'),
+            'і' | 'І' | 'ι' | 'Ι' => Some('i'),
+            'ԁ' => Some('d'),
+            'Ь' | 'ь' => Some('b'),
+            'г' => Some('r'),
+            _ => Some(c),
+        })
+        .collect()
+}
 
 /// Whether `s` claims proof: one of [`PROOF_WORDS`] in any case, as a whole
-/// word (so `unproven` and `provenance` do not count).
+/// word (so `unproven` and `provenance` do not count), after look-alike
+/// letters and invisible characters are folded away.
 pub fn claims_proof(s: &str) -> bool {
-    s.split(|c: char| !c.is_alphanumeric())
+    fold_lookalikes(s)
+        .split(|c: char| !c.is_alphanumeric())
         .any(|w| PROOF_WORDS.iter().any(|p| w.eq_ignore_ascii_case(p)))
+}
+
+/// Whether an attribute key names a claim: `claim` in any case, ignoring
+/// surrounding blanks and look-alike letters.
+fn is_claim_key(k: &str) -> bool {
+    fold_lookalikes(k).trim().eq_ignore_ascii_case("claim")
 }
 
 /// Why a statistical check cannot carry a PASS or INFO: an estimate without `n`,
@@ -401,10 +442,11 @@ pub fn statistical_pass_defects(c: &Check) -> Vec<String> {
 /// Holds every check of a report read from outside to what its evidence
 /// kind may show (v0.39):
 ///
-/// - only a passing `formal` check may claim `proven`. A `claim` attribute
-///   that says it on any other check is removed; on a check that is not
-///   formal the claim was forged, so a PASS or INFO verdict becomes
-///   INCONCLUSIVE;
+/// - only a passing `formal` check may claim proof. On any other check a
+///   `claim` attribute (the key in any case, spacing or look-alike spelling)
+///   that claims proof (in any case or look-alike spelling) is removed; on a
+///   check that is not formal the claim was forged, so a PASS or INFO
+///   verdict becomes INCONCLUSIVE;
 /// - a statistical PASS or INFO needs a complete estimate with a dataset
 ///   digest ([`statistical_pass_defects`]); without one it becomes
 ///   INCONCLUSIVE. A FAIL stays a FAIL: weakening it to INCONCLUSIVE could
@@ -412,8 +454,19 @@ pub fn statistical_pass_defects(c: &Check) -> Vec<String> {
 pub fn enforce_evidence_kinds(r: &mut AcceptanceReport) {
     for c in &mut r.checks {
         let formal_pass = c.kind == EvidenceKind::Formal && c.verdict == CheckVerdict::Pass;
-        if !formal_pass && c.attributes.get("claim").is_some_and(|v| claims_proof(v)) {
-            c.attributes.remove("claim");
+        let claim_keys: Vec<String> = if formal_pass {
+            Vec::new()
+        } else {
+            c.attributes
+                .iter()
+                .filter(|(k, v)| is_claim_key(k) && claims_proof(v))
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        if !claim_keys.is_empty() {
+            for k in &claim_keys {
+                c.attributes.remove(k);
+            }
             if c.kind == EvidenceKind::Formal {
                 c.reasons.push(format!(
                     "evidence kind: a formal check that is {} establishes nothing for all inputs; its claim attribute was removed",

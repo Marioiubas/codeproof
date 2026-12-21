@@ -991,7 +991,13 @@ fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller:
         e.0 += started.elapsed().as_secs_f64();
         e.1 += 1;
     }
-    // API-level failures are still a well-formed exchange.
+    // API-level failures are still a well-formed exchange. Their messages
+    // can quote a path the request resolved to; the server's root is named
+    // `<root>` there, so an error does not tell a client where it lives.
+    let mut resp = resp;
+    if let (Some(root), Some(err)) = (&cfg.root, resp.error.as_mut()) {
+        err.message = hide_root(&err.message, root);
+    }
     let mut r = Reply::json(200, &serde_json::to_value(resp).unwrap_or(Value::Null));
     r.headers.push((
         "Server-Timing",
@@ -1002,6 +1008,43 @@ fn analyse_parsed(parsed: ApiRequest, cfg: &HttpConfig, shared: &Shared, caller:
         ),
     ));
     r
+}
+
+/// Replaces every mention of `root` in `msg` (as configured and as resolved)
+/// with `<root>`. A mention is the root's path followed by a separator, a
+/// non-path character or the end, so a sibling such as `/srv/repo2` keeps
+/// its name.
+#[doc(hidden)]
+pub fn hide_root(msg: &str, root: &Path) -> String {
+    let mut forms: Vec<String> = vec![root.display().to_string()];
+    if let Ok(real) = std::fs::canonicalize(root) {
+        forms.push(real.display().to_string());
+    }
+    forms.retain(|f| f.len() > 1);
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    let mut out = msg.to_string();
+    for form in &forms {
+        let form = form.trim_end_matches(['/', '\\']);
+        if form.is_empty() {
+            continue;
+        }
+        let mut next = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(form) {
+            let after = &rest[i + form.len()..];
+            let bounded = after
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
+            next.push_str(&rest[..i]);
+            next.push_str(if bounded { "<root>" } else { form });
+            rest = after;
+        }
+        next.push_str(rest);
+        out = next;
+    }
+    out
 }
 
 /// How long a caller waits past its deadline for the worker to stop.

@@ -276,21 +276,52 @@ fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
 
 /// A signing key that another user can write could be swapped for theirs, so
 /// CodeProof would sign with a key it does not control. Like OpenSSH, refuse
-/// one that is group- or world-writable (Unix).
+/// (on Unix) a key that:
+///
+/// - is group- or world-writable;
+/// - is owned by another user (other than root), who could change it;
+/// - sits in a directory that is group- or world-writable without the sticky
+///   bit, where another user could replace the file itself.
+///
+/// The check reads the key's metadata once, following links like the read
+/// that follows; a key swapped between the two is outside what it covers.
 fn refuse_replaceable_key(p: &std::path::Path) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(p)
-            .with_context(|| format!("Failed to read {}", p.display()))?
-            .permissions()
-            .mode();
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta =
+            std::fs::metadata(p).with_context(|| format!("Failed to read {}", p.display()))?;
+        let mode = meta.permissions().mode();
         if mode & 0o022 != 0 {
             bail!(
                 "signing key {} is writable by other users (mode {:04o}); run `chmod 600` on it",
                 p.display(),
                 mode & 0o7777
             );
+        }
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me && meta.uid() != 0 {
+            bail!(
+                "signing key {} is owned by another user (uid {}), who could replace it; use a key you own",
+                p.display(),
+                meta.uid()
+            );
+        }
+        let real = std::fs::canonicalize(p)
+            .with_context(|| format!("Failed to resolve {}", p.display()))?;
+        if let Some(dir) = real.parent() {
+            let dm = std::fs::metadata(dir)
+                .with_context(|| format!("Failed to read {}", dir.display()))?;
+            let dmode = dm.permissions().mode();
+            if dmode & 0o022 != 0 && dmode & 0o1000 == 0 {
+                bail!(
+                    "signing key {} is in {}, which other users can write (mode {:04o}) and so could replace the key; move it to a directory only you can write",
+                    p.display(),
+                    dir.display(),
+                    dmode & 0o7777
+                );
+            }
         }
     }
     #[cfg(not(unix))]

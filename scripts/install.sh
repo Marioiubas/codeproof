@@ -7,7 +7,8 @@
 #
 # When cosign is on PATH, the installer also checks the keyless Sigstore
 # signature of SHA256SUMS.txt (SHA256SUMS.txt.sigstore.json, published from
-# v0.39.0 on) against this repository's release workflow for the tag.
+# v0.39.0 on) against this repository's release workflow for the tag; for
+# v0.39.0 and later a missing signature is an error, not a skipped check.
 # See docs/RELEASE_VERIFICATION.md for the full set of checks.
 #
 # Environment overrides:
@@ -78,6 +79,16 @@ fetch "$BASE/$ARCHIVE" "$tmp/$ARCHIVE" || die "download failed: $BASE/$ARCHIVE"
 fetch "$BASE/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt" || die "download failed: $BASE/SHA256SUMS.txt"
 
 require_sig="${CODEPROOF_REQUIRE_SIGNATURE:-0}"
+# Releases from v0.39.0 on are signed: a missing bundle there means the
+# download was tampered with (or a mirror dropped it), not an old release.
+signed_release() {
+  v=${VERSION#v}
+  major=${v%%.*}
+  rest=${v#*.}
+  minor=${rest%%.*}
+  case "$major$minor" in *[!0-9]* | "") return 1 ;; esac
+  [ "$major" -gt 0 ] || [ "$minor" -ge 39 ]
+}
 if command -v cosign >/dev/null 2>&1; then
   if fetch "$BASE/SHA256SUMS.txt.sigstore.json" "$tmp/SHA256SUMS.txt.sigstore.json" 2>/dev/null; then
     cosign verify-blob \
@@ -89,6 +100,8 @@ if command -v cosign >/dev/null 2>&1; then
     say "signature of SHA256SUMS.txt verified (cosign)"
   elif [ "$require_sig" = "1" ]; then
     die "no SHA256SUMS.txt.sigstore.json for $VERSION (signed releases start at v0.39.0)"
+  elif signed_release; then
+    die "no SHA256SUMS.txt.sigstore.json for $VERSION, which is a signed release; refusing to install it unverified"
   else
     say "note: no signature bundle for $VERSION; checked the SHA-256 only"
   fi

@@ -31,7 +31,7 @@ CodeProof is an acceptance layer. It decides whether a change is accepted, and r
 
 ## 3. The threat model
 
-[THREAT_MODEL.md](THREAT_MODEL.md) states each security claim and cites the tests that check it. `tests/v390_security_tests.rs` fails CI when a claim cites no test or when a cited test is removed or renamed. A useful way to review is to take each claim, read its tests, and look for an input the tests do not cover.
+[THREAT_MODEL.md](THREAT_MODEL.md) states each security claim and cites the tests that check it. `tests/v390_security_tests.rs` fails CI when a claim cites no test or when a cited test is removed, renamed, ignored or compiled out, and the suite-growth job checks each citation against the tests cargo actually runs. A useful way to review is to take each claim, read its tests, and look for an input the tests do not cover.
 
 Claims marked `Untested:` describe scope or assumptions, not mechanisms. Each `*Residual:*` note is a known limitation; findings that restate one are already known.
 

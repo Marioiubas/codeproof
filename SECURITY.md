@@ -10,7 +10,7 @@
 
 - **HTTP contracts**: Restricted to loopback hosts by default (`--allow-remote-contracts` required for non-loopback targets) with 1 MiB bounded response reads.
 - **SQLite contracts**: Canonicalizes `--db-path` inside the workspace root (rejecting `..` and symlink escapes) and executes `sqlite3 -safe -readonly -json` directly without shell interpolation.
-- **Proof attestation**: Unsigned artifacts record `unsigned_sha256_integrity_only`; pass `--sign-key <PRIV.pem>` and `check-proof --verify-key <PUB.pem>` for OpenSSL Ed25519 authenticity verification. `codeproof keygen` creates the private key owner-only (`0600`) and never overwrites one; a signing key that other users can write is refused.
+- **Proof attestation**: Unsigned artifacts record `unsigned_sha256_integrity_only`; pass `--sign-key <PRIV.pem>` and `check-proof --verify-key <PUB.pem>` for OpenSSL Ed25519 authenticity verification. `codeproof keygen` creates the private key owner-only (`0600` on Unix) and never overwrites a key; on Unix a signing key that other users can write or replace (another owner, or a directory others can write) is refused. Release checksums, and `install.sh` with them, are signed keylessly; see [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md).
 
 ## MCP Server Containment
 

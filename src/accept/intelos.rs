@@ -116,14 +116,16 @@ impl Envelope {
             {
                 let kind = e.get("kind").and_then(Value::as_str).unwrap_or_default();
                 let claim = e.get("claim").and_then(Value::as_str).unwrap_or_default();
-                if claim == "proven" && kind != "formal" {
+                let status = e.get("status").and_then(Value::as_str).unwrap_or_default();
+                if crate::accept::evidence::claims_proof(claim)
+                    && !(kind == "formal" && status == "pass")
+                {
                     bail!(
-                        "evidence {} is {kind}, and only formal evidence may claim `proven`",
+                        "evidence {} is {kind} with status {status:?}; only formal evidence may claim `proven`, and only when it passes",
                         e["id"]
                     );
                 }
-                if kind == "statistical" && e.get("status").and_then(Value::as_str) == Some("pass")
-                {
+                if kind == "statistical" && matches!(status, "pass" | "info") {
                     let est = e.get("estimate");
                     let complete = est.is_some_and(|x| {
                         x.get("n").and_then(Value::as_u64).is_some_and(|n| n > 0)
@@ -137,12 +139,12 @@ impl Envelope {
                     });
                     if !complete {
                         bail!(
-                            "statistical evidence {} passes without n, an interval, a method and a dataset digest",
+                            "statistical evidence {} is {status} without n, an interval, a method and a dataset digest",
                             e["id"]
                         );
                     }
                     if let Some(why) = estimate_defect(est.unwrap_or(&Value::Null)) {
-                        bail!("statistical evidence {} passes with {why}", e["id"]);
+                        bail!("statistical evidence {} is {status} with {why}", e["id"]);
                     }
                 }
             }
