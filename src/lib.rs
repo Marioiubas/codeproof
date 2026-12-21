@@ -67,6 +67,8 @@ pub mod cache;
 #[doc(hidden)]
 pub mod compare;
 #[doc(hidden)]
+pub mod confined;
+#[doc(hidden)]
 pub mod contracts;
 #[doc(hidden)]
 pub mod dataflow;
@@ -82,6 +84,8 @@ pub mod exec;
 pub mod git;
 #[doc(hidden)]
 pub mod git_diff;
+#[doc(hidden)]
+pub mod interrupt;
 #[doc(hidden)]
 pub mod language;
 #[doc(hidden)]

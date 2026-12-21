@@ -84,7 +84,6 @@ pub fn run_command_keeping_workspace(
 
     let timeout = timeout_override.unwrap_or(policy.timeout);
     let max_bytes = policy.max_output_bytes.max(1024);
-    let start = Instant::now();
 
     let mut container_cleanup: Option<(&'static str, String)> = None;
     let mut isolated_workspace: Option<IsolatedWorkspace> = None;
@@ -142,6 +141,9 @@ pub fn run_command_keeping_workspace(
             .as_ref()
             .context("ExecutionMode::Isolated missing ContainerIsolationConfig")?;
         let rt = probe_container_runtime(cfg.runtime)?;
+        // Containers a killed CodeProof could not remove (see
+        // docs/ISOLATED_EXECUTION.md): once per process.
+        crate::exec::sweep_stale_containers(rt);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -169,7 +171,12 @@ pub fn run_command_keeping_workspace(
         isolated_workspace = Some(ws);
         container_cleanup = Some((rt.binary(), container_name));
         let mut c = Command::new(rt.binary());
-        c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Stdin is a pipe held open until the run ends: see
+        // `crate::exec::CONTAINER_WRAPPER`.
+        c.args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         c
     } else {
         let mut c = shell_command(command);
@@ -190,18 +197,32 @@ pub fn run_command_keeping_workspace(
         cmd.process_group(0);
     }
 
-    // The deadline runs from the spawn: copying or staging a workspace
-    // before it must not eat into the command's time.
+    // Undone if CodeProof is interrupted (SIGINT, SIGTERM) while the
+    // command runs: see `crate::interrupt`.
+    let _container_registration = container_cleanup.as_ref().map(|(bin, name)| {
+        crate::interrupt::register(crate::interrupt::Cleanup::Container {
+            runtime: (*bin).to_string(),
+            name: name.clone(),
+        })
+    });
+
+    // The deadline, and the reported duration, run from the spawn: copying
+    // or staging a workspace before it must not count as the command's time.
     let spawned_at = Instant::now();
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Failed to spawn test command: {command}"))?;
+    #[cfg(unix)]
+    let _group_registration =
+        crate::interrupt::register(crate::interrupt::Cleanup::ProcessGroup(child.id() as i32));
     // The Windows counterpart of the process group: every process the
     // command starts joins this job, and the whole job is killed below.
     #[cfg(windows)]
     let job = win_job::Job::new().filter(|j| j.assign(&child));
 
     let child_pid = child.id();
+    // Held, never written, until the run is over (isolated mode only).
+    let container_stdin = child.stdin.take();
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -216,7 +237,11 @@ pub fn run_command_keeping_workspace(
 
     let wait_res = child
         .wait_timeout(wait_for)
-        .with_context(|| format!("Failed waiting on test command: {command}"))?;
+        .with_context(|| format!("Failed waiting on test command: {command}"));
+    // Interrupted: the command was killed by the cleanup, which ends the
+    // process; report nothing about the run meanwhile.
+    crate::interrupt::park_if_interrupted();
+    let wait_res = wait_res?;
 
     let (mut timed_out, exit_code) = match wait_res {
         Some(status) => (false, status.code().unwrap_or(1)),
@@ -236,6 +261,7 @@ pub fn run_command_keeping_workspace(
         job.kill();
     }
     let _ = child_pid;
+    drop(container_stdin);
     // `--rm` removes a container that exits; one whose client was killed
     // (timeout) or that is still being torn down is removed here, before
     // its workspace copy is deleted.
@@ -276,7 +302,17 @@ pub fn run_command_keeping_workspace(
         exit_code = outcome.exit_code;
         broker_evidence = outcome.evidence_digest;
     }
-    let duration_ms = start.elapsed().as_millis() as u64;
+    // `docker run` / `podman run` exit 125 when the runtime itself fails
+    // (an invalid mount, a missing image, a daemon error): the command
+    // never ran, which is an execution error, not a failing test. (A test
+    // command that itself exits 125 is reported the same way: never a pass.)
+    if isolated_workspace.is_some() && !timed_out && exit_code == 125 {
+        anyhow::bail!(
+            "The container runtime could not run the command (exit 125): {}",
+            redact_secrets(&tail_lines(&stderr, 12))
+        );
+    }
+    let duration_ms = spawned_at.elapsed().as_millis() as u64;
     let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
 
     Ok((

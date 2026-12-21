@@ -9,6 +9,13 @@
 #   scripts/test-shards.sh check N DIR      DIR holds shard-1.txt .. shard-N.txt,
 #                                           as `run` recorded them: fail unless
 #                                           every target is in exactly one
+#   scripts/test-shards.sh check-os N DIR OS...
+#                                           DIR holds the CI artifacts
+#                                           test-shard-OS-K/shard-K.txt: run
+#                                           `check` for every OS named, and
+#                                           fail if one is missing (an OS
+#                                           whose jobs all failed to upload)
+#                                           or DIR holds an OS not named
 #
 # Targets: `unit` (the library's and binaries' unit tests), `doc` (doc tests)
 # and `test:NAME` for each integration test (tests/NAME.rs or
@@ -100,8 +107,35 @@ case "$cmd" in
     [ -z "$extra" ] || { echo "shards ran unknown targets: $extra" >&2; exit 1; }
     echo "$(wc -l <"$ran" | tr -d ' ') targets, each in exactly one of $n shards"
     ;;
+  check-os)
+    n=${2:?N}
+    dir=${3:?DIR}
+    shift 3
+    [ "$#" -gt 0 ] || { echo "check-os: name the expected OSes" >&2; exit 2; }
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    status=0
+    found=$(find "$dir" -mindepth 1 -maxdepth 1 -type d -name 'test-shard-*' |
+      sed -E 's|^.*/test-shard-(.*)-[0-9]+$|\1|' | LC_ALL=C sort -u)
+    for os in $found; do
+      case " $* " in
+        *" $os "*) ;;
+        *) echo "$os: shard lists from an OS that is not expected (update EXPECTED_OS)" >&2; status=1 ;;
+      esac
+    done
+    for os in "$@"; do
+      mkdir -p "$work/$os"
+      for k in $(seq 1 "$n"); do
+        f="$dir/test-shard-$os-$k/shard-$k.txt"
+        if [ -f "$f" ]; then cp "$f" "$work/$os/"; fi
+      done
+      echo "$os:"
+      "$0" check "$n" "$work/$os" || status=1
+    done
+    exit "$status"
+    ;;
   *)
-    echo "usage: $0 targets | list K N | run K N [FILE] | check N DIR" >&2
+    echo "usage: $0 targets | list K N | run K N [FILE] | check N DIR | check-os N DIR OS..." >&2
     exit 2
     ;;
 esac

@@ -652,6 +652,10 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
+    // SIGINT/SIGTERM kill a running test command's process group, remove
+    // its container and workspace copy, then end the process with the
+    // signal (docs/ISOLATED_EXECUTION.md).
+    codeproof::interrupt::install();
     // Every command may walk repository syntax trees (verify, discover,
     // mutate, api, mcp): run it on the analysis stack.
     let outcome = std::thread::Builder::new()
@@ -668,6 +672,9 @@ fn main() -> ExitCode {
                 ))
             })
         });
+    // Interrupted: an error caused by the cleanup (a removed copy) is not
+    // reported; the cleanup ends the process with the signal.
+    codeproof::interrupt::park_if_interrupted();
     match outcome {
         Ok(code) => code,
         Err(err) => {

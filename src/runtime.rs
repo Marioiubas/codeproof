@@ -94,7 +94,58 @@ struct IstanbulFileEntry {
     l: BTreeMap<String, u64>,
 }
 
+thread_local! {
+    /// Further roots that coverage paths are reported under while coverage
+    /// from an isolated run is parsed: the container's workdir mount
+    /// (`/workspace`) and the host path of the workspace copy. Set only for
+    /// the duration of [`with_coverage_roots`].
+    static COVERAGE_ROOTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with `roots` as further roots for [`normalize_coverage_path`]:
+/// a reported path under one of them (at a component boundary) is made
+/// relative to it, like a path under the repository root.
+pub fn with_coverage_roots<T>(roots: &[String], f: impl FnOnce() -> T) -> T {
+    struct Restore(Vec<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = std::mem::take(&mut self.0);
+            COVERAGE_ROOTS.with(|r| *r.borrow_mut() = prev);
+        }
+    }
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|r| r.replace('\\', "/").trim_end_matches('/').to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let prev = COVERAGE_ROOTS.with(|r| std::mem::replace(&mut *r.borrow_mut(), roots));
+    let _restore = Restore(prev);
+    f()
+}
+
+/// The roots an isolated run's coverage paths can be reported under: the
+/// container's workdir mount and the copy's host path (as given and
+/// canonical).
+fn isolated_coverage_roots(policy: &ExecutionPolicy, copy: Option<&Path>) -> Vec<String> {
+    let mut roots = Vec::new();
+    if policy.mode == crate::model::ExecutionMode::Isolated
+        && let Some(cfg) = policy.isolation.as_ref()
+    {
+        roots.push(cfg.workdir_mount.clone());
+    }
+    if let Some(c) = copy {
+        roots.push(c.to_string_lossy().into_owned());
+        if let Ok(canon) = crate::paths::canonicalize(c) {
+            roots.push(canon.to_string_lossy().into_owned());
+        }
+    }
+    roots
+}
+
 /// Normalizes a reported coverage path against `root` into a POSIX-style relative path.
+///
+/// Within [`with_coverage_roots`], a path under one of those roots is made
+/// relative to it as well (isolated runs report `/workspace/src/a.py`).
 pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
     let trimmed_raw = raw.trim();
     let candidate = if Path::new(trimmed_raw).is_absolute()
@@ -146,6 +197,12 @@ pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
         )
     {
         normalized = rel;
+    }
+    if normalized.starts_with('/') {
+        let extra = COVERAGE_ROOTS.with(|r| r.borrow().clone());
+        if let Some(rest) = extra.iter().find_map(|r| under(&normalized, r)) {
+            normalized = rest.to_string();
+        }
     }
     while let Some(stripped) = normalized.strip_prefix("./") {
         normalized = stripped.to_string();
@@ -211,12 +268,19 @@ pub fn collect_runtime_coverage(
         let Some(ws) = workspace else {
             return load_runtime_coverage(root, &cov_rel);
         };
-        // Paths in the output are relative to the copy (or the container's
-        // workdir); load against the copy, then name the report by where it
+        // The output is read from the copy, which the container could
+        // write: never through a link, only a regular file, of bounded size
+        // (`crate::confined`). Paths in it are under the container's
+        // workdir (`/workspace/src/a.py`), the copy, or relative; they are
+        // mapped back onto the repository, and source files are read from
+        // the repository, not the copy. The report is named by where it
         // would be in the tree, as the copy is deleted.
-        let mut loaded = load_runtime_coverage(ws.path(), &cov_rel)?;
-        let in_copy = ws.path().join(&cov_rel).display().to_string();
-        if loaded.summary.report_path == in_copy {
+        let in_copy = ws.path().join(&cov_rel);
+        let roots = isolated_coverage_roots(policy, Some(ws.path()));
+        let mut loaded = with_coverage_roots(&roots, || {
+            load_coverage_from(root, &in_copy, Some(ws.path()))
+        })?;
+        if loaded.summary.report_path == in_copy.display().to_string() {
             loaded.summary.report_path = root.join(&cov_rel).display().to_string();
         }
         return Ok(loaded);
@@ -265,6 +329,9 @@ fn collect_node_per_test_v8_coverage(
 
     let mut all_v8_docs: Vec<String> = Vec::new();
     let mut edges: Vec<ExecutionEdge> = Vec::new();
+    // In isolated mode the scripts' URLs are under the container's workdir.
+    let isolated = policy.mode == crate::model::ExecutionMode::Isolated;
+    let roots = isolated_coverage_roots(policy, None);
 
     for tc in node_tests {
         let cov_dir = tempfile::tempdir().context("Failed to create temp NODE_V8_COVERAGE dir")?;
@@ -316,7 +383,14 @@ fn collect_node_per_test_v8_coverage(
             .collect();
         entries.sort();
         for p in entries {
-            if let Ok(raw) = fs::read_to_string(&p) {
+            if isolated {
+                // Mounted into the container: read back confined.
+                test_docs.push(crate::confined::read_confined_to_string(
+                    cov_dir.path(),
+                    &p,
+                    crate::confined::MAX_COVERAGE_BYTES,
+                )?);
+            } else if let Ok(raw) = fs::read_to_string(&p) {
                 test_docs.push(raw);
             }
         }
@@ -325,7 +399,9 @@ fn collect_node_per_test_v8_coverage(
         }
 
         let refs: Vec<&str> = test_docs.iter().map(|s| s.as_str()).collect();
-        let per_test_summary = parse_v8_coverage_json(root, cov_dir.path(), &refs)?;
+        let per_test_summary = with_coverage_roots(&roots, || {
+            parse_v8_coverage_json(root, cov_dir.path(), &refs)
+        })?;
         let req_ids: Vec<String> = if tc.requirement_ids.is_empty() {
             vec![String::new()]
         } else {
@@ -358,7 +434,9 @@ fn collect_node_per_test_v8_coverage(
     }
 
     let doc_refs: Vec<&str> = all_v8_docs.iter().map(|s| s.as_str()).collect();
-    let mut summary = parse_v8_coverage_json(root, Path::new("auto:node_v8_per_test"), &doc_refs)?;
+    let mut summary = with_coverage_roots(&roots, || {
+        parse_v8_coverage_json(root, Path::new("auto:node_v8_per_test"), &doc_refs)
+    })?;
     summary.source_format = "node_v8_per_test".to_string();
     summary.report_path = "auto:node_v8_per_test".to_string();
     summary.attribution = CoverageAttribution::PerTest;
@@ -396,7 +474,34 @@ pub fn load_runtime_coverage(root: &Path, path: &Path) -> Result<LoadedRuntimeCo
     } else {
         root.join(path)
     };
-    if resolved.is_dir() {
+    load_coverage_from(root, &resolved, None)
+}
+
+/// Loads the coverage at `resolved`, with paths in it relative to `root`.
+/// With `confine`, `resolved` was written by an untrusted run in that
+/// directory: it must lie inside it, and every file is read with
+/// [`crate::confined::read_confined`] (no links, regular files only, at
+/// most [`crate::confined::MAX_COVERAGE_BYTES`] each).
+fn load_coverage_from(
+    root: &Path,
+    resolved: &Path,
+    confine: Option<&Path>,
+) -> Result<LoadedRuntimeCoverage> {
+    let read = |p: &Path| -> Result<String> {
+        match confine {
+            Some(c) => {
+                crate::confined::read_confined_to_string(c, p, crate::confined::MAX_COVERAGE_BYTES)
+            }
+            None => fs::read_to_string(p)
+                .with_context(|| format!("Failed to read coverage report {}", p.display())),
+        }
+    };
+    let is_dir = match confine {
+        Some(c) => crate::confined::is_confined_dir(c, resolved),
+        None => resolved.is_dir(),
+    };
+    let resolved = resolved.to_path_buf();
+    if is_dir {
         let mut json_docs = Vec::new();
         let mut entries: Vec<_> = fs::read_dir(&resolved)
             .with_context(|| format!("Failed to read coverage directory {}", resolved.display()))?
@@ -406,7 +511,9 @@ pub fn load_runtime_coverage(root: &Path, path: &Path) -> Result<LoadedRuntimeCo
             .collect();
         entries.sort();
         for entry in entries {
-            if let Ok(raw) = fs::read_to_string(&entry) {
+            if confine.is_some() {
+                json_docs.push(read(&entry)?);
+            } else if let Ok(raw) = fs::read_to_string(&entry) {
                 json_docs.push(raw);
             }
         }
@@ -418,8 +525,7 @@ pub fn load_runtime_coverage(root: &Path, path: &Path) -> Result<LoadedRuntimeCo
         });
     }
 
-    let content = fs::read_to_string(&resolved)
-        .with_context(|| format!("Failed to read coverage report {}", resolved.display()))?;
+    let content = read(&resolved)?;
     let trimmed = content.trim_start();
     if trimmed.starts_with('{') {
         if let Ok(per_test_doc) = serde_json::from_str::<PerTestCoverageDocument>(trimmed)

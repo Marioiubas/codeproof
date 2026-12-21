@@ -385,6 +385,11 @@ fn execute_uncached_mutants(
     mutants: Vec<Mutant>,
 ) -> Result<(Vec<MutantResult>, usize)> {
     let workspace = TempDir::new().context("Failed to create temporary mutation workspace")?;
+    // Removed if CodeProof is interrupted (SIGINT, SIGTERM) mid-run; the
+    // workers' test commands are killed by the runner's own registration.
+    let _cleanup = crate::interrupt::register(crate::interrupt::Cleanup::Tree(
+        workspace.path().to_path_buf(),
+    ));
     let worker_count = resolve_worker_jobs(requested_jobs)
         .min(mutants.len())
         .max(1);

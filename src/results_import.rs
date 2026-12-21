@@ -117,9 +117,21 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
                 continue;
             }
         }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            out.refused.push(format!("{rel_s}: not UTF-8 text"));
-            continue;
+        // The walk never follows links; the read does not either (at any
+        // component), takes only a regular file, and is capped: in isolated
+        // mode the container wrote this tree (`crate::confined`).
+        let text = match crate::confined::read_confined(root, entry.path(), MAX_RESULTS_BYTES)
+            .map(String::from_utf8)
+        {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) => {
+                out.refused.push(format!("{rel_s}: not UTF-8 text"));
+                continue;
+            }
+            Err(e) => {
+                out.refused.push(format!("{rel_s}: unreadable ({e:#})"));
+                continue;
+            }
         };
         read += 1;
         match parse(&text) {

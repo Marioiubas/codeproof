@@ -126,26 +126,36 @@ fn isolated_run_args_mount_the_copy_and_never_the_original_tree() {
         )
         .unwrap();
 
-    let mounts = arg_after(&args, "-v", |_| true);
-    let workspace_mount = format!("{}:/workspace", ws.path().display());
+    assert!(
+        arg_after(&args, "-v", |_| true).is_empty(),
+        "bind mounts use --mount"
+    );
+    let mounts = arg_after(&args, "--mount", |_| true);
+    let workspace_mount = format!("type=bind,source={},target=/workspace", ws.path().display());
     assert!(
         mounts.contains(&workspace_mount.as_str()),
         "the copy is the workspace: {mounts:?}"
     );
     let original = src.path().to_string_lossy().into_owned();
     for m in &mounts {
-        let host = m.rsplit_once(":/").map_or(*m, |(h, _)| h);
-        let host = host.strip_suffix(":ro").unwrap_or(host);
+        let host = m
+            .strip_prefix("type=bind,source=")
+            .and_then(|r| r.split_once(",target="))
+            .map_or(*m, |(h, _)| h);
         if host.starts_with(&original) {
             assert!(
-                m.ends_with(":/workspace/.git:ro"),
+                m.ends_with(",target=/workspace/.git,readonly"),
                 "only the original .git may be mounted, read-only: {m}"
             );
         }
     }
     assert!(
         mounts.contains(
-            &format!("{}:/workspace/.git:ro", src.path().join(".git").display()).as_str()
+            &format!(
+                "type=bind,source={},target=/workspace/.git,readonly",
+                src.path().join(".git").display()
+            )
+            .as_str()
         ),
         "{mounts:?}"
     );
@@ -171,7 +181,13 @@ fn isolated_run_args_mount_the_copy_and_never_the_original_tree() {
         "{envs:?}"
     );
     assert!(
-        mounts.contains(&format!("{}:/codeproof-env/1", out_dir.path().display()).as_str()),
+        mounts.contains(
+            &format!(
+                "type=bind,source={},target=/codeproof-env/1",
+                out_dir.path().display()
+            )
+            .as_str()
+        ),
         "{mounts:?}"
     );
     // Hardening is unchanged.
@@ -180,8 +196,21 @@ fn isolated_run_args_mount_the_copy_and_never_the_original_tree() {
     }
     assert_eq!(arg_after(&args, "--network", |_| true), vec!["none"]);
     assert_eq!(arg_after(&args, "--cap-drop", |_| true), vec!["ALL"]);
-    assert_eq!(args.iter().rev().nth(3).unwrap(), "alpine:3.20");
-    assert_eq!(args.iter().rev().nth(4).unwrap(), "--");
+    // The command runs under the watchdog that ends the container with its
+    // client, as `$1` of the wrapper, never interpolated into it.
+    assert_eq!(
+        args[args.len() - 7..],
+        [
+            "--",
+            "alpine:3.20",
+            "sh",
+            "-c",
+            codeproof::exec::CONTAINER_WRAPPER,
+            "sh",
+            "true"
+        ]
+    );
+    assert!(args.iter().any(|a| a == "--interactive"), "{args:?}");
 
     // The copy is removed with the workspace, and the original is intact.
     let copy_root = ws.path().parent().unwrap().to_path_buf();
@@ -388,8 +417,10 @@ esac
 printf '%s\n' "$@" > "$FAKE_DOCKER_LOG"
 src=""; prev=""; cmd=""
 for a in "$@"; do
-  if [ "$prev" = "-v" ]; then
-    case "$a" in *:/workspace) src="${a%:/workspace}" ;; esac
+  if [ "$prev" = "--mount" ]; then
+    case "$a" in
+      type=bind,source=*,target=/workspace) src="${a#type=bind,source=}"; src="${src%,target=/workspace}" ;;
+    esac
   fi
   prev="$a"; cmd="$a"
 done
@@ -473,7 +504,7 @@ fn an_isolated_run_writes_only_to_its_copy_and_the_copy_is_removed() {
     assert!(
         !args
             .lines()
-            .any(|a| a == format!("{}:/workspace", root.display())),
+            .any(|a| a.contains(&format!("source={},", root.display()))),
         "the original tree was mounted: {args}"
     );
 
@@ -615,6 +646,102 @@ fn schema_errors(v: &jsonschema::Validator, doc: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Whether `s` is an RFC 3986 URI reference: only unreserved characters,
+/// delimiters and `%XX` escapes (no spaces, backslashes, brackets outside an
+/// IP literal or stray `%`), and a `:` before the first `/`, `?` or `#` only
+/// after a valid scheme. The vendored SARIF schema is draft-04, whose
+/// validator does not check `format: uri-reference`, so this does.
+fn is_uri_reference(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'%' {
+            if i + 2 >= b.len() {
+                return false;
+            }
+            if !(b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit()) {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        let ok = c.is_ascii_alphanumeric() || b"-._~:/?#@!$&'()*+,;=".contains(&c);
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    let first = s.split(['/', '?', '#']).next().unwrap_or("");
+    match first.split_once(':') {
+        None => true,
+        Some((scheme, _)) => {
+            let sb = scheme.as_bytes();
+            !sb.is_empty()
+                && sb[0].is_ascii_alphabetic()
+                && sb
+                    .iter()
+                    .all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(c))
+                // A one-letter "scheme" is a Windows drive (`C:x`), not a URI.
+                && sb.len() > 1
+        }
+    }
+}
+
+/// What the schema cannot check: every `artifactLocation.uri` is a URI
+/// reference, and every `ruleIndex` names a rule of its run whose id is
+/// the result's `ruleId`.
+fn sarif_semantic_errors(doc: &Value) -> Vec<String> {
+    fn uris(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(Value::String(u)) = m.get("artifactLocation").and_then(|a| a.get("uri"))
+                {
+                    out.push(u.clone());
+                }
+                for x in m.values() {
+                    uris(x, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| uris(x, out)),
+            _ => {}
+        }
+    }
+    let mut errors = Vec::new();
+    let mut all = Vec::new();
+    uris(doc, &mut all);
+    for u in all {
+        if !is_uri_reference(&u) {
+            errors.push(format!("artifactLocation.uri {u:?} is not a URI reference"));
+        }
+    }
+    for (r, run) in doc["runs"].as_array().into_iter().flatten().enumerate() {
+        let rules = run["tool"]["driver"]["rules"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for (k, res) in run["results"].as_array().into_iter().flatten().enumerate() {
+            let Some(idx) = res.get("ruleIndex") else {
+                continue;
+            };
+            match idx.as_u64().and_then(|i| rules.get(i as usize)) {
+                None => errors.push(format!(
+                    "runs[{r}].results[{k}].ruleIndex {idx} is not below {}",
+                    rules.len()
+                )),
+                Some(rule) if res.get("ruleId").is_some_and(|id| *id != rule["id"]) => {
+                    errors.push(format!(
+                        "runs[{r}].results[{k}].ruleIndex {idx} is rule {}, not {}",
+                        rule["id"], res["ruleId"]
+                    ))
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    errors
+}
+
 /// A project with something for every part of the SARIF output: findings
 /// of several rules and severities, requirement links, a failing test run
 /// and a file that cannot be analysed.
@@ -696,6 +823,11 @@ fn verify_and_scan_sarif_validate_against_the_sarif_2_1_0_schema() {
         assert!(
             errors.is_empty(),
             "{what} SARIF breaks the 2.1.0 schema: {errors:#?}"
+        );
+        let errors = sarif_semantic_errors(doc);
+        assert!(
+            errors.is_empty(),
+            "{what} SARIF has invalid URIs or rule indexes: {errors:#?}"
         );
         assert_eq!(doc["version"], "2.1.0");
     }
@@ -1065,4 +1197,767 @@ fn every_test_target_runs_in_exactly_one_shard() {
     let o = shards(&["check", "3", &b.to_string_lossy()]);
     assert!(!o.status.success(), "a target in no shard was accepted");
     assert!(String::from_utf8_lossy(&o.stderr).contains(first_of_third));
+}
+
+// @req(CP-66)
+#[test]
+fn the_sarif_uri_and_rule_index_checks_reject_invalid_documents() {
+    // Positive control for `sarif_semantic_errors`: what the draft-04
+    // schema validator lets through is caught here.
+    let doc = |uri: &str, rule_index: Value| {
+        serde_json::json!({
+            "version": "2.1.0",
+            "runs": [{
+                "tool": {"driver": {"name": "x", "rules": [{"id": "R1"}, {"id": "R2"}]}},
+                "results": [{
+                    "ruleId": "R2", "ruleIndex": rule_index, "message": {"text": "m"},
+                    "locations": [{"physicalLocation": {
+                        "artifactLocation": {"uri": uri, "uriBaseId": "SRCROOT"},
+                        "region": {"startLine": 1}
+                    }}]
+                }]
+            }]
+        })
+    };
+    assert!(sarif_semantic_errors(&doc("src/a%20b.rs", 1.into())).is_empty());
+    for (what, d) in [
+        ("raw space", doc("a b.rs", 1.into())),
+        ("backslash path", doc("C:\\x", 1.into())),
+        ("stray %", doc("a%zz", 1.into())),
+        ("trailing %", doc("a%2", 1.into())),
+        ("angle brackets", doc("<a>", 1.into())),
+        ("drive letter", doc("C:/x.rs", 1.into())),
+        ("ruleIndex out of range", doc("src/a.rs", 99.into())),
+        ("ruleIndex of another rule", doc("src/a.rs", 0.into())),
+    ] {
+        assert!(
+            !sarif_semantic_errors(&d).is_empty(),
+            "accepted an invalid document: {what}"
+        );
+    }
+    for ok in ["src/a.rs", "a%2Fb", "file:///tmp/x", "", "./a", "a?b#c"] {
+        assert!(is_uri_reference(ok), "{ok}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Isolated mode: review findings (privacy of the copy, interruption, links
+// in outputs, mounts, read-only trees, coverage paths).
+
+/// A `docker` stand-in like [`FAKE_DOCKER`], which also logs `rm` calls to
+/// `$FAKE_DOCKER_RM_LOG`, fails `ps` (so the stale-container sweep finds
+/// nothing), and with `$FAKE_DOCKER_EXIT` set exits with that code on `run`
+/// instead of running the command, as the runtime does when it cannot
+/// start a container.
+#[cfg(unix)]
+const FAKE_DOCKER_LOGGING: &str = r#"#!/bin/sh
+case "$1" in
+  info) exit 0 ;;
+  rm) [ -n "$FAKE_DOCKER_RM_LOG" ] && echo "$*" >> "$FAKE_DOCKER_RM_LOG"; exit 0 ;;
+  run) shift ;;
+  *) exit 2 ;;
+esac
+if [ -n "$FAKE_DOCKER_EXIT" ]; then
+  echo "docker: Error response from daemon: invalid mount config" >&2
+  exit "$FAKE_DOCKER_EXIT"
+fi
+src=""; prev=""; cmd=""
+for a in "$@"; do
+  if [ "$prev" = "--mount" ]; then
+    case "$a" in
+      type=bind,source=*,target=/workspace) src="${a#type=bind,source=}"; src="${src%,target=/workspace}" ;;
+      type=bind,\"source=*\",target=/workspace) src="${a#type=bind,\"source=}"; src="${src%\",target=/workspace}" ;;
+    esac
+  fi
+  prev="$a"; cmd="$a"
+done
+[ -n "$src" ] || { echo "no /workspace mount" >&2; exit 3; }
+cd "$src" && exec sh -c "$cmd"
+"#;
+
+/// A directory holding an executable `docker` ([`FAKE_DOCKER_LOGGING`]),
+/// and the `PATH` that puts it first.
+#[cfg(unix)]
+fn fake_docker() -> (tempfile::TempDir, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::tempdir().unwrap();
+    std::fs::write(tools.path().join("docker"), FAKE_DOCKER_LOGGING).unwrap();
+    std::fs::set_permissions(
+        tools.path().join("docker"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        tools.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    (tools, path)
+}
+
+#[cfg(unix)]
+fn isolated_verify(root: &Path, path: &str, tmp: &Path) -> Command {
+    let mut c = bin();
+    c.args(["--color", "never", "verify"])
+        .arg(root)
+        .args([
+            "--exec-mode",
+            "isolated",
+            "--container-image",
+            "alpine:3.20",
+            "--container-runtime",
+            "docker",
+            "--no-artifact",
+            "--format",
+            "json",
+        ])
+        .env("PATH", path)
+        .env("TMPDIR", tmp);
+    c
+}
+
+/// Whether process `pid` has exited (a zombie counts as exited).
+#[cfg(unix)]
+fn process_exited(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks existence.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return true;
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(") ").map(|(_, r)| r.starts_with('Z')))
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn wait_for_file(p: &Path, child: &mut std::process::Child) -> String {
+    let start = Instant::now();
+    loop {
+        if let Ok(s) = std::fs::read_to_string(p)
+            && s.ends_with('\n')
+        {
+            return s;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!(
+                "codeproof exited ({status}) before {} appeared",
+                p.display()
+            );
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "{} never appeared",
+            p.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn assert_exits_soon(pid: i32, what: &str) {
+    let start = Instant::now();
+    while !process_exited(pid) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{what} (pid {pid}) outlived the interrupted codeproof"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn the_isolated_copy_is_private_to_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(src.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(src.path(), "a.txt", "a\n");
+    let parent = tempfile::tempdir().unwrap();
+    let ws = IsolatedWorkspace::copy_of_in(src.path(), parent.path()).unwrap();
+    let dir = ws.path().parent().unwrap();
+    assert_eq!(
+        std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700,
+        "other users can enter the copy's directory"
+    );
+    // The copy itself keeps the source's modes: the 0700 parent is what
+    // keeps other users out.
+    assert_eq!(
+        std::fs::metadata(ws.path()).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn interrupting_an_isolated_run_removes_the_container_and_the_copy() {
+    use std::os::unix::process::ExitStatusExt;
+    let (_tools, path) = fake_docker();
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("tmp");
+    std::fs::create_dir(&scratch).unwrap();
+    let rm_log = tmp.path().join("rm.log");
+    let pid_file = tmp.path().join("pid");
+    let project = tempfile::tempdir().unwrap();
+    write(
+        project.path(),
+        "codeproof.toml",
+        &format!(
+            "[project]\nname = \"sig\"\ntest_command = \"echo $$ > {}; exec sleep 60\"\n",
+            pid_file.display()
+        ),
+    );
+    let mut child = isolated_verify(project.path(), &path, &scratch)
+        .env("FAKE_DOCKER_RM_LOG", &rm_log)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // The fake client execs the command: this pid is the "docker run" client.
+    let client: i32 = wait_for_file(&pid_file, &mut child).trim().parse().unwrap();
+    // SAFETY: plain signal delivery to the child we spawned.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert_exits_soon(client, "the container's client");
+    let rm = std::fs::read_to_string(&rm_log).unwrap_or_default();
+    assert!(
+        rm.lines().any(|l| l.starts_with("rm -f codeproof-")),
+        "the container was not removed: {rm:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&scratch).unwrap().count(),
+        0,
+        "the workspace copy outlived the interrupted run"
+    );
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn interrupting_a_local_run_kills_the_test_command() {
+    use std::os::unix::process::ExitStatusExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("pid");
+    let project = tempfile::tempdir().unwrap();
+    write(
+        project.path(),
+        "codeproof.toml",
+        &format!(
+            "[project]\nname = \"sig\"\ntest_command = \"sleep 60 & echo $! > {}; wait\"\n",
+            pid_file.display()
+        ),
+    );
+    let mut child = bin()
+        .args(["--color", "never", "verify"])
+        .arg(project.path())
+        .arg("--no-artifact")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let sleeper: i32 = wait_for_file(&pid_file, &mut child).trim().parse().unwrap();
+    // SAFETY: plain signal delivery to the child we spawned.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status}");
+    assert_exits_soon(sleeper, "the test command");
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn interrupting_mutate_kills_the_check_and_removes_the_sandbox() {
+    use std::os::unix::process::ExitStatusExt;
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("pid");
+    write(root, "lib.py", "def add(a, b):\n    return a + b\n");
+    write(
+        root,
+        "check.sh",
+        &format!(
+            "if grep -q 'return a + b' lib.py; then exit 0; fi\nsleep 60 &\necho $! > {}\nwait\nexit 1\n",
+            pid_file.display()
+        ),
+    );
+    write(
+        root,
+        "codeproof.toml",
+        "[project]\nname = \"m\"\ntest_command = \"sh check.sh\"\n",
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut child = bin()
+        .args([
+            "mutate",
+            ".",
+            "--no-cache",
+            "--jobs",
+            "1",
+            "--format",
+            "json",
+        ])
+        .current_dir(root)
+        .env("TMPDIR", scratch.path())
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let sleeper: i32 = wait_for_file(&pid_file, &mut child).trim().parse().unwrap();
+    // SAFETY: plain signal delivery to the child we spawned.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    assert_exits_soon(sleeper, "the mutant's check");
+    assert_eq!(
+        std::fs::read_dir(scratch.path()).unwrap().count(),
+        0,
+        "the mutation sandbox outlived the interrupted run"
+    );
+}
+
+// @req(CP-66)
+#[test]
+fn containers_are_labelled_and_only_dead_processes_leftovers_are_swept() {
+    let src = tempfile::tempdir().unwrap();
+    write(src.path(), "a.txt", "a\n");
+    let parent = tempfile::tempdir().unwrap();
+    let ws = IsolatedWorkspace::copy_of_in(src.path(), parent.path()).unwrap();
+    let args = ContainerIsolationConfig::for_image("alpine:3.20")
+        .build_isolated_run_args("codeproof-1-2", "true", &ws, &[], &[])
+        .unwrap();
+    let labels = arg_after(&args, "--label", |_| true);
+    assert!(
+        labels.contains(&format!("org.codeproof.run={}", std::process::id()).as_str()),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.starts_with("org.codeproof.host=")),
+        "{labels:?}"
+    );
+    let me = std::process::id();
+    let names = format!(
+        "codeproof-100-1\ncodeproof-200-2\ncodeproof-{me}-3\nother-100-1\ncodeproof-x-1\ncodeproof-300-\n"
+    );
+    // Process 100 is gone, 200 is alive; this process's own container and
+    // names that are not CodeProof's are never swept.
+    let stale = codeproof::exec::stale_container_names(&names, |pid| pid == 100 || pid == me);
+    assert_eq!(stale, vec!["codeproof-100-1".to_string()]);
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn outputs_are_read_back_without_following_links() {
+    use codeproof::confined::read_confined;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret"), "HOST-SECRET\n").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    write(r, "cov/lcov.info", "SF:a.py\nend_of_record\n");
+    std::os::unix::fs::symlink(outside.path().join("secret"), r.join("link.info")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", r.join("zero.info")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), r.join("dirlink")).unwrap();
+    std::fs::write(r.join("big.info"), vec![b'x'; 2048]).unwrap();
+    let fifo = std::ffi::CString::new(r.join("fifo.info").to_str().unwrap()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+
+    // A normal file is read, by absolute or relative name.
+    assert_eq!(
+        read_confined(r, &r.join("cov/lcov.info"), 1024).unwrap(),
+        b"SF:a.py\nend_of_record\n"
+    );
+    assert!(read_confined(r, Path::new("cov/lcov.info"), 1024).is_ok());
+    for (what, p) in [
+        ("a link to a file outside", r.join("link.info")),
+        ("a link to /dev/zero", r.join("zero.info")),
+        ("a file under a linked directory", r.join("dirlink/secret")),
+        ("a FIFO", r.join("fifo.info")),
+        ("a directory", r.join("cov")),
+        ("a path outside the root", outside.path().join("secret")),
+        ("a path with ..", r.join("cov/../../secret")),
+    ] {
+        let e = read_confined(r, &p, 1024);
+        assert!(e.is_err(), "read {what}");
+    }
+    // Oversized: an error, not a truncated read.
+    let e = read_confined(r, &r.join("big.info"), 1024).unwrap_err();
+    assert!(format!("{e:#}").contains("limit"), "{e:#}");
+    assert_eq!(
+        read_confined(r, &r.join("big.info"), 2048).unwrap().len(),
+        2048
+    );
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn an_isolated_coverage_link_to_a_host_file_is_refused() {
+    let (_tools, path) = fake_docker();
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("tmp");
+    std::fs::create_dir(&scratch).unwrap();
+    let host_only = tmp.path().join("private.lcov");
+    std::fs::write(
+        &host_only,
+        "SF:/host/only/secret.py\nDA:1,1\nend_of_record\n",
+    )
+    .unwrap();
+    for target in [host_only.display().to_string(), "/dev/zero".to_string()] {
+        let project = tempfile::tempdir().unwrap();
+        write(project.path(), "a.py", "def f():\n    return 1\n");
+        write(
+            project.path(),
+            "codeproof.toml",
+            &format!(
+                "[project]\nname = \"s\"\ntest_command = \"echo 1 passed\"\ncoverage_command = \"ln -sf {target} lcov.info\"\ncoverage_path = \"lcov.info\"\n"
+            ),
+        );
+        let o = isolated_verify(project.path(), &path, &scratch)
+            .arg("--collect-coverage")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        assert_eq!(o.status.code(), Some(2), "{target}: {stdout}\n{stderr}");
+        assert!(stderr.contains("refusing to read"), "{target}: {stderr}");
+        assert!(!stdout.contains("secret.py"), "{stdout}");
+    }
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn a_read_only_root_with_git_is_copied_and_a_failed_copy_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = tempfile::tempdir().unwrap();
+    write(src.path(), "a.txt", "a\n");
+    std::fs::create_dir(src.path().join(".git")).unwrap();
+    std::fs::set_permissions(src.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let ws = IsolatedWorkspace::copy_of_in(src.path(), parent.path());
+    std::fs::set_permissions(src.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ws = ws.unwrap();
+    assert!(ws.path().join(".git").is_dir(), "no .git mount point");
+    assert_eq!(
+        std::fs::metadata(ws.path()).unwrap().permissions().mode() & 0o777,
+        0o555,
+        "the copy's root keeps the source's mode"
+    );
+    drop(ws);
+    assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0);
+
+    // A copy that fails leaves nothing behind.
+    let not_a_dir = src.path().join("a.txt");
+    let e = IsolatedWorkspace::copy_of_in(&not_a_dir, parent.path()).unwrap_err();
+    assert!(
+        format!("{e:#}").contains("isolated-mode workspace"),
+        "{e:#}"
+    );
+    assert_eq!(
+        std::fs::read_dir(parent.path()).unwrap().count(),
+        0,
+        "a failed copy was left behind"
+    );
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn a_symlinked_git_dir_is_copied_as_a_link_and_not_mounted() {
+    let base = tempfile::tempdir().unwrap();
+    let real_git = base.path().join("store/real.git");
+    std::fs::create_dir_all(real_git.join("hooks")).unwrap();
+    let src = base.path().join("repo");
+    write(&src, "a.txt", "a\n");
+    std::os::unix::fs::symlink(&real_git, src.join(".git")).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let ws = IsolatedWorkspace::copy_of_in(&src, parent.path()).unwrap();
+    assert_eq!(
+        std::fs::read_link(ws.path().join(".git")).unwrap(),
+        real_git
+    );
+    assert!(ws.source_git_dir().is_none());
+    let args = ContainerIsolationConfig::for_image("alpine:3.20")
+        .build_isolated_run_args("codeproof-1-2", "true", &ws, &[], &[])
+        .unwrap();
+    let mounts = arg_after(&args, "--mount", |_| true);
+    assert_eq!(mounts.len(), 1, "{mounts:?}");
+    assert!(!mounts[0].contains(".git"), "{mounts:?}");
+}
+
+// @req(CP-66)
+#[test]
+fn a_temporary_directory_inside_the_tree_is_refused() {
+    let src = tempfile::tempdir().unwrap();
+    write(src.path(), "a.txt", "a\n");
+    let inner = src.path().join("tmp");
+    std::fs::create_dir(&inner).unwrap();
+    let e = IsolatedWorkspace::copy_of_in(src.path(), &inner).unwrap_err();
+    assert!(format!("{e:#}").contains("set TMPDIR"), "{e:#}");
+    assert_eq!(std::fs::read_dir(&inner).unwrap().count(), 0);
+    // The tree's own root as the temporary directory, too.
+    assert!(IsolatedWorkspace::copy_of_in(src.path(), src.path()).is_err());
+}
+
+// @req(CP-66)
+#[test]
+fn bind_mounts_quote_commas_and_accept_colons() {
+    use codeproof::exec::bind_mount;
+    assert_eq!(
+        bind_mount(Path::new("/tmp/a:b/ws"), "/workspace", false).unwrap(),
+        "type=bind,source=/tmp/a:b/ws,target=/workspace"
+    );
+    assert_eq!(
+        bind_mount(Path::new("/tmp/a,b\"c"), "/workspace/.git", true).unwrap(),
+        "type=bind,\"source=/tmp/a,b\"\"c\",target=/workspace/.git,readonly"
+    );
+    assert!(bind_mount(Path::new("/tmp/a\nb"), "/workspace", false).is_err());
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn a_colon_in_tmpdir_works_and_a_runtime_failure_is_not_a_failing_test() {
+    let (_tools, path) = fake_docker();
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("t:mp,x");
+    std::fs::create_dir(&scratch).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    write(
+        project.path(),
+        "codeproof.toml",
+        "[project]\nname = \"c\"\ntest_command = \"echo 1 passed\"\n",
+    );
+    let o = isolated_verify(project.path(), &path, &scratch)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&o.stderr)));
+    assert_eq!(report["test_run"]["passed"], true, "{}", report["test_run"]);
+
+    // The runtime cannot start the container (exit 125): an execution
+    // error (exit 2), not a test that failed.
+    let o = isolated_verify(project.path(), &path, &scratch)
+        .env("FAKE_DOCKER_EXIT", "125")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("exit 125") && stderr.contains("invalid mount"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+}
+
+/// A tree whose `sub/` is swapped for a link to `outside` right after the
+/// copy opens it: the copy reads the directory it opened, never the link.
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn a_directory_swapped_for_a_link_during_the_copy_is_not_followed() {
+    let base = tempfile::tempdir().unwrap();
+    let outside = base.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("id_rsa"), "HOST-SECRET").unwrap();
+    let src = base.path().join("repo");
+    write(&src, "sub/a.txt", "a\n");
+    let dst = base.path().join("copy");
+    let swapped = std::cell::Cell::new(false);
+    codeproof::confined::copy_tree_unix_observed(&src, &dst, &mut |opened: &Path| {
+        if opened.ends_with("sub") && !swapped.get() {
+            std::fs::rename(src.join("sub"), src.join("sub.real")).unwrap();
+            std::os::unix::fs::symlink(&outside, src.join("sub")).unwrap();
+            swapped.set(true);
+        }
+    })
+    .unwrap();
+    assert!(swapped.get());
+    assert!(
+        !dst.join("sub/id_rsa").exists(),
+        "a file outside the tree was copied in"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst.join("sub/a.txt")).unwrap(),
+        "a\n"
+    );
+}
+
+// @req(CP-66)
+#[test]
+fn isolated_coverage_paths_map_back_onto_the_repository() {
+    use codeproof::runtime::{normalize_coverage_path, with_coverage_roots};
+    let repo_dir = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let copy_root = copy.path().to_string_lossy().into_owned();
+    let roots = vec!["/workspace".to_string(), copy_root.clone()];
+    with_coverage_roots(&roots, || {
+        for (raw, want) in [
+            ("/workspace/src/calc.py", "src/calc.py"),
+            (&format!("{copy_root}/src/calc.py") as &str, "src/calc.py"),
+            ("src/calc.py", "src/calc.py"),
+            // Only at a component boundary.
+            ("/workspace2/src/calc.py", "/workspace2/src/calc.py"),
+            ("/other/src/calc.py", "/other/src/calc.py"),
+        ] {
+            assert_eq!(normalize_coverage_path(repo_dir.path(), raw), want, "{raw}");
+        }
+    });
+    // Outside the scope, `/workspace` is not a root.
+    assert_eq!(
+        normalize_coverage_path(repo_dir.path(), "/workspace/src/calc.py"),
+        "/workspace/src/calc.py"
+    );
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn isolated_coverage_under_the_container_workdir_counts_as_executed() {
+    let (_tools, path) = fake_docker();
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("tmp");
+    std::fs::create_dir(&scratch).unwrap();
+    // `/workspace/...` as a real container reports it, and the host path
+    // of the copy as the fake runtime (which runs in the copy) sees it.
+    for prefix in ["/workspace", "$(pwd)"] {
+        let project = tempfile::tempdir().unwrap();
+        write(
+            project.path(),
+            "src/calc.py",
+            "def add(a, b):\n    return a + b\n",
+        );
+        write(
+            project.path(),
+            "test_calc.py",
+            "# @req(R1)\ndef test_add():\n    assert True\n",
+        );
+        write(
+            project.path(),
+            "codeproof.toml",
+            &format!(
+                "[project]\nname = \"cov\"\ntest_command = \"echo 1 passed\"\ncoverage_command = \"printf 'SF:%s/src/calc.py\\\\nDA:1,1\\\\nDA:2,1\\\\nend_of_record\\\\n' \\\"{prefix}\\\" > lcov.info\"\ncoverage_path = \"lcov.info\"\n\n[[requirements]]\nid = \"R1\"\ntitle = \"adds\"\ncriticality = \"high\"\nfiles = [\"src/calc.py\"]\ntests = [\"R1\"]\n"
+            ),
+        );
+        let o = isolated_verify(project.path(), &path, &scratch)
+            .arg("--collect-coverage")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let report: Value = serde_json::from_str(&stdout)
+            .unwrap_or_else(|e| panic!("{e}: {stdout}\n{}", String::from_utf8_lossy(&o.stderr)));
+        let never_executed: Vec<&Value> = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| {
+                f["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("0 executed lines"))
+            })
+            .collect();
+        assert!(never_executed.is_empty(), "{prefix}: {never_executed:#?}");
+        let files = report.to_string();
+        assert!(files.contains("src/calc.py"), "{prefix}: {files}");
+    }
+}
+
+// @req(CP-66)
+#[cfg(unix)]
+#[test]
+fn the_shard_check_fails_when_an_expected_os_uploaded_nothing() {
+    let n = 3;
+    let artifacts = tempfile::tempdir().unwrap();
+    let a = artifacts.path();
+    let lists: Vec<String> = (1..=n)
+        .map(|k| {
+            let o = shards(&["list", &k.to_string(), &n.to_string()]);
+            assert!(o.status.success());
+            String::from_utf8(o.stdout).unwrap()
+        })
+        .collect();
+    let upload = |os: &str| {
+        for (i, list) in lists.iter().enumerate() {
+            let k = i + 1;
+            let d = a.join(format!("test-shard-{os}-{k}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(format!("shard-{k}.txt")), list).unwrap();
+        }
+    };
+    upload("ubuntu-latest");
+    upload("macos-latest");
+    let dir = a.to_string_lossy().into_owned();
+    let expected = ["ubuntu-latest", "macos-latest", "windows-latest"];
+    let check = |oses: &[&str]| {
+        let mut args = vec!["check-os", "3", dir.as_str()];
+        args.extend(oses);
+        shards(&args)
+    };
+    // Windows uploaded nothing (every job failed before the upload).
+    let o = check(&expected);
+    assert!(
+        !o.status.success(),
+        "an OS that uploaded nothing was accepted"
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("shard 1 of 3 did not run"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    upload("windows-latest");
+    let o = check(&expected);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // An OS that is not expected is reported too.
+    let o = check(&expected[..2]);
+    assert!(!o.status.success(), "an unexpected OS was accepted");
+
+    // The workflow passes exactly the `test` matrix's OSes.
+    let ci = std::fs::read_to_string(repo().join(".github/workflows/ci.yml")).unwrap();
+    let test_job = &ci[ci.find("\n  test:\n").unwrap()..ci.find("\n  test-shards:\n").unwrap()];
+    let matrix_os: Vec<&str> = test_job
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("os: ["))
+        .unwrap()
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+        .collect();
+    let expected_os: Vec<&str> = ci
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("EXPECTED_OS: "))
+        .unwrap()
+        .trim_matches('"')
+        .split_whitespace()
+        .collect();
+    assert_eq!(matrix_os, expected_os);
+    assert!(ci.contains("scripts/test-shards.sh check-os 3 shards $EXPECTED_OS"));
+}
+
+// @req(CP-66)
+#[test]
+fn every_workflow_step_runs_with_pipefail() {
+    // `run:` without a `shell` is `bash -e` on Linux: `cmd | tee` passes
+    // when `cmd` fails. The workflows that pipe set bash (`-eo pipefail`)
+    // for every step.
+    for wf in ["ci.yml", "nightly-load.yml"] {
+        let text = std::fs::read_to_string(repo().join(".github/workflows").join(wf)).unwrap();
+        assert!(
+            text.contains("\ndefaults:\n  run:\n    shell: bash\n"),
+            "{wf} has no workflow-wide `shell: bash`"
+        );
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.trim_start().starts_with("shell:") && l.trim() != "shell: bash"),
+            "{wf}: a step overrides the shell"
+        );
+    }
 }
