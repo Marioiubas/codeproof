@@ -567,22 +567,30 @@ pub fn jvm_annotations(decl: Node<'_>, source: &str) -> Vec<String> {
 /// The skip annotation on a class enclosing `member` (`@Disabled` on a
 /// JUnit 5 class, `@Ignore` on a JUnit 4 one), which skips every test the
 /// class declares, as if each carried it. `family` is the pack family
-/// (`java`, `kotlin`).
-pub fn jvm_enclosing_class_skip(member: Node<'_>, source: &str, family: &str) -> Option<String> {
-    let mut cur = member.parent();
-    while let Some(n) = cur {
-        if matches!(
+/// (`java`, `kotlin`). Memoized in `links`, so nested classes are read
+/// once each.
+pub fn jvm_enclosing_class_skip<'t>(
+    member: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+    family: &str,
+) -> Option<String> {
+    let skips = |n: Node<'_>| -> Option<String> {
+        if !matches!(
             n.kind(),
             "class_declaration" | "object_declaration" | "enum_declaration"
-        ) && let Some(a) = jvm_annotations(n, source)
+        ) {
+            return None;
+        }
+        jvm_annotations(n, source)
             .into_iter()
             .find(|a| annotation_skips(family, a))
-        {
-            return Some(a);
-        }
-        cur = n.parent();
-    }
-    None
+    };
+    links
+        .nearest(crate::walk::fact::JVM_SKIPPED_CLASS, member, |p| {
+            skips(p).is_some()
+        })
+        .and_then(skips)
 }
 
 /// A JUnit 3 test: a public, non-static `void testX()` without parameters

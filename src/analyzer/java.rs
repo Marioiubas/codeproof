@@ -80,7 +80,7 @@ fn walk<'t>(
                 })
                 // `@Disabled`/`@Ignore` on the class skips all its tests.
                 || (is_test_method
-                    && super::decl::jvm_enclosing_class_skip(node, source, "java").is_some());
+                    && super::decl::jvm_enclosing_class_skip(node, links, source, "java").is_some());
 
             if is_test_method {
                 let mut req_ids = extract_requirement_ids(&method_name);

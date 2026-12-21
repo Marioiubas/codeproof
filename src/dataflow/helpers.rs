@@ -481,6 +481,9 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                         ))
                                     })
                             },
+                            // A function literal in it runs as part of it
+                            // (`t.Run(name, func(t *testing.T) { .. })`).
+                            &|_| true,
                         )
                     {
                         h.asserting.insert(name);
@@ -698,6 +701,8 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                                 || matches!(m, "panic" | "unreachable")
                                         })
                                 },
+                                // A nested `fn` is a helper of its own.
+                                &|c| c.kind() != "function_item",
                             )
                         {
                             h.asserting.insert(name);
@@ -868,7 +873,13 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         &bodies,
         |c, s: &mut crate::analyzer::common::CallSummary| {
             if c.kind() == "method_invocation" {
-                if is_java_assertion_call(c, source, &none) {
+                // Only an assertion that is not tautological
+                // (`assertEquals(v, v)`) checks something; a chain is read
+                // at its end.
+                if is_java_assertion_call(c, source, &none)
+                    && !is_chain_receiver(c, source)
+                    && checks_something(c, source, super::assertion::Family::Java)
+                {
                     s.asserts = true;
                 }
                 if let Some(m) = c.child_by_field_name("name") {
@@ -885,11 +896,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     );
     for (name, body) in found {
         let s = &summaries[&body.id()];
-        let asserts = s.asserts
-            && asserts_beyond_tautology(body, source, super::assertion::Family::Java, &|c| {
-                c.kind() == "method_invocation" && is_java_assertion_call(c, source, &none)
-            });
-        if asserts {
+        if s.asserts {
             h.asserting.insert(name);
         } else {
             let (raised, calls) =
@@ -1323,12 +1330,21 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let mut inner = vec![body];
                 while let Some(c) = inner.pop() {
                     match c.kind() {
-                        "assert_statement" => asserts = true,
+                        // Only an assertion that is not tautological
+                        // (`assert v == v`) checks something.
+                        "assert_statement" => {
+                            if checks_something(c, source, super::assertion::Family::Python) {
+                                asserts = true;
+                            }
+                        }
                         "raise_statement" if node_text(c, source).contains("AssertionError") => {
                             asserts = true
                         }
                         "call" => {
-                            if python_call_asserts(node_text(c, source)) {
+                            if python_call_asserts(node_text(c, source))
+                                && !is_chain_receiver(c, source)
+                                && checks_something(c, source, super::assertion::Family::Python)
+                            {
                                 asserts = true;
                             }
                             if let Some(f) = c.child_by_field_name("function") {
@@ -1358,18 +1374,6 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         h.returns_value.insert(name.clone());
                     }
                 }
-                let asserts = asserts
-                    && asserts_beyond_tautology(
-                        body,
-                        source,
-                        super::assertion::Family::Python,
-                        &|c| match c.kind() {
-                            "assert_statement" => true,
-                            "raise_statement" => node_text(c, source).contains("AssertionError"),
-                            "call" => python_call_asserts(node_text(c, source)),
-                            _ => false,
-                        },
-                    );
                 if asserts {
                     h.asserting.insert(name);
                 } else {
@@ -1580,7 +1584,11 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 && let Some(f) = c.child_by_field_name("function")
             {
                 let text = node_text(f, source).trim();
-                if js_callee_asserts(text) {
+                // Only an assertion that is not tautological
+                // (`expect(v).toEqual(v)`) checks something.
+                if js_callee_asserts(text)
+                    && checks_something(c, source, super::assertion::Family::JavaScript)
+                {
                     s.asserts = true;
                 }
                 s.callees.insert(base_name(text).to_string());
@@ -1591,13 +1599,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     );
     for (name, body) in found {
         let s = &summaries[&body.id()];
-        let asserts = s.asserts
-            && asserts_beyond_tautology(body, source, super::assertion::Family::JavaScript, &|c| {
-                c.kind() == "call_expression"
-                    && c.child_by_field_name("function")
-                        .is_some_and(|f| js_callee_asserts(node_text(f, source).trim()))
-            });
-        if asserts {
+        if s.asserts {
             h.asserting.insert(name);
         } else {
             if body.kind() == "statement_block" {
@@ -1910,37 +1912,30 @@ pub fn python_unconditional_skip<'t>(
             return Some("an unconditional skip in its body");
         }
     }
-    let mut cur = fam.parent(fn_node);
-    while let Some(n) = cur {
+    // The nearest class or module whose markers skip all its tests,
+    // memoized: each scope is read once however many tests it holds.
+    let scope = fam.nearest(crate::walk::fact::PY_SKIP_SCOPE, fn_node, |n| {
         match n.kind() {
             "class_definition" => {
-                if python_decorators_skip(n, fam, source) {
-                    return Some("a skip decorator on its class");
-                }
-                if let Some(body) = n.child_by_field_name("body")
-                    && python_block_has_pytestmark_skip(body, source)
-                {
-                    return Some("`pytestmark` on its class");
-                }
+                python_decorators_skip(n, fam, source)
+                    || n.child_by_field_name("body")
+                        .is_some_and(|b| python_block_has_pytestmark_skip(b, source))
             }
             "module" => {
-                if python_block_has_pytestmark_skip(n, source) {
-                    return Some("module-level `pytestmark`");
-                }
-                let mut w = n.walk();
-                if n.named_children(&mut w)
-                    .any(|s| python_statement_skips(s, source, true))
-                {
-                    return Some("a module-level skip");
+                python_block_has_pytestmark_skip(n, source) || {
+                    let mut w = n.walk();
+                    n.named_children(&mut w)
+                        .any(|s| python_statement_skips(s, source, true))
                 }
             }
-            // A nested function's enclosing function is not a scope whose
-            // markers apply.
-            _ => {}
+            _ => false,
         }
-        cur = fam.parent(n);
-    }
-    None
+    })?;
+    Some(if scope.kind() == "module" {
+        "a module-level skip"
+    } else {
+        "a skip marker on its class"
+    })
 }
 
 fn python_decorators_skip<'t>(def: Node<'t>, fam: &crate::walk::Links<'t>, source: &str) -> bool {
@@ -2036,15 +2031,23 @@ fn python_statement_skips(stmt: Node<'_>, source: &str, module_level: bool) -> b
 /// `assert x == x` or `assertEquals(v, v)` checks nothing, so a test that
 /// calls it is not asserting through it. A body in which no assertion
 /// node is found keeps the verdict of the caller's own reading.
+///
+/// `own_scope` stops at what is not the body's own code (a nested
+/// function, which is a helper of its own and is read on its own), so a
+/// file of nested helpers is read once, not once per level.
 pub(crate) fn asserts_beyond_tautology(
     body: Node<'_>,
     source: &str,
     family: super::assertion::Family,
     is_assertion: &dyn Fn(Node<'_>) -> bool,
+    own_scope: &dyn Fn(Node<'_>) -> bool,
 ) -> bool {
     let mut found = false;
     let mut stack = vec![body];
     while let Some(n) = stack.pop() {
+        if n.id() != body.id() && !own_scope(n) {
+            continue;
+        }
         if is_assertion(n) {
             found = true;
             if !super::assertion::is_tautological(family, node_text(n, source).trim()) {
@@ -2057,4 +2060,24 @@ pub(crate) fn asserts_beyond_tautology(
         stack.extend(n.children(&mut w));
     }
     !found
+}
+
+/// True for a call that is the receiver of a further call in a chain
+/// (`assertThat(x)` in `assertThat(x).isEqualTo(y)`): the chain is one
+/// assertion, read at its end.
+pub(crate) fn is_chain_receiver(call: Node<'_>, source: &str) -> bool {
+    source.get(call.end_byte()..).is_some_and(|rest| {
+        let rest = rest.trim_start();
+        rest.starts_with('.') || rest.starts_with("?.")
+    })
+}
+
+/// A tautological assertion (CP004) checks nothing: in a helper it does
+/// not make the helper an asserting one.
+pub(crate) fn checks_something(
+    call: Node<'_>,
+    source: &str,
+    family: super::assertion::Family,
+) -> bool {
+    !super::assertion::is_tautological(family, node_text(call, source).trim())
 }

@@ -563,32 +563,29 @@ fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
         "lib.rs" | "main.rs" | "mod.rs" => parent,
         other => format!("{parent}{}/", other.trim_end_matches(".rs")),
     };
-    let cfg_test = |item: Node<'_>| {
-        let mut prev = item.prev_named_sibling();
-        while let Some(p) = prev {
-            match p.kind() {
-                "attribute_item" => {
-                    let t: String = node_text(p, src)
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .collect();
-                    if t == "#[cfg(test)]" {
-                        return true;
-                    }
-                }
-                "line_comment" | "block_comment" => {}
-                _ => return false,
-            }
-            prev = p.prev_named_sibling();
-        }
-        false
-    };
     let mut out = Vec::new();
     // (node, module directory, inside a test module)
     let mut stack = vec![(tree.root_node(), base, all)];
     while let Some((n, dir, test)) = stack.pop() {
         let mut w = n.walk();
+        // The attributes just read, which belong to the next item.
+        let (mut cfg_test, mut path_attr) = (false, false);
         for c in n.named_children(&mut w) {
+            match c.kind() {
+                "attribute_item" => {
+                    let t: String = node_text(c, src)
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace())
+                        .collect();
+                    cfg_test |= t == "#[cfg(test)]";
+                    path_attr |= t.starts_with("#[path");
+                    continue;
+                }
+                "line_comment" | "block_comment" => continue,
+                _ => {}
+            }
+            let (item_cfg_test, has_path_attr) = (cfg_test, path_attr);
+            (cfg_test, path_attr) = (false, false);
             if c.kind() != "mod_item" {
                 continue;
             }
@@ -599,21 +596,10 @@ fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
                 .trim()
                 .trim_start_matches("r#")
                 .to_string();
-            // A `#[path = "..."]` module lives elsewhere: not resolved.
-            let has_path_attr = {
-                let mut prev = c.prev_named_sibling();
-                let mut found = false;
-                while let Some(p) = prev.filter(|p| p.kind() == "attribute_item") {
-                    if node_text(p, src).contains("path") {
-                        found = true;
-                    }
-                    prev = p.prev_named_sibling();
-                }
-                found
-            };
-            let is_test = test || cfg_test(c);
+            let is_test = test || item_cfg_test;
             match c.child_by_field_name("body") {
                 Some(body) => stack.push((body, format!("{dir}{name}/"), is_test)),
+                // A `#[path = "..."]` module lives elsewhere: not resolved.
                 None if is_test && !has_path_attr => out.push((dir.clone(), name)),
                 None => {}
             }

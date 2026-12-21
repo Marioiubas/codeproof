@@ -271,10 +271,6 @@ fn junit_test(fun: Node<'_>, source: &str) -> Option<(TestKind, String)> {
     {
         return Some((TestKind::Skipped, skip.clone()));
     }
-    // `@Disabled`/`@Ignore` on the class skips every test it declares.
-    if let Some(skip) = super::decl::jvm_enclosing_class_skip(fun, source, "kotlin") {
-        return Some((TestKind::Skipped, skip));
-    }
     let via = anns.first().cloned().unwrap_or_default();
     Some((kind, via))
 }
@@ -442,7 +438,14 @@ fn walk<'t>(
         }
         "function_declaration" => {
             let name = fun_name(node, source);
-            if let Some((kind, via)) = junit_test(node, source) {
+            if let Some((kind, via)) = junit_test(node, source).map(|(kind, via)| {
+                // `@Disabled`/`@Ignore` on the class skips every test it
+                // declares.
+                match super::decl::jvm_enclosing_class_skip(node, links, source, "kotlin") {
+                    Some(skip) if kind != TestKind::Skipped => (TestKind::Skipped, skip),
+                    _ => (kind, via),
+                }
+            }) {
                 let mut extra = common::preceding_comments(node, links, source);
                 let anns = annotations(node, source);
                 // JUnit 4 `@Test(expected = E::class)` fails unless E is thrown.
@@ -657,7 +660,13 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         root,
         &bodies,
         |c, s: &mut common::CallSummary| {
-            if matches!(assertion_in(c, source, &memo), Assertion::Yes) {
+            // Only an assertion that is not tautological
+            // (`assertEquals(v, v)`) checks something; a chain is read at
+            // its end.
+            if matches!(assertion_in(c, source, &memo), Assertion::Yes)
+                && !crate::dataflow::helpers::is_chain_receiver(c, source)
+                && crate::dataflow::helpers::checks_something(c, source, Family::Kotlin)
+            {
                 s.asserts = true;
             }
             if let Some((f, _)) = call_parts(c, source) {
@@ -678,15 +687,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let Some(body) = fun_body(n) else { continue };
         let s = &summaries[&body.id()];
-        // Only tautological assertions (`assertEquals(v, v)`) assert nothing.
-        if s.asserts
-            && crate::dataflow::helpers::asserts_beyond_tautology(
-                body,
-                source,
-                crate::dataflow::assertion::Family::Kotlin,
-                &|c| matches!(assertion_in(c, source, &memo), Assertion::Yes),
-            )
-        {
+        if s.asserts {
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, s.sites.clone());
