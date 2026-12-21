@@ -255,9 +255,11 @@ pub(super) fn visit_tests(
     helper_exports: &BTreeMap<(String, String), ValueOrigin>,
     out: &mut FileAnalysis,
 ) {
+    let js = crate::analyzer::decl::JsFile::new(root, source);
+    let inactive = crate::analyzer::decl::js_inactive_suites(root, source, &js);
     crate::walk::preorder(root, |node, _| {
         if node.kind() == "call_expression"
-            && let Some(test_info) = extract_active_test_callback(node, source)
+            && let Some(test_info) = extract_active_test_callback(node, source, &js, &inactive)
         {
             analyze_test_body(
                 test_info.callback,
@@ -279,25 +281,21 @@ pub(super) struct TestBlock<'a> {
     callback: Node<'a>,
 }
 
+/// The test `node` declares, if it runs. `js` and `inactive` are the
+/// file's [`crate::analyzer::decl::JsFile`] and
+/// [`crate::analyzer::decl::js_inactive_suites`].
 pub(super) fn extract_active_test_callback<'a>(
     node: Node<'a>,
     source: &str,
+    js: &crate::analyzer::decl::JsFile,
+    inactive: &[(usize, usize)],
 ) -> Option<TestBlock<'a>> {
     // The same declarations the analyzer reads: tables, `.concurrent`,
     // `fit`, and a body after a Vitest options object all count; skipped
     // and placeholder tests do not run, so there is nothing to follow.
-    use crate::analyzer::decl::{js_declaration, js_in_inactive_suite, js_shadowed_roots};
-    // Most calls declare nothing: find out before reading the file's own
-    // bindings.
-    js_declaration(node, source, &|_| false)?;
-    let mut root = node;
-    while let Some(p) = root.parent() {
-        root = p;
-    }
-    let shadowed = js_shadowed_roots(root, source);
-    let shadowed = |r: &str| shadowed.contains(r);
-    let decl = js_declaration(node, source, &shadowed)?;
-    if decl.suite || !decl.active() || js_in_inactive_suite(node, source, &shadowed) {
+    use crate::analyzer::decl::{js_declaration, js_in_inactive_suite};
+    let decl = js_declaration(node, source, js)?;
+    if decl.suite || !decl.active() || js_in_inactive_suite(node, inactive) {
         return None;
     }
     let callback = decl.body?;

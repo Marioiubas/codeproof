@@ -109,6 +109,12 @@ fn match_tests_to_file(
 ) -> Vec<String> {
     let lower_stem = stem.to_ascii_lowercase();
     let mut matched = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let symbols: Vec<String> = public_symbols
+        .iter()
+        .map(|sym| sym.to_ascii_lowercase())
+        .filter(|s| s.len() >= 4)
+        .collect();
 
     for tc in tests {
         let tc_file_stem = Path::new(&tc.file)
@@ -126,16 +132,13 @@ fn match_tests_to_file(
             || tc_file_stem == format!("{lower_stem}test")
             || tc_file_stem == format!("{lower_stem}tests");
         let name_mentions_stem = tc_name_lower.contains(&lower_stem);
-        let name_mentions_symbol = public_symbols.iter().any(|sym| {
-            let s = sym.to_ascii_lowercase();
-            s.len() >= 4 && tc_name_lower.contains(&s)
-        });
+        let name_mentions_symbol = symbols.iter().any(|s| tc_name_lower.contains(s.as_str()));
 
         // `file::name`: the matcher reads it as an exact test, never as a
         // path or glob, whatever the name contains.
         let reference = crate::matcher::qualified_name(tc);
         if (same_file || matching_test_filename || name_mentions_stem || name_mentions_symbol)
-            && !matched.contains(&reference)
+            && seen.insert(reference.clone())
         {
             matched.push(reference);
         }
@@ -148,15 +151,20 @@ fn extract_public_symbols(lang: Language, source: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut symbols = Vec::new();
+    let fam = crate::walk::Links::new(tree.root_node());
     crate::walk::preorder(tree.root_node(), |node, _| {
-        public_symbol_at(node, lang, source, &mut symbols)
+        public_symbol_at(node, &fam, lang, source, &mut symbols)
     });
+    // First occurrences, in order.
+    let mut seen = std::collections::HashSet::new();
+    symbols.retain(|s| seen.insert(s.clone()));
     symbols
 }
 
 /// Records the public symbol `node` defines; says whether to look inside it.
-fn public_symbol_at(
-    node: Node<'_>,
+fn public_symbol_at<'t>(
+    node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
     lang: Language,
     source: &str,
     out: &mut Vec<String>,
@@ -166,7 +174,7 @@ fn public_symbol_at(
         Language::Rust => {
             if node.kind() == "mod_item" {
                 let is_cfg_test = {
-                    let mut prev = node.prev_sibling();
+                    let mut prev = fam.prev_sibling(node);
                     let mut found = false;
                     while let Some(p) = prev {
                         if p.kind() == "attribute_item" {
@@ -178,7 +186,7 @@ fn public_symbol_at(
                         } else if p.kind() != "line_comment" && p.kind() != "block_comment" {
                             break;
                         }
-                        prev = p.prev_sibling();
+                        prev = fam.prev_sibling(p);
                     }
                     found
                 };
@@ -198,8 +206,8 @@ fn public_symbol_at(
         }
         Language::TypeScript | Language::Tsx | Language::JavaScript => {
             if node.kind() == "function_declaration"
-                && node
-                    .parent()
+                && fam
+                    .parent(node)
                     .is_some_and(|p| p.kind() == "export_statement")
                 && let Some(name) = node.child_by_field_name("name")
             {
@@ -209,7 +217,7 @@ fn public_symbol_at(
         }
         Language::Python => {
             if node.kind() == "function_definition"
-                && node.parent().is_some_and(|p| p.kind() == "module")
+                && fam.parent(node).is_some_and(|p| p.kind() == "module")
                 && let Some(name) = node.child_by_field_name("name")
             {
                 let sym = name.utf8_text(source.as_bytes()).unwrap_or("");
@@ -286,8 +294,9 @@ fn public_symbol_at(
     Visit::Descend
 }
 
+/// Records a symbol; [`extract_public_symbols`] drops repeats.
 fn push_unique(out: &mut Vec<String>, sym: &str) {
-    if !sym.is_empty() && !out.iter().any(|s| s == sym) {
+    if !sym.is_empty() {
         out.push(sym.to_string());
     }
 }

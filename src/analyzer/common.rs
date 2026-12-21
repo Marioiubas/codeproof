@@ -189,6 +189,107 @@ pub(crate) fn count_assertions(
     count
 }
 
+/// One step along a chain of nodes (a call's receiver chain, an
+/// operator's left operands): the chain's answer, or the next node.
+pub(crate) enum Link<'t> {
+    Done(bool),
+    Next(Node<'t>),
+}
+
+/// The answers of chain walks, by the kind of walk (a caller's own tag)
+/// and the node each started from.
+///
+/// Every node of a chain (`a().b().c()`, `1 + 1 + … + 1`) shares the
+/// answer found further down, so a rule asked about each node in turn
+/// walks each link once, not once per node above it: linear rather than
+/// quadratic in the chain's length.
+#[derive(Default)]
+pub(crate) struct ChainMemo(std::cell::RefCell<std::collections::HashMap<(u8, usize), bool>>);
+
+impl ChainMemo {
+    /// Follows `step` from `start` until it decides or reaches a node
+    /// already answered; every node passed shares that answer.
+    pub(crate) fn resolve<'t>(
+        &self,
+        walk: u8,
+        start: Node<'t>,
+        step: impl Fn(Node<'t>) -> Link<'t>,
+    ) -> bool {
+        let mut path = Vec::new();
+        let mut cur = start;
+        let answer = loop {
+            if let Some(&known) = self.0.borrow().get(&(walk, cur.id())) {
+                break known;
+            }
+            path.push((walk, cur.id()));
+            match step(cur) {
+                Link::Done(answer) => break answer,
+                Link::Next(next) => cur = next,
+            }
+        };
+        let mut memo = self.0.borrow_mut();
+        for key in path {
+            memo.insert(key, answer);
+        }
+        answer
+    }
+}
+
+/// What a function's body calls and whether it asserts, for the helper
+/// tables (see [`crate::walk::fold_subtrees`]).
+#[derive(Default)]
+pub(crate) struct CallSummary {
+    pub asserts: bool,
+    pub callees: std::collections::BTreeSet<String>,
+    pub sites: std::collections::BTreeSet<String>,
+}
+
+impl CallSummary {
+    /// Adds what a body nested in this one calls.
+    pub fn merge(&mut self, inner: &Self) {
+        self.asserts |= inner.asserts;
+        self.callees.extend(inner.callees.iter().cloned());
+        self.sites.extend(inner.sites.iter().cloned());
+    }
+}
+
+/// For each of `targets`, the nodes of its subtree that `keep` accepts, in
+/// the order [`descendants`] lists them, worked out in one walk of `root`
+/// (see [`crate::walk::fold_subtrees`]): a rule that reads every function
+/// body reads a body nested a thousand deep once, not a thousand times.
+pub(crate) type SubtreeHits<'t> = std::collections::HashMap<usize, Vec<Node<'t>>>;
+
+pub(crate) fn subtree_hits<'t>(
+    root: Node<'t>,
+    targets: impl Fn(Node<'t>) -> Option<Node<'t>>,
+    keep: impl Fn(Node<'t>) -> bool,
+) -> SubtreeHits<'t> {
+    let order = descendants(root);
+    let targets: std::collections::HashSet<usize> = order
+        .iter()
+        .filter_map(|n| targets(*n))
+        .map(|t| t.id())
+        .collect();
+    let mut hits = crate::walk::fold_subtrees(
+        root,
+        &targets,
+        |n, acc: &mut Vec<Node<'t>>| {
+            if keep(n) {
+                acc.push(n);
+            }
+        },
+        |outer, inner| outer.extend(inner.iter().copied()),
+    );
+    if hits.values().any(|h| h.len() > 1) {
+        let at: std::collections::HashMap<usize, usize> =
+            order.iter().enumerate().map(|(i, n)| (n.id(), i)).collect();
+        for h in hits.values_mut() {
+            h.sort_by_key(|n| at[&n.id()]);
+        }
+    }
+    hits
+}
+
 /// Every node under `root`, without recursion.
 pub(crate) fn descendants(root: Node<'_>) -> Vec<Node<'_>> {
     let mut all = Vec::new();
@@ -210,16 +311,20 @@ pub(crate) fn is_empty_block(block: Node<'_>) -> bool {
 }
 
 /// Comments directly before `node` (attributes and annotations skipped).
-pub(crate) fn preceding_comments(node: Node<'_>, source: &str) -> Vec<String> {
+pub(crate) fn preceding_comments<'t>(
+    node: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cur = node.prev_sibling();
+    let mut cur = links.prev_sibling(node);
     while let Some(p) = cur {
         if p.kind().contains("comment") {
             out.push(node_text(p, source).to_string());
         } else if !p.kind().contains("attribute") {
             break;
         }
-        cur = p.prev_sibling();
+        cur = links.prev_sibling(p);
     }
     out
 }

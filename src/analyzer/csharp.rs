@@ -1,7 +1,7 @@
 //! C#: xUnit, NUnit and MSTest test methods, and the production rules
 //! (placeholders, swallowed exceptions, mocks).
 
-use super::common::{self, Assertion, FoundTest};
+use super::common::{self, Assertion, ChainMemo, FoundTest, Link};
 use super::{make_finding, node_text};
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
@@ -32,13 +32,14 @@ pub(crate) fn analyze_with<'t>(
     out: &mut FileAnalysis,
 ) -> Vec<crate::dataflow::DfTest<'t>> {
     let mut tests = Vec::new();
+    let links = &crate::walk::Links::new(root);
     for n in common::descendants(root) {
         if n.kind() != "method_declaration" {
             continue;
         }
         let name = method_name(n, source);
         if let Some((kind, via)) = test_attribute(n, source) {
-            let mut extra = common::preceding_comments(n, source);
+            let mut extra = common::preceding_comments(n, links, source);
             let attrs = attributes(n, source);
             // MSTest `[ExpectedException(typeof(E))]` fails unless E is thrown.
             let expects_throw = attrs.iter().any(|a| {
@@ -68,18 +69,19 @@ pub(crate) fn analyze_with<'t>(
                     checked_outside: t.hook_asserts,
                 });
             }
+            let memo = ChainMemo::default();
             common::record_test(
                 t,
                 source,
                 file,
                 Family::CSharp,
-                &|x| assertion_at(x, source),
+                &|x| assertion_in(x, source, &memo),
                 h,
                 &|x| written_callee(x, source),
                 out,
             );
-        } else if !is_test_file && !in_interface(n) {
-            production_method(n, &name, source, file, out);
+        } else if !is_test_file && !in_interface(n, links) {
+            production_method(n, links, &name, source, file, out);
         }
     }
     // `descendants` lists nodes last-first; analyse in source order.
@@ -87,16 +89,18 @@ pub(crate) fn analyze_with<'t>(
     tests
 }
 
-fn in_interface(n: Node<'_>) -> bool {
-    let mut cur = n.parent();
-    while let Some(p) = cur {
-        match p.kind() {
-            "interface_declaration" => return true,
-            "class_declaration" | "struct_declaration" | "record_declaration" => return false,
-            _ => cur = p.parent(),
-        }
-    }
-    false
+fn in_interface<'t>(n: Node<'t>, links: &crate::walk::Links<'t>) -> bool {
+    links
+        .nearest(crate::walk::fact::CS_TYPE_OR_INTERFACE, n, |p| {
+            matches!(
+                p.kind(),
+                "interface_declaration"
+                    | "class_declaration"
+                    | "struct_declaration"
+                    | "record_declaration"
+            )
+        })
+        .is_some_and(|p| p.kind() == "interface_declaration")
 }
 
 fn method_name(n: Node<'_>, source: &str) -> String {
@@ -176,82 +180,95 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
 /// `Assert.Equal`, `Assert.That`, `x.Should().Be(…)` (FluentAssertions),
 /// `x.ShouldBe(…)` (Shouldly), `mock.Verify(…)` (Moq),
 /// `sub.Received().Send(…)` (NSubstitute), `Verify(result)` (snapshots).
-pub(crate) fn assertion_at(n: Node<'_>, source: &str) -> Assertion {
+/// Chain walks are shared through `memo` (see [`ChainMemo`]), as the
+/// rules ask about every node of a body.
+pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Assertion {
     if n.kind() != "invocation_expression" {
         return Assertion::No;
     }
-    let mut cur = Some(n);
-    while let Some(c) = cur.filter(|c| c.kind() == "invocation_expression") {
-        let Some(f) = c.child_by_field_name("function") else {
-            break;
-        };
-        let (name, recv) = match f.kind() {
-            "member_access_expression" => (
-                f.child_by_field_name("name")
-                    .map(|x| node_text(x, source))
-                    .unwrap_or(""),
-                f.child_by_field_name("expression"),
-            ),
-            "identifier" | "generic_name" => (node_text(f, source), None),
-            _ => break,
-        };
-        let name = name.split('<').next().unwrap_or(name).trim();
-        let class = recv.map(|r| node_text(r, source).trim()).unwrap_or("");
-        let class_last = class.rsplit('.').next().unwrap_or(class);
-        // `Assert.Inconclusive`, `Assert.Ignore` and `Assert.Pass` end the
-        // test without checking anything.
-        if class_last == "Assert" && matches!(name, "Inconclusive" | "Ignore" | "Pass") {
-            return Assertion::No;
-        }
-        if matches!(
-            class_last,
-            "Assert"
-                | "ClassicAssert"
-                | "CollectionAssert"
-                | "StringAssert"
-                | "FileAssert"
-                | "DirectoryAssert"
-                // Shouldly: `Should.Throw<T>(…)`, `Should.NotThrow(…)`.
-                | "Should"
-                // NSubstitute: `Received.InOrder(() => …)`.
-                | "Received"
-        ) {
-            return Assertion::Yes;
-        }
-        if name == "Should"
-            || (name.starts_with("Should") && recv.is_some())
-            || matches!(
-                name,
-                "Verify"
-                    | "VerifyAll"
-                    | "VerifyNoOtherCalls"
-                    | "Received"
-                    | "DidNotReceive"
-                    | "ReceivedWithAnyArgs"
-                    | "DidNotReceiveWithAnyArgs"
-                    // Moq property and event verification.
-                    | "VerifySet"
-                    | "VerifyGet"
-                    | "VerifyAdd"
-                    | "VerifyRemove"
-                    // HttpClient: throws unless the status is 2xx.
-                    | "EnsureSuccessStatusCode"
-            )
-            // FakeItEasy: `A.CallTo(…).MustHaveHappenedOnceExactly()`.
-            || name.starts_with("MustHaveHappened")
-            || name.starts_with("MustNotHaveHappened")
-        {
-            return Assertion::Yes;
-        }
-        // Down the chain: `x.Should().Be(y)`, `sub.Received().Send(m)`.
-        cur = recv
-            .filter(|r| r.kind() == "invocation_expression")
-            .or_else(|| {
-                recv.filter(|r| r.kind() == "member_access_expression")
-                    .and_then(|r| r.child_by_field_name("expression"))
-            });
+    if memo.resolve(0, n, |c| assertion_link(c, source)) {
+        Assertion::Yes
+    } else {
+        Assertion::No
     }
-    Assertion::No
+}
+
+/// One invocation of a chain: asserts, ends the chain, or hands on to the
+/// invocation it is called on.
+fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
+    let Some(f) = c.child_by_field_name("function") else {
+        return Link::Done(false);
+    };
+    let (name, recv) = match f.kind() {
+        "member_access_expression" => (
+            f.child_by_field_name("name")
+                .map(|x| node_text(x, source))
+                .unwrap_or(""),
+            f.child_by_field_name("expression"),
+        ),
+        "identifier" | "generic_name" => (node_text(f, source), None),
+        _ => return Link::Done(false),
+    };
+    let name = name.split('<').next().unwrap_or(name).trim();
+    let class = recv.map(|r| node_text(r, source).trim()).unwrap_or("");
+    let class_last = class.rsplit('.').next().unwrap_or(class);
+    // `Assert.Inconclusive`, `Assert.Ignore` and `Assert.Pass` end the
+    // test without checking anything.
+    if class_last == "Assert" && matches!(name, "Inconclusive" | "Ignore" | "Pass") {
+        return Link::Done(false);
+    }
+    if matches!(
+        class_last,
+        "Assert"
+            | "ClassicAssert"
+            | "CollectionAssert"
+            | "StringAssert"
+            | "FileAssert"
+            | "DirectoryAssert"
+            // Shouldly: `Should.Throw<T>(…)`, `Should.NotThrow(…)`.
+            | "Should"
+            // NSubstitute: `Received.InOrder(() => …)`.
+            | "Received"
+    ) {
+        return Link::Done(true);
+    }
+    if name == "Should"
+        || (name.starts_with("Should") && recv.is_some())
+        || matches!(
+            name,
+            "Verify"
+                | "VerifyAll"
+                | "VerifyNoOtherCalls"
+                | "Received"
+                | "DidNotReceive"
+                | "ReceivedWithAnyArgs"
+                | "DidNotReceiveWithAnyArgs"
+                // Moq property and event verification.
+                | "VerifySet"
+                | "VerifyGet"
+                | "VerifyAdd"
+                | "VerifyRemove"
+                // HttpClient: throws unless the status is 2xx.
+                | "EnsureSuccessStatusCode"
+        )
+        // FakeItEasy: `A.CallTo(…).MustHaveHappenedOnceExactly()`.
+        || name.starts_with("MustHaveHappened")
+        || name.starts_with("MustNotHaveHappened")
+    {
+        return Link::Done(true);
+    }
+    // Down the chain: `x.Should().Be(y)`, `sub.Received().Send(m)`.
+    match recv
+        .filter(|r| r.kind() == "invocation_expression")
+        .or_else(|| {
+            recv.filter(|r| r.kind() == "member_access_expression")
+                .and_then(|r| r.child_by_field_name("expression"))
+        })
+        .filter(|r| r.kind() == "invocation_expression")
+    {
+        Some(next) => Link::Next(next),
+        None => Link::Done(false),
+    }
 }
 
 pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
@@ -274,29 +291,35 @@ fn has_modifier(n: Node<'_>, source: &str, word: &str) -> bool {
 /// (`void IDisposable.Dispose() { }`), any method of a type with a base
 /// list (`class C : IObserver<int>`), or a hook in an abstract class may be
 /// empty on purpose.
-fn implements_or_hooks(m: Node<'_>, source: &str) -> bool {
+fn implements_or_hooks<'t>(m: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> bool {
     let mut w = m.walk();
     if m.children(&mut w)
         .any(|c| c.kind() == "explicit_interface_specifier")
     {
         return true;
     }
-    let mut p = m.parent();
-    while let Some(n) = p {
-        if matches!(
-            n.kind(),
-            "class_declaration" | "struct_declaration" | "record_declaration"
-        ) {
+    links
+        .nearest(crate::walk::fact::CS_TYPE, m, |n| {
+            matches!(
+                n.kind(),
+                "class_declaration" | "struct_declaration" | "record_declaration"
+            )
+        })
+        .is_some_and(|n| {
             let mut w = n.walk();
-            return n.children(&mut w).any(|c| c.kind() == "base_list")
-                || has_modifier(n, source, "abstract");
-        }
-        p = n.parent();
-    }
-    false
+            n.children(&mut w).any(|c| c.kind() == "base_list")
+                || has_modifier(n, source, "abstract")
+        })
 }
 
-fn production_method(m: Node<'_>, name: &str, source: &str, file: &str, out: &mut FileAnalysis) {
+fn production_method<'t>(
+    m: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    name: &str,
+    source: &str,
+    file: &str,
+    out: &mut FileAnalysis,
+) {
     let is_override = has_modifier(m, source, "override");
     if common::is_mock_name(name) {
         out.findings.push(make_finding(
@@ -315,7 +338,7 @@ fn production_method(m: Node<'_>, name: &str, source: &str, file: &str, out: &mu
         && !is_override
         && !has_modifier(m, source, "virtual")
         && !has_modifier(m, source, "partial")
-        && !implements_or_hooks(m, source)
+        && !implements_or_hooks(m, links, source)
         && !super::has_explanatory_comment(body, source)
     {
         out.findings.push(make_finding(
@@ -390,6 +413,7 @@ fn production_method(m: Node<'_>, name: &str, source: &str, file: &str, out: &mu
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers::default();
+    let memo = ChainMemo::default();
     for n in common::descendants(root) {
         if n.kind() != "method_declaration" || test_attribute(n, source).is_some() {
             continue;
@@ -409,7 +433,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let mut callees = std::collections::BTreeSet::new();
         let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(body) {
-            if matches!(assertion_at(c, source), Assertion::Yes) {
+            if matches!(assertion_in(c, source, &memo), Assertion::Yes) {
                 asserts = true;
             }
             if let Some(w) = written_callee(c, source) {
