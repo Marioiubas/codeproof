@@ -66,14 +66,21 @@ fn walk<'t>(
             let annotations = collect_java_annotations(node, source);
             let test_kind = annotations
                 .iter()
-                .find_map(|a| super::decl::java_test_annotation(a));
+                .find_map(|a| super::decl::java_test_annotation(a))
+                .or_else(|| {
+                    super::decl::java_junit3_test(node, source)
+                        .then_some(crate::model::TestKind::Normal)
+                });
             let is_test_method = test_kind.is_some();
             let is_skipped = test_kind == Some(crate::model::TestKind::Skipped)
                 || annotations.iter().any(|a| {
                     // `@Disabled` and `@Ignore` always skip; `@DisabledOnOs`,
                     // `@DisabledIf...` and the like are conditions.
                     super::decl::annotation_skips("java", a)
-                });
+                })
+                // `@Disabled`/`@Ignore` on the class skips all its tests.
+                || (is_test_method
+                    && super::decl::jvm_enclosing_class_skip(node, source, "java").is_some());
 
             if is_test_method {
                 let mut req_ids = extract_requirement_ids(&method_name);

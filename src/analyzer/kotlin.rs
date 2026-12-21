@@ -271,6 +271,10 @@ fn junit_test(fun: Node<'_>, source: &str) -> Option<(TestKind, String)> {
     {
         return Some((TestKind::Skipped, skip.clone()));
     }
+    // `@Disabled`/`@Ignore` on the class skips every test it declares.
+    if let Some(skip) = super::decl::jvm_enclosing_class_skip(fun, source, "kotlin") {
+        return Some((TestKind::Skipped, skip));
+    }
     let via = anns.first().cloned().unwrap_or_default();
     Some((kind, via))
 }

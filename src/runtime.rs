@@ -658,7 +658,9 @@ pub fn parse_v8_coverage_json(
                 continue;
             }
             let abs_file = root.join(&rel);
-            let Ok(source) = fs::read_to_string(&abs_file) else {
+            // A source that is not valid UTF-8 is decoded lossily rather
+            // than dropped from the coverage report.
+            let Ok(source) = crate::analyzer::read_source_lossy(&abs_file) else {
                 continue;
             };
 

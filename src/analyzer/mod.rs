@@ -385,6 +385,37 @@ pub fn build_exclude_globset(excludes: &[String]) -> Result<GlobSet> {
 /// Walks the repository respecting `.gitignore` and configured excludes, returning
 /// supported source files sorted deterministically by relative path.
 pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec<ScannedFile>> {
+    Ok(collect_source_files_reporting(root, config)?.0)
+}
+
+/// A supported source file that the walk found but could not read: its
+/// relative path, language, and why. Such a file is reported unanalysed
+/// (CP100), never dropped silently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableFile {
+    pub rel_path: String,
+    pub language: Language,
+    pub reason: String,
+}
+
+/// Reads a source file for analysis. Bytes that are not valid UTF-8 (a
+/// Latin-1 comment, say) are decoded lossily, so the file is still
+/// analysed rather than skipped.
+pub fn read_source_lossy(path: &Path) -> std::io::Result<String> {
+    let bytes = crate::paths::read(path)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
+}
+
+/// [`collect_source_files`], also returning the supported files that could
+/// not be read.
+pub fn collect_source_files_reporting(
+    root: &Path,
+    config: &CodeProofConfig,
+) -> Result<(Vec<ScannedFile>, Vec<UnreadableFile>)> {
+    let mut unreadable = Vec::new();
     let excludes = build_exclude_globset(&config.project.exclude)?;
     let mut files = Vec::new();
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -427,8 +458,16 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
             continue;
         };
 
-        let Ok(source) = crate::paths::read_to_string(path) else {
-            continue;
+        let source = match read_source_lossy(path) {
+            Ok(s) => s,
+            Err(e) => {
+                unreadable.push(UnreadableFile {
+                    rel_path: rel,
+                    language,
+                    reason: format!("the file could not be read: {e}"),
+                });
+                continue;
+            }
         };
 
         files.push(ScannedFile {
@@ -440,7 +479,8 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
     }
 
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    Ok(files)
+    unreadable.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok((files, unreadable))
 }
 
 /// How a repository is analysed: the number of worker threads and where
@@ -599,7 +639,7 @@ pub fn analyze_repo_with(
     config: &CodeProofConfig,
     options: &AnalysisOptions,
 ) -> Result<(Vec<ScannedFile>, Vec<FileAnalysis>, AnalysisStats)> {
-    let files = collect_source_files(root, config)?;
+    let (files, unreadable) = collect_source_files_reporting(root, config)?;
     let jobs = options.jobs;
     let cache = options
         .cache_dir
@@ -668,6 +708,20 @@ pub fn analyze_repo_with(
                 }
             }
             analyses.push(analysis?);
+        }
+        if !unreadable.is_empty() {
+            for u in &unreadable {
+                analyses.push(FileAnalysis {
+                    path: u.rel_path.clone(),
+                    language: u.language,
+                    is_test_file: Language::is_test_file(Path::new(&u.rel_path)),
+                    findings: Vec::new(),
+                    tests: Vec::new(),
+                    suppressed_findings: 0,
+                    unanalyzed: Some(u.reason.clone()),
+                });
+            }
+            analyses.sort_by(|a, b| a.path.cmp(&b.path));
         }
         Ok((analyses, stats))
     })?;

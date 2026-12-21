@@ -47,6 +47,7 @@ pub(super) fn collect_java_assertion_helpers(
             if !anns
                 .iter()
                 .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
+                && !crate::analyzer::decl::java_junit3_test(node, source)
                 && let (Some(name), Some(body)) = (
                     node.child_by_field_name("name"),
                     node.child_by_field_name("body"),
@@ -282,13 +283,15 @@ pub(super) fn visit_java_tests(
             let anns = collect_java_method_annotations(node, source);
             let is_test = anns
                 .iter()
-                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
+                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
+                || crate::analyzer::decl::java_junit3_test(node, source);
             let is_skipped = anns.iter().any(|a| {
                 a.starts_with("@Disabled")
                     || a.starts_with("@Ignore")
                     || crate::analyzer::decl::java_test_annotation(a)
                         == Some(crate::model::TestKind::Skipped)
-            });
+            }) || (is_test
+                && crate::analyzer::decl::jvm_enclosing_class_skip(node, source, "java").is_some());
             if is_test && !is_skipped {
                 let method_name = node
                     .child_by_field_name("name")

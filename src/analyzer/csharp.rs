@@ -174,6 +174,21 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
             return Some((TestKind::Skipped, format!("[{a}]")));
         }
     }
+    // NUnit `[Ignore]`/`[Explicit]` on a fixture, MSTest `[Ignore]` on a
+    // `[TestClass]`, skips every test the class declares, as on a method.
+    // (xUnit has no class skip.)
+    let mut cur = n.parent();
+    while let Some(c) = cur {
+        if matches!(c.kind(), "class_declaration" | "record_declaration")
+            && let Some(a) = attributes(c, source).into_iter().find(|a| {
+                crate::packs::is_skip("csharp", attribute_name(a))
+                    || crate::packs::is_skip("csharp", a.split('(').next().unwrap_or(a).trim())
+            })
+        {
+            return Some((TestKind::Skipped, format!("[{a}]")));
+        }
+        cur = c.parent();
+    }
     Some((kind, via))
 }
 

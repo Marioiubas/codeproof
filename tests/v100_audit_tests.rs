@@ -76,7 +76,11 @@ fn a_filter_driver_named_with_an_equals_sign_cannot_run() {
         .args(["status", "--porcelain"])
         .output()
         .unwrap();
-    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+    assert!(
+        st.status.success(),
+        "{}",
+        String::from_utf8_lossy(&st.stderr)
+    );
     codeproof::git_diff::compute_diff_scope(&dir, "HEAD").unwrap();
     codeproof::git_diff::changed_files(&dir, "HEAD").unwrap();
     assert!(pwned(outer).is_empty(), "{:?}", pwned(outer));

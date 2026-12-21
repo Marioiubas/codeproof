@@ -56,7 +56,12 @@ fn walk<'t>(
             let decorators = collect_python_decorators(node, fam, source);
             let is_test_fn =
                 crate::dataflow::helpers::python_is_test_function(node, fam, source, file);
-            let is_skipped = decorators.iter().any(|d| is_unconditional_python_skip(d));
+            let skip_reason = if is_test_fn {
+                crate::dataflow::helpers::python_unconditional_skip(node, fam, source)
+            } else {
+                None
+            };
+            let is_skipped = skip_reason.is_some();
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
@@ -72,14 +77,14 @@ fn walk<'t>(
                     }
                 }
 
-                if is_skipped {
+                if let Some(reason) = skip_reason {
                     out.findings.push(make_finding(
                         FindingKind::SkippedTest,
                         Severity::High,
                         file,
                         node,
                         &fn_name,
-                        format!("Test `{fn_name}` is marked skipped via decorator"),
+                        format!("Test `{fn_name}` is marked skipped via {reason}"),
                         source,
                     ));
                 }
@@ -357,18 +362,6 @@ fn is_interface_declaration<'t>(
         cur = fam.parent(n);
     }
     false
-}
-
-/// True for a decorator that always skips the test (`@pytest.mark.skip`,
-/// `@unittest.skip`). A conditional skip (`@pytest.mark.skipif(...)`,
-/// `@unittest.skipIf(...)`, `@unittest.skipUnless(...)`) guards an
-/// environment the test cannot run in; the test runs everywhere else.
-fn is_unconditional_python_skip(decorator: &str) -> bool {
-    let d = decorator.trim().trim_start_matches('@');
-    let name = d.split('(').next().unwrap_or(d).trim();
-    // The names come from the framework packs (`pytest.mark.skip`,
-    // `unittest.skip`, ...).
-    crate::packs::is_skip("python", name)
 }
 
 /// True for a placeholder-shaped body that is a deliberate choice:

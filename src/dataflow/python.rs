@@ -129,7 +129,8 @@ pub(super) fn visit_python_tests(
         }
         let is_skipped = decorators
             .iter()
-            .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"));
+            .any(|d| d.contains("pytest.mark.skip") || d.contains("unittest.skip"))
+            || helpers::python_unconditional_skip(node, &fam, source).is_some();
         if !is_skipped {
             analyze_python_test_body(
                 node,

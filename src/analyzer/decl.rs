@@ -548,6 +548,100 @@ pub fn annotation_skips(family: &str, a: &str) -> bool {
         || crate::packs::is_skip(family, name.rsplit('.').next().unwrap_or(name))
 }
 
+/// The annotations (`@Disabled`, `@Ignore("why")`) written on a Java or
+/// Kotlin declaration's `modifiers`.
+pub fn jvm_annotations(decl: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut w = decl.walk();
+    for m in decl.children(&mut w).filter(|c| c.kind() == "modifiers") {
+        let mut w2 = m.walk();
+        for a in m.children(&mut w2) {
+            if matches!(a.kind(), "marker_annotation" | "annotation") {
+                out.push(node_text(a, source).trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The skip annotation on a class enclosing `member` (`@Disabled` on a
+/// JUnit 5 class, `@Ignore` on a JUnit 4 one), which skips every test the
+/// class declares, as if each carried it. `family` is the pack family
+/// (`java`, `kotlin`).
+pub fn jvm_enclosing_class_skip(member: Node<'_>, source: &str, family: &str) -> Option<String> {
+    let mut cur = member.parent();
+    while let Some(n) = cur {
+        if matches!(
+            n.kind(),
+            "class_declaration" | "object_declaration" | "enum_declaration"
+        ) && let Some(a) = jvm_annotations(n, source)
+            .into_iter()
+            .find(|a| annotation_skips(family, a))
+        {
+            return Some(a);
+        }
+        cur = n.parent();
+    }
+    None
+}
+
+/// A JUnit 3 test: a public, non-static `void testX()` without parameters
+/// in a class that `extends TestCase` (JUnit 3 finds tests by that name and
+/// shape, not by an annotation).
+pub fn java_junit3_test(method: Node<'_>, source: &str) -> bool {
+    if method.kind() != "method_declaration" {
+        return false;
+    }
+    let Some(name) = method.child_by_field_name("name") else {
+        return false;
+    };
+    if !node_text(name, source).trim().starts_with("test") {
+        return false;
+    }
+    if !method
+        .child_by_field_name("type")
+        .is_some_and(|t| t.kind() == "void_type")
+    {
+        return false;
+    }
+    if method
+        .child_by_field_name("parameters")
+        .is_none_or(|p| p.named_child_count() != 0)
+    {
+        return false;
+    }
+    let modifiers = {
+        let mut w = method.walk();
+        method
+            .children(&mut w)
+            .find(|c| c.kind() == "modifiers")
+            .map(|m| node_text(m, source).to_string())
+            .unwrap_or_default()
+    };
+    let words: Vec<&str> = modifiers
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if !words.contains(&"public") || words.contains(&"static") || words.contains(&"abstract") {
+        return false;
+    }
+    // The class that declares it, directly (not an anonymous class in it).
+    let Some(class) = method
+        .parent()
+        .filter(|b| b.kind() == "class_body")
+        .and_then(|b| b.parent())
+        .filter(|c| c.kind() == "class_declaration")
+    else {
+        return false;
+    };
+    class.child_by_field_name("superclass").is_some_and(|s| {
+        let t = node_text(s, source);
+        let t = t.trim().trim_start_matches("extends").trim();
+        let t = t.split('<').next().unwrap_or(t).trim();
+        t.rsplit('.').next().unwrap_or(t) == "TestCase"
+    })
+}
+
 /// The kind of test a Java annotation declares, if any, by its simple name
 /// (`@org.junit.jupiter.api.Test` is `Test`). TestNG's
 /// `@Test(enabled = false)` declares a skipped test.
