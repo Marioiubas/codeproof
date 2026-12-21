@@ -248,6 +248,17 @@ fn python_assertions_at(
                 count += 1;
             }
         }
+        // `raise AssertionError("...")`: the test fails explicitly.
+        "raise_statement"
+            if node.named_child(0).is_some_and(|e| {
+                node_text(e, source)
+                    .trim_start()
+                    .starts_with("AssertionError")
+            }) =>
+        {
+            count += 1;
+            return (count, false);
+        }
         "call" => {
             let text = node_text(node, source);
             let helper = node

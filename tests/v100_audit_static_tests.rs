@@ -668,3 +668,122 @@ fn go_testdata_directories_are_not_analysed() {
     );
     assert!(analyses.iter().any(|a| a.path == "pay/pay.go"));
 }
+
+// ---------------------------------------------------------------------
+// S9. A test that fails explicitly has an oracle.
+// ---------------------------------------------------------------------
+
+fn no_cp003(a: &FileAnalysis, name: &str) {
+    assert!(
+        test_named(a, name).assertions >= 1,
+        "{name}: {:#?}",
+        a.tests
+    );
+    assert!(
+        !a.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::AssertionlessTest
+                && f.message.contains(&format!("`{name}`"))),
+        "{name}: {:#?}",
+        a.findings
+    );
+}
+
+// @req(CP-69)
+#[test]
+fn rust_panic_in_a_match_arm_or_let_else_is_an_oracle() {
+    let src = r#"use app::parse;
+
+#[test]
+fn parses_a_number() {
+    match parse("3") {
+        Ok(3) => {}
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn parses_some() {
+    let Some(v) = parse("3").ok() else {
+        unreachable!("parse failed");
+    };
+    let _ = v;
+}
+
+#[test]
+fn just_runs() {
+    let _ = parse("3");
+}
+"#;
+    let a = analyze("tests/parse.rs", Language::Rust, src);
+    no_cp003(&a, "parses_a_number");
+    no_cp003(&a, "parses_some");
+    assert_eq!(test_named(&a, "just_runs").assertions, 0);
+}
+
+// @req(CP-69)
+#[test]
+fn junit4_expected_exception_is_an_oracle() {
+    let src = r#"import org.junit.Test;
+public class ParseTest {
+    @Test(expected = NumberFormatException.class)
+    public void rejectsLetters() {
+        Parser.parse("x");
+    }
+}
+"#;
+    let a = analyze("src/test/java/ParseTest.java", Language::Java, src);
+    no_cp003(&a, "rejectsLetters");
+}
+
+// @req(CP-69)
+#[test]
+fn python_raise_assertion_error_is_an_oracle() {
+    let src = r#"from app import parse
+
+def test_parse():
+    if parse("3") != 3:
+        raise AssertionError("bad parse")
+"#;
+    let a = analyze("tests/test_parse.py", Language::Python, src);
+    no_cp003(&a, "test_parse");
+}
+
+// @req(CP-69)
+#[test]
+fn kotlin_throw_assertion_error_is_an_oracle() {
+    let src = r#"import org.junit.jupiter.api.Test
+
+class ParseTest {
+    @Test
+    fun parses() {
+        if (parse("3") != 3) {
+            throw AssertionError("bad parse")
+        }
+    }
+}
+"#;
+    let a = analyze("src/test/kotlin/ParseTest.kt", Language::Kotlin, src);
+    no_cp003(&a, "parses");
+}
+
+// @req(CP-69)
+#[test]
+fn js_throw_inside_an_if_is_an_oracle() {
+    let src = r#"const { parse } = require("../src/parse");
+
+test("parses", () => {
+  if (parse("3") !== 3) {
+    throw new Error("bad parse");
+  }
+});
+
+test("always throws", () => {
+  parse("3");
+  throw new Error("boom");
+});
+"#;
+    let a = analyze("tests/parse.test.js", Language::JavaScript, src);
+    no_cp003(&a, "parses");
+    assert_eq!(test_named(&a, "always throws").assertions, 0);
+}

@@ -113,11 +113,19 @@ fn walk<'t>(
                     ));
                 }
 
-                let assertions = if let Some(body) = node.child_by_field_name("body") {
-                    count_java_assertions(body, source, file, &method_name, h, out)
-                } else {
-                    0
-                };
+                // JUnit 4 `@Test(expected = E.class)` fails unless E is
+                // thrown: the annotation is the test's oracle.
+                let expects_throw = annotations.iter().any(|a| {
+                    let c: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+                    (c.starts_with("@Test(") || c.starts_with("@org.junit.Test("))
+                        && c.contains("expected=")
+                });
+                let assertions = usize::from(expects_throw)
+                    + if let Some(body) = node.child_by_field_name("body") {
+                        count_java_assertions(body, source, file, &method_name, h, out)
+                    } else {
+                        0
+                    };
 
                 if !is_skipped && assertions == 0 {
                     out.findings.push(make_finding(

@@ -496,7 +496,18 @@ fn record<'t>(
         source,
         file,
         Family::Kotlin,
-        &|n| assertion_in(n, source, &memo),
+        &|n| {
+            // `throw AssertionError("...")`: the test fails explicitly.
+            if matches!(n.kind(), "jump_expression" | "throw_expression") {
+                let t = node_text(n, source).trim();
+                if let Some(rest) = t.strip_prefix("throw")
+                    && rest.trim_start().starts_with("AssertionError")
+                {
+                    return Assertion::Yes;
+                }
+            }
+            assertion_in(n, source, &memo)
+        },
         h,
         &|n| written_callee(n, source),
         out,
