@@ -1147,7 +1147,7 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
 
 // @req(CP-63)
 #[test]
-fn envelope_v1_is_the_default_and_the_old_details_warn() {
+fn envelope_v1_is_the_only_detail_written_and_the_removed_ones_are_refused() {
     let f = fixture("0.35.0");
     let report = f.join("acceptance-report.json");
     let r = report.to_str().unwrap();
@@ -1161,20 +1161,17 @@ fn envelope_v1_is_the_default_and_the_old_details_warn() {
         "v1 carries per-check evidence"
     );
 
-    for (detail, spec) in [
-        ("v1beta1", "intelligence.os/evidence/v1beta1"),
-        ("v1alpha1", "intelligence.os/evidence/v1alpha1"),
-    ] {
+    // Deprecated in 0.35, removed in 1.0.0-rc.1: refused by name, and the
+    // refusal says when they were deprecated (DEPRECATION.md rule 2).
+    for detail in ["v1beta1", "v1alpha1"] {
         let (code, out, err) = run(&["export", "intelos", "--from", r, "--detail", detail]);
-        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(code, Some(2), "{detail}: {err}");
         assert!(
-            err.contains(&format!("{detail} is deprecated since 0.35")) && err.contains("0.37"),
+            err.contains(&format!("--detail {detail} was removed in 1.0.0-rc.1"))
+                && err.contains("deprecated since 0.35"),
             "{detail}: {err}"
         );
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["detail"]["spec"], spec);
-        // The warning goes to stderr; stdout stays one JSON document.
-        assert!(!out.contains("deprecated"));
+        assert!(out.is_empty(), "{out}");
     }
     let (code, _, err) = run(&["export", "intelos", "--from", r, "--detail", "v2"]);
     assert_eq!(code, Some(2));
@@ -1189,13 +1186,20 @@ fn envelope_v1_is_the_default_and_the_old_details_warn() {
     let env = intelos::from_acceptance_report(&report, &intelos::ExportOptions::default()).unwrap();
     assert_eq!(env.detail["spec"], intelos::DETAIL_SPEC_V1);
 
-    // DEPRECATION.md records both, with the release that may remove them.
+    // DEPRECATION.md records both, with the release that removed them.
     let dep = std::fs::read_to_string(repo().join("DEPRECATION.md"))
         .unwrap()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    for needle in ["v1alpha1", "v1beta1", "0.35", "0.37", "two minor releases"] {
+    for needle in [
+        "v1alpha1",
+        "v1beta1",
+        "0.35",
+        "0.37",
+        "1.0.0-rc.1",
+        "two minor releases",
+    ] {
         assert!(dep.contains(needle), "DEPRECATION.md lacks {needle}");
     }
 }

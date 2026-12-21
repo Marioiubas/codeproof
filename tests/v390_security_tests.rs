@@ -666,3 +666,38 @@ fn allow_exec_needs_a_token_on_every_listener() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     assert!(api_http::serve(listener, &exec, Some(1)).is_err());
 }
+
+/// rc.1 audit: a successful reply named the root too (`report.root_path`).
+// @req(CP-69)
+#[test]
+fn a_successful_api_reply_names_no_root() {
+    let root = tempfile::tempdir().unwrap();
+    let proj = root.path().join("proj");
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::write(proj.join("src/a.py"), "def f():\n    return 1\n").unwrap();
+    std::fs::write(
+        proj.join("codeproof.toml"),
+        "[project]\nname = \"p\"\ntest_command = \"true\"\n",
+    )
+    .unwrap();
+    let token = "t0ken-0123456789abcdef";
+    let cfg = HttpConfig {
+        token: Some(token.into()),
+        root: Some(root.path().to_path_buf()),
+        ..HttpConfig::default()
+    };
+    let (addr, h) = start(cfg, 1);
+    let body = json!({"id": 1, "method": "verify", "params": {"path": proj, "skip_tests": true}})
+        .to_string();
+    let (st, v) = post(&addr, token, &body);
+    h.join().unwrap();
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["ok"], json!(true), "{v}");
+    let text = v.to_string();
+    let real = root.path().canonicalize().unwrap();
+    for form in [real.to_string_lossy(), root.path().to_string_lossy()] {
+        assert!(!text.contains(&*form), "{form} in {text}");
+    }
+    let rp = v["result"]["report"]["root_path"].as_str().unwrap();
+    assert!(rp.starts_with("<root>"), "{rp}");
+}

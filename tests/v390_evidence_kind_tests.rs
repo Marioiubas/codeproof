@@ -570,11 +570,23 @@ fn export_opts(detail: DetailVersion) -> ExportOptions {
     }
 }
 
-const DETAILS: [DetailVersion; 3] = [
-    DetailVersion::V1Alpha1,
-    DetailVersion::V1Beta1,
-    DetailVersion::V1,
+/// Every detail export writes (v1alpha1 and v1beta1 were removed from
+/// export in 1.0.0-rc.1).
+const DETAILS: [DetailVersion; 1] = [DetailVersion::V1];
+
+/// Every detail spec with per-check evidence that `validate` still reads:
+/// v1beta1 is v1's content under its preview name.
+const READ_SPECS: [&str; 2] = [
+    "intelligence.os/evidence/v1",
+    "intelligence.os/evidence/v1beta1",
 ];
+
+/// `env` re-labelled with `spec`, as a reader would receive it.
+fn with_spec(env: &Envelope, spec: &str) -> Value {
+    let mut raw = serde_json::to_value(env).unwrap();
+    raw["detail"]["spec"] = json!(spec);
+    raw
+}
 
 /// Every output for one report file, by name.
 struct Outputs {
@@ -633,17 +645,21 @@ fn render_all(path: &Path, ingested: &AcceptanceReport, policy: &Path, http: &st
 
     for d in DETAILS {
         let mut o = export_opts(d);
-        if d.per_check_evidence() {
-            o.integrity = Some(codeproof::accept::evidence::Integrity::Unverified);
-        }
+        o.integrity = Some(codeproof::accept::evidence::Integrity::Unverified);
         let env = intelos::from_acceptance_report(ingested, &o)
             .unwrap_or_else(|e| panic!("{} export of {}: {e:#}", d.spec(), path.display()));
         // What goes on the wire must read back and validate.
         let back: Envelope = serde_json::from_str(&env.to_json().unwrap()).unwrap();
         back.validate().unwrap();
-        envelopes.push((format!("report envelope {}", d.spec()), env));
         let denv = intelos::from_decision(&decision, None, &export_opts(d)).unwrap();
-        envelopes.push((format!("decision envelope {}", d.spec()), denv));
+        // Each as every reader still accepts it.
+        for spec in READ_SPECS {
+            for (what, e) in [("report", &env), ("decision", &denv)] {
+                let read: Envelope = serde_json::from_value(with_spec(e, spec)).unwrap();
+                read.validate().unwrap();
+                envelopes.push((format!("{what} envelope {spec}"), read));
+            }
+        }
     }
 
     json_out.push(("API evidence".into(), api_evidence));
@@ -885,20 +901,21 @@ fn a_forged_envelope_claiming_proof_for_non_formal_evidence_is_refused() {
         c.estimate = estimate(1);
         c
     };
-    for d in [DetailVersion::V1Beta1, DetailVersion::V1] {
+    let d = DetailVersion::V1;
+    for spec in READ_SPECS {
         for kind in KINDS {
             let mut c = stat();
             c.kind = kind;
             let r = report(SubjectKind::Software, vec![c]);
             let env = intelos::from_acceptance_report(&r, &export_opts(d)).unwrap();
-            let mut raw = serde_json::to_value(&env).unwrap();
+            let mut raw = with_spec(&env, spec);
             raw["detail"]["evidence"][0]["claim"] = json!("proven");
             // It parses (the shape is right) but does not validate, and
             // cannot be written out.
             let forged: Envelope = serde_json::from_value(raw).unwrap();
             let res = forged.validate();
             if kind == EvidenceKind::Formal {
-                assert!(res.is_ok(), "{d:?}: {res:?}");
+                assert!(res.is_ok(), "{spec}: {res:?}");
             } else {
                 let err = res.unwrap_err().to_string();
                 assert!(err.contains("only formal evidence may claim"), "{err}");
@@ -921,7 +938,8 @@ fn a_forged_envelope_claiming_proof_for_non_formal_evidence_is_refused() {
 // @req(CP-67)
 #[test]
 fn an_envelope_check_refuses_every_proof_spelling_and_a_bare_statistical_info() {
-    for d in [DetailVersion::V1Beta1, DetailVersion::V1] {
+    let d = DetailVersion::V1;
+    for spec in READ_SPECS {
         // A formal check that did not pass claims nothing.
         for verdict in [CheckVerdict::Fail, CheckVerdict::Inconclusive] {
             let c = Check::new("proof.x", "x", EvidenceKind::Formal).verdict(verdict);
@@ -931,11 +949,11 @@ fn an_envelope_check_refuses_every_proof_spelling_and_a_bare_statistical_info() 
             )
             .unwrap();
             for claim in ["proven", "PROVEN", "proved", "provably"] {
-                let mut raw = serde_json::to_value(&env).unwrap();
+                let mut raw = with_spec(&env, spec);
                 raw["detail"]["evidence"][0]["claim"] = json!(claim);
                 let forged: Envelope = serde_json::from_value(raw).unwrap();
                 let err = forged.validate().unwrap_err().to_string();
-                assert!(err.contains("only when it passes"), "{d:?} {claim}: {err}");
+                assert!(err.contains("only when it passes"), "{spec} {claim}: {err}");
             }
         }
         // A statistical INFO needs the same estimate as a PASS.

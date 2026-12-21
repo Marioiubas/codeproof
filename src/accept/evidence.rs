@@ -242,7 +242,7 @@ pub struct AcceptanceReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
     /// Digest of the report as written, and optionally a signature over it
-    /// (`codeproof accept seal`). Reports without one are unverified.
+    /// (`codeproof seal`). Reports without one are unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal: Option<ReportSeal>,
 }
@@ -736,7 +736,7 @@ pub fn report_from_str(
         match r.seal.clone() {
             None => {
                 integrity.note =
-                    Some("the acceptance report carries no seal (`codeproof accept seal`)".into());
+                    Some("the acceptance report carries no seal (`codeproof seal`)".into());
             }
             Some(seal) => {
                 if r.content_digest()? != seal.digest {

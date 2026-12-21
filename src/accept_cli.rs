@@ -64,9 +64,9 @@ pub struct IntelosArgs {
     /// Public key the decision signature must verify against
     #[arg(long, requires = "decision")]
     pub verify_key: Option<PathBuf>,
-    /// Detail version: v1 (default: evidence kind, claim, interval method,
-    /// n, adjusted level, vacuity and integrity per check), or the
-    /// deprecated v1beta1 (the same under its preview name) and v1alpha1
+    /// Detail version: v1, the only one written since 1.0.0-rc.1 (evidence
+    /// kind, claim, interval method, n, adjusted level, vacuity and
+    /// integrity per check)
     #[arg(long, default_value = "v1")]
     pub detail: String,
     /// Public key a sealed report's signature is checked against (the
@@ -739,17 +739,13 @@ pub fn run_export(t: ExportTarget) -> Result<ExitCode> {
         detail: intelos::DetailVersion::parse(&a.detail)?,
         integrity: None,
     };
-    if let Some(warning) = opts.detail.deprecation() {
-        eprintln!("warning: {warning}");
-    }
     let env = match (&a.from, &a.decision) {
-        (Some(from), _) if opts.detail.per_check_evidence() => {
+        (Some(from), _) => {
             let (report, integrity) =
                 codeproof::accept::evidence::load_report_checked(from, a.evidence_key.as_deref())?;
             opts.integrity = Some(integrity.integrity);
             intelos::from_acceptance_report(&report, &opts)?
         }
-        (Some(from), _) => intelos::from_acceptance_report(&load_any_report(from)?, &opts)?,
         (None, Some(path)) => {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read {}", path.display()))?;

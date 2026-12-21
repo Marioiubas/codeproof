@@ -146,6 +146,19 @@ fn isolated_coverage_roots(policy: &ExecutionPolicy, copy: Option<&Path>) -> Vec
 ///
 /// Within [`with_coverage_roots`], a path under one of those roots is made
 /// relative to it as well (isolated runs report `/workspace/src/a.py`).
+/// Whether a normalised coverage path names a file inside the project: it is
+/// relative, and has no `..` (or root, or Windows prefix) component.
+pub fn stays_in_root(rel: &str) -> bool {
+    use std::path::Component;
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.starts_with('\\')
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        && !rel.split(['/', '\\']).any(|part| part == "..")
+}
+
 pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
     let trimmed_raw = raw.trim();
     let candidate = if Path::new(trimmed_raw).is_absolute()
@@ -639,7 +652,9 @@ pub fn parse_v8_coverage_json(
             };
             let decoded = percent_decode_path(file_url_rest);
             let rel = normalize_coverage_path(root, file_url_path(&decoded));
-            if rel.starts_with('/') || rel.contains("node_modules/") {
+            // Coverage written by the code under test names the file to read:
+            // a `../` path must not reach outside the project (rc.1 audit).
+            if !stays_in_root(&rel) || rel.contains("node_modules/") {
                 continue;
             }
             let abs_file = root.join(&rel);
@@ -903,7 +918,9 @@ pub fn parse_lcov(
         }
         if let Some(rest) = line.strip_prefix("SF:") {
             saw_lcov_directive = true;
-            cur.source_file = Some(normalize_coverage_path(root, rest));
+            let file = normalize_coverage_path(root, rest);
+            // A record for a file outside the project is not project coverage.
+            cur.source_file = stays_in_root(&file).then_some(file);
         } else if let Some(rest) = line.strip_prefix("DA:") {
             saw_lcov_directive = true;
             let mut parts = rest.split(',');

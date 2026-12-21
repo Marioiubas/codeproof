@@ -132,7 +132,7 @@ A bearer token with three dot-separated parts is validated as a JWT:
 An organisation can set a floor that teams and repositories can only raise:
 
 ```bash
-codeproof attest sign org.toml --purpose policy-layer --sign-key org.pem
+codeproof attest sign org.toml --purpose policy-layer --key org.pem
 codeproof gate --base-policy org.toml --base-policy team.toml \
   --layer-key org.pub.pem --policy codeproof-policy.toml --report evidence.json
 ```

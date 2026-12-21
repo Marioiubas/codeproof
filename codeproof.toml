@@ -553,3 +553,19 @@ criticality = "critical"
 files = ["src/artifact.rs", "src/signer.rs", "src/api_http.rs"]
 tests = ["CP-67"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-68"
+title = "Frozen contracts (1.0.0-rc.1): the command-line surface, every published schema and the exit-code table match committed snapshots; a removed command or flag, an added one, or a schema changed without a new version fails CI; the deprecated envelope details are removed from export and refused by name, while envelopes written with them are still read"
+criticality = "critical"
+files = ["src/accept/intelos.rs", "src/accept_cli.rs", "src/schemas.rs"]
+tests = ["CP-68"]
+min_assertions = 10
+
+[[requirements]]
+id = "CP-69"
+title = "Audit closure (1.0.0-rc.1): every confirmed finding of the rc.1 audit swarm is fixed with a regression test or listed as a documented limitation"
+criticality = "critical"
+files = ["src/git.rs"]
+tests = ["CP-69"]
+min_assertions = 5

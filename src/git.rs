@@ -22,15 +22,33 @@ const BASE_OVERRIDES: &[&str] = &[
 ];
 
 /// Builds a `git` command for `root` with repository-controlled execution hooks disabled.
+///
+/// Filter drivers are overridden through `GIT_CONFIG_COUNT` /
+/// `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`, not `-c key=value`: `-c`
+/// splits at the first `=`, so a driver whose name contains one
+/// (`filter.x=y.clean`, selected by `filter=x=y` in `.gitattributes`) would
+/// be overridden under the wrong key and still run (1.0.0-rc.1 audit).
 pub fn hardened_git(root: &Path) -> Command {
     let mut cmd = base_command(root);
-    for name in configured_filter_drivers(root) {
-        for key in ["clean", "smudge", "process"] {
-            cmd.arg("-c").arg(format!("filter.{name}.{key}="));
-        }
-        cmd.arg("-c").arg(format!("filter.{name}.required=false"));
+    let overrides = filter_overrides(&configured_filter_drivers(root));
+    cmd.env("GIT_CONFIG_COUNT", overrides.len().to_string());
+    for (i, (key, value)) in overrides.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
     }
     cmd
+}
+
+/// The `(key, value)` pairs that disable every named filter driver.
+fn filter_overrides(names: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for name in names {
+        for key in ["clean", "smudge", "process"] {
+            out.push((format!("filter.{name}.{key}"), String::new()));
+        }
+        out.push((format!("filter.{name}.required"), "false".to_string()));
+    }
+    out
 }
 
 fn base_command(root: &Path) -> Command {
@@ -69,6 +87,7 @@ fn configured_filter_drivers(root: &Path) -> Vec<String> {
     let Ok(out) = base_command(root)
         .args([
             "config",
+            "-z",
             "--includes",
             "--name-only",
             "--get-regexp",
@@ -78,10 +97,11 @@ fn configured_filter_drivers(root: &Path) -> Vec<String> {
     else {
         return Vec::new();
     };
+    // NUL-separated: a subsection name may hold any byte but NUL and newline.
     let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
+        .split('\0')
         .filter_map(|key| {
-            let rest = key.trim().strip_prefix("filter.")?;
+            let rest = key.trim_matches('\n').strip_prefix("filter.")?;
             let (name, _) = rest.rsplit_once('.')?;
             Some(name.to_string())
         })
