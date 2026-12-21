@@ -18,6 +18,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# `bash -eo pipefail`: a failing load generator or soak test piped into
+# `tee` or `tail` fails its step (plain `run:` has no pipefail).
+defaults:
+  run:
+    shell: bash
+
 jobs:
   load:
     runs-on: ubuntu-latest

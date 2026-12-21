@@ -50,6 +50,15 @@ A process started in the moment between the command's own start and its
 assignment to the job is not in the job; in practice a shell has not yet
 started anything by then.
 
+Interrupting CodeProof (Ctrl-C, or the process being ended) kills the job
+too: the job is set to kill its processes when its last handle closes, and
+Windows closes CodeProof's handle when CodeProof exits, however it exits.
+On Unix the same cleanup needs a signal handler (SIGINT, SIGTERM; see
+[ISOLATED_EXECUTION.md](ISOLATED_EXECUTION.md#interruption)); on Windows
+CodeProof installs none, so an isolated run's workspace copy is left in the
+temporary directory when CodeProof is interrupted (its container ends with
+its client, as on Unix).
+
 Brokered execution sends `["sh", "-c", COMMAND]` to the broker, whose
 sandbox supplies the shell; isolated execution runs `sh -c` inside the
 Linux container. Neither depends on the host shell.
@@ -98,7 +107,12 @@ is unit-tested on every platform:
   is taken over; on Windows it is never taken over automatically and must
   be removed by hand.
 - **Isolated execution** needs a Linux container runtime (Docker Desktop
-  with Linux containers).
+  with Linux containers). The workspace copy is made by path on Windows:
+  every directory is checked not to be a link when it is reached, but one
+  swapped for a link while the copy runs could still be read through (on
+  Unix the copy walks directory handles opened without following links,
+  which closes that window). Files read back from the copy (coverage,
+  results) are checked component by component not to be links.
 - **Tests.** A few tests are Unix-only because the feature they check is:
   POSIX permission bits, FIFOs, `setsid`, the PID namespace, `ulimit -v`,
   `#!/bin/sh` scripts run as executables, and uid/gid mapping. Each says

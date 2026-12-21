@@ -4,6 +4,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+/// The script the container runs (`sh -c CONTAINER_WRAPPER sh COMMAND`):
+/// it runs `COMMAND` (as `$1`, never interpolated into the script) with
+/// stdin from `/dev/null` and returns its exit status, while a watchdog
+/// reads the container's stdin, kept open by CodeProof. When the client
+/// goes away, whatever the reason (CodeProof killed with SIGKILL, the
+/// client killed on timeout), stdin reaches end-of-file and the watchdog
+/// kills every process in the container (`kill -9 -1`), so the container
+/// does not outlive its client. Only `sh` builtins are used, so it works
+/// with any image that has `sh`.
+pub const CONTAINER_WRAPPER: &str = "exec 3<&0; sh -c \"$1\" </dev/null & p=$!; { while read -r _; do :; done; kill -9 -1; } <&3 3<&- & exec 3<&-; wait \"$p\"";
+
 /// Supported hardened container runtimes for `ExecutionMode::Isolated`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerRuntime {
@@ -172,6 +183,11 @@ impl ContainerIsolationConfig {
         let mut args = vec![
             "run".to_string(),
             "--rm".to_string(),
+            // Stdin stays attached (the runner holds a pipe to it and never
+            // writes): it reaches end-of-file when the client dies, which
+            // the watchdog in `CONTAINER_WRAPPER` turns into the end of the
+            // container.
+            "--interactive".to_string(),
             "--name".to_string(),
             container_name.to_string(),
             "--network".to_string(),
@@ -195,19 +211,26 @@ impl ContainerIsolationConfig {
             self.memory_limit.clone(),
             "--cpus".to_string(),
             self.cpus.clone(),
-            "-v".to_string(),
-            format!("{}:{}", working_dir.display(), self.workdir_mount),
+        ]);
+        // Leftovers of a CodeProof that was killed (SIGKILL) are found by
+        // these labels: see `sweep_stale_containers`.
+        for label in run_labels() {
+            args.extend(["--label".to_string(), label]);
+        }
+        args.extend([
+            "--mount".to_string(),
+            bind_mount(working_dir, &self.workdir_mount, false)?,
         ]);
         // The repository's git metadata is never writable from the
         // container: hooks, config and refs cannot be planted or rewritten.
         if let Some(git_dir) = git_dir {
             args.extend([
-                "-v".to_string(),
-                format!(
-                    "{}:{}/.git:ro",
-                    git_dir.display(),
-                    self.workdir_mount.trim_end_matches('/')
-                ),
+                "--mount".to_string(),
+                bind_mount(
+                    git_dir,
+                    &format!("{}/.git", self.workdir_mount.trim_end_matches('/')),
+                    true,
+                )?,
             ]);
         }
         args.extend(["-w".to_string(), self.workdir_mount.clone()]);
@@ -277,7 +300,7 @@ impl ContainerIsolationConfig {
                 // a mount the container would write into its own tmpfs and
                 // the output would be lost.
                 let target = format!("/codeproof-env/{i}");
-                args.extend(["-v".to_string(), format!("{}:{target}", p.display())]);
+                args.extend(["--mount".to_string(), bind_mount(p, &target, false)?]);
                 target
             } else {
                 p.to_string_lossy().into_owned()
@@ -292,6 +315,8 @@ impl ContainerIsolationConfig {
         args.push(self.image.clone());
         args.push("sh".to_string());
         args.push("-c".to_string());
+        args.push(CONTAINER_WRAPPER.to_string());
+        args.push("sh".to_string());
         args.push(command.to_string());
 
         Ok(args)
@@ -305,44 +330,110 @@ impl ContainerIsolationConfig {
 /// whatever the container writes, deletes or plants stays in the copy and
 /// is removed with it. The original `.git` is not copied; it is mounted
 /// read-only over the copy (see [`ContainerIsolationConfig::build_isolated_run_args`]).
+///
+/// The copy lives in a directory only its owner can enter (mode `0700` on
+/// Unix), whatever the modes inside it, so other users of the host cannot
+/// read the repository through it.
 #[derive(Debug)]
 pub struct IsolatedWorkspace {
     dir: tempfile::TempDir,
     root: PathBuf,
     git_dir: Option<PathBuf>,
+    /// Removes the copy if CodeProof is interrupted (see `crate::interrupt`).
+    _cleanup: crate::interrupt::Registration,
 }
 
 impl IsolatedWorkspace {
     /// Copies `src` into a fresh private temporary directory (under the
     /// system temp dir, `TMPDIR` on Unix). See [`copy_tree_for_isolation`]
     /// for what is copied and how.
+    ///
+    /// Refuses when the system temp dir lies inside `src`: the copy would
+    /// sit in the tree it copies, alongside other runs' copies and every
+    /// other temporary file. Set `TMPDIR` outside the repository.
     pub fn copy_of(src: &Path) -> Result<Self> {
-        let dir = tempfile::Builder::new()
-            .prefix("codeproof-isolated-")
-            .tempdir()
-            .context("Failed to create the isolated-mode workspace directory")?;
-        let root = dir.path().join("workspace");
-        copy_tree_for_isolation(src, &root).with_context(|| {
+        Self::copy_of_in(src, &std::env::temp_dir())
+    }
+
+    /// [`Self::copy_of`], making the copy under `parent` instead of the
+    /// system temp dir.
+    #[doc(hidden)]
+    pub fn copy_of_in(src: &Path, parent: &Path) -> Result<Self> {
+        if let (Ok(p), Ok(s)) = (
+            crate::paths::canonicalize(parent),
+            crate::paths::canonicalize(src),
+        ) && crate::paths::is_inside(&s, &p)
+        {
+            anyhow::bail!(
+                "Isolated mode copies {} into the temporary directory {}, which is inside it; set TMPDIR to a directory outside the repository",
+                src.display(),
+                parent.display()
+            );
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("codeproof-isolated-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(parent).with_context(|| {
             format!(
-                "Failed to copy {} into the isolated-mode workspace",
-                src.display()
+                "Failed to create the isolated-mode workspace directory in {}",
+                parent.display()
             )
         })?;
-        let git = src.join(".git");
-        let git_dir = match std::fs::symlink_metadata(&git) {
-            Ok(meta) => {
-                // The mount point for the read-only `.git`: created here, as
-                // the invoking user, rather than by the container runtime.
-                if meta.is_dir() {
-                    std::fs::create_dir(root.join(".git"))?;
-                } else {
-                    std::fs::write(root.join(".git"), b"")?;
-                }
-                Some(git)
-            }
-            Err(_) => None,
+        let root = dir.path().join("workspace");
+        let cleanup =
+            crate::interrupt::register(crate::interrupt::Cleanup::Tree(dir.path().to_path_buf()));
+        // Built before anything is copied, so that every error below drops
+        // it, and its `Drop` removes the partial copy, read-only
+        // directories included.
+        let mut ws = Self {
+            dir,
+            root,
+            git_dir: None,
+            _cleanup: cleanup,
         };
-        Ok(Self { dir, root, git_dir })
+        copy_tree_for_isolation(src, &ws.root).with_context(|| {
+            format!(
+                "Failed to copy {} into the isolated-mode workspace {}",
+                src.display(),
+                ws.root.display()
+            )
+        })?;
+        ws.git_dir = ws.add_git_mount_point(src).with_context(|| {
+            format!(
+                "Failed to prepare the .git mount point in {}",
+                ws.root.display()
+            )
+        })?;
+        Ok(ws)
+    }
+
+    /// The mount point for the original `.git`: created here, as the
+    /// invoking user, rather than by the container runtime, as a directory
+    /// or an empty file like the original (a worktree's `.git` is a file).
+    /// A `.git` that is a symbolic link is copied as a link, like every
+    /// other link, and not mounted: mounting it would expose whatever it
+    /// points to. Returns the `.git` to mount, if any.
+    fn add_git_mount_point(&self, src: &Path) -> Result<Option<PathBuf>> {
+        let git = src.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&git) else {
+            return Ok(None);
+        };
+        let at = self.root.join(".git");
+        with_owner_write(&self.root, || {
+            if meta.file_type().is_symlink() {
+                copy_symlink(&git, &at)?;
+            } else if meta.is_dir() {
+                std::fs::create_dir(&at)?;
+            } else {
+                std::fs::write(&at, b"")?;
+            }
+            Ok(())
+        })?;
+        Ok((!meta.file_type().is_symlink()).then_some(git))
     }
 
     /// The copy's root: the directory mounted at the container's workdir.
@@ -350,9 +441,31 @@ impl IsolatedWorkspace {
         &self.root
     }
 
-    /// The original repository's `.git`, if it has one.
+    /// The original repository's `.git`, if it has one that is mounted.
     pub fn source_git_dir(&self) -> Option<&Path> {
         self.git_dir.as_deref()
+    }
+}
+
+/// Runs `f` with owner write access on directory `dir`, restoring its mode
+/// afterwards (a faithful copy of a read-only root is read-only).
+fn with_owner_write(dir: &Path, f: impl FnOnce() -> Result<()>) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::symlink_metadata(dir)?.permissions().mode();
+        if mode & 0o300 == 0o300 {
+            return f();
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700))?;
+        let r = f();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))?;
+        r
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        f()
     }
 }
 
@@ -360,63 +473,9 @@ impl Drop for IsolatedWorkspace {
     fn drop(&mut self) {
         // A faithful copy keeps read-only directories read-only, and so might
         // the container; give the owner write access back so the removal of
-        // the temporary directory does not stop at them. Links are never
-        // followed.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut stack = vec![self.dir.path().to_path_buf()];
-            while let Some(dir) = stack.pop() {
-                let Ok(meta) = std::fs::symlink_metadata(&dir) else {
-                    continue;
-                };
-                if !meta.is_dir() {
-                    continue;
-                }
-                let mode = meta.permissions().mode();
-                if mode & 0o700 != 0o700 {
-                    let _ = std::fs::set_permissions(
-                        &dir,
-                        std::fs::Permissions::from_mode(mode | 0o700),
-                    );
-                }
-                if let Ok(entries) = std::fs::read_dir(&dir) {
-                    for e in entries.flatten() {
-                        if e.file_type().is_ok_and(|t| t.is_dir()) {
-                            stack.push(e.path());
-                        }
-                    }
-                }
-            }
-        }
-        // On Windows a read-only *file* cannot be deleted; clear the
-        // attribute on every regular file and directory (links untouched).
-        #[cfg(windows)]
-        {
-            let mut stack = vec![self.dir.path().to_path_buf()];
-            while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                for e in entries.flatten() {
-                    let Ok(t) = e.file_type() else { continue };
-                    if t.is_symlink() {
-                        continue;
-                    }
-                    if let Ok(meta) = e.metadata() {
-                        let mut perm = meta.permissions();
-                        if perm.readonly() {
-                            #[allow(clippy::permissions_set_readonly_false)]
-                            perm.set_readonly(false);
-                            let _ = std::fs::set_permissions(e.path(), perm);
-                        }
-                    }
-                    if t.is_dir() {
-                        stack.push(e.path());
-                    }
-                }
-            }
-        }
+        // the temporary directory (by `TempDir`, next) does not stop at them.
+        // Links are never followed.
+        crate::confined::make_tree_removable(self.dir.path());
     }
 }
 
@@ -435,10 +494,32 @@ impl Drop for IsolatedWorkspace {
 ///   in the container's own filesystem;
 /// - sockets, FIFOs and device files are skipped.
 ///
+/// On Unix the walk goes through directory descriptors: every directory and
+/// file is opened relative to its parent's descriptor with `O_NOFOLLOW`, so
+/// a directory or file swapped for a link while the copy runs is never
+/// followed (the copy fails instead). Permission bits are copied as
+/// `rwxrwxrwx` (set-id bits are dropped).
+///
 /// The walk is iterative, so the depth of the tree is not bounded by the
 /// stack. Anything that cannot be read fails the copy rather than leaving
 /// it incomplete.
 pub fn copy_tree_for_isolation(src: &Path, dst: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        crate::confined::copy_tree_unix(src, dst)
+    }
+    #[cfg(not(unix))]
+    {
+        copy_tree_by_path(src, dst)
+    }
+}
+
+/// [`copy_tree_for_isolation`] where there are no directory descriptors to
+/// walk: by path. Each directory is checked to be a directory (not a link)
+/// when it is reached, but a directory swapped for a link while the copy
+/// runs can still be read through it.
+#[cfg(not(unix))]
+fn copy_tree_by_path(src: &Path, dst: &Path) -> Result<()> {
     let meta = std::fs::metadata(src).with_context(|| format!("reading {}", src.display()))?;
     if !meta.is_dir() {
         anyhow::bail!("{} is not a directory", src.display());
@@ -489,6 +570,7 @@ pub fn copy_tree_for_isolation(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(unix))]
 fn copy_file_faithfully(from: &Path, to: &Path) -> Result<()> {
     // `fs::copy` copies the permission bits; on Linux it may share extents
     // (reflink) where the filesystem allows, which makes large trees cheap.
@@ -559,6 +641,163 @@ fn validate_safe_arg(label: &str, value: &str) -> Result<()> {
         anyhow::bail!("{label} `{value}` must not start with `-` (option injection)");
     }
     Ok(())
+}
+
+/// A `--mount` value binding host directory `source` at `target`:
+/// `type=bind,source=…,target=…[,readonly]`. Docker and Podman read the
+/// value as one CSV record, so a field holding `,` or `"` is quoted (with
+/// `"` doubled); `:` needs no quoting, unlike in `-v`, so a temporary
+/// directory such as `/tmp/a:b` works. A path holding a line break (or
+/// NUL) is refused.
+pub fn bind_mount(source: &Path, target: &str, readonly: bool) -> Result<String> {
+    let src = source.to_string_lossy();
+    if src.contains(['\n', '\r', '\0']) || target.contains(['\n', '\r', '\0']) {
+        anyhow::bail!(
+            "cannot bind-mount {} into the container: the path contains a line break",
+            source.display()
+        );
+    }
+    fn field(f: String) -> String {
+        if f.contains([',', '"']) || f.starts_with(' ') {
+            format!("\"{}\"", f.replace('"', "\"\""))
+        } else {
+            f
+        }
+    }
+    let mut v = format!(
+        "type=bind,{},{}",
+        field(format!("source={src}")),
+        field(format!("target={target}"))
+    );
+    if readonly {
+        v.push_str(",readonly");
+    }
+    Ok(v)
+}
+
+/// Label naming the CodeProof process that started a container.
+pub const RUN_LABEL: &str = "org.codeproof.run";
+/// Label naming the host (and, on Linux, the PID namespace) that started it.
+pub const HOST_LABEL: &str = "org.codeproof.host";
+
+/// `<RUN_LABEL>=<pid>` and `<HOST_LABEL>=<host>/<pid namespace>`.
+fn run_labels() -> Vec<String> {
+    vec![
+        format!("{RUN_LABEL}={}", std::process::id()),
+        format!("{HOST_LABEL}={}", host_identity()),
+    ]
+}
+
+/// This host's name and PID namespace: a pid is only meaningful on the
+/// host, and in the namespace, it came from.
+fn host_identity() -> String {
+    #[cfg(unix)]
+    let host = {
+        let mut buf = [0u8; 256];
+        // SAFETY: the buffer is valid for its full length.
+        let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        if ok {
+            String::from_utf8_lossy(&buf[..end]).into_owned()
+        } else {
+            String::new()
+        }
+    };
+    #[cfg(not(unix))]
+    let host = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let ns = std::fs::read_link("/proc/self/ns/pid")
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "-".into());
+    let id = format!("{host}/{ns}");
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-._/:[]".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Removes containers left behind by a CodeProof process that no longer
+/// exists (it was killed with SIGKILL, so it could not remove them itself).
+/// Only containers carrying this host's [`HOST_LABEL`] and named
+/// `codeproof-<pid>-…` are considered, and only when process `<pid>` is gone
+/// from this host; a container of a live process, of another host, or of
+/// another PID namespace is never touched. Runs at most once per process
+/// and runtime; failures are ignored (this is housekeeping). Unix only: on
+/// other platforms no process is ever considered gone.
+pub fn sweep_stale_containers(runtime: ContainerRuntime) {
+    static SWEPT: std::sync::Mutex<Vec<ContainerRuntime>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(mut done) = SWEPT.lock() {
+        if done.contains(&runtime) {
+            return;
+        }
+        done.push(runtime);
+    }
+    let Ok(out) = Command::new(runtime.binary())
+        .args([
+            "ps",
+            "-a",
+            "--filter",
+            &format!("label={HOST_LABEL}={}", host_identity()),
+            "--format",
+            "{{.Names}}",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    for name in stale_container_names(&String::from_utf8_lossy(&out.stdout), process_gone) {
+        let _ = Command::new(runtime.binary())
+            .args(["rm", "-f", &name])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// The names in `ps_names` (one per line) of CodeProof containers
+/// (`codeproof-<pid>-<suffix>`) whose process `gone` says has exited, never
+/// this process's own.
+pub fn stale_container_names(ps_names: &str, gone: impl Fn(u32) -> bool) -> Vec<String> {
+    let me = std::process::id();
+    ps_names
+        .lines()
+        .map(str::trim)
+        .filter_map(|n| {
+            let rest = n.strip_prefix("codeproof-")?;
+            let (pid, suffix) = rest.split_once('-')?;
+            let pid: u32 = pid.parse().ok()?;
+            (!suffix.is_empty() && pid != me && gone(pid)).then(|| n.to_string())
+        })
+        .collect()
+}
+
+/// Whether process `pid` is gone from this host (in this PID namespace).
+/// Unknown counts as alive.
+fn process_gone(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only checks that the process exists.
+        let r = unsafe { libc::kill(pid, 0) };
+        r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 fn is_all_digits(s: &str) -> bool {
