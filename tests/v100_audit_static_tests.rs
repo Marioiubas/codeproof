@@ -330,3 +330,273 @@ public class PayTest extends TestCase {
     let a = analyze("src/main/java/Util.java", Language::Java, plain);
     assert!(a.tests.is_empty(), "{:#?}", a.tests);
 }
+
+// ---------------------------------------------------------------------
+// S5. Focused tests and unawaited assertions count against thresholds.
+// ---------------------------------------------------------------------
+
+fn verify_gates(files: &[(&str, &str)], thresholds: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, src) in files {
+        let p = dir.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, src).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("codeproof.toml"),
+        format!("[project]\nname = \"p\"\ntest_command = \"true\"\n\n[thresholds]\n{thresholds}"),
+    )
+    .unwrap();
+    let mut opts = codeproof::verifier::VerifyOptions::for_path(dir.path().to_path_buf());
+    opts.write_artifact = false;
+    let report = codeproof::verifier::verify_project(&opts).unwrap();
+    report.threshold_failures
+}
+
+// @req(CP-69)
+#[test]
+fn a_focused_test_counts_against_max_skipped_tests() {
+    let gates = verify_gates(
+        &[
+            ("src/f.js", "export function f() { return 1; }\n"),
+            (
+                "tests/a.test.js",
+                "const { f } = require(\"../src/f\");\nit.only(\"a\", () => { expect(f()).toBe(1); });\nit(\"b\", () => { expect(f()).toBe(2); });\n",
+            ),
+        ],
+        "max_skipped_tests = 0\nmax_weak_tests = 100\n",
+    );
+    assert!(
+        gates.iter().any(|g| g.contains("skipped or focused test")),
+        "{gates:#?}"
+    );
+}
+
+// @req(CP-69)
+#[test]
+fn an_unawaited_assertion_counts_against_max_weak_tests() {
+    let gates = verify_gates(
+        &[
+            ("src/f.js", "export function f() { return 1; }\n"),
+            (
+                "tests/b.test.js",
+                "const { f } = require(\"../src/f\");\nit(\"c\", () => {\n  expect(Promise.resolve(f())).resolves.toBe(1);\n});\n",
+            ),
+        ],
+        "max_skipped_tests = 100\nmax_weak_tests = 0\n",
+    );
+    assert!(
+        gates.iter().any(|g| g.contains("weak/disconnected")),
+        "{gates:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// S4. A helper whose only assertions are tautological asserts nothing.
+// ---------------------------------------------------------------------
+
+/// `real` calls a helper that asserts; `fake` calls one whose only
+/// assertion is tautological. Only `fake` is assertionless.
+fn helper_credit(path: &str, lang: Language, src: &str, real: &str, fake: &str) {
+    let a = analyze(path, lang, src);
+    assert!(
+        test_named(&a, real).assertions >= 1,
+        "{real}: {:#?}",
+        a.tests
+    );
+    assert_eq!(test_named(&a, fake).assertions, 0, "{fake}: {:#?}", a.tests);
+    assert!(
+        a.findings
+            .iter()
+            .any(|f| f.kind == FindingKind::AssertionlessTest
+                && f.message.contains(&format!("`{fake}`"))),
+        "{fake}: {:#?}",
+        a.findings
+    );
+}
+
+// @req(CP-69)
+#[test]
+fn python_helper_with_only_tautological_asserts_gives_no_credit() {
+    let src = r#"from app import total
+
+def check_real(v):
+    assert v == 3
+
+def check_fake(v):
+    assert v == v
+
+def test_real():
+    check_real(total())
+
+def test_fake():
+    check_fake(total())
+"#;
+    helper_credit(
+        "tests/test_h.py",
+        Language::Python,
+        src,
+        "test_real",
+        "test_fake",
+    );
+}
+
+// @req(CP-69)
+#[test]
+fn js_helper_with_only_tautological_expects_gives_no_credit() {
+    let src = r#"const { total } = require("../src/app");
+
+function checkReal(v) {
+  expect(v).toEqual(3);
+}
+
+function checkFake(v) {
+  expect(v).toEqual(v);
+}
+
+test("real", () => {
+  checkReal(total());
+});
+
+test("fake", () => {
+  checkFake(total());
+});
+"#;
+    helper_credit("tests/h.test.js", Language::JavaScript, src, "real", "fake");
+}
+
+// @req(CP-69)
+#[test]
+fn go_helper_with_only_tautological_asserts_gives_no_credit() {
+    let src = r#"package app
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func checkReal(t *testing.T, v int) {
+	assert.Equal(t, 3, v)
+}
+
+func checkFake(t *testing.T, v int) {
+	assert.Equal(t, v, v)
+}
+
+func TestReal(t *testing.T) {
+	checkReal(t, Total())
+}
+
+func TestFake(t *testing.T) {
+	checkFake(t, Total())
+}
+"#;
+    helper_credit("app_test.go", Language::Go, src, "TestReal", "TestFake");
+}
+
+// @req(CP-69)
+#[test]
+fn java_helper_with_only_tautological_asserts_gives_no_credit() {
+    let src = r#"import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class TotalTest {
+    private void checkReal(int v) { assertEquals(3, v); }
+    private void checkFake(int v) { assertEquals(v, v); }
+
+    @Test
+    void real() { checkReal(App.total()); }
+
+    @Test
+    void fake() { checkFake(App.total()); }
+}
+"#;
+    helper_credit(
+        "src/test/java/TotalTest.java",
+        Language::Java,
+        src,
+        "real",
+        "fake",
+    );
+}
+
+// @req(CP-69)
+#[test]
+fn rust_helper_with_only_tautological_asserts_gives_no_credit() {
+    let src = r#"use app::total;
+
+fn check_real(v: u32) {
+    assert_eq!(v, 3);
+}
+
+fn check_fake(v: u32) {
+    assert_eq!(v, v);
+}
+
+#[test]
+fn real() {
+    check_real(total());
+}
+
+#[test]
+fn fake() {
+    check_fake(total());
+}
+"#;
+    helper_credit("tests/total.rs", Language::Rust, src, "real", "fake");
+}
+
+// @req(CP-69)
+#[test]
+fn kotlin_helper_with_only_tautological_asserts_gives_no_credit() {
+    let src = r#"import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+
+class TotalTest {
+    private fun checkReal(v: Int) {
+        assertEquals(3, v)
+    }
+
+    private fun checkFake(v: Int) {
+        assertEquals(v, v)
+    }
+
+    @Test
+    fun real() {
+        checkReal(total())
+    }
+
+    @Test
+    fun fake() {
+        checkFake(total())
+    }
+}
+"#;
+    helper_credit(
+        "src/test/kotlin/TotalTest.kt",
+        Language::Kotlin,
+        src,
+        "real",
+        "fake",
+    );
+}
+
+// @req(CP-69)
+#[test]
+fn csharp_helper_with_only_tautological_asserts_gives_no_credit() {
+    let src = r#"using Xunit;
+
+public class TotalTests {
+    private void CheckReal(int v) { Assert.Equal(3, v); }
+    private void CheckFake(int v) { Assert.Equal(v, v); }
+
+    [Fact]
+    public void Real() { CheckReal(App.Total()); }
+
+    [Fact]
+    public void Fake() { CheckFake(App.Total()); }
+}
+"#;
+    helper_credit("tests/TotalTests.cs", Language::CSharp, src, "Real", "Fake");
+}

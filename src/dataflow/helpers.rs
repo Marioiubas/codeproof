@@ -467,7 +467,22 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     h.returns_value.insert(name.clone());
                 }
                 if let Some(body) = n.child_by_field_name("body") {
-                    if go_text_asserts(node_text(body, source)) {
+                    if go_text_asserts(node_text(body, source))
+                        && asserts_beyond_tautology(
+                            body,
+                            source,
+                            super::assertion::Family::Go,
+                            &|c| {
+                                c.kind() == "call_expression"
+                                    && c.child_by_field_name("function").is_some_and(|f| {
+                                        go_text_asserts(&format!(
+                                            "{}(",
+                                            node_text(f, source).trim()
+                                        ))
+                                    })
+                            },
+                        )
+                    {
                         h.asserting.insert(name);
                     } else {
                         // What it calls, by function name, so a helper that
@@ -670,6 +685,20 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         }
                         if let Some(body) = n.child_by_field_name("body")
                             && words.within(body)
+                            && asserts_beyond_tautology(
+                                body,
+                                source,
+                                super::assertion::Family::Rust,
+                                &|c| {
+                                    c.kind() == "macro_invocation"
+                                        && c.child_by_field_name("macro").is_some_and(|m| {
+                                            let m = node_text(m, source).trim();
+                                            let m = m.rsplit("::").next().unwrap_or(m);
+                                            m.contains("assert")
+                                                || matches!(m, "panic" | "unreachable")
+                                        })
+                                },
+                            )
                         {
                             h.asserting.insert(name);
                         }
@@ -856,7 +885,11 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     );
     for (name, body) in found {
         let s = &summaries[&body.id()];
-        if s.asserts {
+        let asserts = s.asserts
+            && asserts_beyond_tautology(body, source, super::assertion::Family::Java, &|c| {
+                c.kind() == "method_invocation" && is_java_assertion_call(c, source, &none)
+            });
+        if asserts {
             h.asserting.insert(name);
         } else {
             let (raised, calls) =
@@ -1325,6 +1358,18 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         h.returns_value.insert(name.clone());
                     }
                 }
+                let asserts = asserts
+                    && asserts_beyond_tautology(
+                        body,
+                        source,
+                        super::assertion::Family::Python,
+                        &|c| match c.kind() {
+                            "assert_statement" => true,
+                            "raise_statement" => node_text(c, source).contains("AssertionError"),
+                            "call" => python_call_asserts(node_text(c, source)),
+                            _ => false,
+                        },
+                    );
                 if asserts {
                     h.asserting.insert(name);
                 } else {
@@ -1546,7 +1591,13 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     );
     for (name, body) in found {
         let s = &summaries[&body.id()];
-        if s.asserts {
+        let asserts = s.asserts
+            && asserts_beyond_tautology(body, source, super::assertion::Family::JavaScript, &|c| {
+                c.kind() == "call_expression"
+                    && c.child_by_field_name("function")
+                        .is_some_and(|f| js_callee_asserts(node_text(f, source).trim()))
+            });
+        if asserts {
             h.asserting.insert(name);
         } else {
             if body.kind() == "statement_block" {
@@ -1978,4 +2029,32 @@ fn python_statement_skips(stmt: Node<'_>, source: &str, module_level: bool) -> b
         }
         _ => false,
     }
+}
+
+/// True unless every assertion in `body` (the nodes `is_assertion` picks)
+/// is tautological, as CP004 reads it: a helper whose only assertions are
+/// `assert x == x` or `assertEquals(v, v)` checks nothing, so a test that
+/// calls it is not asserting through it. A body in which no assertion
+/// node is found keeps the verdict of the caller's own reading.
+pub(crate) fn asserts_beyond_tautology(
+    body: Node<'_>,
+    source: &str,
+    family: super::assertion::Family,
+    is_assertion: &dyn Fn(Node<'_>) -> bool,
+) -> bool {
+    let mut found = false;
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        if is_assertion(n) {
+            found = true;
+            if !super::assertion::is_tautological(family, node_text(n, source).trim()) {
+                return true;
+            }
+            // Its arguments hold nothing further.
+            continue;
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    !found
 }

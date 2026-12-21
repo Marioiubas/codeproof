@@ -194,7 +194,7 @@ pub static RULES: &[Rule] = &[
         remediation: "Re-enable the skipped test and fix the underlying flakiness or assertion.",
         example_bad: "#[test]\n#[ignore]\nfn test_tenant_isolation() { ... }",
         example_good: "#[test]\nfn test_tenant_isolation() {\n    assert!(!can_read(\"tenant-a\", \"tenant-b\"));\n}",
-        false_positives: "Skips that depend on the platform at run time (for example `pytest.mark.skipif`) are flagged even when the test runs on the CI platform.",
+        false_positives: "A skip marker on a class (`@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `[Ignore]`) or a module (`pytestmark`), and a top-level `pytest.skip()`, `self.skipTest()` or `raise SkipTest(...)` in a Python test body, skip every test they cover and are reported on each. Only unconditional skips are flagged. A skip that applies under a condition (`pytest.mark.skipif`, `unittest.skipIf`, a `t.Skip()` or `pytest.skip()` inside an `if`, `@DisabledOnOs`) is not reported, so a test that never runs on the CI platform for such a reason goes unflagged; a project-specific skip marker is recognised only once a framework pack names it.",
     },
     Rule {
         id: "CP003",

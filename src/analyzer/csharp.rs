@@ -456,7 +456,15 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 sites.insert(w);
             }
         }
-        if asserts {
+        // Only tautological assertions (`Assert.Equal(v, v)`) assert nothing.
+        if asserts
+            && crate::dataflow::helpers::asserts_beyond_tautology(
+                body,
+                source,
+                crate::dataflow::assertion::Family::CSharp,
+                &|c| matches!(assertion_in(c, source, &memo), Assertion::Yes),
+            )
+        {
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, sites);

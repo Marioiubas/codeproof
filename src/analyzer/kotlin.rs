@@ -667,7 +667,15 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let Some(body) = fun_body(n) else { continue };
         let s = &summaries[&body.id()];
-        if s.asserts {
+        // Only tautological assertions (`assertEquals(v, v)`) assert nothing.
+        if s.asserts
+            && crate::dataflow::helpers::asserts_beyond_tautology(
+                body,
+                source,
+                crate::dataflow::assertion::Family::Kotlin,
+                &|c| matches!(assertion_in(c, source, &memo), Assertion::Yes),
+            )
+        {
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, s.sites.clone());

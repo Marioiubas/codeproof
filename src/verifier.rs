@@ -1423,11 +1423,13 @@ fn evaluate_thresholds(
 
     let skipped = findings
         .iter()
-        .filter(|f| f.kind == FindingKind::SkippedTest)
+        // A focused test (`.only`, `fit`) skips every sibling it does not
+        // focus: it counts against the same budget.
+        .filter(|f| matches!(f.kind, FindingKind::SkippedTest | FindingKind::FocusedTest))
         .count();
     if skipped > config.thresholds.max_skipped_tests {
         hard_failures.push(format!(
-            "Found {skipped} skipped test(s) (max allowed: {})",
+            "Found {skipped} skipped or focused test(s) (max allowed: {})",
             config.thresholds.max_skipped_tests
         ));
     }
@@ -1442,6 +1444,7 @@ fn evaluate_thresholds(
                     | FindingKind::DisconnectedAssertion
                     | FindingKind::IgnoredProductionReturn
                     | FindingKind::CriticalBehaviorHiddenBehindMocks
+                    | FindingKind::UnawaitedAssertion
             )
         })
         .count();
