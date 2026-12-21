@@ -1648,7 +1648,7 @@ fn a_command_signer_is_bounded_and_named_by_absolute_path() {
 /// still holds a descriptor open for writing, `ETXTBSY` on Linux) is run
 /// once it is free, not refused: CI hit this race with parallel tests.
 // @req(CP-61)
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_signer_script_that_is_briefly_busy_still_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -1662,14 +1662,19 @@ fn a_signer_script_that_is_briefly_busy_still_runs() {
         .append(true)
         .open(&script)
         .unwrap();
+    // Linux refuses to run a file open for writing; other systems run it.
     let busy = std::process::Command::new(&script)
         .arg("public-key")
         .output();
-    assert_eq!(
-        busy.unwrap_err().kind(),
-        std::io::ErrorKind::ExecutableFileBusy,
-        "positive control: the script is busy while open for writing"
-    );
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            busy.unwrap_err().kind(),
+            std::io::ErrorKind::ExecutableFileBusy,
+            "positive control: the script is busy while open for writing"
+        );
+    } else {
+        assert!(busy.unwrap().status.success());
+    }
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(60));
         drop(writer);
