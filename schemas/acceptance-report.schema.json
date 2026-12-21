@@ -294,7 +294,7 @@
           "type": "null"
         }
       ],
-      "description": "Digest of the report as written, and optionally a signature over it\n(`codeproof accept seal`). Reports without one are unverified."
+      "description": "Digest of the report as written, and optionally a signature over it\n(`codeproof seal`). Reports without one are unverified."
     },
     "sources": {
       "items": {

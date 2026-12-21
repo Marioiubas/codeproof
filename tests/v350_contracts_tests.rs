@@ -750,7 +750,7 @@ fn every_artifact_this_release_writes_validates_against_its_schema() {
 // Artifacts written by earlier releases.
 
 const RELEASES: &[&str] = &[
-    "0.23.0", "0.27.0", "0.31.0", "0.32.0", "0.33.0", "0.34.0", "0.35.0",
+    "0.23.0", "0.27.0", "0.31.0", "0.32.0", "0.33.0", "0.34.0", "0.35.0", "0.39.0",
 ];
 
 fn fixture(ver: &str) -> PathBuf {

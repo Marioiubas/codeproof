@@ -30,8 +30,11 @@ contracts, and they change only in the ways this page allows.
    artifact version it ever wrote within the current major format, and
    refuses a newer or unknown format with a message naming that version.
    It never guesses at a format it does not know. The suite tests one
-   artifact of every kind written by every release since 0.23
-   (`fixtures/compat/`).
+   artifact of every kind written by releases 0.23, 0.27, 0.31 to 0.35
+   and 0.39 (`fixtures/compat/`), each made by that release's own binary.
+   There is no fixture from 0.24 to 0.26, 0.28 to 0.30 or 0.36 to 0.38,
+   and none of a verification report older than 0.23: those formats are
+   covered only by the schema version each artifact names.
 4. **Formats change only with their version.** Any change to a format, even
    a new optional field, gets a new version: several formats are sealed by a
    digest over their known fields, and several reject unknown fields, so an
