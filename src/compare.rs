@@ -194,8 +194,8 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
     out.push_str(&format!(
         "{} ({} -> {}) — {}\n\n",
         "CodeProof Baseline Comparison".bold(),
-        diff.baseline_project,
-        diff.current_project,
+        crate::term::md_inline(&diff.baseline_project),
+        crate::term::md_inline(&diff.current_project),
         status
     ));
     out.push_str(&format!(
@@ -297,12 +297,15 @@ pub fn render_diff_markdown(diff: &ReportDiff) -> String {
     if !diff.regressed_requirements.is_empty() {
         out.push_str("### Regressed Requirements\n");
         for r in &diff.regressed_requirements {
-            out.push_str(&format!("- {r}\n"));
+            out.push_str(&format!("- {}\n", crate::term::md_text(r)));
         }
         out.push('\n');
     }
     if let Some(v) = &diff.verdict_downgrade {
-        out.push_str(&format!("**Verdict downgraded:** `{v}`\n\n"));
+        out.push_str(&format!(
+            "**Verdict downgraded:** `{}`\n\n",
+            crate::term::md_inline(v)
+        ));
     }
     if diff.config_changed {
         out.push_str("**Configuration changed:** the current report was judged under a different `codeproof.toml`.\n\n");
@@ -310,21 +313,21 @@ pub fn render_diff_markdown(diff: &ReportDiff) -> String {
     if !diff.removed_requirements.is_empty() {
         out.push_str("### Removed Requirements\n");
         for r in &diff.removed_requirements {
-            out.push_str(&format!("- {r}\n"));
+            out.push_str(&format!("- {}\n", crate::term::md_text(r)));
         }
         out.push('\n');
     }
     if !diff.invalidated_requirements.is_empty() {
         out.push_str("### Invalidated Requirements\n");
         for r in &diff.invalidated_requirements {
-            out.push_str(&format!("- {r}\n"));
+            out.push_str(&format!("- {}\n", crate::term::md_text(r)));
         }
         out.push('\n');
     }
     if !diff.improved_requirements.is_empty() {
         out.push_str("### Improved Requirements\n");
         for r in &diff.improved_requirements {
-            out.push_str(&format!("- {r}\n"));
+            out.push_str(&format!("- {}\n", crate::term::md_text(r)));
         }
         out.push('\n');
     }

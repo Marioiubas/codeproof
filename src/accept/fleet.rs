@@ -357,7 +357,7 @@ pub fn render_markdown(f: &FleetReport) -> String {
         let trend: String = r.trend.iter().map(|v| mark(*v)).collect();
         s.push_str(&format!(
             "| {} | {latest} | {rate} | {change} | {integrity} | `{trend}` |\n",
-            r.name.replace('|', "\\|")
+            crate::term::md_text(&r.name)
         ));
     }
     if let Some(b) = f.repositories.first().map(|r| r.latest_basis.as_str()) {

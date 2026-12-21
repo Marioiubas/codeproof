@@ -108,6 +108,28 @@ pub fn md_inline(s: &str) -> String {
     sanitize(s).replace('`', "'").replace('|', "\\|")
 }
 
+/// [`sanitize`] for Markdown prose outside a code span (a table cell or a
+/// list item): HTML, emphasis, links, images, headings and `@mentions`
+/// from untrusted text are shown as text, not interpreted, and a pipe
+/// cannot split a cell (1.0.0-rc.1 audit).
+pub fn md_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in sanitize(s).chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '@' => out.push_str("&#64;"),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '#' | '!' | '~' | '|' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn push_visible(out: &mut String, c: char) {
     let control = c.is_control() && c != '\n' && c != '\t';
     // Bidirectional overrides can reorder what a reviewer reads.

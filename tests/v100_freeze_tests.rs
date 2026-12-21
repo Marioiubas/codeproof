@@ -82,10 +82,10 @@ fn cli_surface() -> BTreeSet<String> {
                 .split_whitespace()
                 .find(|w| w.starts_with("--"))
                 .map(|w| w.trim_end_matches(',').split('=').next().unwrap())
+                && long != "--help"
+                && long != "--version"
             {
-                if long != "--help" && long != "--version" {
-                    out.insert(format!("{at} flag {long}"));
-                }
+                out.insert(format!("{at} flag {long}"));
             }
         }
     }
@@ -160,10 +160,10 @@ fn edited_in_place(frozen: &str, current: &BTreeSet<String>) -> Vec<String> {
     for line in current {
         let (file_version, _) = line.rsplit_once(' ').unwrap();
         let prefix = format!("{file_version} ");
-        if let Some(old) = frozen.lines().find(|l| l.starts_with(&prefix)) {
-            if old != line {
-                out.push(format!("{file_version} changed without a new version"));
-            }
+        if let Some(old) = frozen.lines().find(|l| l.starts_with(&prefix))
+            && old != line
+        {
+            out.push(format!("{file_version} changed without a new version"));
         }
     }
     out

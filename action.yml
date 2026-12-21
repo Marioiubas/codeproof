@@ -23,7 +23,7 @@ inputs:
     default: ""
   fail-on:
     description: >-
-      When to fail the job: "fail" (verdict FAIL or scan blockers; in scan mode also a file that could not be analysed),
+      When to fail the job: "fail" (verdict FAIL or scan blockers; also a file that could not be analysed, in either mode),
       "inconclusive" (also fail on INCONCLUSIVE), or "never".
     default: fail
   mutate:
@@ -125,6 +125,11 @@ runs:
               codeproof render --from "$out/report.json" --format markdown --output "$out/summary.md" || true
             fi
             case "$code" in 0) verdict=PASS;; 1) verdict=FAIL;; 3) verdict=INCONCLUSIVE;; *) verdict=ERROR;; esac
+            # A file that could not be analysed hides its findings: a PR must
+            # not pass on it by default, in verify mode as in scan mode.
+            if [ "$verdict" = INCONCLUSIVE ] && grep -q ': not analysed: ' "$out/report.json" 2>/dev/null; then
+              echo "unanalysed=true" >> "$GITHUB_OUTPUT"
+            fi
             ;;
           *)
             echo "::error::mode must be 'scan' or 'verify' (got '$CP_MODE')"; exit 2;;
@@ -163,11 +168,14 @@ runs:
         VERDICT: ${{ steps.run.outputs.verdict }}
         FAIL_ON: ${{ inputs.fail-on }}
         CP_MODE: ${{ inputs.mode }}
+        UNANALYSED: ${{ steps.run.outputs.unanalysed }}
       run: |
-        # A scan is INCONCLUSIVE only when a file could not be analysed: its
+        # A scan is INCONCLUSIVE only when a file could not be analysed; a
+        # verify run says so in its inconclusive gates. Either way the file's
         # findings are unknown, so a PR must not pass on it by default.
-        if [ "$CP_MODE" = scan ] && [ "$FAIL_ON" = fail ] && [ "$VERDICT" = INCONCLUSIVE ]; then
-          echo "::error::CodeProof scan: a file could not be analysed; its findings are unknown"; exit 1
+        if [ "$FAIL_ON" = fail ] && [ "$VERDICT" = INCONCLUSIVE ] \
+          && { [ "$CP_MODE" = scan ] || [ "$UNANALYSED" = true ]; }; then
+          echo "::error::CodeProof $CP_MODE: a file could not be analysed; its findings are unknown"; exit 1
         fi
         case "$FAIL_ON:$VERDICT" in
           never:*) exit 0;;

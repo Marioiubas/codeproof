@@ -7,14 +7,42 @@ use serde_json::{Value, json};
 pub const SRCROOT: &str = "%SRCROOT%";
 
 /// Renders a SARIF 2.1.0 document suitable for GitHub Code Scanning upload.
+///
+/// A file the verifier could not analyse becomes a `CP100` result, as in
+/// `scan`, and every gate failure and inconclusive gate is a run-level
+/// notification, so code scanning says why the verdict is what it is
+/// (1.0.0-rc.1 audit).
 pub fn render_sarif(report: &VerificationReport) -> Result<String> {
     let prefix = repo_prefix(std::path::Path::new(&report.root_path));
-    render_sarif_findings_at(
+    let unanalyzed: Vec<(String, String)> = report
+        .inconclusive_gates
+        .iter()
+        .filter_map(|g| g.split_once(": not analysed: "))
+        .map(|(file, reason)| (file.to_string(), reason.to_string()))
+        .collect();
+    let text = render_sarif_scan(
         &report.findings,
         report.mutation.as_ref(),
         &report.tool_version,
         &prefix,
-    )
+        &unanalyzed,
+    )?;
+    let notifications: Vec<Value> = report
+        .threshold_failures
+        .iter()
+        .map(|t| (t, "error"))
+        .chain(report.inconclusive_gates.iter().map(|g| (g, "warning")))
+        .map(|(t, level)| json!({"level": level, "message": {"text": t}}))
+        .collect();
+    if notifications.is_empty() {
+        return Ok(text);
+    }
+    let mut doc: Value = serde_json::from_str(&text)?;
+    doc["runs"][0]["invocations"] = json!([{
+        "executionSuccessful": true,
+        "toolExecutionNotifications": notifications,
+    }]);
+    Ok(serde_json::to_string_pretty(&doc)?)
 }
 
 /// Renders SARIF 2.1.0 for a set of findings (and optional mutation results),

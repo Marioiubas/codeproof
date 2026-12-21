@@ -19,7 +19,7 @@ pub fn render_terminal(report: &VerificationReport) -> String {
     out.push_str(&format!(
         "║ {}  ·  {}  ·  Verdict: {}\n",
         "CodeProof Verification Report".bold(),
-        report.project_name.cyan(),
+        crate::term::sanitize(&report.project_name).cyan(),
         verdict_badge,
     ));
     out.push_str(&format!("║ Evidence: {}\n", evidence_summary(report)));
@@ -170,8 +170,8 @@ pub fn render_terminal(report: &VerificationReport) -> String {
                 .unwrap_or_default();
             out.push_str(&format!(
                 "  {:<10} {:<36} [{}]  tests: {}  assertions: {}  runtime: {}{}{}\n",
-                req.id.bold(),
-                truncate(&req.title, 36),
+                crate::term::sanitize(&req.id).bold(),
+                truncate(&crate::term::sanitize(&req.title), 36),
                 status_str,
                 req.matched_tests.len(),
                 req.total_assertions,
@@ -180,7 +180,10 @@ pub fn render_terminal(report: &VerificationReport) -> String {
                 mut_note
             ));
             for reason in &req.reasons {
-                out.push_str(&format!("             └─ {}\n", reason.dimmed()));
+                out.push_str(&format!(
+                    "             └─ {}\n",
+                    crate::term::sanitize(reason).dimmed()
+                ));
             }
         }
         out.push('\n');
@@ -208,11 +211,11 @@ pub fn render_terminal(report: &VerificationReport) -> String {
                 out.push_str(&format!(
                     "  {} {}:{}  {} -> {}  ({})\n",
                     "SURVIVED".yellow().bold(),
-                    r.mutant.file,
+                    crate::term::sanitize(&r.mutant.file),
                     r.mutant.line,
-                    r.mutant.original.red(),
-                    r.mutant.replacement.green(),
-                    r.mutant.operator.dimmed()
+                    crate::term::sanitize(&r.mutant.original).red(),
+                    crate::term::sanitize(&r.mutant.replacement).green(),
+                    crate::term::sanitize(&r.mutant.operator).dimmed()
                 ));
             }
             out.push('\n');
@@ -231,7 +234,11 @@ pub fn render_terminal(report: &VerificationReport) -> String {
             };
             out.push_str(&format!(
                 "  [{tag}] {} ({}) -> {} ({} ms): {}\n",
-                cr.name, cr.requirement_id, cr.target, cr.duration_ms, cr.message
+                crate::term::sanitize(&cr.name),
+                crate::term::sanitize(&cr.requirement_id),
+                crate::term::sanitize(&cr.target),
+                cr.duration_ms,
+                crate::term::sanitize(&cr.message)
             ));
         }
         out.push('\n');
@@ -240,7 +247,7 @@ pub fn render_terminal(report: &VerificationReport) -> String {
     if !report.threshold_failures.is_empty() {
         out.push_str(&format!("{}\n", "Gate Failures".red().bold().underline()));
         for tf in &report.threshold_failures {
-            out.push_str(&format!("  {} {tf}\n", "✗".red()));
+            out.push_str(&format!("  {} {}\n", "✗".red(), crate::term::sanitize(tf)));
         }
         out.push('\n');
     }
@@ -254,7 +261,11 @@ pub fn render_terminal(report: &VerificationReport) -> String {
                 .underline()
         ));
         for ig in &report.inconclusive_gates {
-            out.push_str(&format!("  {} {ig}\n", "?".yellow()));
+            out.push_str(&format!(
+                "  {} {}\n",
+                "?".yellow(),
+                crate::term::sanitize(ig)
+            ));
         }
         out.push('\n');
     }
@@ -285,10 +296,13 @@ pub fn render_findings_terminal(findings: &[Finding]) -> String {
             crate::term::sanitize(&f.file),
             f.line,
             f.column,
-            f.message
+            crate::term::sanitize(&f.message)
         ));
         if !f.snippet.is_empty() {
-            out.push_str(&format!("           {}\n", f.snippet.dimmed()));
+            out.push_str(&format!(
+                "           {}\n",
+                crate::term::sanitize(&f.snippet).dimmed()
+            ));
         }
     }
     out
@@ -356,7 +370,7 @@ pub fn render_markdown(report: &VerificationReport) -> String {
 
     out.push_str(&format!(
         "## CodeProof Verification Report — `{}` ({badge})\n\n",
-        report.project_name
+        crate::term::md_inline(&report.project_name)
     ));
     let digest_md = match &report.signature {
         Some(sig) => format!(
@@ -381,7 +395,7 @@ pub fn render_markdown(report: &VerificationReport) -> String {
     if let Some(ref tr) = report.test_run {
         out.push_str(&format!(
             "- **Baseline Tests (`{}`):** {} ({} ms)\n",
-            tr.command,
+            crate::term::md_inline(&tr.command),
             if tr.timed_out {
                 "TIMEOUT"
             } else if tr.zero_tests_detected {
@@ -394,7 +408,10 @@ pub fn render_markdown(report: &VerificationReport) -> String {
             tr.duration_ms
         ));
         for r in &tr.refused_results {
-            out.push_str(&format!("- **Results file not used:** {r}\n"));
+            out.push_str(&format!(
+                "- **Results file not used:** {}\n",
+                crate::term::md_text(r)
+            ));
         }
     }
     if !report.contract_results.is_empty() {
@@ -404,11 +421,11 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         for cr in &report.contract_results {
             out.push_str(&format!(
                 "| {} | `{}` | **{}** | `{}` | {} |\n",
-                cr.name,
-                cr.requirement_id,
+                crate::term::md_text(&cr.name),
+                crate::term::md_inline(&cr.requirement_id),
                 cr.outcome.label(),
-                cr.target,
-                cr.message
+                crate::term::md_inline(&cr.target),
+                crate::term::md_text(&cr.message)
             ));
         }
         out.push('\n');
@@ -460,12 +477,12 @@ pub fn render_markdown(report: &VerificationReport) -> String {
             let notes = if req.reasons.is_empty() {
                 "—".to_string()
             } else {
-                req.reasons.join("; ")
+                crate::term::md_text(&req.reasons.join("; "))
             };
             out.push_str(&format!(
                 "| `{}` | {} | **{}** | {} | `{}` | {} | {} | {} |\n",
-                req.id,
-                req.title,
+                crate::term::md_inline(&req.id),
+                crate::term::md_text(&req.title),
                 req.status.label(),
                 req.evidence_level.label(),
                 req.runtime_evidence.label(),
@@ -473,6 +490,23 @@ pub fn render_markdown(report: &VerificationReport) -> String {
                 req.total_assertions,
                 notes
             ));
+        }
+        out.push('\n');
+    }
+
+    // Why the verdict is what it is: the terminal says so, and so must the
+    // Markdown a PR comment is built from (1.0.0-rc.1 audit).
+    if !report.threshold_failures.is_empty() {
+        out.push_str("### Gate Failures\n\n");
+        for tf in &report.threshold_failures {
+            out.push_str(&format!("- {}\n", crate::term::md_text(tf)));
+        }
+        out.push('\n');
+    }
+    if !report.inconclusive_gates.is_empty() {
+        out.push_str("### Inconclusive / Missing Evidence\n\n");
+        for ig in &report.inconclusive_gates {
+            out.push_str(&format!("- {}\n", crate::term::md_text(ig)));
         }
         out.push('\n');
     }
@@ -488,7 +522,7 @@ pub fn render_markdown(report: &VerificationReport) -> String {
                 f.kind.label(),
                 crate::term::md_inline(&f.file),
                 f.line,
-                crate::term::md_inline(&f.message)
+                crate::term::md_text(&f.message)
             ));
         }
         out.push('\n');
@@ -501,11 +535,11 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         for cr in &report.contract_results {
             out.push_str(&format!(
                 "| {} | `{}` | **{}** | `{}` | {} |\n",
-                cr.name,
-                cr.requirement_id,
+                crate::term::md_text(&cr.name),
+                crate::term::md_inline(&cr.requirement_id),
                 cr.outcome.label(),
-                cr.target,
-                cr.message
+                crate::term::md_inline(&cr.target),
+                crate::term::md_text(&cr.message)
             ));
         }
         out.push('\n');
@@ -522,11 +556,11 @@ pub fn render_markdown(report: &VerificationReport) -> String {
             for r in survivors {
                 out.push_str(&format!(
                     "- `{}:{}` `{}` -> `{}` (`{}`)\n",
-                    r.mutant.file,
+                    crate::term::md_inline(&r.mutant.file),
                     r.mutant.line,
-                    r.mutant.original,
-                    r.mutant.replacement,
-                    r.mutant.operator
+                    crate::term::md_inline(&r.mutant.original),
+                    crate::term::md_inline(&r.mutant.replacement),
+                    crate::term::md_inline(&r.mutant.operator)
                 ));
             }
             out.push('\n');
