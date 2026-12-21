@@ -1798,10 +1798,15 @@ fn isolated_coverage_paths_map_back_onto_the_repository() {
     let repo_dir = tempfile::tempdir().unwrap();
     let copy = tempfile::tempdir().unwrap();
     let copy_root = copy.path().to_string_lossy().into_owned();
-    let roots = vec!["/workspace".to_string(), copy_root.clone()];
+    // A Windows copy root, given with `\\`; coverage tools report it with
+    // either separator. Checked on every platform.
+    let drive_root = "C:\\ci\\copy".to_string();
+    let roots = vec!["/workspace".to_string(), copy_root.clone(), drive_root];
     with_coverage_roots(&roots, || {
         for (raw, want) in [
             ("/workspace/src/calc.py", "src/calc.py"),
+            ("C:/ci/copy/src/calc.py", "src/calc.py"),
+            ("C:\\ci\\copy\\src\\calc.py", "src/calc.py"),
             (&format!("{copy_root}/src/calc.py") as &str, "src/calc.py"),
             ("src/calc.py", "src/calc.py"),
             // Only at a component boundary.

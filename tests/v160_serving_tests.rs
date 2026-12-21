@@ -442,8 +442,9 @@ fn http_api_tokens_and_root_confine_what_a_client_can_reach() {
         ..HttpConfig::default()
     };
     let (addr, h) = start(cfg, 5);
+    // Built with serde_json so a Windows path's `\\` is escaped.
     let scan =
-        |path: &str| format!(r#"{{"id": 1, "method": "scan", "params": {{"path": "{path}"}}}}"#);
+        |path: &str| json!({"id": 1, "method": "scan", "params": {"path": path}}).to_string();
 
     let (st, v) = post(&addr, "anything", "", &scan("."));
     assert_eq!(st, 401);

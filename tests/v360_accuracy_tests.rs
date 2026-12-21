@@ -793,8 +793,14 @@ fn project_cases_never_touch_the_callers_repository_config_or_ignores() {
         &global,
         &format!(
             "[core]\n\thooksPath = {}\n\texcludesFile = {}\n",
-            hook_dir.display(),
-            t.path().join("global-ignore").display()
+            // `\` is an escape in git config values: write Windows paths
+            // with `/`, which git accepts.
+            hook_dir.display().to_string().replace('\\', "/"),
+            t.path()
+                .join("global-ignore")
+                .display()
+                .to_string()
+                .replace('\\', "/")
         ),
     );
     write(&t.path().join("global-ignore"), "*.ts\n");
@@ -862,7 +868,8 @@ fn the_loader_reads_only_the_corpus_and_ids_are_plain() {
         file_case(
             "a",
             "positive",
-            outside.path().to_str().unwrap(),
+            // A TOML basic string: a Windows path's `\` must be escaped.
+            &outside.path().to_str().unwrap().replace('\\', "\\\\"),
             "origin = \"authored\"",
         ),
     ];

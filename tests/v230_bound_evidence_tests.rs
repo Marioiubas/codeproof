@@ -351,11 +351,12 @@ fn a_gate_can_require_every_report_to_be_signed() {
     for (report, want) in [(&unsealed, "unverified"), (&by_other, "sealed")] {
         let out = gate(report);
         assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        // Read the reason from the decision, not the JSON text, where a
+        // Windows path's backslashes are escaped.
+        let d: Decision = serde_json::from_slice(&out.stdout).unwrap();
+        let wanted = format!("requires signed evidence but {}", report.display());
         assert!(
-            text(&out).contains(&format!(
-                "requires signed evidence but {}",
-                report.display()
-            )),
+            d.reasons.iter().any(|r| r.contains(&wanted)),
             "{}",
             text(&out)
         );

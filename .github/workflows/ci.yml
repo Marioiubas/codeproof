@@ -114,12 +114,15 @@ jobs:
       - name: Self-verify CodeProof with CodeProof
         # The report's "Test Suite" line carries how long verify's own test
         # run took; it goes to the job summary so its growth is visible.
+        # The copy goes outside the tree: a file written there while verify
+        # runs would change the inputs it hashed, and check-proof would then
+        # rightly call the proof stale.
         run: |
-          cargo run --locked -- --color never verify . | tee self-verify.txt
+          cargo run --locked -- --color never verify . | tee "$RUNNER_TEMP/self-verify.txt"
           {
             echo "### Self-verify (${{ matrix.os }})"
             echo
-            grep -E 'Test Suite' self-verify.txt | sed 's/^ *//'
+            grep -E 'Test Suite' "$RUNNER_TEMP/self-verify.txt" | sed 's/^ *//'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify SHA-256 proof artifact
@@ -251,9 +254,9 @@ jobs:
 
       - name: Count tests and compare with the last release
         env:
-          # Every test binary is built here, not a third as in a shard: with
-          # debug info that is about 11 GB, close to the runner's free disk.
-          CARGO_PROFILE_DEV_DEBUG: "0"
+          # The binaries are counted by cargo's `Running ` lines, which a
+          # colour code would split.
+          CARGO_TERM_COLOR: never
         run: |
           if ! cargo test --locked --lib --bins --tests -- --list > test-list.txt 2> test-list.err; then
             tail -n 40 test-list.err

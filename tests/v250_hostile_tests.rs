@@ -599,6 +599,12 @@ fn debug_scan_diff_keeps_findings_in_files_with_control_characters() {
     fs::write(r.join("base.py"), "x = 1\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "base"]);
+    // Windows refuses control characters (0x01-0x1F) in file names, so
+    // such a file cannot reach a scan there: check that, then stop.
+    if cfg!(windows) {
+        assert!(fs::write(r.join("evil\t.py"), "x").is_err());
+        return;
+    }
     fs::write(
         r.join("evil\t.py"),
         "def g():\n    raise NotImplementedError  # TODO\n",
@@ -625,7 +631,13 @@ fn debug_scan_diff_keeps_findings_in_files_with_control_characters() {
 #[test]
 fn debug_markdown_cannot_be_forged_by_a_file_name() {
     let dir = tempfile::tempdir().unwrap();
-    let name = "a`\n\n## Verdict: PASS\n\n<img src=x>|.py";
+    // Windows forbids newlines, `<`, `>` and `|` in file names; there the
+    // name keeps what it allows: an unbalanced backtick and Markdown.
+    let name = if cfg!(windows) {
+        "a` ## Verdict PASS [x](javascript-y) _b_.py"
+    } else {
+        "a`\n\n## Verdict: PASS\n\n<img src=x>|.py"
+    };
     fs::write(dir.path().join(name), &chains()[0].1).unwrap();
     let out = bin()
         .args(["scan", "--format", "markdown"])

@@ -198,16 +198,41 @@ pub fn normalize_coverage_path(root: &Path, raw: &str) -> String {
     {
         normalized = rel;
     }
-    if normalized.starts_with('/') {
+    // The isolated-run roots: the container's `/workspace` and the copy's
+    // host path, which on Windows starts with a drive (`C:/...`) and may be
+    // spelled in another case.
+    if normalized.starts_with('/') || crate::paths::is_rooted_or_prefixed(&normalized) {
         let extra = COVERAGE_ROOTS.with(|r| r.borrow().clone());
-        if let Some(rest) = extra.iter().find_map(|r| under(&normalized, r)) {
-            normalized = rest.to_string();
+        let rel = extra.iter().find_map(|r| {
+            under(&normalized, r).map(str::to_string).or_else(|| {
+                cfg!(windows)
+                    .then(|| {
+                        crate::paths::strip_root_prefix(
+                            r,
+                            &normalized,
+                            crate::paths::CASE_INSENSITIVE_PATHS,
+                        )
+                    })
+                    .flatten()
+            })
+        });
+        if let Some(rest) = rel {
+            normalized = rest;
         }
     }
     while let Some(stripped) = normalized.strip_prefix("./") {
         normalized = stripped.to_string();
     }
     normalized
+}
+
+/// The path of a `file://` URL's remainder: `/C:/x` is the Windows path
+/// `C:/x` (`file:///C:/x`), anything else is kept as is.
+fn file_url_path(rest: &str) -> &str {
+    match rest.as_bytes() {
+        [b'/', d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic() => &rest[1..],
+        _ => rest,
+    }
 }
 
 /// Automatically collects runtime coverage via `[project].coverage_command` or native
@@ -613,7 +638,7 @@ pub fn parse_v8_coverage_json(
                 continue;
             };
             let decoded = percent_decode_path(file_url_rest);
-            let rel = normalize_coverage_path(root, &decoded);
+            let rel = normalize_coverage_path(root, file_url_path(&decoded));
             if rel.starts_with('/') || rel.contains("node_modules/") {
                 continue;
             }
@@ -1303,6 +1328,28 @@ fn test_matches_patterns(tc: &TestCase, req: &RequirementSpec) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    // @req(CP-66)
+    #[test]
+    fn a_windows_file_url_names_a_drive_path() {
+        // `file:///C:/x` (V8 on Windows) is `C:/x`, not `/C:/x`.
+        assert_eq!(file_url_path("/C:/ci/repo/a.mjs"), "C:/ci/repo/a.mjs");
+        assert_eq!(file_url_path("/d:\\repo\\a.mjs"), "d:\\repo\\a.mjs");
+        // POSIX paths and other shapes are unchanged.
+        assert_eq!(file_url_path("/home/u/a.mjs"), "/home/u/a.mjs");
+        assert_eq!(file_url_path("/C:"), "/C:");
+        assert_eq!(file_url_path("/1:/x"), "/1:/x");
+        // With the copy root registered, such a path maps into the repository.
+        with_coverage_roots(&["C:\\ci\\repo".to_string()], || {
+            assert_eq!(
+                normalize_coverage_path(
+                    Path::new("/elsewhere"),
+                    file_url_path("/C:/ci/repo/src/a.mjs")
+                ),
+                "src/a.mjs"
+            );
+        });
+    }
 
     #[test]
     fn parses_lcov_with_lines_and_branches_as_aggregate_only() {

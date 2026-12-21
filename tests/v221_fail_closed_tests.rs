@@ -200,11 +200,16 @@ fn protected_paths_with_non_ascii_names_are_still_protected() {
     write(root, "README.md", "x\n");
     commit_all(root, "base");
     write(root, "policy/ovérride.toml", "allow = true\n");
-    // Git quotes a name with `"` even with core.quotePath=false; only
-    // NUL-separated output reports it as-is.
-    write(root, "policy/a\"b.toml", "allow = true\n");
-    // An unprotected file whose name starts with a quote is not an error.
-    write(root, "\"ok.txt", "x\n");
+    // Windows forbids `"` in file names, so there a quoted name cannot be
+    // in the work tree; the non-ASCII name is still checked.
+    let quotes = !cfg!(windows);
+    if quotes {
+        // Git quotes a name with `"` even with core.quotePath=false; only
+        // NUL-separated output reports it as-is.
+        write(root, "policy/a\"b.toml", "allow = true\n");
+        // An unprotected file whose name starts with a quote is not an error.
+        write(root, "\"ok.txt", "x\n");
+    }
     commit_all(root, "change");
     let policy = dir.path().join("gate-policy.toml");
     std::fs::write(&policy, "[policy]\nname = \"p\"\nrequire_all_checks_pass = true\n\n[protect]\npaths = [\"policy/**\"]\n").unwrap();
@@ -238,10 +243,12 @@ fn protected_paths_with_non_ascii_names_are_still_protected() {
         text.contains("ovérride"),
         "the protected path is named: {text}"
     );
-    assert!(
-        text.contains("a\"b.toml"),
-        "the quoted-name path is named: {text}"
-    );
+    if quotes {
+        assert!(
+            text.contains("a\"b.toml"),
+            "the quoted-name path is named: {text}"
+        );
+    }
 }
 
 // @req(CP-50)

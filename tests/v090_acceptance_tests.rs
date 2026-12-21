@@ -435,7 +435,8 @@ fn signed_approval_unblocks_a_protected_change_end_to_end() {
     let env: Envelope = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(env.status, "pass");
     let files = env.detail["binds"]["files"].as_object().unwrap();
-    let policy_abs = std::fs::canonicalize(&policy_path).unwrap();
+    // Bound paths are canonical, without the `\\?\` prefix Windows adds.
+    let policy_abs = codeproof::paths::canonicalize(&policy_path).unwrap();
     assert_eq!(
         files[policy_abs.to_str().unwrap()].as_str().unwrap(),
         digest.trim_start_matches("sha256:")
