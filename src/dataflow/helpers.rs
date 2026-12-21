@@ -467,7 +467,25 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     h.returns_value.insert(name.clone());
                 }
                 if let Some(body) = n.child_by_field_name("body") {
-                    if go_text_asserts(node_text(body, source)) {
+                    if go_text_asserts(node_text(body, source))
+                        && asserts_beyond_tautology(
+                            body,
+                            source,
+                            super::assertion::Family::Go,
+                            &|c| {
+                                c.kind() == "call_expression"
+                                    && c.child_by_field_name("function").is_some_and(|f| {
+                                        go_text_asserts(&format!(
+                                            "{}(",
+                                            node_text(f, source).trim()
+                                        ))
+                                    })
+                            },
+                            // A function literal in it runs as part of it
+                            // (`t.Run(name, func(t *testing.T) { .. })`).
+                            &|_| true,
+                        )
+                    {
                         h.asserting.insert(name);
                     } else {
                         // What it calls, by function name, so a helper that
@@ -670,6 +688,22 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         }
                         if let Some(body) = n.child_by_field_name("body")
                             && words.within(body)
+                            && asserts_beyond_tautology(
+                                body,
+                                source,
+                                super::assertion::Family::Rust,
+                                &|c| {
+                                    c.kind() == "macro_invocation"
+                                        && c.child_by_field_name("macro").is_some_and(|m| {
+                                            let m = node_text(m, source).trim();
+                                            let m = m.rsplit("::").next().unwrap_or(m);
+                                            m.contains("assert")
+                                                || matches!(m, "panic" | "unreachable")
+                                        })
+                                },
+                                // A nested `fn` is a helper of its own.
+                                &|c| c.kind() != "function_item",
+                            )
                         {
                             h.asserting.insert(name);
                         }
@@ -821,7 +855,8 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             }
             let is_test = collect_java_method_annotations(n, source)
                 .iter()
-                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some());
+                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
+                || crate::analyzer::decl::java_junit3_test(n, source);
             if !is_test && let Some(body) = n.child_by_field_name("body") {
                 found.push((name, body));
             }
@@ -838,7 +873,13 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         &bodies,
         |c, s: &mut crate::analyzer::common::CallSummary| {
             if c.kind() == "method_invocation" {
-                if is_java_assertion_call(c, source, &none) {
+                // Only an assertion that is not tautological
+                // (`assertEquals(v, v)`) checks something; a chain is read
+                // at its end.
+                if is_java_assertion_call(c, source, &none)
+                    && !is_chain_receiver(c, source)
+                    && checks_something(c, source, super::assertion::Family::Java)
+                {
                     s.asserts = true;
                 }
                 if let Some(m) = c.child_by_field_name("name") {
@@ -1079,9 +1120,15 @@ pub fn python_is_test_function<'t>(
     let Some(name) = node.child_by_field_name("name") else {
         return false;
     };
-    if !node_text(name, source).trim().starts_with("test_") {
+    // pytest's and unittest's default prefix is `test`, so `testFoo` and
+    // `testfoo` are collected as well as `test_foo`. Outside a test class,
+    // only a file pytest collects (a test file) makes a bare `test` prefix
+    // a test: `testing_util()` in production code is not one.
+    let name = node_text(name, source).trim();
+    if !name.starts_with("test") {
         return false;
     }
+    let underscore = name.starts_with("test_");
     if file.rsplit('/').next() == Some("conftest.py") {
         return false;
     }
@@ -1117,7 +1164,8 @@ pub fn python_is_test_function<'t>(
             _ => outer = fam.parent(p),
         }
     }
-    true
+    underscore
+        || (!file.is_empty() && crate::language::Language::is_test_file(std::path::Path::new(file)))
 }
 
 /// The classes a Python file defines: name, base-class names (last dotted
@@ -1282,12 +1330,21 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let mut inner = vec![body];
                 while let Some(c) = inner.pop() {
                     match c.kind() {
-                        "assert_statement" => asserts = true,
+                        // Only an assertion that is not tautological
+                        // (`assert v == v`) checks something.
+                        "assert_statement" => {
+                            if checks_something(c, source, super::assertion::Family::Python) {
+                                asserts = true;
+                            }
+                        }
                         "raise_statement" if node_text(c, source).contains("AssertionError") => {
                             asserts = true
                         }
                         "call" => {
-                            if python_call_asserts(node_text(c, source)) {
+                            if python_call_asserts(node_text(c, source))
+                                && !is_chain_receiver(c, source)
+                                && checks_something(c, source, super::assertion::Family::Python)
+                            {
                                 asserts = true;
                             }
                             if let Some(f) = c.child_by_field_name("function") {
@@ -1527,7 +1584,11 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 && let Some(f) = c.child_by_field_name("function")
             {
                 let text = node_text(f, source).trim();
-                if js_callee_asserts(text) {
+                // Only an assertion that is not tautological
+                // (`expect(v).toEqual(v)`) checks something.
+                if js_callee_asserts(text)
+                    && checks_something(c, source, super::assertion::Family::JavaScript)
+                {
                     s.asserts = true;
                 }
                 s.callees.insert(base_name(text).to_string());
@@ -1812,4 +1873,211 @@ pub fn file_helpers(
             js_file_helpers(root, source)
         }
     }
+}
+
+/// True for a Python decorator (or marker expression) that always skips a
+/// test (`@pytest.mark.skip`, `@unittest.skip("why")`). A conditional skip
+/// (`@pytest.mark.skipif(...)`, `@unittest.skipIf(...)`,
+/// `@unittest.skipUnless(...)`) guards an environment the test cannot run
+/// in; the test runs everywhere else.
+pub fn python_is_unconditional_skip_marker(decorator: &str) -> bool {
+    let d = decorator.trim().trim_start_matches('@');
+    let name = d.split('(').next().unwrap_or(d).trim();
+    // The names come from the framework packs (`pytest.mark.skip`,
+    // `unittest.skip`, ...).
+    crate::packs::is_skip("python", name)
+}
+
+/// Why a Python test function always skips, if it does: an unconditional
+/// skip decorator on the function or on any enclosing class, a
+/// `pytestmark = pytest.mark.skip(...)` in an enclosing class or the
+/// module, a module-level `pytest.skip(..., allow_module_level=True)`, or a
+/// top-level statement of the body (not under `if`/`try`/`with`/a loop)
+/// that skips (`pytest.skip(...)`, `self.skipTest(...)`,
+/// `raise unittest.SkipTest(...)`).
+pub fn python_unconditional_skip<'t>(
+    fn_node: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+) -> Option<&'static str> {
+    if python_decorators_skip(fn_node, fam, source) {
+        return Some("decorator");
+    }
+    if let Some(body) = fn_node.child_by_field_name("body") {
+        let mut w = body.walk();
+        if body
+            .named_children(&mut w)
+            .any(|s| python_statement_skips(s, source, false))
+        {
+            return Some("an unconditional skip in its body");
+        }
+    }
+    // The nearest class or module whose markers skip all its tests,
+    // memoized: each scope is read once however many tests it holds.
+    let scope = fam.nearest(crate::walk::fact::PY_SKIP_SCOPE, fn_node, |n| {
+        match n.kind() {
+            "class_definition" => {
+                python_decorators_skip(n, fam, source)
+                    || n.child_by_field_name("body")
+                        .is_some_and(|b| python_block_has_pytestmark_skip(b, source))
+            }
+            "module" => {
+                python_block_has_pytestmark_skip(n, source) || {
+                    let mut w = n.walk();
+                    n.named_children(&mut w)
+                        .any(|s| python_statement_skips(s, source, true))
+                }
+            }
+            _ => false,
+        }
+    })?;
+    Some(if scope.kind() == "module" {
+        "a module-level skip"
+    } else {
+        "a skip marker on its class"
+    })
+}
+
+fn python_decorators_skip<'t>(def: Node<'t>, fam: &crate::walk::Links<'t>, source: &str) -> bool {
+    let Some(parent) = fam
+        .parent(def)
+        .filter(|p| p.kind() == "decorated_definition")
+    else {
+        return false;
+    };
+    let mut w = parent.walk();
+    parent
+        .children(&mut w)
+        .filter(|c| c.kind() == "decorator")
+        .any(|d| python_is_unconditional_skip_marker(node_text(d, source)))
+}
+
+/// `pytestmark = <marker>` or `pytestmark = [<marker>, ...]` directly in
+/// `block`, where some marker always skips.
+fn python_block_has_pytestmark_skip(block: Node<'_>, source: &str) -> bool {
+    let mut w = block.walk();
+    block.named_children(&mut w).any(|s| {
+        if s.kind() != "expression_statement" {
+            return false;
+        }
+        let Some(a) = s.named_child(0).filter(|a| a.kind() == "assignment") else {
+            return false;
+        };
+        let (Some(l), Some(r)) = (
+            a.child_by_field_name("left"),
+            a.child_by_field_name("right"),
+        ) else {
+            return false;
+        };
+        if node_text(l, source).trim() != "pytestmark" {
+            return false;
+        }
+        match r.kind() {
+            "list" | "tuple" => {
+                let mut rw = r.walk();
+                r.named_children(&mut rw)
+                    .any(|m| python_is_unconditional_skip_marker(node_text(m, source)))
+            }
+            _ => python_is_unconditional_skip_marker(node_text(r, source)),
+        }
+    })
+}
+
+/// True for a statement that skips when it runs. At module level
+/// (`module_level`) only `pytest.skip(..., allow_module_level=True)` and
+/// `raise unittest.SkipTest(...)` skip the module's tests.
+fn python_statement_skips(stmt: Node<'_>, source: &str, module_level: bool) -> bool {
+    match stmt.kind() {
+        "expression_statement" => {
+            let Some(call) = stmt.named_child(0).filter(|c| c.kind() == "call") else {
+                return false;
+            };
+            let Some(f) = call.child_by_field_name("function") else {
+                return false;
+            };
+            let f = node_text(f, source).trim();
+            if module_level {
+                return f == "pytest.skip"
+                    && node_text(call, source).contains("allow_module_level=True");
+            }
+            matches!(f, "pytest.skip" | "self.skipTest")
+        }
+        "raise_statement" => {
+            let Some(e) = stmt.named_child(0) else {
+                return false;
+            };
+            let callee = if e.kind() == "call" {
+                e.child_by_field_name("function")
+                    .map(|f| node_text(f, source).trim())
+                    .unwrap_or("")
+            } else {
+                node_text(e, source).trim()
+            };
+            matches!(
+                callee,
+                "unittest.SkipTest"
+                    | "unittest.case.SkipTest"
+                    | "SkipTest"
+                    | "pytest.skip.Exception"
+                    | "skip.Exception"
+            )
+        }
+        _ => false,
+    }
+}
+
+/// True unless every assertion in `body` (the nodes `is_assertion` picks)
+/// is tautological, as CP004 reads it: a helper whose only assertions are
+/// `assert x == x` or `assertEquals(v, v)` checks nothing, so a test that
+/// calls it is not asserting through it. A body in which no assertion
+/// node is found keeps the verdict of the caller's own reading.
+///
+/// `own_scope` stops at what is not the body's own code (a nested
+/// function, which is a helper of its own and is read on its own), so a
+/// file of nested helpers is read once, not once per level.
+pub(crate) fn asserts_beyond_tautology(
+    body: Node<'_>,
+    source: &str,
+    family: super::assertion::Family,
+    is_assertion: &dyn Fn(Node<'_>) -> bool,
+    own_scope: &dyn Fn(Node<'_>) -> bool,
+) -> bool {
+    let mut found = false;
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        if n.id() != body.id() && !own_scope(n) {
+            continue;
+        }
+        if is_assertion(n) {
+            found = true;
+            if !super::assertion::is_tautological(family, node_text(n, source).trim()) {
+                return true;
+            }
+            // Its arguments hold nothing further.
+            continue;
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    !found
+}
+
+/// True for a call that is the receiver of a further call in a chain
+/// (`assertThat(x)` in `assertThat(x).isEqualTo(y)`): the chain is one
+/// assertion, read at its end.
+pub(crate) fn is_chain_receiver(call: Node<'_>, source: &str) -> bool {
+    source.get(call.end_byte()..).is_some_and(|rest| {
+        let rest = rest.trim_start();
+        rest.starts_with('.') || rest.starts_with("?.")
+    })
+}
+
+/// A tautological assertion (CP004) checks nothing: in a helper it does
+/// not make the helper an asserting one.
+pub(crate) fn checks_something(
+    call: Node<'_>,
+    source: &str,
+    family: super::assertion::Family,
+) -> bool {
+    !super::assertion::is_tautological(family, node_text(call, source).trim())
 }

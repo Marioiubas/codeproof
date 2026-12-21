@@ -38,7 +38,12 @@ pub(crate) fn analyze_with<'t>(
             continue;
         }
         let name = method_name(n, source);
-        if let Some((kind, via)) = test_attribute(n, source) {
+        if let Some((kind, via)) =
+            test_attribute(n, source).map(|(kind, via)| match class_skip(n, links, source) {
+                Some(skip) if kind != TestKind::Skipped => (TestKind::Skipped, skip),
+                _ => (kind, via),
+            })
+        {
             let mut extra = common::preceding_comments(n, links, source);
             let attrs = attributes(n, source);
             // MSTest `[ExpectedException(typeof(E))]` fails unless E is thrown.
@@ -87,6 +92,29 @@ pub(crate) fn analyze_with<'t>(
     // `descendants` lists nodes last-first; analyse in source order.
     tests.sort_by_key(|t| t.node.start_byte());
     tests
+}
+
+/// NUnit `[Ignore]`/`[Explicit]` on a fixture, MSTest `[Ignore]` on a
+/// `[TestClass]`: it skips every test the class declares, as on a method.
+/// (xUnit has no class skip.) Memoized in `links`.
+fn class_skip<'t>(n: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> Option<String> {
+    let skip = |c: Node<'_>| -> Option<String> {
+        if !matches!(c.kind(), "class_declaration" | "record_declaration") {
+            return None;
+        }
+        attributes(c, source)
+            .into_iter()
+            .find(|a| {
+                crate::packs::is_skip("csharp", attribute_name(a))
+                    || crate::packs::is_skip("csharp", a.split('(').next().unwrap_or(a).trim())
+            })
+            .map(|a| format!("[{a}]"))
+    };
+    links
+        .nearest(crate::walk::fact::CS_SKIPPED_CLASS, n, |c| {
+            skip(c).is_some()
+        })
+        .and_then(skip)
 }
 
 fn in_interface<'t>(n: Node<'t>, links: &crate::walk::Links<'t>) -> bool {
@@ -441,7 +469,16 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 sites.insert(w);
             }
         }
-        if asserts {
+        // Only tautological assertions (`Assert.Equal(v, v)`) assert nothing.
+        if asserts
+            && crate::dataflow::helpers::asserts_beyond_tautology(
+                body,
+                source,
+                crate::dataflow::assertion::Family::CSharp,
+                &|c| matches!(assertion_in(c, source, &memo), Assertion::Yes),
+                &|_| true,
+            )
+        {
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, sites);

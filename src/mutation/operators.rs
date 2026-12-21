@@ -47,9 +47,13 @@ fn generate_mutants_inner(
     keep: &(dyn Fn(&Mutant) -> bool + Sync),
 ) -> GeneratedMutants {
     let mut per_file: BTreeMap<String, Vec<Mutant>> = BTreeMap::new();
+    // `#[cfg(test)] mod tests;` files are test code whatever their name.
+    let declared_tests = crate::analyzer::declared_test_modules(files);
 
     for file in files {
-        if Language::is_test_file(Path::new(&file.rel_path)) {
+        if Language::is_test_file(Path::new(&file.rel_path))
+            || declared_tests.contains(&file.rel_path)
+        {
             continue;
         }
         if let Some(substr) = filter

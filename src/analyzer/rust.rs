@@ -1,7 +1,7 @@
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::helpers::FileHelpers;
 use crate::model::{FileAnalysis, FindingKind, Severity, TestCase};
-use crate::walk::{Links, Visit};
+use crate::walk::Links;
 use tree_sitter::Node;
 
 pub fn analyze(
@@ -416,11 +416,32 @@ fn count_test_assertions_and_tautologies(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
-    crate::walk::preorder(body, |node, _| {
+    // Whether the node is under a branch (a `match` arm, an `if`, the
+    // `else` of a `let ... else`): a `panic!` there fails the test when
+    // its check does not hold, and is its oracle.
+    crate::walk::preorder_with(body, false, |node, &branched| {
         count += assertions_at(node, source, file, fn_name, h, out);
-        Visit::Descend
+        if branched && is_failing_macro(node, source) {
+            count += 1;
+        }
+        Some(
+            branched
+                || matches!(
+                    node.kind(),
+                    "match_arm" | "if_expression" | "else_clause" | "let_declaration"
+                ),
+        )
     });
     count
+}
+
+/// `panic!(...)`, `unreachable!(...)`.
+fn is_failing_macro(node: Node<'_>, source: &str) -> bool {
+    node.kind() == "macro_invocation"
+        && node.child_by_field_name("macro").is_some_and(|m| {
+            let m = node_text(m, source).trim();
+            matches!(m.rsplit("::").next().unwrap_or(m), "panic" | "unreachable")
+        })
 }
 
 /// The assertions `node` itself makes (its descendants are counted
