@@ -204,7 +204,8 @@ pub fn import_new(
                     ));
                     complete = false;
                 }
-                for r in parsed.results {
+                for mut r in parsed.results {
+                    settle(root, &rel_s, &mut r.place);
                     if parsed.contradiction.is_some() && r.outcome != Outcome::Failed {
                         continue;
                     }
@@ -256,6 +257,34 @@ pub fn import_new(
         });
     }
     out
+}
+
+/// A project below the root writes paths relative to itself. When there is no
+/// such file at the root and one beside the results file or above it, that
+/// is the one.
+fn settle(root: &Path, results: &str, place: &mut Place) {
+    let is = |p: &str| root.join(p).is_file();
+    // pytest's class name: `tests.test_m.TestA` is in `tests/test_m.py`.
+    let mut names: Vec<String> = Vec::new();
+    if !place.file.is_empty() {
+        names.push(place.file.replace('\\', "/"));
+    } else if let Some(class) = place.class.as_deref().filter(|c| c.contains('.')) {
+        let parts: Vec<&str> = class.split('.').collect();
+        if parts.iter().all(|p| !p.is_empty() && !p.contains('/')) {
+            names.extend((1..=parts.len()).map(|n| format!("{}.py", parts[..n].join("/"))));
+        }
+    }
+    if names.is_empty() || names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
+        return;
+    }
+    let mut dir = results;
+    while let Some((above, _)) = dir.rsplit_once('/') {
+        dir = above;
+        if let Some(n) = names.iter().find(|n| is(&format!("{dir}/{n}"))) {
+            place.file = format!("{dir}/{n}");
+            return;
+        }
+    }
 }
 
 /// True for the formats this module reads (as opposed to runner output).

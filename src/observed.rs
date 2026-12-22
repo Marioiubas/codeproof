@@ -39,7 +39,7 @@ pub fn parse_observed_tests_in(
     found.finish(complete)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Outcome {
     Passed,
     Failed,
@@ -56,6 +56,15 @@ impl Outcome {
     }
 }
 
+/// A test binary as Cargo names it.
+#[derive(Debug, Clone)]
+struct Binary {
+    file: String,
+    krate: String,
+    /// With the hash that tells two of the same name apart.
+    exe: String,
+}
+
 /// Where a result says that its test is: a file and what it is within.
 type Place = (String, Vec<String>);
 
@@ -66,6 +75,8 @@ struct Found {
     failed: Vec<String>,
     ignored: Vec<String>,
     located: BTreeMap<(String, String, Vec<String>, &'static str), u32>,
+    /// By binary or package, what it has reported already.
+    ran: std::collections::HashSet<(String, String, Outcome)>,
 }
 
 impl Found {
@@ -91,16 +102,12 @@ impl Found {
         }
     }
 
-    fn read(
-        &mut self,
-        root: Option<&Path>,
-        text: &str,
-        tap: bool,
-        binaries: &[Option<(String, String)>],
-    ) {
+    fn read(&mut self, root: Option<&Path>, text: &str, tap: bool, binaries: &[Option<Binary>]) {
         let nowhere = Place::default();
         // libtest: which binary printed the block, and how many there were.
         let mut binary = nowhere.clone();
+        let mut exe = "";
+        let place = |b: &Binary| (b.file.clone(), vec![b.krate.clone()]);
         let mut blocks = 0usize;
         // go test: a package's results come before the line that names it.
         let mut of_package: Vec<(String, Outcome)> = Vec::new();
@@ -111,14 +118,24 @@ impl Found {
         for line in text.lines() {
             let line = line.trim_end();
             if let Some(b) = cargo_binary(line) {
-                binary = b.map_or_else(Place::default, |(f, c)| (f, vec![c]));
+                binary = b.as_ref().map(place).unwrap_or_default();
+                exe = if b.is_some() { line } else { "" };
             } else if is_libtest_block(line) {
                 if let Some(b) = binaries.get(blocks) {
-                    binary = b.clone().map_or_else(Place::default, |(f, c)| (f, vec![c]));
+                    binary = b.as_ref().map(place).unwrap_or_default();
+                    exe = b.as_ref().map_or("", |b| b.exe.as_str());
                 }
                 blocks += 1;
             } else if let Some((name, outcome)) = parse_libtest(line) {
-                self.add("libtest", name, outcome, &binary);
+                // Names are unique in a binary: a second result of one is the
+                // same test, run again.
+                if exe.is_empty()
+                    || self
+                        .ran
+                        .insert((exe.to_string(), name.to_string(), outcome))
+                {
+                    self.add("libtest", name, outcome, &binary);
+                }
             } else if let Some((name, outcome)) = parse_go_test(line) {
                 of_package.push((name.to_string(), outcome));
             } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
@@ -129,6 +146,12 @@ impl Found {
                     None => (String::new(), vec![package.to_string()]),
                 };
                 for (name, outcome) in of_package.drain(..) {
+                    if !self
+                        .ran
+                        .insert((package.to_string(), name.clone(), outcome))
+                    {
+                        continue;
+                    }
                     self.add("go-test", &name, outcome, &place);
                 }
             } else if let Some(dir) = line.strip_prefix("rootdir: ") {
@@ -225,7 +248,7 @@ fn is_libtest_block(line: &str) -> bool {
 /// `Running unittests src/lib.rs (target/debug/deps/pay-0b12)`: the root file
 /// of the binary and its crate. `Some(None)` for a line that starts a block
 /// of documentation tests.
-fn cargo_binary(line: &str) -> Option<Option<(String, String)>> {
+fn cargo_binary(line: &str) -> Option<Option<Binary>> {
     let line = line.trim_start();
     if let Some(krate) = line.strip_prefix("Doc-tests ") {
         return (!krate.contains(' ')).then_some(None);
@@ -239,12 +262,16 @@ fn cargo_binary(line: &str) -> Option<Option<(String, String)>> {
     let exe = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
     let exe = exe.strip_suffix(".exe").unwrap_or(exe);
     let krate = exe.rsplit_once('-').map_or(exe, |(c, _)| c);
-    Some(Some((file.replace('\\', "/"), krate.to_string())))
+    Some(Some(Binary {
+        file: file.replace('\\', "/"),
+        krate: krate.to_string(),
+        exe: exe.to_string(),
+    }))
 }
 
 /// Cargo names each binary on stderr and the binary prints its block on
 /// stdout, in the same order. Empty when the two do not pair up.
-fn cargo_binaries(stdout: &str, stderr: &str) -> Vec<Option<(String, String)>> {
+fn cargo_binaries(stdout: &str, stderr: &str) -> Vec<Option<Binary>> {
     if stdout.lines().any(|l| cargo_binary(l).is_some()) {
         return Vec::new();
     }
@@ -287,7 +314,7 @@ fn go_package(line: &str) -> Option<&str> {
 }
 
 /// The Go modules below `root`: name and directory.
-fn go_modules(root: Option<&Path>) -> Vec<(String, String)> {
+pub(crate) fn go_modules(root: Option<&Path>) -> Vec<(String, String)> {
     let Some(root) = root else {
         return Vec::new();
     };
@@ -324,7 +351,7 @@ fn go_modules(root: Option<&Path>) -> Vec<(String, String)> {
 }
 
 /// The directory of `package`, `.` for the root, when one module holds it.
-fn package_dir(modules: &[(String, String)], package: &str) -> Option<String> {
+pub(crate) fn package_dir(modules: &[(String, String)], package: &str) -> Option<String> {
     let inside = |module: &str| {
         package
             .strip_prefix(module)

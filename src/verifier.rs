@@ -346,6 +346,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
         config.thresholds.min_evidence_level,
+        &root,
     );
 
     let (threshold_failures, inconclusive_gates) = evaluate_thresholds(
@@ -865,8 +866,9 @@ fn evaluate_requirements(
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<&ObservedTests>,
     min_level: Option<EvidenceLevel>,
+    root: &Path,
 ) -> Vec<RequirementResult> {
-    let matches = observed.map(|o| crate::observed_match::match_results(o, tests));
+    let matches = observed.map(|o| crate::observed_match::match_results_in(Some(root), o, tests));
     let observed = observed.zip(matches.as_ref());
     specs
         .iter()

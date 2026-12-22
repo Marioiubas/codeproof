@@ -84,6 +84,8 @@ pub(crate) fn analyze_with(
 struct Scope {
     focused: bool,
     skipped: bool,
+    /// In a loop, so what is declared here may be there several times.
+    repeated: bool,
 }
 
 /// Focus seen so far in the file, and whether each extracted test is in it.
@@ -115,13 +117,33 @@ fn walk<'t>(
                 if decl.suite {
                     return Some(suite_scope(node, &decl, scope, focus, source, file, out));
                 }
-                let tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                let mut tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                if scope.repeated && tc.kind == TestKind::Normal {
+                    tc.kind = TestKind::Parameterised;
+                }
                 let focused = scope.focused || decl.kind == TestKind::Focused;
                 focus.any |= focused;
                 focus.per_test.push(focused);
                 out.tests.push(tc);
                 return None;
             }
+            let loops = node.child_by_field_name("function").is_some_and(|f| {
+                f.child_by_field_name("property").is_some_and(|p| {
+                    ["forEach", "map", "each", "times"].contains(&node_text(p, source))
+                })
+            });
+            if loops {
+                return Some(Scope {
+                    repeated: true,
+                    ..scope
+                });
+            }
+        }
+        "for_statement" | "for_in_statement" | "while_statement" | "do_statement" => {
+            return Some(Scope {
+                repeated: true,
+                ..scope
+            });
         }
         "function_declaration" | "method_definition" => {
             if !is_test_file {
@@ -243,6 +265,7 @@ fn suite_scope(
         _ => {}
     }
     Scope {
+        repeated: scope.repeated,
         focused: scope.focused || decl.kind == TestKind::Focused,
         skipped: scope.skipped || !decl.active(),
     }

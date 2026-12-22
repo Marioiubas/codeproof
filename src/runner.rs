@@ -715,7 +715,11 @@ pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
     });
     combined.contains("collected 0 items")
         || combined.contains("no tests ran")
-        || (combined.contains("[no test files]") && !go_ran)
+        || (!go_ran
+            && !cargo_executed_any
+            && ["[no test files]", "[no tests to run]"]
+                .iter()
+                .any(|s| combined.contains(s)))
 }
 
 fn tail_lines(text: &str, max_lines: usize) -> String {

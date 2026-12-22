@@ -349,7 +349,19 @@ pub fn find(name: &str) -> Option<Artifact> {
 /// intact, whoever signed the rest (1.0.0-rc.3 audit).
 pub fn unknown_field(artifact: &str, value: &Value) -> Option<String> {
     static SCHEMAS: std::sync::LazyLock<std::collections::HashMap<&'static str, Value>> =
-        std::sync::LazyLock::new(|| artifacts().iter().map(|a| (a.name, a.schema())).collect());
+        std::sync::LazyLock::new(|| {
+            let strict = |a: &Artifact| {
+                let mut schema = a.schema();
+                // Reading takes the old name of a level for the new one, so
+                // the digest does not tell them apart. A signed file never
+                // had it: one that does was changed after it was signed.
+                if let Some(Value::Array(e)) = schema.pointer_mut("/$defs/EvidenceLevel/enum") {
+                    e.retain(|v| v != crate::model::LEGACY_LEVEL_ALIAS);
+                }
+                schema
+            };
+            artifacts().iter().map(|a| (a.name, strict(a))).collect()
+        });
     let root = SCHEMAS.get(artifact)?;
     undefined(root, root, value).map(|p| p.trim_start_matches('.').to_string())
 }
@@ -530,7 +542,7 @@ fn repeated_key(text: &str) -> Option<String> {
 }
 
 /// What is said of an artifact with an [`unknown_field`].
-pub(crate) fn uncovered(field: &str) -> String {
+fn uncovered(field: &str) -> String {
     format!(
         "it has the field `{field}`, which its format does not define, or not in that form, and its digest does not cover"
     )

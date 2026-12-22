@@ -188,7 +188,7 @@ fn scope_notes(baseline: &VerificationReport, current: &VerificationReport) -> V
     let (was, is) = (baseline.suppressed_findings, current.suppressed_findings);
     if is > was {
         out.push(format!(
-            "{is} findings are suppressed in the source and were {was}: a finding listed as resolved may only be hidden"
+            "findings suppressed in the source: {was} before, {is} now: a finding listed as resolved may only be hidden"
         ));
     }
     if baseline.diff_base.is_none()

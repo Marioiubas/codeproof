@@ -1611,12 +1611,24 @@ fn a_signed_file_that_says_more_than_was_signed_is_not_intact() {
         assert_eq!(out.contains("[signed]"), intact, "{name}: {out}");
     }
 
-    let proofs: [(&str, Edit, bool); 7] = [
+    let proofs: [(&str, Edit, bool); 8] = [
         ("intact", same, true),
         ("spelt otherwise", spelt, true),
         (
             "title changed",
             |t| first(t, "\"title\": \"t\"", "\"title\": \"u\""),
+            false,
+        ),
+        // Read as `confirmed`, whose name the digest covers.
+        (
+            "a level under its old name",
+            |t| {
+                first(
+                    t,
+                    "\"evidence_level\": \"tested\"",
+                    "\"evidence_level\": \"proven\"",
+                )
+            },
             false,
         ),
         (
@@ -1777,4 +1789,333 @@ fn every_reader_of_a_decision_refuses_one_with_an_unsigned_field() {
         };
         assert_eq!(got, anchors, "{name}");
     }
+}
+
+/// `config` with more lines in its `[project]`.
+fn judge_with(files: &[(&str, &str)], project: &str, result: &str, tests: &[&str]) -> String {
+    let toml = config("git show :recorded", "", tests).replacen(
+        "[[requirements]]",
+        &format!("{project}\n[[requirements]]"),
+        1,
+    );
+    let mut all = files.to_vec();
+    all.extend([("recorded", result), ("codeproof.toml", &toml)]);
+    words(&Dir::repo(&all).verify(&[]))
+}
+
+// The review of the fixes: a result about code that is not in the list of
+// tests was credited to a namesake that is.
+// @req(CP-73)
+#[test]
+fn a_result_of_a_file_that_is_not_mapped_is_no_other_tests() {
+    let exclude = "exclude = [\"legacy/**\"]";
+    let py = [
+        ("tests/test_m.py", CHARGE_PY),
+        ("legacy/tests/test_m.py", CHARGE_PY),
+    ];
+    let go = [
+        ("go.mod", GO_MOD),
+        ("charge/charge_test.go", CHARGE_GO),
+        ("legacy/legacy_test.go", CHARGE_GO),
+    ];
+    let js = [("a.test.js", WORKS_JS), ("legacy/a.test.js", WORKS_JS)];
+    let (py_id, go_id, js_id) = (
+        ["tests/test_m.py::test_ok"],
+        ["charge/charge_test.go::TestOK"],
+        ["a.test.js::works"],
+    );
+    let go_ran = |p: &str| format!("--- PASS: TestOK (0.00s)\nPASS\nok  \tex.com/p/{p}\t0.003s\n");
+    let tap = |f: &str| format!("TAP version 13\nok 1 - {f} > works\n1..1\n");
+    let pytest = |f: &str| format!("{f}::test_ok PASSED\n");
+    for (name, got, expected) in [
+        (
+            "pytest",
+            judge_with(&py, exclude, &pytest("legacy/tests/test_m.py"), &py_id),
+            "no",
+        ),
+        (
+            "pytest, control",
+            judge_with(&py, exclude, &pytest("tests/test_m.py"), &py_id),
+            "ran",
+        ),
+        (
+            "go",
+            judge_with(&go, exclude, &go_ran("legacy"), &go_id),
+            "no",
+        ),
+        (
+            "go, control",
+            judge_with(&go, exclude, &go_ran("charge"), &go_id),
+            "ran",
+        ),
+        (
+            "tap",
+            judge_with(&js, exclude, &tap("legacy/a.test.js"), &js_id),
+            "no",
+        ),
+        (
+            "tap, control",
+            judge_with(&js, exclude, &tap("a.test.js"), &js_id),
+            "ran",
+        ),
+    ] {
+        assert_eq!(got, expected, "{name}");
+    }
+}
+
+// The review of the fixes: Go results in JUnit XML went to the module's
+// root, an inherited test to any class, and repeats to other files.
+// @req(CP-73)
+#[test]
+fn a_package_an_heir_and_a_repeat_are_told_from_their_namesakes() {
+    let go = [
+        ("go.mod", GO_MOD),
+        ("pay_test.go", CHARGE_GO),
+        ("refund/refund_test.go", CHARGE_GO),
+    ];
+    let go_ids = ["pay_test.go::TestOK", "refund/refund_test.go::TestOK"];
+    let refund = suite(&case("ex.com/p/refund", "TestOK"));
+    let short = suite(&case("refund", "TestOK"));
+    let both = suite(
+        &[
+            case("ex.com/p", "TestOK"),
+            case("ex.com/p/refund", "TestOK"),
+        ]
+        .concat(),
+    );
+    let contract = "class Contract:\n    def test_ok(self):\n        assert abs(-2) == 2\n";
+    let heir = "from contract import Contract as C\n\nclass TestA(C):\n    pass\n";
+    let other = "class TestB:\n    def test_ok(self):\n        assert abs(-2) == 2\n";
+    let unrelated = [
+        ("tests/contract.py", contract),
+        ("tests/test_a.py", heir),
+        ("tests/test_b.py", other),
+    ];
+    let java = |head: &str, body: &str| {
+        format!(
+            "package com.shop;\n\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\n{head} {{\n{body}}}\n"
+        )
+    };
+    let works = "    @Test\n    void works() { assertEquals(4, Pay.charge(2)); }\n";
+    let base = java("abstract class Contract", works);
+    let child = java("class ChargeTest extends Contract", "");
+    let apart = java("class RefundTest", works);
+    let shop = [
+        ("src/test/java/com/shop/Contract.java", base.as_str()),
+        ("src/test/java/com/shop/ChargeTest.java", child.as_str()),
+        ("src/test/java/com/shop/RefundTest.java", apart.as_str()),
+    ];
+    let shop_ids = [
+        "src/test/java/com/shop/Contract.java::works",
+        "src/test/java/com/shop/RefundTest.java::works",
+    ];
+    let charged = suite(&case("com.shop.ChargeTest", "works()"));
+    let looped =
+        "for (const x of [1, 2]) {\n  test('works', () => { expect(two(x)).toBe(2); });\n}\n";
+    let each =
+        "[1, 2].forEach((x) => {\n  test('works', () => { expect(two(x)).toBe(2); });\n});\n";
+    let twice = "TAP version 13\nok 1 - works\nok 2 - works\n1..2\n";
+    let js_ids = ["a.test.js::works", "b.test.js::works"];
+    check(&[
+        (
+            "go: a package below, not the root",
+            &go,
+            File("r.xml", &refund),
+            &go_ids,
+            "no ran",
+        ),
+        (
+            "go: named by its last part",
+            &go,
+            File("r.xml", &short),
+            &go_ids,
+            "no ran",
+        ),
+        ("go: both", &go, File("r.xml", &both), &go_ids, "ran ran"),
+        (
+            "python: an unrelated class",
+            &unrelated,
+            Console("tests/test_a.py::TestA::test_ok PASSED\n"),
+            &["tests/test_b.py::test_ok"],
+            "no",
+        ),
+        (
+            "java: an heir, and a class that is none",
+            &shop,
+            File("r.xml", &charged),
+            &shop_ids,
+            "ran no",
+        ),
+        (
+            "tap: a loop",
+            &[("a.test.js", looped), ("b.test.js", WORKS_JS)],
+            Console(twice),
+            &js_ids,
+            "no no",
+        ),
+        (
+            "tap: forEach",
+            &[("a.test.js", each), ("b.test.js", WORKS_JS)],
+            Console(twice),
+            &js_ids,
+            "no no",
+        ),
+        (
+            "tap: one in each file",
+            &[("a.test.js", WORKS_JS), ("b.test.js", WORKS_JS)],
+            Console(twice),
+            &js_ids,
+            "ran ran",
+        ),
+    ]);
+    let none =
+        "testing: warning: no tests to run\nPASS\nok  \tex.com/p\t0.002s [no tests to run]\n";
+    assert!(detect_zero_tests(none, ""));
+}
+
+/// What Cargo prints for one binary.
+fn cargo_ran(file: &str, exe: &str, test: &str) -> String {
+    format!(
+        "     Running {file} (target/debug/deps/{exe}-0a1b2c)\n\nrunning 1 test\ntest {test} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\n"
+    )
+}
+
+// The review of the fixes: names that runners do print were seen nowhere.
+// @req(CP-73)
+#[test]
+fn the_forms_that_runners_give_a_name_are_read() {
+    let module = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn works() {\n        assert_eq!(pay::two(), 2);\n    }\n}\n";
+    let main = format!("fn main() {{\n    println!(\"{{}}\", pay::two());\n}}\n\n{module}");
+    let bins = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"pay\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", LIB_RS),
+        ("src/main.rs", main.as_str()),
+        ("src/bin/tool.rs", main.as_str()),
+    ];
+    let bin_ids = [
+        "src/lib.rs::works",
+        "src/main.rs::works",
+        "src/bin/tool.rs::works",
+    ];
+    let (l, m, t) = (
+        cargo_ran("unittests src/lib.rs", "pay", "tests::works"),
+        cargo_ran("unittests src/main.rs", "pay", "tests::works"),
+        cargo_ran("unittests src/bin/tool.rs", "tool", "tests::works"),
+    );
+    let (all, some, again) = (
+        [l.as_str(), &m, &t].concat(),
+        [l.as_str(), &t].concat(),
+        [l.as_str(), &l].concat(),
+    );
+    let libtest = suite(&case("tests", "works"));
+    let cargo2junit = suite(&case("pay::tests", "works"));
+    let elsewhere = suite(&case("others", "works"));
+    let dotted = suite(&case("v1.2.tests.test_m", "test_ok"));
+    let mstest = "using Microsoft.VisualStudio.TestTools.UnitTesting;\n\n[TestClass]\npublic class PayTests\n{\n    [DataTestMethod]\n    [DataRow(1, 2)]\n    public void Adds(int a, int b) { Assert.AreEqual(b, Pay.Inc(a)); }\n}\n";
+    let row = suite(&case("PayTests", "Adds (1,2)"));
+    let kotlin = "package com.shop\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun `charge (sandbox)`() { assertEquals(4, charge(2)) }\n}\n";
+    let gradle = suite(&case("com.shop.PayTest", "charge (sandbox)()"));
+    let percent = "test.each([1, 2])('%d is 100%% of it', (n) => { expect(two(n)).toBe(n); });\n";
+    let percent_ran = suite(&case("", "1 is 100% of it"));
+    check(&[
+        (
+            "cargo: every binary",
+            &bins,
+            Console(&all),
+            &bin_ids,
+            "ran ran ran",
+        ),
+        (
+            "cargo: not the main one",
+            &bins,
+            Console(&some),
+            &bin_ids,
+            "ran no ran",
+        ),
+        (
+            "cargo: the library twice",
+            &bins,
+            Console(&again),
+            &bin_ids,
+            "ran no no",
+        ),
+        (
+            "libtest in junit",
+            &bins[..2],
+            File("r.xml", &libtest),
+            &bin_ids[..1],
+            "ran",
+        ),
+        (
+            "cargo2junit",
+            &bins[..2],
+            File("r.xml", &cargo2junit),
+            &bin_ids[..1],
+            "ran",
+        ),
+        (
+            "junit: another module",
+            &bins[..2],
+            File("r.xml", &elsewhere),
+            &bin_ids[..1],
+            "no",
+        ),
+        (
+            "pytest junit: a directory with a dot",
+            &[("v1.2/tests/test_m.py", CHARGE_PY)],
+            File("r.xml", &dotted),
+            &["v1.2/tests/test_m.py::test_ok"],
+            "ran",
+        ),
+        (
+            "mstest: a row of data",
+            &[("PayTests.cs", mstest)],
+            File("r.xml", &row),
+            &["PayTests.cs::Adds"],
+            "ran",
+        ),
+        (
+            "gradle: a name with parentheses",
+            &[("src/test/kotlin/PayTest.kt", kotlin)],
+            File("r.xml", &gradle),
+            &["src/test/kotlin/PayTest.kt::charge (sandbox)"],
+            "ran",
+        ),
+        (
+            "jest: a per cent sign",
+            &[("a.test.js", percent)],
+            File("r.xml", &percent_ran),
+            &["a.test.js"],
+            "ran",
+        ),
+    ]);
+    // A project below the root writes its results beside it.
+    let sub = [
+        ("api/tests/test_m.py", CHARGE_PY),
+        ("web/tests/test_m.py", CHARGE_PY),
+    ];
+    let ids = [
+        "api/tests/test_m.py::test_ok",
+        "web/tests/test_m.py::test_ok",
+    ];
+    let xml = suite(&case("tests.test_m", "test_ok"));
+    check(&[
+        (
+            "api's results",
+            &sub,
+            File("api/r.xml", &xml),
+            &ids,
+            "ran no",
+        ),
+        (
+            "the root's results",
+            &sub,
+            File("r.xml", &xml),
+            &ids,
+            "no no",
+        ),
+    ]);
 }

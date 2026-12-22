@@ -649,11 +649,8 @@ pub fn verify_proof_artifact_with_key(
         (true, None) => "Artifact contains an Ed25519 signature (pass --verify-key <PUB.pem> to verify cryptographically).".to_string(),
         (false, None) => "Unsigned SHA-256 digest verifies content integrity only, not cryptographic authenticity.".to_string(),
     };
-    if let Some(field) = unknown {
-        authenticity_note = format!(
-            "The report is not intact: {}. {authenticity_note}",
-            crate::schemas::uncovered(&field)
-        );
+    if let Some(why) = unknown {
+        authenticity_note = format!("The report is not intact: {why}. {authenticity_note}");
     }
 
     Ok(ProofCheckResult {
