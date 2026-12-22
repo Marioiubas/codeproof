@@ -912,6 +912,7 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 
 **Status: shipped.** Deviations:
 - **rc.1 did not meet criterion 1.** The audit found 35 distinct defects: 11 high, 18 medium and 6 low. 34 are fixed; A14 (an approval does not cover the executable bit) is a documented limitation. The criterion stays open until a follow-up audit of rc.2 finds no high-severity issue.
+- **The review of the fixes found 24 more defects**, six of them high, in the fixes themselves. All are fixed and listed in the audit record. This is a reason to expect the next audit to look at the new code first.
 - **No separate verifiers.** Unlike the rc.1 audit, findings were confirmed by re-running each reproduction while fixing it, not by an independent agent.
 - **The frozen contracts changed.** `approve` gained `--base-policy`, `--layer-key` and `--layer-key-for` (A11), and a description in the fleet-report schema was reworded. Both are additions and are recorded in `fixtures/contracts/`. A contract change restarts the soak, which had not started: rc.1 was never tagged.
 - **Behaviour that is stricter than in rc.1** is listed under "Changed" in the changelog. The one most likely to need action: a gate whose `--approver-key` is its own `--sign-key` is refused.

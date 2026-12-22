@@ -91,8 +91,67 @@ Closing the audit turned up one more defect: `eval dataset` passed the
 contamination check when items were too short to be checked. They now make it
 inconclusive, unless `--max-overlap` allows for them.
 
+## Review of the fixes
+
+Before release, two independent reviewers (agents, like the auditors) attacked
+the fixes above: one the gate and git handling, one the static analysis. They
+found 24 more defects, six of them high. Some were the audited defect in
+another form. Others were valid work that a fix now refused, and those existed
+only on the release branch. All are fixed, each with a `review_*` regression
+test (`tests/v100_rc2_review_tests.rs` and `tests/v100_rc2_static_tests.rs`).
+The reviewers' reproductions were re-run against the corrected build.
+
+**High**
+
+- *Approvals and submodules.* An approval of a submodule passed although its
+  work tree had uncommitted edits, which nobody had approved. A submodule with
+  such edits can no longer be approved or gated under an approval.
+- *Remediation.* A failing report could still be left out by giving a passing
+  one twice, or by a report on something else. Reports are now counted by
+  content, and each check that failed must be judged as often as before.
+- *Valid tests called assertionless* (four causes). A caught assertion was
+  taken for dropped when the handler stored it for later, or handed it to a
+  promise or callback. Playwright `setup` projects were taken for tests. In
+  Rust, `#[cfg(..)] return;` was taken for the end of the test.
+
+**Medium and low, gate and reports**
+
+- Another spelling of a key's PEM text still gave it another id.
+- In a container that owns the checkout but not its submodules, the gate
+  refused to run.
+- Build output in a submodule made evidence stale.
+- A protected submodule could be removed or replaced by a link unseen.
+- `docs` protected a submodule named `docs-theme`, and a clone without its
+  submodules could not use an approval.
+- Honest remediations failed when a finding or a resource was gone.
+- A repository layer could stand in for the correction its organisation asked
+  for.
+- `compare` took a new timestamp in a contract's message for a regression.
+- `fleet report` counted the gate's own decision files as unreadable reports.
+- `doctor` could run a program the repository chose. A changed file mode put a
+  whole file into `--diff` scope. An edited submodule beside the project was
+  not recorded.
+
+**Medium and low, static analysis**
+
+- Polling helpers whose handler returns `false`, and tests that expect the
+  assertion to fail, lost credit.
+- `t.skip()` was taken to end a test under node:test, tape, tap and AVA.
+- `@Test` in a comment or string was reported as a lost test.
+- A route such as `pages/test/` was taken for test code.
+- gomock `MinTimes(0)` over several lines, `.Maybe()`, and a Go mock whose
+  expectations nobody asserts earned credit; so did mockall `times(0..)` and
+  any call named `compile_fail`.
+- A project's own `test()` that does the asserting earned none, nor did a
+  `catch_unwind` whose result is used.
+- NUnit was not recognised through a global `using`. A comment in a numpy
+  import hid the names after it. A link to an ignored file was not reported.
+
 ## Known limitations
 
+- **A6.** A decision does not record which run a report describes. A passing
+  report about another run, with the same check ids, can stand in for the
+  failing one. Pin the producer and the subject in the policy.
 - **S5.** Read from the syntax alone. Not seen: a failure swallowed inside a
   helper, an `async` block nobody awaits (Rust, C#), a table test over a table that is
   empty at run time, and code removed by the build (`//go:build ignore`,
@@ -108,8 +167,9 @@ inconclusive, unless `--max-overlap` allows for them.
 - **S11.** Comparing the results of two identical calls is not a tautology:
   the calls may differ.
 - **S1.** Files a submodule tracks but its ignore files match are not looked for.
-- **A5.** A protected pattern that matches a submodule's own path protects
-  every change of the submodule, whatever changed inside it.
+- **A5.** A pattern that some file inside a submodule could match protects
+  every change of the submodule, whatever changed inside it. `*.lock` matches
+  at any depth, so it protects every submodule.
 
 ## Summary
 

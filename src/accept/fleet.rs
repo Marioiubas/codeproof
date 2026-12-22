@@ -253,8 +253,11 @@ pub fn summarize_repo_with(
                 history.push((r.generated_at, p));
             }
             // What the gate itself writes next to the reports is no result.
-            Err(_) if is_gate_record(&f) => {}
-            Err(e) => skipped.push(format!("{}: {e:#}", f.display())),
+            Err(e) => {
+                if !is_gate_record(&f) {
+                    skipped.push(format!("{}: {e:#}", f.display()));
+                }
+            }
         }
     }
     // Unanchored reports first (by their own claim), then anchored ones in
