@@ -308,12 +308,12 @@ pub fn read_approval(path: &std::path::Path) -> Result<Approval> {
 
 /// Serves JSON Lines requests until end of input.
 pub fn serve<R: BufRead, W: Write>(input: R, mut output: W, cfg: &ApiConfig) -> Result<()> {
-    for line in input.lines() {
+    for line in input.split(b'\n') {
         let line = line?;
-        if line.trim().is_empty() {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let resp = match serde_json::from_str::<ApiRequest>(&line) {
+        let resp = match serde_json::from_slice::<ApiRequest>(&line) {
             Ok(req) => handle(&req, cfg),
             Err(e) => ApiResponse {
                 id: Value::Null,

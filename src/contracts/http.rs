@@ -135,7 +135,7 @@ fn evaluate_http_inner(
     })?;
     let _ = stream.flush();
 
-    let raw_bytes = read_bounded_response(&mut stream).map_err(|e| {
+    let raw_bytes = read_bounded_response(&mut stream, timeout).map_err(|e| {
         (
             parsed.display_url.clone(),
             format!("Response read failed: {e}"),
@@ -297,10 +297,25 @@ fn sanitize_header_piece(s: &str) -> String {
         .to_string()
 }
 
-fn read_bounded_response(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+/// What the server sends within `timeout`, which is for the whole response: a
+/// server that sends a byte now and then would otherwise hold the run for as
+/// long as it likes.
+fn read_bounded_response(
+    stream: &mut TcpStream,
+    timeout: std::time::Duration,
+) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
+    let until = std::time::Instant::now() + timeout;
     loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            if out.is_empty() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            break;
+        }
+        stream.set_read_timeout(Some(left))?;
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -387,7 +402,8 @@ fn decode_chunked(raw: &[u8]) -> Vec<u8> {
             break;
         };
         pos += crlf_rel + 2;
-        if chunk_len == 0 || pos + chunk_len > raw.len() {
+        // The length is the server's word: up to `usize::MAX`.
+        if chunk_len == 0 || chunk_len > raw.len() - pos {
             break;
         }
         out.extend_from_slice(&raw[pos..pos + chunk_len]);

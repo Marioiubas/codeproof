@@ -883,9 +883,7 @@ fn fit_js(r: &Seen<'_>, t: &TestCase, rooted: Rooted) -> u32 {
         p.join(sep)
     };
     let seps = [" ", " > ", " › ", " - ", ": ", " / "];
-    let by_name = if scope.is_empty() && name == own {
-        20
-    } else if seps.iter().any(|s| name == joined(0, s)) {
+    let by_name = if seps.iter().any(|s| name == joined(0, s)) {
         20
     } else if name == own {
         // The suites it reports, when it does, tell whose it is.

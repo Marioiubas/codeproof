@@ -77,6 +77,8 @@ runs:
         CP_PATH: ${{ inputs.path }}
         CP_MODE: ${{ inputs.mode }}
         CP_BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        CP_BASE_GIVEN: ${{ inputs.base }}
+        CP_FAIL_ON: ${{ inputs.fail-on }}
         CP_MUTATE: ${{ inputs.mutate }}
         CP_SARIF: ${{ inputs.sarif-file }}
         CP_ANNOTATE: ${{ inputs.annotations }}
@@ -86,12 +88,25 @@ runs:
         set +e -uo pipefail
         out="$RUNNER_TEMP/codeproof"
         mkdir -p "$out"
+        case "${CP_FAIL_ON:-fail}" in
+          fail|inconclusive|never) ;;
+          *) echo "::error::fail-on must be 'fail', 'inconclusive' or 'never' (got '$CP_FAIL_ON')"; exit 2;;
+        esac
+        # What an earlier step of the job wrote is not this step's result.
+        rm -f "$out/report.json" "$out/summary.md" "$CP_SARIF"
         diff_args=()
         if [ "$CP_BASE" = none ]; then CP_BASE=""; fi
         if [ -n "$CP_BASE" ]; then
           # Make sure the base commit is present in shallow checkouts.
           git -C "$CP_PATH" cat-file -e "$CP_BASE^{commit}" 2>/dev/null \
-            || git -C "$CP_PATH" fetch --no-tags --depth=1 origin "$CP_BASE" >/dev/null 2>&1 || true
+            || git -C "$CP_PATH" fetch --no-tags --depth=1 --end-of-options origin "$CP_BASE" >/dev/null 2>&1 || true
+          # With the pull request's own head checked out, instead of its merge
+          # with the base, what others changed on the base since is not part of
+          # it. A shallow clone cannot say, and then the base is used as it is.
+          if [ -z "${CP_BASE_GIVEN:-}" ] \
+            && from="$(git -C "$CP_PATH" merge-base --end-of-options "$CP_BASE" HEAD 2>/dev/null)"; then
+            CP_BASE="$from"
+          fi
           diff_args=(--diff "$CP_BASE")
         fi
         case "$CP_MODE" in
@@ -192,6 +207,7 @@ runs:
           never:*) exit 0;;
           *:ERROR) echo "::error::CodeProof could not complete"; exit 1;;
           *:FAIL) echo "::error::CodeProof verdict: FAIL"; exit 1;;
+          *:) echo "::error::CodeProof gave no verdict"; exit 1;;
           inconclusive:INCONCLUSIVE) echo "::error::CodeProof verdict: INCONCLUSIVE (missing evidence)"; exit 1;;
           *) echo "CodeProof verdict: $VERDICT";;
         esac

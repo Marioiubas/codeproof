@@ -781,6 +781,26 @@ fn redefined_classes(
             })
             .collect()
     };
+    // `alias test_a_old test_a`, `alias_method :old, :test_a`: a method that
+    // something else in the class names may go on under another name.
+    let keeps = |class: Node<'_>, method: &str| -> bool {
+        let Some(body) = class.child_by_field_name("body") else {
+            return false;
+        };
+        let mut w = body.walk();
+        body.named_children(&mut w)
+            .filter(|m| matches!(m.kind(), "alias" | "call" | "assignment"))
+            .any(|m| {
+                let text = node_text(m, source);
+                let start = text
+                    .char_indices()
+                    .nth(400)
+                    .map_or(text, |(i, _)| &text[..i]);
+                start
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|w| w == method)
+            })
+    };
     let mut seen: std::collections::HashMap<&str, Vec<(String, usize)>> = Default::default();
     let mut w = block.walk();
     for c in block.named_children(&mut w) {
@@ -804,13 +824,17 @@ fn redefined_classes(
         if c.kind() == "class" {
             let first = seen.entry(name).or_default();
             for (m, at) in own {
-                if let Some(old) = first.iter_mut().find(|(o, _)| *o == m) {
-                    replaced.insert(old.1, at);
-                    old.1 = at;
-                } else {
+                let Some(old) = first.iter_mut().find(|(o, _)| *o == m) else {
                     first.push((m, at));
+                    continue;
+                };
+                // Twice in one body is for the caller to judge.
+                if old.1 < line && !keeps(c, &m) {
+                    replaced.insert(old.1, at);
                 }
+                old.1 = at;
             }
+            first.retain(|(m, _)| !keeps(c, m));
             continue;
         }
         // `class TestX(TestX)` still runs what it inherits.

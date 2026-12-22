@@ -1447,6 +1447,6 @@
   ],
   "title": "VerificationReport",
   "type": "object",
-  "x-codeproof-version": "0.8.1",
+  "x-codeproof-version": "0.8.2",
   "x-codeproof-version-field": "schema_version"
 }

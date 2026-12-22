@@ -532,6 +532,9 @@ fn joined_rules(rules: &[OpenRule]) -> Vec<OpenRule> {
 
 /// The AWS prefix lists a plan describes: named sets of ranges, which a rule
 /// refers to by id.
+/// The address of a planned change, and its ranges when they are known.
+type PlannedEntries = (String, Option<Vec<String>>);
+
 #[derive(Default)]
 struct PrefixLists {
     /// By id; `None` when the entries are not known before apply.
@@ -540,7 +543,7 @@ struct PrefixLists {
     planned: Vec<Option<Vec<String>>>,
     /// What the plan adds to or leaves in a list that is there already, by
     /// id: the address of the change, and the ranges when they are known.
-    changed: std::collections::BTreeMap<String, Vec<(String, Option<Vec<String>>)>>,
+    changed: std::collections::BTreeMap<String, Vec<PlannedEntries>>,
 }
 
 impl PrefixLists {

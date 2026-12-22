@@ -259,14 +259,41 @@ fn has_unseen_assertion(
 /// The same question for the languages whose rules read the syntax first:
 /// the rules counted more assertions in the test around `body` than the
 /// flow recorded, so one of them is in a form the flow does not follow (an
-/// imported helper, `block_on(async { .. })`, `sinon.assert.*`).
-fn counted_more_than_seen(out: &FileAnalysis, name: &str, body: Node<'_>, recorded: usize) -> bool {
+/// imported helper, `block_on(async { .. })`, `sinon.assert.*`). One that
+/// only a thrown exception reaches (`catch (e) { fail(e); }`), or in a Rust
+/// closure under a name, which the flow does follow, is no such form.
+fn counted_more_than_seen(
+    out: &FileAnalysis,
+    name: &str,
+    body: Node<'_>,
+    source: &str,
+    recorded: usize,
+) -> bool {
+    let mut elsewhere = 0;
+    crate::walk::preorder(body, |n, _| {
+        let set_apart = match n.kind() {
+            "catch_clause" | "except_clause" | "rescue" | "catch_block" => true,
+            "let_declaration" => n
+                .child_by_field_name("value")
+                .is_some_and(|v| v.kind() == "closure_expression"),
+            _ => false,
+        };
+        if !set_apart {
+            return crate::walk::Visit::Descend;
+        }
+        let text = source.get(n.byte_range()).unwrap_or_default();
+        elsewhere += ["assert", "Assert", "expect", "fail("]
+            .iter()
+            .map(|w| text.match_indices(w).count())
+            .sum::<usize>();
+        crate::walk::Visit::Skip
+    });
     let (first, last) = (body.start_position().row + 1, body.end_position().row + 1);
     out.tests
         .iter()
         .filter(|t| t.name == name && t.line <= first && last <= t.end_line)
         .min_by_key(|t| t.end_line - t.line)
-        .is_some_and(|t| t.assertions > recorded)
+        .is_some_and(|t| t.assertions > recorded + elsewhere)
 }
 
 /// Reports CP009, CP012 and CP013 for one Kotlin, C# or Ruby test, by the

@@ -279,7 +279,7 @@ pub(super) fn analyze_python_test_body<'a>(
 
     if !state.ignored_calls.is_empty()
         && !has_non_pure_assertion
-        && !super::counted_more_than_seen(out, fn_name, body, state.assertions.len())
+        && !super::counted_more_than_seen(out, fn_name, body, source, state.assertions.len())
     {
         for (stmt_node, sym, captures) in &state.ignored_calls {
             if captures

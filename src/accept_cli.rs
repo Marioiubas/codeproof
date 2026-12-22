@@ -95,7 +95,7 @@ pub struct GateArgs {
     /// paths, or evidence signed by --evidence-key; `strict = true` in the
     /// policy asks for the same. A report about code that cannot be compared
     /// with the gated commit is unresolved; an AegisQ scan, policy check or
-    /// diff has to name it (`import aegisq --commit`)
+    /// diff, and a formal result, have to name it (`import … --commit`)
     #[arg(long)]
     pub strict: bool,
     /// Repository of the change under evaluation (for --diff)
@@ -1677,6 +1677,11 @@ pub struct FormalArgs {
     /// Specification, harness or model file the result is about; repeatable
     #[arg(long = "spec")]
     pub specs: Vec<PathBuf>,
+    /// Full id of the commit that was checked (`git rev-parse HEAD`), which
+    /// the tool's output does not say. The gate then treats the report as
+    /// stale for another commit; a strict gate needs it
+    #[arg(long)]
+    pub commit: Option<String>,
     /// Write the acceptance report here (default: stdout)
     #[arg(long, short)]
     pub output: Option<PathBuf>,
@@ -1749,7 +1754,7 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         ImportSource::Formal(f) => {
-            let report = formal::import(
+            let mut report = formal::import(
                 &f.file,
                 &formal::FormalOptions {
                     tool: f.tool,
@@ -1758,6 +1763,9 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
                     specs: f.specs,
                 },
             )?;
+            if let Some(c) = &f.commit {
+                codeproof::accept::gate::state_commit(&mut report, c)?;
+            }
             return finish(&report, f.output.as_deref());
         }
     };

@@ -743,7 +743,11 @@ impl SavedFile {
         let content = if meta.file_type().is_symlink() {
             Saved::Link(std::fs::read_link(path)?)
         } else if meta.is_file() {
-            Saved::Bytes(std::fs::read(path)?, meta.permissions(), meta.modified().ok())
+            Saved::Bytes(
+                std::fs::read(path)?,
+                meta.permissions(),
+                meta.modified().ok(),
+            )
         } else {
             return Ok(None);
         };

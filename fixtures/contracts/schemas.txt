@@ -8,4 +8,4 @@ log-entry.schema.json codeproof-log/1 sha256:2f590b641077a760e3a79fa43276a44bfa0
 pack-bundle.schema.json codeproof-pack/1 sha256:aea44392e0c6c08ad1e7fe0b64c79bc98e0d7296db43898c7a3318f861da70bf
 pack-manifest.schema.json 1 sha256:d9838962761eb070b0d0d960eae00872a5e7f55aa990250290227e94cf9af534
 policy.schema.json 2 sha256:4c4c2a1247dfb7a185f5712cc4222a0617d541929d2fb3d06cab5e4b3d3313b9
-verification-report.schema.json 0.8.1 sha256:f6b9cff4a48ce5229567ae76eff9940e23b0051001ec3877597ef3f6397e3217
+verification-report.schema.json 0.8.2 sha256:ad91d02c8ba7c7f9bfa9fdedac0c1c271a48e7b2c728e0a1c3654530face5d5e

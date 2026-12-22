@@ -161,21 +161,21 @@ pub struct Rule {
     pub min: Option<f64>,
     #[serde(default)]
     pub max: Option<f64>,
-    /// The check's estimate must use at least this confidence level. This,
-    /// `min_n` and `min_trials` hold with or without a `metric`, and a check
-    /// that does not record the quantity is unresolved.
+    /// Statistical evidence must use at least this confidence level.
+    // This, `min_n` and `min_trials` hold with or without a `metric`, and a
+    // check that does not record the quantity is unresolved. (Not in the doc
+    // comment: the text is part of the frozen policy schema.)
     #[serde(default)]
     pub min_confidence: Option<f64>,
-    /// At least this many items behind the check; for an LLM judge, in its
-    /// calibration set.
+    // At least this many items behind the check; for an LLM judge, in its
+    // calibration set.
     #[serde(default)]
     pub min_n: Option<usize>,
-    /// At least this many repeated trials.
+    // At least this many repeated trials.
     #[serde(default)]
     pub min_trials: Option<usize>,
     /// Judgment evidence from an LLM judge needs at least this agreement
-    /// (Cohen's kappa) with human labels. Other evidence has none, and is not
-    /// held to it.
+    /// (Cohen's kappa) with human labels.
     #[serde(default)]
     pub min_agreement: Option<f64>,
     /// Minimum software evidence level (`traced`, `tested`, `confirmed`).
@@ -830,12 +830,14 @@ fn evaluate_rule(
 fn below_minimum(rule: &Rule, check: &Check) -> Option<String> {
     let est = check.estimate.as_ref();
     let measured = |k: &str| check.measurements.get(k).copied();
+    // Not a number is not enough either.
+    let below = |have: f64, need: f64| have.is_nan() || have < need;
     let missing =
         |k: &str, what: &str| format!("the rule sets `{k}`, and the check does not record {what}");
     if let Some(c) = rule.min_confidence {
         match est.map(|e| e.confidence) {
             None => return Some(missing("min_confidence", "a confidence level")),
-            Some(have) if !(have + 1e-12 >= c) => {
+            Some(have) if below(have + 1e-12, c) => {
                 return Some(format!(
                     "interval confidence {have} is below the required {c}"
                 ));
@@ -850,7 +852,7 @@ fn below_minimum(rule: &Rule, check: &Check) -> Option<String> {
         match est.map(|e| e.n as f64).or_else(|| measured("n")) {
             None if judge => {}
             None => return Some(missing("min_n", "a sample size (`n`)")),
-            Some(have) if !(have >= n as f64) => {
+            Some(have) if below(have, n as f64) => {
                 return Some(format!("n={have} is below the required {n}"));
             }
             Some(_) => {}
@@ -859,7 +861,7 @@ fn below_minimum(rule: &Rule, check: &Check) -> Option<String> {
     if let Some(t) = rule.min_trials {
         match measured("trials").or_else(|| est.map(|e| e.trials as f64)) {
             None => return Some(missing("min_trials", "how many trials it had")),
-            Some(have) if !(have >= t as f64) => {
+            Some(have) if below(have, t as f64) => {
                 return Some(format!("{have} trial(s) is below the required {t}"));
             }
             Some(_) => {}

@@ -239,7 +239,7 @@
         },
         "min_agreement": {
           "default": null,
-          "description": "Judgment evidence from an LLM judge needs at least this agreement\n(Cohen's kappa) with human labels. Other evidence has none, and is not\nheld to it.",
+          "description": "Judgment evidence from an LLM judge needs at least this agreement\n(Cohen's kappa) with human labels.",
           "format": "double",
           "type": [
             "number",
@@ -255,7 +255,7 @@
         },
         "min_confidence": {
           "default": null,
-          "description": "The check's estimate must use at least this confidence level. This,\n`min_n` and `min_trials` hold with or without a `metric`, and a check\nthat does not record the quantity is unresolved.",
+          "description": "Statistical evidence must use at least this confidence level.",
           "format": "double",
           "type": [
             "number",
@@ -276,7 +276,6 @@
         },
         "min_n": {
           "default": null,
-          "description": "At least this many items behind the check; for an LLM judge, in its\ncalibration set.",
           "format": "uint",
           "minimum": 0,
           "type": [
@@ -286,7 +285,6 @@
         },
         "min_trials": {
           "default": null,
-          "description": "At least this many repeated trials.",
           "format": "uint",
           "minimum": 0,
           "type": [

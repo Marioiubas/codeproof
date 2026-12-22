@@ -896,14 +896,14 @@ pub fn check_evidence_freshness(
 /// [`check_evidence_freshness`], and why the report could not be compared
 /// with the gated commit, if it could not (1.0.0-rc.3): there is no
 /// repository, or git refuses it, or the repository does not contain the
-/// commit, or a verification report or an AegisQ report about code names
-/// none. By default such a report counts, since it may be about something
+/// commit, or a verification report, an AegisQ report about code or another
+/// report about software names none. By default such a report counts, since it may be about something
 /// else; a strict decision leaves it unresolved ([`GateOptions::unbound`]).
 /// A report that is stale is graded `broken` and needs no reason here.
 ///
-/// An acceptance report that names no commit, or whose subject is not
-/// software (a model's `version` may look like a commit id), claims nothing
-/// to compare. An AegisQ report must, because AegisQ does not record what it
+/// An acceptance report whose subject is not software (a model's `version`
+/// may look like a commit id) claims nothing to compare. An AegisQ report
+/// about infrastructure code must, because AegisQ does not record what it
 /// scanned and the importer can say (`import aegisq --commit`).
 pub fn bind_evidence(
     report_path: &Path,
@@ -941,9 +941,17 @@ pub fn bind_evidence(
             .sources
             .iter()
             .any(|s| super::import::aegisq::is_about_code(&s.kind));
-        return Ok(from_aegisq.then(|| {
-            format!("{named} does not say which commit AegisQ scanned (import it with --commit)")
-        }));
+        return Ok(if from_aegisq {
+            Some(format!(
+                "{named} does not say which commit AegisQ scanned (import it with --commit)"
+            ))
+        } else if software {
+            Some(format!(
+                "{named} is about software and does not say which commit (its subject's version is not a full commit id)"
+            ))
+        } else {
+            None
+        });
     }
     let top = match opened {
         Ok(t) => t,
@@ -1055,6 +1063,19 @@ pub fn bind_evidence(
         super::evidence::demote(report, &why);
     }
     Ok(None)
+}
+
+/// States which commit an imported report about software is for, when its tool
+/// does not record one. `commit` has to be a full commit id.
+pub fn state_commit(report: &mut AcceptanceReport, commit: &str) -> Result<()> {
+    if !is_commit_id(commit) {
+        anyhow::bail!("--commit takes a full commit id (`git rev-parse HEAD`), not {commit:?}");
+    }
+    report.subject.version = Some(commit.to_ascii_lowercase());
+    report.limitations.push(format!(
+        "commit {commit} was stated when the report was imported: the tool does not record which commit it checked"
+    ));
+    Ok(())
 }
 
 /// Tracked files under `root` that differ from `HEAD`, apart from CodeProof's

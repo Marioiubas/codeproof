@@ -29,7 +29,7 @@ codeproof-scan:
       base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
       diff=()
       if [ -n "$base" ]; then
-        git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
+        git fetch --depth=1 --end-of-options origin "$base" >/dev/null 2>&1 || true
         diff=(--diff "$base")
       fi
       codeproof scan . ${diff[@]+"${diff[@]}"} --format gitlab --output gl-code-quality-report.json --fail-on none || true

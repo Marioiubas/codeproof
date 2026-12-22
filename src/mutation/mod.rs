@@ -428,9 +428,7 @@ fn execute_uncached_mutants(
 
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
-        for (bucket, (sb_dir, tgt_dir, mut tree)) in
-            buckets.into_iter().zip(worker_sandboxes)
-        {
+        for (bucket, (sb_dir, tgt_dir, mut tree)) in buckets.into_iter().zip(worker_sandboxes) {
             handles.push(scope.spawn(move || -> Result<(Vec<MutantResult>, usize)> {
                 run_worker_bucket(
                     bucket,

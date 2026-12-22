@@ -842,7 +842,7 @@ pub struct ArtifactSignature {
 /// Version of the serialized [`VerificationReport`] format. Bumped when fields
 /// are added or change meaning; readers should accept older versions (new
 /// fields have serde defaults).
-pub const REPORT_SCHEMA_VERSION: &str = "0.8.1";
+pub const REPORT_SCHEMA_VERSION: &str = "0.8.2";
 
 /// Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

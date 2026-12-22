@@ -163,7 +163,19 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
             let s = rel
                 .to_str()
                 .with_context(|| format!("{} is not UTF-8", rel.display()))?;
-            out.push(s.replace('\\', "/"));
+            let s = if cfg!(windows) {
+                s.replace('\\', "/")
+            } else {
+                s.to_string()
+            };
+            // `sha256sum` on the worker writes such a name in another way,
+            // so the two digests could not agree.
+            if s.contains(['\\', '\n', '\r']) {
+                bail!(
+                    "{s:?} has a backslash or a line break in its name, which a remote run cannot confirm; rename it"
+                );
+            }
+            out.push(s);
         }
     }
     Ok(())
@@ -275,16 +287,29 @@ fn export_tree(
     Ok(())
 }
 
+/// What the bundle was made from.
+struct Bundle {
+    commit: String,
+    /// The tree of the project's directory in `commit`.
+    tree: String,
+    /// Whether the working tree had uncommitted changes.
+    dirty: bool,
+}
+
 /// Builds `<staging>/bundle` from the files of `HEAD`, the wrapper and the
-/// command. Returns the tree's id and whether the working tree had
-/// uncommitted changes.
-fn build_bundle(root: &Path, staging: &Path, command: &str) -> Result<(String, bool)> {
+/// command.
+fn build_bundle(root: &Path, staging: &Path, command: &str) -> Result<Bundle> {
     let bundle = staging.join("bundle");
     std::fs::create_dir_all(&bundle)?;
+    let commit = git_text(
+        crate::git::hardened_git(root),
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+        "find the commit to test",
+    )?;
     // `HEAD:./` is the tree of the directory the project is in.
     let tree = git_text(
         crate::git::hardened_git(root),
-        &["rev-parse", "--verify", "HEAD:./"],
+        &["rev-parse", "--verify", &format!("{commit}:./")],
         "find the commit to test",
     )?;
     export_tree(crate::git::hardened_git, root, &tree, staging, &bundle, 0)?;
@@ -308,7 +333,11 @@ fn build_bundle(root: &Path, staging: &Path, command: &str) -> Result<(String, b
         std::io::Write::write_all(&mut file, text.as_bytes())?;
     }
     let dirty = crate::git::is_dirty(root).unwrap_or(true);
-    Ok((tree, dirty))
+    Ok(Bundle {
+        commit,
+        tree,
+        dirty,
+    })
 }
 
 pub fn request_id(input_digest: &str, command: &str, spec: &str) -> String {
@@ -388,7 +417,11 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
         .tempdir()
         .context("creating a staging directory")?;
     let staging = staging.path();
-    let (tree, dirty) = build_bundle(&opts.root, staging, &opts.command)?;
+    let Bundle {
+        commit,
+        tree,
+        dirty,
+    } = build_bundle(&opts.root, staging, &opts.command)?;
     let input = bundle_digest(&staging.join("bundle"))?;
     let spec = format!(
         "require={};timeout={};attempts=1;tasks=0:0",
@@ -422,7 +455,8 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
             Subject {
                 kind: SubjectKind::Software,
                 name: opts.project.clone(),
-                version: None,
+                // The gate compares it with the commit it judges.
+                version: Some(commit.clone()),
                 digest: Some(format!("sha256:{input}")),
             },
             vec![c],
