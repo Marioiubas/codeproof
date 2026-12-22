@@ -90,6 +90,13 @@ pub struct GateArgs {
     /// whose bytes differ blocks. Also read from CODEPROOF_POLICY_DIGEST.
     #[arg(long, env = "CODEPROOF_POLICY_DIGEST")]
     pub policy_digest: Option<String>,
+    /// Block, rather than warn, without a pinned policy digest, the changed
+    /// paths, or evidence signed by --evidence-key; `strict = true` in the
+    /// policy asks for the same. A report about code that cannot be compared
+    /// with the gated commit is unresolved; an AegisQ scan, policy check or
+    /// diff has to name it (`import aegisq --commit`)
+    #[arg(long)]
+    pub strict: bool,
     /// Repository of the change under evaluation (for --diff)
     #[arg(long, default_value = ".")]
     pub repo: PathBuf,
@@ -108,8 +115,8 @@ pub struct GateArgs {
     /// Public key each report's signature is checked against: a report's
     /// seal (or a verification report's proof_hash) signed by it is graded
     /// signed; one signed by another key, or unsigned, is graded sealed. Only
-    /// a policy with require_signed_evidence makes a signature by this key
-    /// mandatory
+    /// --strict, or a policy with strict or require_signed_evidence, makes a
+    /// signature by this key mandatory
     #[arg(long)]
     pub evidence_key: Option<PathBuf>,
     /// Sign the decision record with this Ed25519 private key
@@ -500,10 +507,16 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     }
     let mut reports = Vec::with_capacity(a.reports.len());
     let mut evidence = Vec::with_capacity(a.reports.len());
+    let mut unbound = Vec::with_capacity(a.reports.len());
     for r in &a.reports {
         let (mut report, mut integrity) = load_report_checked(r, a.evidence_key.as_deref())?;
         // Evidence about this repository must be about its HEAD.
-        gate::check_evidence_freshness(r, &mut report, &mut integrity, &a.repo)?;
+        unbound.push(gate::bind_evidence(
+            r,
+            &mut report,
+            &mut integrity,
+            Some(&a.repo),
+        )?);
         reports.push(report);
         evidence.push(integrity);
     }
@@ -542,6 +555,8 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             approver_key: a.approver_key.clone(),
             repo_root: Some(repo_top.clone()),
             evidence,
+            unbound,
+            strict: a.strict,
         },
     )?;
     if !layer_refs.is_empty() {
@@ -1677,6 +1692,12 @@ pub struct AegisqArgs {
     /// Treat syntax fallbacks in the scan as partial coverage
     #[arg(long)]
     pub strict: bool,
+    /// Full id of the commit that was scanned (`git rev-parse HEAD`), which
+    /// AegisQ does not record. The gate then treats a report for another
+    /// commit of the repository as stale; for one the repository does not
+    /// contain, only a strict gate does. For a scan, policy check or diff
+    #[arg(long)]
+    pub commit: Option<String>,
     /// Write the acceptance report here (default: stdout)
     #[arg(long, short)]
     pub output: Option<PathBuf>,
@@ -1744,6 +1765,7 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
             per_finding: a.per_finding,
             max_age_days: a.max_age_days,
             strict: a.strict,
+            commit: a.commit,
         },
     )?;
     let code = finish(&report, a.output.as_deref())?;

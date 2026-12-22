@@ -154,7 +154,7 @@ codeproof gate --base-policy org.toml --base-policy team.toml \
 - **New rule.** It is added.
 - **`[policy]` settings.** They combine strictest-wins:
   - `block` beats `escalate`;
-  - a `require_*` flag set on any layer applies;
+  - a `require_*` flag or `strict` set on any layer applies;
   - the stronger multiplicity procedure applies;
   - the lower family alpha applies;
   - the narrower subject list applies.

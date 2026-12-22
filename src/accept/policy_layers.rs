@@ -10,8 +10,8 @@
 //!   `kinds` list, and the same `checks`, `metric` and `subject`;
 //! - new rules may be added;
 //! - `on_inconclusive` may go from `escalate` to `block`, not back;
-//!   `require_all_checks_pass` and `require_signed_evidence` may be turned
-//!   on, not off; `multiplicity` may only get stronger (none → by → holm)
+//!   `require_all_checks_pass`, `require_signed_evidence` and `strict` may
+//!   be turned on, not off; `multiplicity` may only get stronger (none → by → holm)
 //!   and `family_alpha` only lower; `subjects` may only narrow;
 //! - protected paths may be added, not removed, and `accept_v1_approvals`
 //!   may be turned off, not on.
@@ -143,7 +143,7 @@ fn rule_loosenings(b: &Rule, o: &Rule, out: &mut Vec<String>) {
 /// - rules: base rules, each replaced by the override's rule of the same
 ///   id (checked to be at least as strict), then the override's new rules;
 /// - `[policy]`: the override's name and version; the stricter of each
-///   setting (block over escalate, either `require_*` flag, the stronger
+///   setting (block over escalate, either `require_*` flag or `strict`, the stronger
 ///   multiplicity, the lower family alpha, the narrower subject list);
 /// - `[protect]`: the union of protected paths; v1 approvals only if both
 ///   layers accept them.
@@ -168,6 +168,12 @@ pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
     };
     m.policy.require_all_checks_pass = b.require_all_checks_pass || o.require_all_checks_pass;
     m.policy.require_signed_evidence = b.require_signed_evidence || o.require_signed_evidence;
+    m.policy.strict = b.strict || o.strict;
+    if m.policy.strict {
+        // The merged policy uses a version 2 setting, whatever the
+        // repository's layer states.
+        m.policy.schema_version = Some(super::policy::POLICY_SCHEMA_VERSION.into());
+    }
     m.policy.multiplicity = if strength(b.multiplicity) >= strength(o.multiplicity) {
         b.multiplicity
     } else {

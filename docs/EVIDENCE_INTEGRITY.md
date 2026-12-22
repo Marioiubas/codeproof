@@ -35,7 +35,63 @@ Every report the gate loads gets one integrity grade, recorded in the decision's
 | `unverified` | No seal (an unsealed acceptance report, or a verification report without `proof_hash`). | A warning. |
 | `broken` | The seal does not match the content: the report was edited after it was sealed. Also stale evidence (below): its note starts with `stale:`. | Every passing or informational check becomes inconclusive with an `integrity:` reason. Failing checks stay failing. |
 
-A policy with `require_signed_evidence = true` (in `[policy]`) blocks unless every report is `signed`. Pass the CI key's public half with `gate --evidence-key ci.pub.pem` (or `evidence_key` in the API's `gate` params). The key is what a signature is checked against; it does not by itself make signatures mandatory: a report signed by another key, or not signed, is graded `sealed`, and only `require_signed_evidence` turns that into a block.
+A policy with `require_signed_evidence = true` (in `[policy]`) blocks unless every report is `signed`. Pass the CI key's public half with `gate --evidence-key ci.pub.pem` (or `evidence_key` in the API's `gate` params). The key is what a signature is checked against; it does not by itself make signatures mandatory: a report signed by another key, or not signed, is graded `sealed`, and only `require_signed_evidence` or strict acceptance (below) turns that into a block.
+
+### Strict acceptance (1.0.0-rc.3)
+
+By default the gate only warns when it was not given the means to protect itself. Strict acceptance turns each of those warnings into a block:
+
+| Missing | Default | Strict |
+|---|---|---|
+| A pinned policy digest (`--policy-digest`) | warning | block |
+| The changed paths (`--diff` or `--changed-files`) | warning | block |
+| A signature by `--evidence-key` on every report | warning, or none for a sealed report | block |
+| A way to compare a report about code with the gated commit (below) | counts without comment | unresolved: the policy's `on_inconclusive` decides |
+| A current report, not a stale one (above) | inconclusive | block, as with `require_signed_evidence` |
+| A version 2 approval, where one is needed | version 1 if the policy accepts it | version 2 only |
+
+Switch it on in either place:
+
+```toml
+[policy]
+name = "release"
+schema_version = "2"   # required with `strict`, so an older CodeProof refuses the file
+strict = true
+```
+
+```bash
+codeproof gate --strict --policy release.toml --policy-digest "$PINNED" \
+  --diff origin/main --evidence-key ci.pub.pem --report evidence.json
+```
+
+- **Use `--strict` in the pipeline.** A policy that is not pinned can be edited by the change it judges, which could remove `strict` along with everything else. The flag is out of its reach.
+- Neither place can switch the other off, and no policy layer can drop what a layer above it asked for.
+- The decision records `protection.strict`. `remediation` fails a fix that was gated less strictly than the original.
+
+A report about code cannot be compared when:
+
+- the gated repository does not contain its commit, as in a shallow clone. Without strict acceptance an earlier signed report counts there, because the commit might belong to another repository;
+- there is no repository to compare with: `--repo` is not a git work tree, git refuses it (its "dubious ownership" check, in some containers), or the API was given no `repo_root`;
+- it is a verification report that records no commit, about a directory outside the repository;
+- it is an AegisQ scan, policy check or diff that names no commit.
+
+So a strict gate does not take evidence about a second repository, nor an acceptance report about a submodule's commit. Gate each repository on its own.
+
+*Limits.* An acceptance report about software that names no commit, from a tool other than AegisQ, is not tied to one. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
+
+### AegisQ reports
+
+AegisQ does not record which commit it scanned, and CodeProof does not verify AegisQ's own signatures. What ties an imported report to a change is what the pipeline does:
+
+```bash
+aegisq scan --format json . > scan.json
+codeproof import aegisq scan.json --commit "$(git rev-parse HEAD)" -o aegisq.json
+codeproof seal aegisq.json --sign-key ci.pem
+```
+
+- The SHA-256 of `scan.json` is in the report's `sources` and in the decision's, so a file substituted later does not match.
+- `--commit` becomes the subject's `version`. The gate then treats a report for another commit of the repository as stale. The commit is the word of whoever runs the import, and the report says so.
+- Under strict acceptance, a report about code without `--commit`, or for a commit the repository does not contain, is unresolved. One for another commit of the repository is stale, and blocks.
 
 ### Stale evidence (1.0.0-rc.1)
 
@@ -48,7 +104,7 @@ Stale evidence is graded `broken`, with a note `stale: the report is for commit 
 
 The grade reuses `broken` rather than adding a `stale` value: the decision schema enumerates the grades, and a new value would need a new decision schema version ([DEPRECATION.md](../DEPRECATION.md) rule 4). Read the note to tell the two apart.
 
-Not bound: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report without a commit id, and a `--repo` that is not a git work tree. Re-run `verify` (or the producer) at the commit you gate.
+Not bound, unless acceptance is strict: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report without a commit id, and a `--repo` that is not a git work tree. Re-run `verify` (or the producer) at the commit you gate.
 
 ## Approvals (version 2)
 
@@ -77,7 +133,7 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 `codeproof remediation` additionally requires that the fresh decision:
 
 - was made under the same policy bytes and the same organisation and team layers: every entry of `policy.layers` (name, digest, serial, signing key) must match the original's. A fresh decision that drops, adds or changes a base layer fails `same_policy`;
-- checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it;
+- checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`, `strict`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it;
 - judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix;
 - left no evidence out (1.0.0-rc.2): it judged at least as many different reports as the original, and every check that did not pass there was judged again, as often as before. A finding or resource that is simply gone counts as fixed only when the same kind of check ran again.
 

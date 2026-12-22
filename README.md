@@ -95,7 +95,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 
 ---
 
-## Core Capabilities (`v1.0.0-rc.2`)
+## Core Capabilities (`v1.0.0-rc.3`)
 
 - **Polyglot Integrity, Data-Flow, Mock-Hiding & Staleness Rules (`CP001`–`CP017`)**:
   - `CP001`–`CP008` across Rust, TypeScript/TSX, JavaScript, Python, Go, Java, Kotlin (JUnit 5, Kotest, MockK), C# (xUnit, NUnit, MSTest, FluentAssertions, Shouldly, Moq, NSubstitute) and Ruby (RSpec, Minitest) (`codeproof:ignore` supported). Kotlin, C# and Ruby are cargo features (`lang-kotlin`, `lang-csharp`, `lang-ruby`), on by default; `--no-default-features` builds a binary about 44% smaller without them.
@@ -144,6 +144,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
   - Security readiness (0.39): every claim in the threat model cites its tests ([docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)); no output calls non-formal evidence proven; releases carry a cosign signature, SBOMs and build provenance and are rebuilt to check reproducibility ([docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md)); and [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) packages the code for external review.
   - Audit closure and freeze (1.0.0-rc.1): an adversarial audit of 0.39 with independent verification; every high and most medium findings fixed with regression tests, the rest documented ([docs/AUDIT_1.0_RC1.md](docs/AUDIT_1.0_RC1.md)). `gate` refuses evidence that is not about the commit it judges. The command line, schemas and exit codes are frozen by snapshot tests (`fixtures/contracts/`).
   - Follow-up audit (1.0.0-rc.2): a second internal audit, of rc.1, found 11 more high-severity defects. All are fixed with regression tests; one low finding is a documented limitation ([docs/AUDIT_1.0_RC2.md](docs/AUDIT_1.0_RC2.md)). An assertion that cannot fail its test (caught and dropped, after a `return`, in a function never called) no longer counts as one. The audit criterion for 1.0 stays open until a follow-up audit finds no high-severity issue.
+  - Strict acceptance (1.0.0-rc.3): `gate --strict`, or `strict = true` in a version 2 policy, blocks without a pinned policy digest, the changed paths and signed evidence, which are otherwise warnings. `import aegisq --commit` ties an AegisQ report to the commit it scanned ([docs/EVIDENCE_INTEGRITY.md](docs/EVIDENCE_INTEGRITY.md#strict-acceptance-100-rc3)).
   - Every result is an acceptance report for `codeproof gate`, and `export intelos` writes it as an Intelligence OS `model_evaluation` or `agent_contract` record.
   - `eval judge --judge judge.jsonl --human human.jsonl --min-agreement 0.6 --queue review.jsonl` calibrates an LLM judge against human labels (Cohen's κ, rubric and prompt digests recorded). A judge also needs 30 calibration items (`--min-calibration-n`) in which the reviewers used both labels. Repeated labels from one reviewer count once, and the pass rate is reported with a Wilson interval. A judge below the threshold is inconclusive and its items go to the review queue, together with every item where the judge and the reviewers, or the reviewers themselves, disagree.
 

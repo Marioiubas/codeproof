@@ -77,6 +77,16 @@
     },
     "PolicyMeta": {
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "strict": {
+            "const": true
+          }
+        },
+        "required": [
+          "strict"
+        ]
+      },
       "properties": {
         "family_alpha": {
           "default": null,
@@ -110,8 +120,8 @@
           "type": "boolean"
         },
         "schema_version": {
-          "description": "The policy format's version (0.35). Absent means 1; any other major\nversion is refused by name rather than read with a guessed meaning.",
-          "pattern": "^\\s*1(\\.[0-9]+)*\\s*$",
+          "description": "The policy format's version (0.35): 1 or 2, and 2 when `strict` is\nset. Absent means 1; any other major version is refused by name\nrather than read with a guessed meaning.",
+          "pattern": "^\\s*(1|2)(\\.[0-9]+)*\\s*$",
           "type": [
             "string",
             "null"
@@ -125,6 +135,10 @@
             "integer",
             "null"
           ]
+        },
+        "strict": {
+          "description": "Strict acceptance (1.0.0-rc.3, format version 2). What is otherwise\na warning blocks: a policy digest that was not pinned, changed paths\nthat were not supplied, and evidence not signed by the evidence key.\nVersion 1 approvals are refused, and a report about code that cannot\nbe compared with the gated commit is unresolved. `gate --strict` asks\nfor the same; neither can switch the other off.",
+          "type": "boolean"
         },
         "subjects": {
           "default": [],
@@ -142,6 +156,17 @@
       "required": [
         "name"
       ],
+      "then": {
+        "properties": {
+          "schema_version": {
+            "pattern": "^\\s*2(\\.[0-9]+)*\\s*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version"
+        ]
+      },
       "type": "object"
     },
     "Protect": {
@@ -325,6 +350,6 @@
   ],
   "title": "Policy",
   "type": "object",
-  "x-codeproof-version": "1",
+  "x-codeproof-version": "2",
   "x-codeproof-version-field": "policy.schema_version"
 }

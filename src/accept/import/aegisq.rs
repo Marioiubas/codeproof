@@ -75,6 +75,19 @@ pub struct ImportOptions {
     pub max_age_days: Option<u64>,
     /// Treat `stats.syntax_fallbacks > 0` as partial coverage.
     pub strict: bool,
+    /// The full id of the commit the scanned tree was at. AegisQ does not
+    /// record it, so this is the word of whoever runs the import.
+    pub commit: Option<String>,
+}
+
+/// Whether a source of this kind ([`SourceRef::kind`]) describes the code of
+/// one commit. A live probe describes a running service, and a bench the
+/// AegisQ build itself.
+pub fn is_about_code(source_kind: &str) -> bool {
+    matches!(
+        source_kind,
+        "aegisq-scan" | "aegisq-policy-check" | "aegisq-diff"
+    )
 }
 
 /// The kind of AegisQ document, by content.
@@ -356,8 +369,24 @@ pub fn import(path: &Path, opts: &ImportOptions) -> Result<AcceptanceReport> {
         DocKind::BenchSizes => "bench-sizes",
         DocKind::Diff => "diff",
     };
+    let source_kind = format!("aegisq-{label}");
+    if let Some(c) = &opts.commit {
+        if !crate::accept::gate::is_commit_id(c) {
+            bail!("--commit takes a full commit id (`git rev-parse HEAD`), not {c:?}");
+        }
+        if !is_about_code(&source_kind) {
+            bail!(
+                "--commit applies to a scan, policy check or diff: a {label} is not about a commit"
+            );
+        }
+        let c = c.to_ascii_lowercase();
+        report.limitations.push(format!(
+            "commit {c} was stated when the report was imported: AegisQ does not record which commit it scanned"
+        ));
+        report.subject.version = Some(c);
+    }
     report.sources.push(SourceRef {
-        kind: format!("aegisq-{label}"),
+        kind: source_kind,
         path: path.to_string_lossy().into_owned(),
         digest: format!("sha256:{}", sha256_hex(&bytes)),
     });

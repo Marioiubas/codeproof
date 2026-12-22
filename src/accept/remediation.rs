@@ -277,6 +277,9 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
             _ => {}
         }
     }
+    if o.protection.strict && !f.protection.strict {
+        weaker.push("the original decision was strict, the fresh one not".into());
+    }
     // A list of changed paths is a claim by whoever ran the gate; only a
     // diff the gate computed from git shows what the change touched.
     let from_git = |d: &Decision| {

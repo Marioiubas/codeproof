@@ -93,6 +93,12 @@ The HTTP server can run as an organisation-wide service. See [OPERATIONS.md](OPE
   - A protected file whose name is not valid UTF-8 cannot be approved, and a moved, removed or replaced submodule counts as a change whatever `.gitmodules` says. One with uncommitted edits cannot be approved.
   - The gate refuses its own signing key as an approver's.
   - *Residual:* an approval does not cover a file's executable bit.
+- **Strict acceptance (1.0.0-rc.3).** Tests: `tests/v100_rc3_strict_tests.rs::strict_acceptance_blocks_whatever_is_otherwise_a_warning`, `tests/v100_rc3_strict_tests.rs::a_layer_can_ask_for_strict_acceptance_but_not_drop_it`, `tests/v100_rc3_strict_tests.rs::a_strict_gate_takes_an_aegisq_report_only_for_the_gated_commit`, `tests/v100_rc3_strict_tests.rs::a_strict_gate_does_not_take_an_old_report_it_cannot_place`, `tests/v100_rc3_strict_tests.rs::a_fix_gated_less_strictly_is_not_a_remediation`.
+  - Without a pinned policy digest, the changed paths, or evidence signed by the evidence key, a strict gate blocks.
+  - An earlier report, genuinely signed, is not accepted by a strict gate in a clone that lacks its commit. *Residual:* by default it is.
+  - *Residual:* `strict` in a policy that is not pinned can be removed by the change it judges. `gate --strict` cannot.
+  - *Residual:* the gate cannot tell a wrong base ref or an incomplete list of changed files from a right one.
+  - *Residual:* the commit of an AegisQ report is stated by whoever imports it, and AegisQ's own signatures are not verified.
 - **Policy layers.** Tests: `tests/v100_rc2_accept_tests.rs::a3_a_layer_cannot_admit_model_judgments_its_base_refuses`, `tests/v320_enterprise_tests.rs::policy_layers_may_only_tighten`, `tests/v320_enterprise_tests.rs::base_policies_must_be_signed_and_the_decision_records_them`, `tests/v320_enterprise_tests.rs::a_layer_cannot_raise_a_family_alpha_left_at_its_default`.
   - A base layer is used only with a valid `policy-layer` attestation from the configured key.
   - A layer that loosens a rule it inherits (by id) is refused.
