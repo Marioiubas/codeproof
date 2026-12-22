@@ -424,6 +424,8 @@ fn review_a_submodule_of_another_owner_is_read_but_runs_nothing() {
     let other_owner = [
         ("GIT_CONFIG_GLOBAL", global.as_path()),
         ("GIT_TEST_ASSUME_DIFFERENT_OWNER", Path::new("1")),
+        // CI images declare every directory safe in the system's file.
+        ("GIT_CONFIG_NOSYSTEM", Path::new("1")),
     ];
     let refused = Command::new("git")
         .args(["status"])

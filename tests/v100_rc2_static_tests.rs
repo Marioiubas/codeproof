@@ -874,7 +874,7 @@ fn review_a_line_that_must_not_be_reached_is_not_disconnected() {
     }
     let py = "from src.app import run\n\ndef test_a():\n    try:\n        run()\n        assert False\n    except ValueError as e:\n        assert e.code == 1\n";
     assert_eq!(cp009("tests/test_a.py", Language::Python, py), 0);
-    let py = py.replace("assert False", "x = 1\n        assert x == 1");
+    let py = py.replace("assert False", "assert 2 == 3");
     assert_eq!(
         cp009("tests/test_a.py", Language::Python, &py),
         1,

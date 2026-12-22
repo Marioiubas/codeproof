@@ -58,9 +58,9 @@ pub fn is_tautological(family: Family, text: &str) -> bool {
     parse(family, text).is_some_and(|c| check_always_passes(family, &c))
 }
 
-/// True when the assertion in `text` is about `true` or `false` alone: a
-/// tautology, or `assert(false)`, which marks a line that must not be
-/// reached and checks that well.
+/// True when the assertion in `text` is a tautology, or a literal that
+/// fails (`assert(false)`): that marks a line which must not be reached,
+/// and checks it well. `assert 2 == 3` is no such idiom.
 pub fn is_constant(family: Family, text: &str) -> bool {
     if is_tautological(family, text) {
         return true;
@@ -69,8 +69,8 @@ pub fn is_constant(family: Family, text: &str) -> bool {
         return false;
     }
     match parse(family, text) {
-        Some(Check::Truthy(a)) => truth(family, &a) == Some(false),
-        Some(Check::Falsy(a)) => truth(family, &a) == Some(true),
+        Some(Check::Truthy(a)) => literal_truth(family, strip_parens(&a)) == Some(false),
+        Some(Check::Falsy(a)) => literal_truth(family, strip_parens(&a)) == Some(true),
         Some(Check::Equal(a, b)) => {
             matches!((literal_bool(&a), literal_bool(&b)), (Some(a), Some(b)) if a != b)
         }
