@@ -323,7 +323,21 @@ pub fn unignored_files(root: &Path) -> Vec<PathBuf> {
 
 /// Whether the directory `name` in `parent` holds only files git ignores.
 /// `None` when git cannot say, or outside a repository.
+///
+/// A file committed as `HEAD`, with `objects` and `refs` beside it or where a
+/// `commondir` says, makes git take a directory for a repository of its own,
+/// which knows none of the project's files: with one above `name`, the answer
+/// is no (1.0.0-rc.4 audit).
 pub fn holds_only_ignored(parent: &Path, name: &OsStr) -> Option<bool> {
+    let from = crate::paths::canonicalize(parent).ok()?;
+    for dir in from.ancestors() {
+        if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+            break;
+        }
+        if std::fs::symlink_metadata(dir.join("HEAD")).is_ok() {
+            return Some(false);
+        }
+    }
     let out = hardened_git(parent)
         .args([
             "--literal-pathspecs",

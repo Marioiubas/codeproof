@@ -1,4 +1,6 @@
-# Gomega matchers (Ginkgo suites): `Expect(x).To(Equal(y))`, `Ω(x).Should(…)`.
+# Gomega (Ginkgo suites). `Expect(x).To(Equal(y))` and `Eventually(f).Should(…)`
+# are read in code, whole: `Expect(x)` alone, without its matcher, checks
+# nothing, so no name here may credit it.
 name = "gomega"
 language = "go"
-assertions = ["Expect", "Ω", "Eventually", "Consistently", "ExpectWithOffset", "EventuallyWithOffset"]
+assertions = []

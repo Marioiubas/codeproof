@@ -630,8 +630,8 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
             .attr("command", run.command.clone());
         if let Some(obs) = &run.observed_tests {
             c = c
-                .measure("observed_passed", obs.passed.len() as f64)
-                .measure("observed_failed", obs.failed.len() as f64);
+                .measure("observed_passed", obs.passed_count() as f64)
+                .measure("observed_failed", obs.failed_count() as f64);
         }
         checks.push(c);
     }
@@ -814,15 +814,14 @@ pub fn report_from_str(
         note: None,
     };
     let acceptance = value.get("checks").is_some() && value.get("subject").is_some();
-    let unknown = crate::schemas::unknown_field(
+    let unknown = crate::schemas::unsigned_part(
         if acceptance {
             "acceptance-report"
         } else {
             "verification-report"
         },
-        &value,
-    )
-    .map(|field| crate::schemas::uncovered(&field));
+        raw,
+    )?;
     let mut report = if acceptance {
         let mut r = serde_json::from_value::<AcceptanceReport>(value)
             .with_context(|| format!("{} is not a valid acceptance report", path.display()))?;

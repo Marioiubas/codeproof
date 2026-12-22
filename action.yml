@@ -77,6 +77,8 @@ runs:
         CP_PATH: ${{ inputs.path }}
         CP_MODE: ${{ inputs.mode }}
         CP_BASE: ${{ inputs.base || github.event.pull_request.base.sha }}
+        CP_BASE_GIVEN: ${{ inputs.base }}
+        CP_FAIL_ON: ${{ inputs.fail-on }}
         CP_MUTATE: ${{ inputs.mutate }}
         CP_SARIF: ${{ inputs.sarif-file }}
         CP_ANNOTATE: ${{ inputs.annotations }}
@@ -86,19 +88,34 @@ runs:
         set +e -uo pipefail
         out="$RUNNER_TEMP/codeproof"
         mkdir -p "$out"
+        case "${CP_FAIL_ON:-fail}" in
+          fail|inconclusive|never) ;;
+          *) echo "::error::fail-on must be 'fail', 'inconclusive' or 'never' (got '$CP_FAIL_ON')"; exit 2;;
+        esac
+        # What an earlier step of the job wrote is not this step's result.
+        rm -f "$out/report.json" "$out/summary.md" "$CP_SARIF"
+        # An empty array is an unset variable to the bash of macOS (3.2), so
+        # arrays are written ${name[@]+"${name[@]}"} below.
         diff_args=()
         if [ "$CP_BASE" = none ]; then CP_BASE=""; fi
         if [ -n "$CP_BASE" ]; then
           # Make sure the base commit is present in shallow checkouts.
           git -C "$CP_PATH" cat-file -e "$CP_BASE^{commit}" 2>/dev/null \
-            || git -C "$CP_PATH" fetch --no-tags --depth=1 origin "$CP_BASE" >/dev/null 2>&1 || true
+            || git -C "$CP_PATH" fetch --no-tags --depth=1 --end-of-options origin "$CP_BASE" >/dev/null 2>&1 || true
+          # With the pull request's own head checked out, instead of its merge
+          # with the base, what others changed on the base since is not part of
+          # it. A shallow clone cannot say, and then the base is used as it is.
+          if [ -z "${CP_BASE_GIVEN:-}" ] \
+            && from="$(git -C "$CP_PATH" merge-base --end-of-options "$CP_BASE" HEAD 2>/dev/null)"; then
+            CP_BASE="$from"
+          fi
           diff_args=(--diff "$CP_BASE")
         fi
         case "$CP_MODE" in
           scan)
-            codeproof scan "$CP_PATH" "${diff_args[@]}" --format sarif --output "$CP_SARIF"
+            codeproof scan "$CP_PATH" ${diff_args[@]+"${diff_args[@]}"} --format sarif --output "$CP_SARIF"
             code=$?
-            codeproof scan "$CP_PATH" "${diff_args[@]}" --format markdown --output "$out/summary.md" || true
+            codeproof scan "$CP_PATH" ${diff_args[@]+"${diff_args[@]}"} --format markdown --output "$out/summary.md" || true
             if [ "$CP_ANNOTATE" = true ]; then
               # Workflow commands on stdout become annotations. Finding paths
               # are relative to the project root; GitHub wants them relative
@@ -107,7 +124,7 @@ runs:
               if [ "$CP_PATH" != . ] && printf '%s' "$CP_PATH" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
                 prefix="${CP_PATH%/}/"
               fi
-              codeproof scan "$CP_PATH" "${diff_args[@]}" --format github --fail-on none \
+              codeproof scan "$CP_PATH" ${diff_args[@]+"${diff_args[@]}"} --format github --fail-on none \
                 | sed "s|^\(::[a-z]* file=\)|\1${prefix}|" || true
             fi
             case "$code" in 0) verdict=PASS;; 1) verdict=FAIL;; 3) verdict=INCONCLUSIVE;; *) verdict=ERROR;; esac
@@ -121,7 +138,7 @@ runs:
           verify)
             extra=()
             [ "$CP_MUTATE" = "true" ] && extra+=(--mutate)
-            codeproof verify "$CP_PATH" "${diff_args[@]}" "${extra[@]}" --format json --output "$out/report.json"
+            codeproof verify "$CP_PATH" ${diff_args[@]+"${diff_args[@]}"} ${extra[@]+"${extra[@]}"} --format json --output "$out/report.json"
             code=$?
             if [ -s "$out/report.json" ]; then
               codeproof render --from "$out/report.json" --format sarif --output "$CP_SARIF" || true
@@ -181,6 +198,8 @@ runs:
         CP_MODE: ${{ inputs.mode }}
         UNANALYSED: ${{ steps.run.outputs.unanalysed }}
       run: |
+        # Empty is what an unset variable gives: the default then applies.
+        FAIL_ON="${FAIL_ON:-fail}"
         # A scan is INCONCLUSIVE only when a file could not be analysed; a
         # verify run says so in its inconclusive gates. Either way the file's
         # findings are unknown, so a PR must not pass on it by default.
@@ -192,6 +211,7 @@ runs:
           never:*) exit 0;;
           *:ERROR) echo "::error::CodeProof could not complete"; exit 1;;
           *:FAIL) echo "::error::CodeProof verdict: FAIL"; exit 1;;
+          *:) echo "::error::CodeProof gave no verdict"; exit 1;;
           inconclusive:INCONCLUSIVE) echo "::error::CodeProof verdict: INCONCLUSIVE (missing evidence)"; exit 1;;
           *) echo "CodeProof verdict: $VERDICT";;
         esac

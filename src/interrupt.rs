@@ -1,4 +1,4 @@
-//! Cleanup when CodeProof is interrupted (SIGINT, SIGTERM).
+//! Cleanup when CodeProof is interrupted (SIGINT, SIGTERM, SIGHUP, SIGQUIT).
 //!
 //! A test command runs in its own process group (so a timeout can kill
 //! everything it started), which also means a terminal's Ctrl-C never
@@ -9,8 +9,8 @@
 //! While a run is in progress the runner registers what it started
 //! ([`register`]): the command's process group, the container's name, the
 //! workspace copy or mutation sandbox. [`install`] (called by the
-//! `codeproof` binary, never by the library on its own) handles SIGINT and
-//! SIGTERM: a watcher thread kills the registered process groups, removes
+//! `codeproof` binary, never by the library on its own) handles these four:
+//! a watcher thread kills the registered process groups, removes
 //! the registered containers (`<runtime> rm -f`) and directories, then
 //! re-raises the signal with its default action, so CodeProof exits with
 //! the usual status (130 for SIGINT, 143 for SIGTERM in a shell). A second
@@ -34,8 +34,13 @@ pub enum Cleanup {
     ProcessGroup(i32),
     /// A container to remove: the runtime binary and the container's name.
     Container { runtime: String, name: String },
+    /// A program to run, with its arguments (`cmesh cancel 7`), before
+    /// anything is removed.
+    Command(PathBuf, Vec<String>),
     /// A directory tree to remove (made writable first).
     Tree(PathBuf),
+    /// A file set aside for the run, to write back if it is not there.
+    File(crate::paths::SavedFile),
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -109,9 +114,21 @@ pub fn run_cleanups() {
         }
     }
     for c in &all {
-        if let Cleanup::Container { runtime, name } = c {
-            let _ = std::process::Command::new(runtime)
-                .args(["rm", "-f", name])
+        let command = match c {
+            Cleanup::Container { runtime, name } => {
+                let mut c = std::process::Command::new(runtime);
+                c.args(["rm", "-f", name]);
+                Some(c)
+            }
+            Cleanup::Command(program, args) => {
+                let mut c = std::process::Command::new(program);
+                c.args(args);
+                Some(c)
+            }
+            _ => None,
+        };
+        if let Some(mut command) = command {
+            let _ = command
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -121,6 +138,9 @@ pub fn run_cleanups() {
     for c in &all {
         if let Cleanup::Tree(p) = c {
             crate::confined::remove_tree(p);
+        }
+        if let Cleanup::File(f) = c {
+            f.restore();
         }
     }
 }
@@ -192,13 +212,13 @@ mod imp {
                         libc::signal(sig, libc::SIG_DFL);
                         libc::raise(sig);
                     }
-                    // Not reached for SIGINT/SIGTERM; be explicit anyway.
+                    // Not reached for these signals; be explicit anyway.
                     std::process::exit(128 + sig);
                 });
             if watcher.is_err() {
                 return;
             }
-            for sig in [libc::SIGINT, libc::SIGTERM] {
+            for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
                 // SAFETY: a zeroed sigaction with a valid handler and an
                 // empty mask is a valid argument.
                 unsafe {

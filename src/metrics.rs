@@ -230,6 +230,8 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
         let tests = vec![
             TestCase {
                 reported_as: Vec::new(),
+                scope: Vec::new(),
+                titles: Vec::new(),
                 name: "t1".into(),
                 file: "src/logic.rs".into(),
                 line: 1,
@@ -241,6 +243,8 @@ pub fn classify(x: i32, flag: bool) -> &'static str {
             },
             TestCase {
                 reported_as: Vec::new(),
+                scope: Vec::new(),
+                titles: Vec::new(),
                 name: "t2".into(),
                 file: "src/logic.rs".into(),
                 line: 2,

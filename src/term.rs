@@ -64,8 +64,8 @@ pub fn paint(s: &str) -> String {
     }
 }
 
-/// Makes every C0/C1 control character and DEL visible (as `\u{..}`),
-/// keeping only newline, tab and well-formed SGR colour sequences
+/// Makes every C0/C1 control character, DEL, and every character that takes
+/// no space or changes the reading order visible (as `\u{..}`), keeping only newline, tab and well-formed SGR colour sequences
 /// (`ESC [ digits/; m`). Repository content can then never move the cursor,
 /// set the window title, write hyperlinks (OSC 8) or reach the clipboard.
 pub fn neutralize(s: &str) -> String {
@@ -79,8 +79,8 @@ pub fn neutralize(s: &str) -> String {
             rest = &rest[len..];
             continue;
         }
-        push_visible(&mut out, c);
         rest = &rest[c.len_utf8()..];
+        push_visible(&mut out, c, rest);
     }
     out
 }
@@ -89,13 +89,13 @@ pub fn neutralize(s: &str) -> String {
 /// single-line fields such as file names, test names and messages.
 pub fn sanitize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+    for (i, c) in s.char_indices() {
         if c == '\t' {
             out.push(' ');
         } else if c == '\n' {
             out.push_str("\\n");
         } else {
-            push_visible(&mut out, c);
+            push_visible(&mut out, c, &s[i + c.len_utf8()..]);
         }
     }
     out
@@ -168,12 +168,44 @@ pub fn short(digest: &str, n: usize) -> &str {
 
 fn unsafe_char(c: char) -> bool {
     let control = c.is_control() && c != '\n' && c != '\t';
-    // Bidirectional overrides can reorder what a reviewer reads.
-    control || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    // Bidirectional overrides can reorder what a reviewer reads, and with
+    // characters that take no space two names look like one. The line
+    // separators end a line in some viewers and not in others.
+    control
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
 }
 
-fn push_visible(out: &mut String, c: char) {
-    if unsafe_char(c) {
+/// Whether `c` joins or separates the letters around it in a script that
+/// needs it (Persian, Hindi), or makes one emoji of two: between two
+/// characters of ASCII it can only hide.
+fn is_needed_joiner(before: Option<char>, c: char, after: Option<char>) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+        && before.is_some_and(|b| !b.is_ascii() && !unsafe_char(b))
+        && after.is_some_and(|a| !a.is_ascii() && !unsafe_char(a))
+}
+
+/// `rest` is what follows `c`.
+fn push_visible(out: &mut String, c: char, rest: &str) {
+    if unsafe_char(c) && !is_needed_joiner(out.chars().next_back(), c, rest.chars().next()) {
         out.push_str(&format!("\\u{{{:x}}}", c as u32));
     } else {
         out.push(c);

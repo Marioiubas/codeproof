@@ -98,6 +98,7 @@ pub mod metrics;
 pub mod mutation;
 #[doc(hidden)]
 pub mod observed;
+pub mod observed_match;
 #[doc(hidden)]
 pub mod oidc;
 #[doc(hidden)]

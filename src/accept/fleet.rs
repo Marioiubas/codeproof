@@ -158,7 +158,10 @@ pub fn log_anchors(log: &Path) -> Result<HashMap<String, u64>> {
         if e.kind != "decision" {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<crate::accept::gate::Decision>(&e.record) else {
+        let Ok(d) = crate::schemas::read_signed::<crate::accept::gate::Decision>(
+            "decision",
+            e.record.as_bytes(),
+        ) else {
             continue;
         };
         for ev in &d.evidence {
@@ -311,12 +314,12 @@ pub fn summarize_repo_with(
 /// Whether `file` is a whole gate decision or approval, and so not a report
 /// that could not be read.
 fn is_gate_record(file: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(file) else {
+    let Ok(raw) = std::fs::read(file) else {
         return false;
     };
-    serde_json::from_str::<super::gate::Decision>(&raw)
+    crate::schemas::read_signed::<super::gate::Decision>("decision", &raw)
         .is_ok_and(|d| d.verify(None).unwrap_or(false))
-        || serde_json::from_str::<super::gate::Approval>(&raw).is_ok()
+        || crate::schemas::read_signed::<super::gate::Approval>("approval", &raw).is_ok()
 }
 
 pub fn fleet_report(list: &Path) -> Result<FleetReport> {

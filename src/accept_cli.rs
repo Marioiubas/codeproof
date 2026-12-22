@@ -95,7 +95,7 @@ pub struct GateArgs {
     /// paths, or evidence signed by --evidence-key; `strict = true` in the
     /// policy asks for the same. A report about code that cannot be compared
     /// with the gated commit is unresolved; an AegisQ scan, policy check or
-    /// diff has to name it (`import aegisq --commit`)
+    /// diff, and a formal result, have to name it (`import … --commit`)
     #[arg(long)]
     pub strict: bool,
     /// Repository of the change under evaluation (for --diff)
@@ -511,9 +511,13 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     }
     let changed_paths = match (&a.diff, &a.changed_files) {
         (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
-        (None, Some(f)) => Some(gate::parse_changed_files(
-            &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
-        )?),
+        (None, Some(f)) => {
+            let listed = gate::parse_changed_files(
+                &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
+            )?;
+            gate::check_changed_files(&repo_top, &listed)?;
+            Some(listed)
+        }
         (None, None) => None,
     };
     let changed_submodules = match &a.diff {
@@ -1673,6 +1677,11 @@ pub struct FormalArgs {
     /// Specification, harness or model file the result is about; repeatable
     #[arg(long = "spec")]
     pub specs: Vec<PathBuf>,
+    /// Full id of the commit that was checked (`git rev-parse HEAD`), which
+    /// the tool's output does not say. The gate then treats the report as
+    /// stale for another commit; a strict gate needs it
+    #[arg(long)]
+    pub commit: Option<String>,
     /// Write the acceptance report here (default: stdout)
     #[arg(long, short)]
     pub output: Option<PathBuf>,
@@ -1745,7 +1754,7 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         ImportSource::Formal(f) => {
-            let report = formal::import(
+            let mut report = formal::import(
                 &f.file,
                 &formal::FormalOptions {
                     tool: f.tool,
@@ -1754,6 +1763,9 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
                     specs: f.specs,
                 },
             )?;
+            if let Some(c) = &f.commit {
+                codeproof::accept::gate::state_commit(&mut report, c)?;
+            }
             return finish(&report, f.output.as_deref());
         }
     };
@@ -2233,9 +2245,8 @@ pub struct RemediationArgs {
 
 pub fn run_remediation(a: RemediationArgs) -> Result<ExitCode> {
     let load = |p: &Path| -> Result<Decision> {
-        let raw =
-            fs::read_to_string(p).with_context(|| format!("Failed to read {}", p.display()))?;
-        serde_json::from_str(&raw)
+        let raw = fs::read(p).with_context(|| format!("Failed to read {}", p.display()))?;
+        codeproof::schemas::read_signed("decision", &raw)
             .with_context(|| format!("{} is not a decision record", p.display()))
     };
     let (o, f) = (load(&a.original)?, load(&a.fresh)?);

@@ -349,12 +349,27 @@ pub fn find(name: &str) -> Option<Artifact> {
 /// intact, whoever signed the rest (1.0.0-rc.3 audit).
 pub fn unknown_field(artifact: &str, value: &Value) -> Option<String> {
     static SCHEMAS: std::sync::LazyLock<std::collections::HashMap<&'static str, Value>> =
-        std::sync::LazyLock::new(|| artifacts().iter().map(|a| (a.name, a.schema())).collect());
+        std::sync::LazyLock::new(|| {
+            let strict = |a: &Artifact| {
+                let mut schema = a.schema();
+                // Reading takes the old name of a level for the new one, so
+                // the digest does not tell them apart. A signed file never
+                // had it: one that does was changed after it was signed.
+                if let Some(Value::Array(e)) = schema.pointer_mut("/$defs/EvidenceLevel/enum") {
+                    e.retain(|v| v != crate::model::LEGACY_LEVEL_ALIAS);
+                }
+                schema
+            };
+            artifacts().iter().map(|a| (a.name, strict(a))).collect()
+        });
     let root = SCHEMAS.get(artifact)?;
     undefined(root, root, value).map(|p| p.trim_start_matches('.').to_string())
 }
 
 fn undefined(root: &Value, schema: &Value, value: &Value) -> Option<String> {
+    if !describes(schema, value) {
+        return Some(String::new());
+    }
     if let Some(target) = schema.get("$ref").and_then(Value::as_str) {
         let target = root.pointer(target.trim_start_matches('#'))?;
         return undefined(root, target, value);
@@ -364,12 +379,14 @@ fn undefined(root: &Value, schema: &Value, value: &Value) -> Option<String> {
         .find_map(|k| schema.get(k)?.as_array())
     {
         // Reading already refused a value that fits no alternative.
-        let mut found = None;
+        // The alternative that fits best says what is wrong.
+        let mut found: Option<String> = None;
         for s in any {
             match undefined(root, s, value) {
                 None if value.is_object() && !describes_object(root, s) => {}
                 None => return None,
-                some => found = some,
+                Some(at) if found.as_ref().is_none_or(|f| f.len() < at.len()) => found = Some(at),
+                Some(_) => {}
             }
         }
         return found;
@@ -400,6 +417,33 @@ fn undefined(root: &Value, schema: &Value, value: &Value) -> Option<String> {
     }
 }
 
+/// Whether `value` is of a type and, for a listed value, one of those the
+/// schema gives. Reading is more lenient: it takes a struct written as an
+/// array of its fields, and old names of a value, which the digest, being
+/// computed over what was read, does not tell from the usual form.
+fn describes(schema: &Value, value: &Value) -> bool {
+    let is = |t: &Value| match t.as_str().unwrap_or_default() {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "integer" | "number" => value.is_number(),
+        "null" => value.is_null(),
+        _ => true,
+    };
+    let typed = match schema.get("type") {
+        Some(Value::Array(types)) => types.iter().any(is),
+        Some(t) => is(t),
+        None => true,
+    };
+    typed
+        && schema.get("const").is_none_or(|c| c == value)
+        && schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_none_or(|e| e.contains(value))
+}
+
 /// Whether the schema is one an object can match.
 fn describes_object(root: &Value, schema: &Value) -> bool {
     match schema.get("$ref").and_then(Value::as_str) {
@@ -424,16 +468,83 @@ pub fn read_signed<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
 ) -> anyhow::Result<T> {
     let typed = serde_json::from_slice(bytes)?;
-    if let Some(field) = unknown_field(artifact, &serde_json::from_slice(bytes)?) {
-        anyhow::bail!("{}", uncovered(&field));
+    if let Some(why) = unsigned_part(artifact, std::str::from_utf8(bytes)?)? {
+        anyhow::bail!("{why}");
     }
     Ok(typed)
 }
 
+/// What in the JSON text of an artifact its digest does not cover, if
+/// anything: a field given twice, of which only the last was read, or an
+/// [`unknown_field`].
+pub fn unsigned_part(artifact: &str, text: &str) -> anyhow::Result<Option<String>> {
+    if let Some(key) = repeated_key(text) {
+        return Ok(Some(format!(
+            "it has the field `{key}` twice, and its digest covers only one of them"
+        )));
+    }
+    Ok(unknown_field(artifact, &serde_json::from_str(text)?).map(|f| uncovered(&f)))
+}
+
+/// The first name that an object in the JSON `text` has twice.
+fn repeated_key(text: &str) -> Option<String> {
+    use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
+    struct Walk<'a>(&'a mut Option<String>);
+    impl<'de> DeserializeSeed<'de> for Walk<'_> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+    impl<'de> Visitor<'de> for Walk<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("JSON")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_str<E>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<(), A::Error> {
+            while a.next_element_seed(Walk(self.0))?.is_some() {}
+            Ok(())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<(), A::Error> {
+            let mut seen = std::collections::HashSet::new();
+            while let Some(key) = a.next_key::<String>()? {
+                if seen.contains(&key) {
+                    *self.0 = Some(key);
+                    return Err(A::Error::custom("a repeated key"));
+                }
+                seen.insert(key);
+                a.next_value_seed(Walk(self.0))?;
+            }
+            Ok(())
+        }
+    }
+    let mut found = None;
+    let _ = Walk(&mut found).deserialize(&mut serde_json::Deserializer::from_str(text));
+    found
+}
+
 /// What is said of an artifact with an [`unknown_field`].
-pub(crate) fn uncovered(field: &str) -> String {
+fn uncovered(field: &str) -> String {
     format!(
-        "it has the field `{field}`, which its format does not define and its digest does not cover"
+        "it has the field `{field}`, which its format does not define, or not in that form, and its digest does not cover"
     )
 }
 

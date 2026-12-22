@@ -64,6 +64,19 @@ fn walk<'t>(
                         .child_by_field_name("parameters")
                         .is_some_and(|p| node_text(p, source).contains("testing.T")));
 
+            if in_test_file && fn_name == "TestMain" && drops_test_result(node, source) {
+                out.findings.push(make_finding(
+                    FindingKind::AssertionlessTest,
+                    Severity::High,
+                    file,
+                    node,
+                    &fn_name,
+                    "`TestMain` exits 0 whatever `m.Run` returns: no test of the package can fail"
+                        .to_string(),
+                    source,
+                ));
+            }
+
             if is_go_test {
                 let mut req_ids = extract_requirement_ids(&fn_name);
                 for comment in collect_preceding_comments(node, links, source) {
@@ -144,6 +157,8 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    scope: Vec::new(),
+                    titles: Vec::new(),
                     reported_as: suite_type
                         .map(|t| h.go_suite_test_names(t, &fn_name))
                         .unwrap_or_default(),
@@ -188,6 +203,26 @@ fn walk<'t>(
                             source,
                         ));
                     } else {
+                        // `func errNotImplemented() error` makes the error
+                        // that others return.
+                        let names_it = fn_name.to_lowercase().contains("implemented");
+                        if !names_it
+                            && super::only_says_unwritten(
+                                body,
+                                source,
+                                &["errors.New(", "fmt.Errorf("],
+                            )
+                        {
+                            out.findings.push(make_finding(
+                                FindingKind::PlaceholderImpl,
+                                Severity::Critical,
+                                file,
+                                node,
+                                &fn_name,
+                                format!("Go function `{fn_name}` only returns \"not implemented\""),
+                                source,
+                            ));
+                        }
                         preorder(body, |n, _| {
                             prod_issues_at(n, source, file, &fn_name, out);
                             Visit::Descend
@@ -531,6 +566,7 @@ fn go_assertions_at(
         if is_testing_failure
             || expects
             || h.is_asserting_call(fn_txt)
+            || is_library_check(fn_txt, source)
             || names.is_suite_run(fn_txt, first_arg)
         {
             count += 1;
@@ -556,6 +592,61 @@ fn go_assertions_at(
     }
 
     count
+}
+
+/// Gomega's `Expect(x).To(…)` and `Eventually(f).Should(…)`, on the package
+/// or on a `NewWithT(t)`, and GoConvey's `So(x, …)`. `Expect(x)` alone
+/// checks nothing.
+pub(crate) fn is_library_check(callee: &str, source: &str) -> bool {
+    let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+    // Imports come before the first function.
+    let imports = |library: &str| {
+        let end = source.find("\nfunc ").unwrap_or(source.len());
+        source[..end].contains(library)
+    };
+    if compact == "So" || compact.ends_with(".So") {
+        return imports("goconvey");
+    }
+    let Some((on, "To" | "ToNot" | "NotTo" | "Should" | "ShouldNot")) = compact.rsplit_once('.')
+    else {
+        return false;
+    };
+    // The calls of the chain: `NewWithT(t).Expect(x)`.
+    let (mut depth, mut from, mut quote) = (0usize, 0, None);
+    for (i, c) in on.char_indices() {
+        match (quote, c) {
+            (Some(q), _) => {
+                if c == q && !on[..i].ends_with('\\') {
+                    quote = None;
+                }
+            }
+            (None, '"' | '`' | '\'') => quote = Some(c),
+            (None, '(') => {
+                let name = on[from..i].rsplit('.').next().unwrap_or("");
+                if depth == 0
+                    && (matches!(
+                        name,
+                        "Expect"
+                            | "Ω"
+                            | "ExpectWithOffset"
+                            | "Eventually"
+                            | "EventuallyWithOffset"
+                            | "Consistently"
+                            | "ConsistentlyWithOffset"
+                    ) || (name == "expect" && imports("gomega")))
+                {
+                    return true;
+                }
+                depth += 1;
+            }
+            (None, ')') => {
+                depth = depth.saturating_sub(1);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_empty_go_block(block: Node<'_>) -> bool {
@@ -588,4 +679,38 @@ fn collect_preceding_comments<'t>(
         }
     }
     comments
+}
+
+/// `func TestMain(m *testing.M) { m.Run(); os.Exit(0) }`: the process ends
+/// as passed, whatever the tests did.
+fn drops_test_result(main: Node<'_>, source: &str) -> bool {
+    let Some(body) = main.child_by_field_name("body") else {
+        return false;
+    };
+    let said: String = node_text(body, source)
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(l).trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if said.matches("os.Exit(").count() != 1 || !said.contains("os.Exit(0)") {
+        return false;
+    }
+    // `if noDatabase { os.Exit(0) }` before the tests run skips them.
+    let (Some(exit), Some(run)) = (said.find("os.Exit(0)"), said.rfind(".Run()")) else {
+        return !said.contains(".Run()");
+    };
+    let open = said[..exit].matches('{').count();
+    let deferred = said[..exit].trim_end().ends_with("defer");
+    if (exit < run && !deferred) || open != said[..exit].matches('}').count() + 1 {
+        return false;
+    }
+    // Its result read, `if code := m.Run(); code != 0 { panic(…) }`, may
+    // fail the run another way.
+    said.match_indices(".Run()").all(|(i, _)| {
+        let line = said[..i].rsplit(['\n', ';', '{']).next().unwrap_or("");
+        let before = line.trim().trim_start_matches("_ = ");
+        let after = said[i + ".Run()".len()..].trim_start_matches([' ', '\t']);
+        before.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && (after.is_empty() || after.starts_with(['\n', ';', '}']))
+    })
 }

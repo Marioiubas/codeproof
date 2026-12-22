@@ -88,7 +88,18 @@ pub fn js_declaration<'a>(
             return None;
         }
         let each = match parts.last().map(String::as_str) {
-            Some("each" | "for") => true,
+            Some("each" | "for") => {
+                // Without a row there is no test.
+                never = callee
+                    .child_by_field_name("arguments")
+                    .filter(|a| a.kind() == "arguments")
+                    .and_then(|a| {
+                        a.named_children(&mut a.walk())
+                            .find(|c| c.kind() != "comment")
+                    })
+                    .is_some_and(|t| super::idle::holds_nothing(t, source, &file.empty_tables));
+                true
+            }
             Some(m @ ("skipIf" | "runIf")) => {
                 // A literal condition is no condition.
                 never = callee
@@ -199,7 +210,26 @@ pub fn js_declaration<'a>(
             "arrow_function" | "function_expression" | "function" | "generator_function"
         )
     };
-    let function = named.iter().skip(1).find(|n| is_fn(n)).copied();
+    // Angular's `it("x", fakeAsync(() => { … }))` runs the function it wraps.
+    let wrapped = |n: &Node<'a>| {
+        let mut n = *n;
+        while n.kind() == "call_expression"
+            && n.child_by_field_name("function").is_some_and(|f| {
+                matches!(
+                    node_text(f, source).trim(),
+                    "fakeAsync" | "waitForAsync" | "async" | "inject" | "co.wrap" | "sinonTest"
+                )
+            })
+            && let Some(last) = n.child_by_field_name("arguments").and_then(|a| {
+                let mut w = a.walk();
+                a.named_children(&mut w).filter(|c| !c.is_extra()).last()
+            })
+        {
+            n = last;
+        }
+        n
+    };
+    let function = named.iter().skip(1).map(wrapped).find(is_fn);
     // Prefixed roots, and suites (`context`, `suite` are common names
     // too), declare something only with a function to run.
     if (prefixed || suite || own_import) && function.is_none() {
@@ -314,6 +344,8 @@ pub struct JsFile {
     /// Other names for a root: `const it2 = test.extend(…)`, and
     /// `import { test as it2 }` from any module.
     aliases: std::collections::BTreeMap<String, String>,
+    /// Tables with nothing in them (see [`super::idle::empty_tables`]).
+    empty_tables: std::collections::BTreeSet<String>,
     /// Root name → the byte ranges of the scopes binding it locally,
     /// outermost only, in order.
     local: std::collections::HashMap<String, Vec<(usize, usize)>>,
@@ -393,6 +425,7 @@ impl JsFile {
             shadowed,
             imported,
             aliases,
+            empty_tables: super::idle::empty_tables(root, source),
             local,
         }
     }
@@ -1185,8 +1218,25 @@ fn note_go_suites(
         n.child_by_field_name("name")
             .map(|x| node_text(x, source).trim().to_string())
     };
+    // `suite.Run(t, &s)`: the variables whose address is taken.
+    let addressed: std::collections::BTreeSet<&str> = source
+        .match_indices('&')
+        .map(|(i, _)| {
+            let rest = source[i + 1..].trim_start();
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .collect();
+    let taken = |name: &str| addressed.contains(name);
+    // The end of what is only built to be checked.
+    let mut unused = None;
     // The type or the test a node is in.
     crate::walk::preorder_with(root, None::<String>, |n, within: &Option<String>| {
+        if unused.is_some_and(|end| n.start_byte() < end) {
+            return Some(within.clone());
+        }
         let mut built = None;
         match n.kind() {
             "type_spec" => return Some(name_of(n)),
@@ -1205,7 +1255,23 @@ fn note_go_suites(
                     h.go_suites_run.insert(t);
                 }
             }
+            // `_ = &CartSuite{}` runs nothing, nor does
+            // `var _ suite.TestingSuite = &CartSuite{}`.
+            "assignment_statement"
+                if n.child_by_field_name("left").map(compact).as_deref() == Some("_") =>
+            {
+                unused = Some(n.end_byte());
+            }
+            "var_spec" if name_of(n).as_deref() == Some("_") => {
+                unused = Some(n.end_byte());
+            }
             "composite_literal" => built = n.child_by_field_name("type").map(compact),
+            // `var s CartSuite`, run as `&s`.
+            "var_spec" if name_of(n).is_some_and(|name| taken(&name)) => {
+                built = n
+                    .child_by_field_name("type")
+                    .map(|t| compact(t).trim_start_matches('*').to_string());
+            }
             "call_expression" => {
                 let f = n
                     .child_by_field_name("function")
@@ -1222,7 +1288,8 @@ fn note_go_suites(
                 } else if run == Some(f.as_str()) {
                     let given = arg(1);
                     // The type itself is read where it is built.
-                    if !given.starts_with("new(") && !given.starts_with('&') {
+                    let field = given.contains('.') && !given.contains('{');
+                    if !given.starts_with("new(") && (!given.starts_with('&') || field) {
                         built = Some("*".to_string());
                     }
                 }

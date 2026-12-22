@@ -128,6 +128,8 @@ pub(crate) fn record_test(
     }
     out.tests.push(TestCase {
         reported_as: Vec::new(),
+        scope: Vec::new(),
+        titles: Vec::new(),
         name,
         file: file.to_string(),
         line: t.node.start_position().row + 1,
@@ -393,11 +395,11 @@ pub(crate) fn is_placeholder_message(text: &str, generic: bool) -> bool {
                 "not implemented",
                 "not yet implemented",
                 "unimplemented",
-                "implement me",
                 "to be implemented",
             ]
             .iter()
             .any(|p| lower.contains(p))
+            || generic && super::says_implement_me(&lower)
     })
 }
 

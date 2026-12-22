@@ -179,6 +179,13 @@ pub struct TestCase {
     /// own: a method of a testify suite is `TestStore/TestGet`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reported_as: Vec<String>,
+    /// The package, modules, classes and `describe` blocks around the test,
+    /// outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+    /// The names it declares for reports (JUnit's `@DisplayName`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<String>,
 }
 
 /// How a test is declared: plainly, over a table of cases, focused so its
@@ -636,25 +643,73 @@ pub struct ObservedTests {
     pub formats: Vec<String>,
     /// False when runner output was truncated, so absence is not conclusive.
     pub complete: bool,
+    /// By name; a name that several results share is there for each.
     pub passed: Vec<String>,
     pub failed: Vec<String>,
     pub ignored: Vec<String>,
     /// Results that name the file the test is in (RSpec JSON `file_path`,
-    /// CTRF `filePath`, JUnit `file`). They credit only a test in that file,
-    /// so two tests sharing a description cannot stand in for each other.
+    /// CTRF `filePath`, JUnit `file`), or the package, class or suite. They
+    /// credit only the test they fit best, so two tests sharing a name cannot
+    /// stand in for each other.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub located: Vec<LocatedResult>,
 }
 
-/// One test result with the source file it reports.
+/// One test result with where the runner says the test is.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
 )]
 pub struct LocatedResult {
     pub name: String,
+    /// The source file, or the directory of a Go package.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
     /// `passed`, `failed` or `ignored`.
     pub outcome: String,
+    /// The package, crate or class it names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<String>,
+    /// The suites it is listed under, outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suites: Vec<String>,
+    /// The line the test is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// How many results say this.
+    #[serde(default = "once", skip_serializing_if = "is_once")]
+    pub times: u32,
+}
+
+fn once() -> u32 {
+    1
+}
+
+fn is_once(n: &u32) -> bool {
+    *n == 1
+}
+
+impl ObservedTests {
+    /// How many results passed, wherever they are listed.
+    pub fn passed_count(&self) -> usize {
+        self.count(&self.passed, "passed")
+    }
+
+    /// How many results failed, wherever they are listed.
+    pub fn failed_count(&self) -> usize {
+        self.count(&self.failed, "failed")
+    }
+
+    /// A result can be in both lists: by its name, and with where it is.
+    fn count(&self, named: &[String], outcome: &str) -> usize {
+        let mut by_name: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+        for n in named {
+            by_name.entry(n).or_default().0 += 1;
+        }
+        for r in self.located.iter().filter(|r| r.outcome == outcome) {
+            by_name.entry(&r.name).or_default().1 += r.times.max(1) as usize;
+        }
+        by_name.values().map(|(a, b)| a.max(b)).sum()
+    }
 }
 
 /// Explicit policy verdict distinguishing observed failure from inconclusive/missing evidence.
@@ -787,7 +842,7 @@ pub struct ArtifactSignature {
 /// Version of the serialized [`VerificationReport`] format. Bumped when fields
 /// are added or change meaning; readers should accept older versions (new
 /// fields have serde defaults).
-pub const REPORT_SCHEMA_VERSION: &str = "0.8.1";
+pub const REPORT_SCHEMA_VERSION: &str = "0.8.2";
 
 /// Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -119,6 +119,45 @@ fn item_text(v: &Value) -> String {
     parts.join("\n")
 }
 
+/// What a model is given and scored on, under the names datasets use for
+/// it; everything if none of them is there. `item_text` keeps to the names
+/// that `text_sha256` is defined over.
+fn prompt_text(v: &Value) -> String {
+    const KEYS: &[&str] = &[
+        "system",
+        "context",
+        "passage",
+        "instruction",
+        "instructions",
+        "messages",
+        "conversations",
+        "input",
+        "prompt",
+        "question",
+        "problem",
+        "query",
+        "text",
+        "choices",
+        "options",
+        "expected",
+        "answer",
+        "output",
+        "response",
+        "completion",
+        "solution",
+        "target",
+        "reference",
+    ];
+    let mut parts = Vec::new();
+    for x in KEYS.iter().filter_map(|k| v.get(*k)) {
+        leaves(x, &mut parts);
+    }
+    if parts.is_empty() {
+        leaves(v, &mut parts);
+    }
+    parts.join("\n")
+}
+
 /// The word n-grams of a corpus file: of its raw text and, where it holds
 /// JSON or JSON lines, of the text those stand for (`caf\u00e9`, `\n`).
 /// `Err` says why the file could not be read as text.
@@ -248,8 +287,15 @@ fn load_embeddings(path: &Path) -> Result<(Vec<Embedding>, String)> {
 }
 
 fn normalised(v: &[f64]) -> Option<Vec<f64>> {
+    // Scaled first, so that squaring neither overflows nor vanishes.
+    let largest = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if largest == 0.0 {
+        return None;
+    }
+    let v: Vec<f64> = v.iter().map(|x| x / largest).collect();
     let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-    (norm > 0.0).then(|| v.iter().map(|x| x / norm).collect())
+    norm.is_normal()
+        .then(|| v.iter().map(|x| x / norm).collect())
 }
 
 /// The semantic-contamination check.
@@ -336,6 +382,8 @@ fn semantic_check(
         .iter()
         .filter_map(|e| normalised(&e.vector).map(|v| (e.id.as_deref(), v)))
         .collect();
+    let unusable = corpus.len() - corpus_n.len();
+    c = c.measure("unusable_corpus_vectors", unusable as f64);
 
     let mut by_id: BTreeMap<String, &Embedding> = BTreeMap::new();
     let mut dup_vectors = 0usize;
@@ -433,6 +481,13 @@ fn semantic_check(
         ));
         verdict = CheckVerdict::Inconclusive;
     }
+    if unusable > 0 {
+        c = c.reason(format!(
+            "{unusable} of {} corpus vector(s) are zero: nothing was compared with them",
+            corpus.len()
+        ));
+        verdict = CheckVerdict::Inconclusive;
+    }
     if share > opts.max_semantic_overlap {
         c = c.reason(format!(
             "{} of {} item(s) ({:.1}%) are semantically close to the declared corpora, above the {:.1}% limit: scores on this set may reflect memorisation",
@@ -455,7 +510,13 @@ pub fn check_dataset(
     let bytes =
         std::fs::read(dataset).with_context(|| format!("Failed to read {}", dataset.display()))?;
     let digest = sha256_hex(&bytes);
-    let text = String::from_utf8_lossy(&bytes);
+    // Read any other way, its words would match nothing in the corpora.
+    let text = std::str::from_utf8(&bytes).with_context(|| {
+        format!(
+            "{} is not UTF-8 (convert it, for example with iconv)",
+            dataset.display()
+        )
+    })?;
     let mut checks = Vec::new();
 
     // Well-formedness and duplicates.
@@ -463,7 +524,7 @@ pub fn check_dataset(
     let mut bad_lines = Vec::new();
     let mut ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut texts: BTreeMap<String, usize> = BTreeMap::new();
-    for (i, line) in text.lines().enumerate() {
+    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
@@ -603,13 +664,18 @@ pub fn check_dataset(
         let mut contaminated = 0usize;
         let mut too_short = 0usize;
         for v in &items {
-            let ws = words(&item_text(v));
-            if ws.len() < n {
-                too_short += 1;
-                continue;
-            }
-            if ngrams(&ws, n).any(|g| grams.contains(&g)) {
+            let mut all = Vec::new();
+            leaves(v, &mut all);
+            // Any field may hold what the model sees; the order in which
+            // they follow one another differs.
+            let texts = [item_text(v), prompt_text(v), all.join("\n")];
+            if texts
+                .iter()
+                .any(|t| ngrams(&words(t), n).any(|g| grams.contains(&g)))
+            {
                 contaminated += 1;
+            } else if words(&texts[1]).len() < n {
+                too_short += 1;
             }
         }
         let share = if items.is_empty() {

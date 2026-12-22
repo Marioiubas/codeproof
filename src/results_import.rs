@@ -16,9 +16,9 @@
 
 use crate::model::{LocatedResult, ObservedTests};
 use crate::results_xml::{self, Event, attr};
-use globset::{Glob, GlobSetBuilder};
-use std::collections::BTreeSet;
-use std::path::Path;
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Largest results file read.
@@ -35,15 +35,42 @@ pub struct Imported {
     pub refused: Vec<String>,
 }
 
-/// Reads the results files under `root` matching `patterns` that were
-/// written at or after `since`.
-pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
-    // The run is over when its results are read: a later timestamp cannot
-    // have been written by it.
-    let until = SystemTime::now();
-    let mut out = Imported::default();
+/// The results files that were there before a run, so that the ones it left
+/// alone are not taken for its own.
+#[derive(Debug, Default)]
+pub struct Before(BTreeMap<String, Stamp>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct Stamp {
+    modified: Option<SystemTime>,
+    digest: String,
+}
+
+/// Notes the files under `root` that match `patterns`.
+pub fn before(root: &Path, patterns: &[String]) -> Before {
+    let mut out = BTreeMap::new();
+    if let Some(set) = pattern_set(patterns, &mut Vec::new()) {
+        for (path, rel) in matching(root, &set).take(MAX_RESULTS_FILES) {
+            if let Some(s) = stamp(root, &path) {
+                out.insert(rel, s);
+            }
+        }
+    }
+    Before(out)
+}
+
+fn stamp(root: &Path, path: &Path) -> Option<Stamp> {
+    let modified = std::fs::symlink_metadata(path).ok()?.modified().ok();
+    let bytes = crate::confined::read_confined(root, path, MAX_RESULTS_BYTES).ok()?;
+    Some(Stamp {
+        modified,
+        digest: crate::accept::evidence::sha256_hex(&bytes),
+    })
+}
+
+fn pattern_set(patterns: &[String], refused: &mut Vec<String>) -> Option<GlobSet> {
     if patterns.is_empty() {
-        return out;
+        return None;
     }
     let mut builder = GlobSetBuilder::new();
     for p in patterns {
@@ -51,37 +78,59 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
             Ok(g) => {
                 builder.add(g);
             }
-            Err(e) => out.refused.push(format!("{p}: invalid pattern ({e})")),
+            Err(e) => refused.push(format!("{p}: invalid pattern ({e})")),
         }
     }
-    let Ok(set) = builder.build() else {
-        return out;
-    };
-    // Results directories are usually ignored by git: walk them anyway.
-    let walker = ignore::WalkBuilder::new(root)
+    builder.build().ok()
+}
+
+/// The files under `root` that match, with their relative paths. Results
+/// directories are usually ignored by git: they are walked anyway.
+fn matching<'a>(root: &'a Path, set: &'a GlobSet) -> impl Iterator<Item = (PathBuf, String)> + 'a {
+    ignore::WalkBuilder::new(root)
         .hidden(false)
         .git_ignore(false)
         .git_exclude(false)
         .git_global(false)
         .ignore(false)
         .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | "node_modules")))
-        .build();
-    let (mut passed, mut failed, mut ignored) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    let mut located = BTreeSet::new();
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(move |e| {
+            let rel = e.path().strip_prefix(root).ok()?;
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            set.is_match(&rel).then(|| (e.into_path(), rel))
+        })
+}
+
+/// Reads the results files under `root` matching `patterns` that were
+/// written at or after `since`.
+pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
+    import_new(root, patterns, since, &Before::default())
+}
+
+/// [`import`], leaving out the files that are as they were in `before`: a
+/// file written just before the run started has a time within its second.
+pub fn import_new(
+    root: &Path,
+    patterns: &[String],
+    since: SystemTime,
+    before: &Before,
+) -> Imported {
+    // The run is over when its results are read: a later timestamp cannot
+    // have been written by it.
+    let until = SystemTime::now();
+    let mut out = Imported::default();
+    let Some(set) = pattern_set(patterns, &mut out.refused) else {
+        return out;
+    };
+    let (mut passed, mut failed, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
+    let mut located: BTreeMap<LocatedResult, u32> = BTreeMap::new();
     let mut formats = BTreeSet::new();
     let mut complete = true;
     let mut read = 0usize;
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(root) else {
-            continue;
-        };
-        let rel_s = rel.to_string_lossy().replace('\\', "/");
-        if !set.is_match(&rel_s) {
-            continue;
-        }
+    for (path, rel_s) in matching(root, &set) {
         if read >= MAX_RESULTS_FILES {
             out.refused.push(format!(
                 "more than {MAX_RESULTS_FILES} results files; the rest were not read"
@@ -89,7 +138,7 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
             complete = false;
             break;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             out.refused.push(format!("{rel_s}: unreadable"));
             continue;
         };
@@ -118,10 +167,17 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
                 continue;
             }
         }
+        if let Some(old) = before.0.get(&rel_s)
+            && stamp(root, &path).as_ref() == Some(old)
+        {
+            out.refused
+                .push(format!("{rel_s}: this test run did not write it (stale)"));
+            continue;
+        }
         // The walk never follows links; the read does not either (at any
         // component), takes only a regular file, and is capped: in isolated
         // mode the container wrote this tree (`crate::confined`).
-        let text = match crate::confined::read_confined(root, entry.path(), MAX_RESULTS_BYTES)
+        let text = match crate::confined::read_confined(root, &path, MAX_RESULTS_BYTES)
             .map(String::from_utf8)
         {
             Ok(Ok(text)) => text,
@@ -148,28 +204,33 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
                     ));
                     complete = false;
                 }
-                for (name, outcome, file) in parsed.results {
-                    if parsed.contradiction.is_some() && outcome != Outcome::Failed {
+                for mut r in parsed.results {
+                    settle(root, &rel_s, &mut r.place);
+                    if parsed.contradiction.is_some() && r.outcome != Outcome::Failed {
                         continue;
                     }
-                    if let Some(file) = file.filter(|f| !f.trim().is_empty()) {
-                        located.insert(LocatedResult {
-                            name,
-                            file,
-                            outcome: match outcome {
-                                Outcome::Passed => "passed",
-                                Outcome::Failed => "failed",
-                                Outcome::Ignored => "ignored",
-                            }
-                            .to_string(),
-                        });
-                        continue;
-                    }
-                    match outcome {
-                        Outcome::Passed => passed.insert(name),
-                        Outcome::Failed => failed.insert(name),
-                        Outcome::Ignored => ignored.insert(name),
+                    let (list, outcome) = match r.outcome {
+                        Outcome::Passed => (&mut passed, "passed"),
+                        Outcome::Failed => (&mut failed, "failed"),
+                        Outcome::Ignored => (&mut ignored, "ignored"),
                     };
+                    // Every name is listed, but for the results that say
+                    // which file they are from.
+                    if r.place.file.is_empty() {
+                        list.push(r.name.clone());
+                    }
+                    if r.place != Place::default() {
+                        let key = LocatedResult {
+                            name: r.name,
+                            file: r.place.file,
+                            within: r.place.class.into_iter().collect(),
+                            suites: r.place.suites,
+                            line: r.place.line,
+                            outcome: outcome.to_string(),
+                            times: 1,
+                        };
+                        *located.entry(key).or_default() += 1;
+                    }
                 }
             }
             None => {
@@ -180,16 +241,50 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
         }
     }
     if !formats.is_empty() {
+        for list in [&mut passed, &mut failed, &mut ignored] {
+            list.sort();
+        }
         out.observed = Some(ObservedTests {
             formats: formats.into_iter().map(str::to_string).collect(),
             complete,
-            passed: passed.into_iter().collect(),
-            failed: failed.into_iter().collect(),
-            ignored: ignored.into_iter().collect(),
-            located: located.into_iter().collect(),
+            passed,
+            failed,
+            ignored,
+            located: located
+                .into_iter()
+                .map(|(r, times)| LocatedResult { times, ..r })
+                .collect(),
         });
     }
     out
+}
+
+/// A project below the root writes paths relative to itself. When there is no
+/// such file at the root and one beside the results file or above it, that
+/// is the one.
+fn settle(root: &Path, results: &str, place: &mut Place) {
+    let is = |p: &str| root.join(p).is_file();
+    // pytest's class name: `tests.test_m.TestA` is in `tests/test_m.py`.
+    let mut names: Vec<String> = Vec::new();
+    if !place.file.is_empty() {
+        names.push(place.file.replace('\\', "/"));
+    } else if let Some(class) = place.class.as_deref().filter(|c| c.contains('.')) {
+        let parts: Vec<&str> = class.split('.').collect();
+        if parts.iter().all(|p| !p.is_empty() && !p.contains('/')) {
+            names.extend((1..=parts.len()).map(|n| format!("{}.py", parts[..n].join("/"))));
+        }
+    }
+    if names.is_empty() || names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
+        return;
+    }
+    let mut dir = results;
+    while let Some((above, _)) = dir.rsplit_once('/') {
+        dir = above;
+        if let Some(n) = names.iter().find(|n| is(&format!("{dir}/{n}"))) {
+            place.file = format!("{dir}/{n}");
+            return;
+        }
+    }
 }
 
 /// True for the formats this module reads (as opposed to runner output).
@@ -220,13 +315,30 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
     match (a, b) {
         (None, x) | (x, None) => x,
         (Some(a), Some(b)) => {
+            // Both report the same run: what each says is not added up.
             let join = |x: Vec<String>, y: Vec<String>| -> Vec<String> {
-                x.into_iter()
-                    .chain(y)
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
+                let count = |v: Vec<String>| {
+                    let mut m: BTreeMap<String, usize> = BTreeMap::new();
+                    for s in v {
+                        *m.entry(s).or_default() += 1;
+                    }
+                    m
+                };
+                let mut all = count(x);
+                for (s, n) in count(y) {
+                    let have = all.entry(s).or_default();
+                    *have = n.max(*have);
+                }
+                all.into_iter()
+                    .flat_map(|(s, n)| std::iter::repeat_n(s, n))
                     .collect()
             };
+            let mut located: BTreeMap<LocatedResult, u32> = BTreeMap::new();
+            for r in a.located.into_iter().chain(b.located) {
+                let times = r.times;
+                let have = located.entry(LocatedResult { times: 1, ..r }).or_default();
+                *have = times.max(*have);
+            }
             Some(ObservedTests {
                 formats: join(a.formats, b.formats),
                 // Either source alone lists every test it saw.
@@ -234,12 +346,9 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                 passed: join(a.passed, b.passed),
                 failed: join(a.failed, b.failed),
                 ignored: join(a.ignored, b.ignored),
-                located: a
-                    .located
+                located: located
                     .into_iter()
-                    .chain(b.located)
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
+                    .map(|(r, times)| LocatedResult { times, ..r })
                     .collect(),
             })
         }
@@ -253,8 +362,23 @@ enum Outcome {
     Ignored,
 }
 
-/// Name, outcome and, when the format reports it, the test's source file.
-type Results = Vec<(String, Outcome, Option<String>)>;
+/// One result as a file gives it.
+struct Reported {
+    name: String,
+    outcome: Outcome,
+    place: Place,
+}
+
+/// Where the format says that a test is.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Place {
+    file: String,
+    class: Option<String>,
+    suites: Vec<String>,
+    line: Option<usize>,
+}
+
+type Results = Vec<Reported>;
 
 /// What one results file says.
 struct Parsed {
@@ -358,7 +482,31 @@ fn json_results(
         };
         let name = text(t, name_key).unwrap_or_default().trim().to_string();
         if !name.is_empty() {
-            results.push((name, outcome, text(t, file_key)));
+            // CTRF: a string or a list.
+            let suites = match t.get("suite") {
+                Some(serde_json::Value::String(s)) => {
+                    s.split(" > ").map(|p| p.trim().to_string()).collect()
+                }
+                Some(serde_json::Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|p| p.as_str().map(|p| p.trim().to_string()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let line = t.get("line_number").and_then(|n| n.as_u64());
+            results.push(Reported {
+                name,
+                outcome,
+                place: Place {
+                    file: text(t, file_key).unwrap_or_default().trim().to_string(),
+                    class: None,
+                    suites: suites
+                        .into_iter()
+                        .filter(|s: &String| !s.is_empty())
+                        .collect(),
+                    line: line.map(|n| n as usize),
+                },
+            });
         }
     }
     let listed = list.len() as u64;
@@ -376,6 +524,10 @@ fn parse_trx(text: &str) -> Parsed {
     let mut results = Vec::new();
     let (mut listed, mut listed_failed, mut failed, mut total) = (0, 0, 0, 0);
     let mut summary = None;
+    // A test's own class and method, when its name is one for display.
+    let mut unit: Option<(String, String)> = None;
+    let mut methods: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut listed_as: Vec<(String, String, Outcome)> = Vec::new();
     let read = results_xml::read(text, &mut |e| match e {
         Event::Open("UnitTestResult", tag) => {
             listed += 1;
@@ -389,10 +541,29 @@ fn parse_trx(text: &str) -> Parsed {
                 _ => Outcome::Ignored,
             };
             let full = attr(tag, "testName").unwrap_or_default();
-            let no_args = full.split('(').next().unwrap_or(&full).trim();
-            let leaf = no_args.rsplit('.').next().unwrap_or(no_args).trim();
-            if !leaf.is_empty() {
-                results.push((leaf.to_string(), outcome, None));
+            if !full.trim().is_empty() {
+                let id = attr(tag, "testId").unwrap_or_default();
+                listed_as.push((id, full.trim().to_string(), outcome));
+            }
+        }
+        Event::Open("UnitTest", tag) => {
+            unit = Some((
+                attr(tag, "id").unwrap_or_default(),
+                attr(tag, "name").unwrap_or_default().trim().to_string(),
+            ));
+        }
+        Event::Open("TestMethod", tag) => {
+            if let (Some((id, name)), Some(class), Some(method)) =
+                (unit.take(), attr(tag, "className"), attr(tag, "name"))
+            {
+                // `Shop.PayTests, Shop.Tests, Version=…`.
+                let class = class.split(',').next().unwrap_or_default().trim();
+                let method = (class.to_string(), method.trim().to_string());
+                for key in [id, name] {
+                    if !key.is_empty() {
+                        methods.insert(key, method.clone());
+                    }
+                }
             }
         }
         Event::Open("Counters", tag) => {
@@ -405,6 +576,30 @@ fn parse_trx(text: &str) -> Parsed {
         Event::Open("ResultSummary", tag) => summary = attr(tag, "outcome"),
         _ => {}
     });
+    for (id, full, outcome) in listed_as {
+        let of = methods.get(&id).or_else(|| methods.get(&full));
+        let (class, name) = match of {
+            // NUnit's method name holds the arguments of a case.
+            Some((class, method)) => (Some(class.clone()), method.clone()),
+            None => {
+                let end = full.find('(').unwrap_or(full.len());
+                match full[..end].rfind('.') {
+                    Some(i) if !full[..end].contains(' ') => {
+                        (Some(full[..i].to_string()), full[i + 1..end].to_string())
+                    }
+                    _ => (None, full),
+                }
+            }
+        };
+        results.push(Reported {
+            name,
+            outcome,
+            place: Place {
+                class: class.filter(|c| !c.is_empty()),
+                ..Place::default()
+            },
+        });
+    }
     let mut p = Parsed::new("trx", results, listed, listed_failed, failed, total);
     if let Some(s) = summary
         && matches!(s.as_str(), "Failed" | "Error" | "Timeout" | "Aborted")
@@ -423,6 +618,8 @@ fn parse_trx(text: &str) -> Parsed {
 /// and errors must agree with the cases below it.
 fn parse_junit(text: &str) -> Parsed {
     struct Suite {
+        name: String,
+        file: Option<String>,
         failed: u64,
         total: u64,
         cases_before: u64,
@@ -430,7 +627,7 @@ fn parse_junit(text: &str) -> Parsed {
     }
     struct Case {
         name: String,
-        file: Option<String>,
+        place: Place,
         outcome: Outcome,
         failures: u64,
     }
@@ -447,6 +644,8 @@ fn parse_junit(text: &str) -> Parsed {
             path.push(name);
             match name {
                 "testsuite" | "testsuites" => suites.push(Suite {
+                    name: attr(tag, "name").unwrap_or_default().trim().to_string(),
+                    file: attr(tag, "file"),
                     failed: count_attr(tag, "failures").saturating_add(count_attr(tag, "errors")),
                     total: count_attr(tag, "tests"),
                     cases_before: cases,
@@ -454,20 +653,70 @@ fn parse_junit(text: &str) -> Parsed {
                 }),
                 "testcase" if case.is_none() => {
                     cases += 1;
-                    let said = attr(tag, "status").or_else(|| attr(tag, "result"));
-                    let outcome = match said.unwrap_or_default().to_ascii_lowercase().as_str() {
-                        "failed" | "failure" | "fail" | "error" | "errored" | "broken" => {
-                            Outcome::Failed
-                        }
-                        // GoogleTest: a disabled test is `notrun`.
-                        "skipped" | "notrun" | "disabled" | "ignored" | "pending" => {
-                            Outcome::Ignored
-                        }
-                        _ => Outcome::Passed,
+                    // bazel and absl write both: `run` and `skipped`.
+                    let said = ["status", "result"]
+                        .iter()
+                        .filter_map(|k| attr(tag, k))
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .collect::<Vec<_>>();
+                    let is = |words: &[&str]| said.iter().any(|s| words.contains(&s.as_str()));
+                    let ran = |s: &String| {
+                        matches!(
+                            s.as_str(),
+                            "" | "run"
+                                | "ran"
+                                | "completed"
+                                | "complete"
+                                | "executed"
+                                | "passed"
+                                | "pass"
+                                | "success"
+                                | "successful"
+                                | "succeeded"
+                                | "ok"
+                        )
                     };
+                    let outcome = if is(&[
+                        "failed",
+                        "failure",
+                        "fail",
+                        "error",
+                        "errored",
+                        "broken",
+                        "timeout",
+                        "timedout",
+                        "timed_out",
+                        "aborted",
+                        "crashed",
+                    ]) {
+                        Outcome::Failed
+                    } else if said.iter().all(ran) {
+                        Outcome::Passed
+                    } else {
+                        // `skipped`, `notrun` (GoogleTest: disabled), and any
+                        // word that does not say it passed.
+                        Outcome::Ignored
+                    };
+                    let class = attr(tag, "classname")
+                        .map(|c| c.trim().to_string())
+                        .filter(|c| !c.is_empty());
+                    let near = suites.last().and_then(|s| s.file.clone());
                     case = Some(Case {
-                        name: junit_name(&attr(tag, "name").unwrap_or_default()),
-                        file: attr(tag, "file"),
+                        name: attr(tag, "name").unwrap_or_default().trim().to_string(),
+                        place: Place {
+                            file: attr(tag, "file")
+                                .or(near)
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string(),
+                            suites: suites
+                                .iter()
+                                .map(|s| s.name.clone())
+                                .filter(|s| !s.is_empty() && Some(s) != class.as_ref())
+                                .collect(),
+                            class,
+                            line: None,
+                        },
                         outcome,
                         failures: 0,
                     });
@@ -500,7 +749,11 @@ fn parse_junit(text: &str) -> Parsed {
                         failures += c.failures.max(1);
                     }
                     if !c.name.is_empty() {
-                        results.push((c.name, c.outcome, c.file));
+                        results.push(Reported {
+                            name: c.name,
+                            outcome: c.outcome,
+                            place: c.place,
+                        });
                     }
                 }
                 "testsuite" | "testsuites" => {
@@ -528,17 +781,6 @@ fn parse_junit(text: &str) -> Parsed {
     }
 }
 
-/// JUnit Platform names methods `adds()`, repetitions `adds()[1]` and
-/// parameterised ones `param(int)[1]`; a `(` inside pytest's
-/// `test_x[a(1)]` parameters is not a signature.
-fn junit_name(name: &str) -> String {
-    let n = name.trim();
-    match n.find('(') {
-        Some(i) if n.find('[').is_none_or(|b| i < b) => n[..i].trim_end().to_string(),
-        _ => n.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,11 +798,11 @@ mod tests {
             ignored: vec![],
             located: vec![],
         };
-        for (n, out, _) in r {
-            match out {
-                Outcome::Passed => o.passed.push(n),
-                Outcome::Failed => o.failed.push(n),
-                Outcome::Ignored => o.ignored.push(n),
+        for r in r {
+            match r.outcome {
+                Outcome::Passed => o.passed.push(r.name),
+                Outcome::Failed => o.failed.push(r.name),
+                Outcome::Ignored => o.ignored.push(r.name),
             }
         }
         (f, o)

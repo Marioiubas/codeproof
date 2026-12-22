@@ -13,7 +13,7 @@ A digest shows that bytes did not change after it was taken. A signature shows *
 | `source_tree_hash` | Every *scanned* source file (every supported language: Python, JavaScript, TypeScript, TSX, Rust, Go, Java, Kotlin, C# and Ruby, minus excludes). | Test data, fixtures, shell drivers, build configuration, files in other languages. |
 | `manifest.config_digest` | The active `codeproof.toml`. | |
 | `manifest.dependency_digest` | Fourteen manifest and lock file names at the root. | Nested workspaces, `.cargo/config.toml`, tool configs. |
-| `manifest.input_tree_digest` | Every file under the root that git tracks or does not ignore, whatever its name (names that are not UTF-8 since 1.0.0-rc.4), taken before the tests run. `.git/` and `.codeproof/` are skipped, and so are directories of the default excludes (`target/`, `build/`, `node_modules/`, …) except for the files git tracks there. | Ignored files, files outside the root, the network, the environment. |
+| `manifest.input_tree_digest` | Every file under the root that git tracks or does not ignore, whatever its name (names that are not UTF-8 since 1.0.0-rc.4), taken before the tests run. `.git/` and `.codeproof/` are skipped, and so are directories of the default excludes (`target/`, `build/`, `node_modules/`, …) except for the files git tracks there. | Ignored files, files outside the root, the network, the environment, permissions (a changed executable bit is not seen). |
 
 `check-proof` compares each digest with the live tree and labels them by coverage. "Source Tree Fresh" covers scanned source only; "Input Tree Fresh" covers everything else the tests could read, and a mismatch there makes `check-proof` exit 1.
 
@@ -82,13 +82,13 @@ A report about code cannot be compared when:
 - the gated repository does not contain its commit, as in a shallow clone. Without strict acceptance an earlier signed report counts there, because the commit might belong to another repository;
 - there is no repository to compare with: `--repo` is not a git work tree, git refuses it (its "dubious ownership" check, in some containers), or the API was given no `repo_root`;
 - it is a verification report that records no commit, about a directory outside the repository;
-- it is an AegisQ scan, policy check or diff that names no commit.
+- it is any other report about software that names no commit: an AegisQ scan, policy check or diff, or since 1.0.0-rc.5 a formal log or the report of another tool. `import aegisq --commit` and `import formal --commit` state it; `remote` records it.
 
 Strict acceptance does not take an empty `--changed-files` list either (1.0.0-rc.4): a `git diff` that failed leaves one behind.
 
 So a strict gate does not take evidence about a second repository, nor an acceptance report about a submodule's commit. Gate each repository on its own.
 
-*Limits.* An acceptance report about software that names no commit, from a tool other than AegisQ, is not tied to one. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
+*Limits.* The commit is the word of whoever ran the import. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
 
 ### AegisQ reports
 
@@ -168,6 +168,8 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 - weaker evidence: a suite that no longer passes, a gate that now fails or is undecided, missing mutation or coverage evidence, and since 1.0.0-rc.4 a requirement whose evidence level dropped (`tested` to `traced`) or that lost both tests and assertions, a mutation run without a score (unless a diff left nothing to mutate), and a project whose tests are no longer found.
 
 A comparison of reports with different scopes says so in a note and is no regression by itself: a current report limited by `--diff` against a full baseline, or a requirement whose assertions are now in fewer tests. Such a report says nothing about findings outside its diff, so those are not listed as resolved.
+
+Since 1.0.0-rc.5 a finding that only moved, to another line or file, is the same finding, and a rise in suppressed findings is noted.
 
 ## Configuration
 
