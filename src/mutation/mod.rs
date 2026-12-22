@@ -191,8 +191,13 @@ pub fn run_mutation_testing(
     // The tree hash covers scanned source files only, but whether a mutant is
     // killed also depends on test drivers, fixtures and golden data. Bind the
     // cache key to every file the sandbox will see.
+    // Nothing is cached when git cannot say which files are part of the tree.
+    let listed = !matches!(
+        crate::git::tracked_files(root),
+        crate::git::Tracked::Unknown(_)
+    );
     let full_tree_hash = match (&opts.cache_path, opts.source_tree_hash) {
-        (Some(_), Some(tree_hash)) => Some(format!(
+        (Some(_), Some(tree_hash)) if listed => Some(format!(
             "{tree_hash}:{}",
             crate::artifact::input_tree_digest(root)?
         )),
@@ -651,61 +656,56 @@ fn copy_project_to_workspace(
     dst: &Path,
     _config: &CodeProofConfig,
 ) -> Result<HashSet<PathBuf>> {
-    // Only skip heavy VCS/build directories in mutation sandboxes so runtime test fixtures
-    // (e.g. `fixtures/` ignored by static scanning) remain available during test execution.
-    let excludes = build_exclude_globset(&crate::config::default_excludes())?;
+    // The files the input tree digest covers: the cached result of a mutant
+    // is only as good as the digest is complete.
     let mut initial = HashSet::new();
+    for rel in crate::artifact::project_files(src)? {
+        let path = src.join(&rel);
+        let target = dst.join(&rel);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let copied = if meta.file_type().is_symlink() {
+            // Never dereference: a link such as `key -> ~/.ssh/id_rsa` would copy
+            // host files into the sandbox. Recreate links that stay inside the
+            // project; drop everything else.
+            copy_contained_symlink(src, &path, &target)?
+        } else if meta.is_file() && !crate::paths::is_reserved_on_this_platform(&path) {
+            // A reserved device name (`con.py`) would open the console on
+            // Windows: such a file cannot be read, so it is not copied.
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&path, &target)?;
+            true
+        } else {
+            false
+        };
+        if copied {
+            initial.extend(rel.ancestors().map(Path::to_path_buf));
+        }
+    }
+    // Directories without files, which a test may expect to exist.
+    let excludes = build_exclude_globset(&crate::config::default_excludes())?;
     let walker = WalkBuilder::new(src)
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
         .build();
-
-    for entry in walker {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = entry.path();
-        if path == src {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(src)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        if rel.starts_with(".git/") || rel == ".git" || excludes.is_match(&rel) {
-            continue;
-        }
-
-        let target = dst.join(&rel);
-        let Some(file_type) = entry.file_type() else {
+    for entry in walker.flatten() {
+        let Ok(rel) = entry.path().strip_prefix(src) else {
             continue;
         };
-        if file_type.is_symlink() {
-            // Never dereference: a link such as `key -> ~/.ssh/id_rsa` would copy
-            // host files into the sandbox. Recreate links that stay inside the
-            // project; drop everything else.
-            if copy_contained_symlink(src, path, &target)? {
-                initial.insert(PathBuf::from(&rel));
-            }
-        } else if file_type.is_dir() {
-            fs::create_dir_all(&target)?;
-            initial.insert(PathBuf::from(&rel));
-        } else if file_type.is_file() {
-            // A reserved device name (`con.py`) would open the console on
-            // Windows: such a file cannot be read, so it is not copied.
-            if crate::paths::is_reserved_on_this_platform(path) {
-                continue;
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(path, &target)?;
-            initial.insert(PathBuf::from(&rel));
+        let name = rel.to_string_lossy().replace('\\', "/");
+        if entry.file_type().is_some_and(|t| t.is_dir())
+            && !name.is_empty()
+            && name != ".git"
+            && !name.starts_with(".git/")
+            && !excludes.is_match(&name)
+        {
+            fs::create_dir_all(dst.join(rel))?;
+            initial.insert(rel.to_path_buf());
         }
     }
     Ok(initial)

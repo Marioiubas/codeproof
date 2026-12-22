@@ -389,6 +389,35 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
     Ok(collect_source_files_reporting(root, config)?.0)
 }
 
+/// The source files git tracks that `[project].exclude` leaves out. That is
+/// the project's decision, and a reader of the result is told of it.
+pub fn excluded_tracked_sources(root: &Path, config: &CodeProofConfig) -> Result<Vec<String>> {
+    if config.project.exclude == crate::config::default_excludes() {
+        return Ok(Vec::new());
+    }
+    let excludes = build_exclude_globset(&config.project.exclude)?;
+    let mut out: Vec<String> = crate::git::tracked_files(root)
+        .files()
+        .iter()
+        .filter(|p| Language::from_path(p).is_some())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|p| excludes.is_match(p))
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// One sentence on [`excluded_tracked_sources`], or `None` without any.
+pub fn excluded_sources_note(root: &Path, config: &CodeProofConfig) -> Result<Option<String>> {
+    let left_out = excluded_tracked_sources(root, config)?;
+    Ok(left_out.first().map(|first| {
+        format!(
+            "[project].exclude leaves out {} source file(s) that git tracks, so nothing here covers them (first: {first}).",
+            left_out.len()
+        )
+    }))
+}
+
 /// A supported source file that the walk found but could not read: its
 /// relative path, language, and why. Such a file is reported unanalysed
 /// (CP100), never dropped silently.
@@ -559,13 +588,18 @@ pub fn read_source_lossy(path: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
-/// [`collect_source_files`], also returning the supported files that could
-/// not be read.
+/// The project's source files: every one git tracks, and every untracked
+/// one that no ignore pattern and no built-in exclude covers. Only an
+/// exclude the project wrote itself leaves a tracked file out
+/// ([`excluded_tracked_sources`]). Also returned: the files that could not
+/// be read, or that may have been left out wrongly.
 pub fn collect_source_files_reporting(
     root: &Path,
     config: &CodeProofConfig,
 ) -> Result<(Vec<ScannedFile>, Vec<UnreadableFile>)> {
     let mut unreadable = Vec::new();
+    // The built-in list names where builds and caches put their output.
+    let built_in = config.project.exclude == crate::config::default_excludes();
     let excludes = build_exclude_globset(&config.project.exclude)?;
     let mut files = Vec::new();
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -573,22 +607,30 @@ pub fn collect_source_files_reporting(
     // `.gitignore` keeps build output out of a scan, but only git's own
     // patterns count (an `.ignore` file is a search tool's setting), and a
     // tracked file is part of the project whatever pattern matches it.
-    let walker = WalkBuilder::new(root)
-        .hidden(false)
-        .ignore(false)
-        .git_ignore(true)
-        .git_global(false)
-        .git_exclude(true)
-        .build();
-    let walked = walker.filter_map(|entry| entry.ok().map(|e| e.into_path()));
-    let tracked = crate::git::tracked_but_ignored(root)
-        .into_iter()
-        .map(|rel| root.join(rel));
+    let walk = |honour_ignores: bool| {
+        WalkBuilder::new(root)
+            .hidden(false)
+            .ignore(false)
+            .git_ignore(honour_ignores)
+            .git_global(false)
+            .git_exclude(honour_ignores)
+            .build()
+            .filter_map(|entry| entry.ok().map(|e| e.into_path()))
+    };
+    let tracked = crate::git::tracked_files(root);
+    let tracked_paths: std::collections::HashSet<PathBuf> =
+        tracked.files().iter().map(|rel| root.join(rel)).collect();
+    let relative = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
     let mut seen = std::collections::HashSet::new();
     let mut read = std::collections::HashSet::new();
     let mut links = Vec::new();
 
-    for path in walked.chain(tracked) {
+    for path in walk(true).chain(tracked_paths.iter().cloned()) {
         crate::deadline::check()?;
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
@@ -596,17 +638,13 @@ pub fn collect_source_files_reporting(
         if meta.is_dir() || !seen.insert(path.clone()) {
             continue;
         }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if excludes.is_match(&rel) {
-            continue;
-        }
+        let rel = relative(&path);
         let Some(language) = Language::from_path(&path) else {
             continue;
         };
+        if excludes.is_match(&rel) && !(built_in && tracked_paths.contains(&path)) {
+            continue;
+        }
         // The go tool ignores `testdata/` directories: Go files there are
         // fixtures (often deliberately broken), never built or tested.
         if language == Language::Go && rel.split('/').any(|seg| seg == "testdata") {
@@ -672,6 +710,31 @@ pub fn collect_source_files_reporting(
         if !target.is_dir() && !read.contains(&target) {
             link.reason = "it is a symbolic link to a file that this scan leaves out, and links are not followed".to_string();
             unreadable.push(link);
+        }
+    }
+    // Git cannot say which files it tracks, so a source file that was left
+    // out may be part of the project: say so once, not for each of them.
+    if let crate::git::Tracked::Unknown(why) = &tracked {
+        let left_out = walk(false).find_map(|path| {
+            let language = Language::from_path(&path)?;
+            let rel = relative(&path);
+            let by_exclude = excludes.is_match(&rel);
+            let left_out = if by_exclude {
+                built_in && !rel.starts_with(".git/")
+            } else {
+                !seen.contains(&path)
+            };
+            let is_file = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+            (left_out && is_file).then_some((rel, language))
+        });
+        if let Some((rel_path, language)) = left_out {
+            unreadable.push(UnreadableFile {
+                rel_path,
+                language,
+                reason: format!(
+                    "an ignore pattern or a built-in exclude covers it, and git could not say whether it is tracked ({why}); other files may be left out in the same way. Install git, or list this directory in git's safe.directory"
+                ),
+            });
         }
     }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));

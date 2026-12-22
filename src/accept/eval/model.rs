@@ -53,13 +53,50 @@ impl Scorer {
         match self {
             Self::Exact => expected == output,
             Self::Normalized => normalize(expected) == normalize(output),
-            Self::Contains => normalize(output).contains(&normalize(expected)),
-            Self::Json => as_json(expected) == as_json(output),
+            Self::Contains => {
+                let wanted = normalize(expected);
+                !wanted.is_empty() && normalize(output).contains(&wanted)
+            }
+            // Text that is not JSON on both sides is not a match.
+            Self::Json => as_json(expected).is_some_and(|e| as_json(output) == Some(e)),
             Self::Numeric => match (as_number(expected), as_number(output)) {
                 (Some(e), Some(o)) => (e - o).abs() <= tolerance,
                 _ => false,
             },
         }
+    }
+}
+
+impl Scorer {
+    /// Why this scorer cannot judge an item with this expected value: every
+    /// answer, or none, would match it (1.0.0-rc.3 audit).
+    pub fn unusable(&self, expected: &Value) -> Option<&'static str> {
+        match self {
+            Self::Json if as_json(expected).is_none() => {
+                Some("is not JSON, so no answer can match it; use the exact or normalized scorer")
+            }
+            Self::Contains if normalize(expected).is_empty() => {
+                Some("is empty, so every answer contains it")
+            }
+            Self::Numeric if as_number(expected).is_none() => {
+                Some("is not a number, so no answer can match it")
+            }
+            _ => None,
+        }
+    }
+
+    /// Refuses a dataset with an item this scorer cannot judge.
+    pub fn check(&self, ds: &Dataset) -> Result<()> {
+        for it in &ds.items {
+            if let Some(why) = self.unusable(&it.expected) {
+                bail!(
+                    "{}: the expected value of item {:?} {why}",
+                    ds.path.display(),
+                    it.id
+                );
+            }
+        }
+        Ok(())
     }
 }
 

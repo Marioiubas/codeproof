@@ -907,6 +907,31 @@ fn policy_check(v: &Value, opts: &ImportOptions) -> AcceptanceReport {
         checks.push(c.verdict(verdict));
     }
 
+    // A document that says it passed and lists, or counts, what should have
+    // stopped it.
+    let gated = |sev: &str| priority_rank(sev).unwrap_or(0) >= fail_rank;
+    let listed = entries
+        .iter()
+        .filter(|e| s(e, "/state") == Some("violation"))
+        .filter(|e| {
+            s(e, "/rule_id") == Some("aegisq.private-key")
+                || gated(s(e, "/severity").unwrap_or("info"))
+        })
+        .count();
+    let counted: f64 = PRIORITIES
+        .iter()
+        .filter(|sev| gated(sev))
+        .map(|sev| n(v, &format!("/summary/by_severity/{sev}")))
+        .sum();
+    let contradicted = listed.max(counted as usize);
+    let summary = &mut checks[0];
+    if summary.verdict == CheckVerdict::Pass && contradicted > 0 {
+        summary.verdict = CheckVerdict::Inconclusive;
+        summary.reasons.push(format!(
+            "`passed` is true, but the document lists {contradicted} violation(s) at or above the gate"
+        ));
+    }
+
     for r in rules.iter().filter(|r| s(r, "/action") == Some("waive")) {
         let Some(id) = s(r, "/id") else { continue };
         let applied = entries

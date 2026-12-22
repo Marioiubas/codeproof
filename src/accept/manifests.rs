@@ -332,10 +332,90 @@ pub fn check_kubernetes(root: &Value, opts: &ManifestOptions) -> Vec<Check> {
 // Terraform
 // ---------------------------------------------------------------------------
 
-const ANYWHERE: &[&str] = &["0.0.0.0/0", "::/0", "*", "internet", "any"];
+/// Words that stand for every address (Azure's `*`, `Internet` and `Any`).
+const ANYWHERE: &[&str] = &["*", "internet", "any"];
 
+/// The addresses of a CIDR range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Net {
+    v6: bool,
+    first: u128,
+    last: u128,
+}
+
+fn parse_net(s: &str) -> Option<(Net, u8)> {
+    let (addr, len) = match s.trim().split_once('/') {
+        Some((a, l)) => (a, Some(l.parse::<u8>().ok()?)),
+        None => (s.trim(), None),
+    };
+    let (v6, width, bits) = match addr.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(a) => (false, 32, u128::from(u32::from(a))),
+        std::net::IpAddr::V6(a) => (true, 128, u128::from(a)),
+    };
+    let len = len.unwrap_or(width);
+    if len > width {
+        return None;
+    }
+    let host = (u128::MAX >> (128 - width)).checked_shr(len.into());
+    let host = host.unwrap_or(0);
+    let first = bits & !host;
+    Some((
+        Net {
+            v6,
+            first,
+            last: first | host,
+        },
+        len,
+    ))
+}
+
+/// Not routed on the internet, however large: the private and carrier
+/// ranges of IPv4, and unique-local, link-local and multicast IPv6.
+fn is_internal(n: &Net) -> bool {
+    [
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "224.0.0.0/3",
+        "fc00::/7",
+        "fe80::/10",
+        "ff00::/8",
+    ]
+    .iter()
+    .filter_map(|s| parse_net(s))
+    .any(|(r, _)| r.v6 == n.v6 && r.first <= n.first && n.last <= r.last)
+}
+
+/// Whether a source on its own admits the internet: every address, or a
+/// range no single network has (`0.0.0.0/1`, `2000::/3`).
 fn is_anywhere(s: &str) -> bool {
-    ANYWHERE.iter().any(|a| s.eq_ignore_ascii_case(a))
+    ANYWHERE.iter().any(|a| s.trim().eq_ignore_ascii_case(a))
+        || parse_net(s).is_some_and(|(n, len)| len < if n.v6 { 16 } else { 8 } && !is_internal(&n))
+}
+
+/// Whether ranges that are each narrower together admit a good part of the
+/// internet: an eighth of IPv4, or as much as an IPv6 `/8`.
+fn together_anywhere(nets: &[Net]) -> bool {
+    [(false, 1u128 << 29), (true, 1u128 << 120)]
+        .into_iter()
+        .any(|(v6, limit)| {
+            let mut of: Vec<&Net> = nets
+                .iter()
+                .filter(|n| n.v6 == v6 && !is_internal(n))
+                .collect();
+            of.sort();
+            let (mut total, mut next) = (0u128, 0u128);
+            for n in of {
+                if n.last >= next {
+                    total += n.last - n.first.max(next) + 1;
+                    next = n.last.saturating_add(1);
+                }
+            }
+            total >= limit
+        })
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -379,116 +459,173 @@ fn range_from_nums(from: Option<&Value>, to: Option<&Value>, protocol: Option<&V
     Some((u32::try_from(f).ok()?, u32::try_from(t).ok()?))
 }
 
+#[derive(Debug, Clone)]
 struct OpenRule {
     source: String,
     ports: Ports,
 }
 
-/// Rules in a planned resource state that admit traffic from anywhere, or
-/// None when the resource is not a firewall this checker knows.
-fn open_ingress(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
-    let mut out = Vec::new();
-    let mut aws_rule = |r: &Value| {
-        let srcs: Vec<String> = strings(r.get("cidr_blocks"))
-            .into_iter()
-            .chain(strings(r.get("ipv6_cidr_blocks")))
-            .chain(strings(r.get("cidr_ipv4")))
-            .chain(strings(r.get("cidr_ipv6")))
+/// Firewall resources this check reads. Network ACLs are not among them:
+/// they are open by default, and the security groups behind them decide.
+const NOT_JUDGED: &[&str] = &[
+    "aws_network_acl",
+    "aws_network_acl_rule",
+    "aws_default_network_acl",
+];
+
+impl OpenRule {
+    fn blocked(&self, opts: &ManifestOptions) -> bool {
+        self.ports.is_none_or(|(a, b)| {
+            !(a..=b).all(|p| u16::try_from(p).is_ok_and(|p| opts.allow_open_ports.contains(&p)))
+        })
+    }
+
+    fn describe(&self) -> String {
+        match self.ports {
+            Some((a, b)) if a == b => format!("port {a} is open to {}", self.source),
+            Some((a, b)) => format!("ports {a}-{b} are open to {}", self.source),
+            None => format!("all ports are open to {}", self.source),
+        }
+    }
+}
+
+/// What the ranges of narrow rules admit together, as rules: one for each
+/// span of ports they open to a good part of the internet.
+fn joined_rules(rules: &[OpenRule]) -> Vec<OpenRule> {
+    let all = |r: &OpenRule| r.ports.unwrap_or((0, 65535));
+    let nets: Vec<((u32, u32), Net)> = rules
+        .iter()
+        .filter_map(|r| Some((all(r), parse_net(&r.source)?.0)))
+        .collect();
+    // Nothing changes between two of these ports.
+    let edges: BTreeSet<u32> = nets
+        .iter()
+        .flat_map(|((a, b), _)| [*a, b.saturating_add(1)])
+        .collect();
+    let edges: Vec<u32> = edges.into_iter().collect();
+    let mut out: Vec<(u32, u32, usize)> = Vec::new();
+    for w in edges.windows(2) {
+        let here: Vec<Net> = nets
+            .iter()
+            .filter(|((a, b), _)| *a <= w[0] && w[0] <= *b)
+            .map(|(_, n)| *n)
             .collect();
-        for s in srcs.into_iter().filter(|s| is_anywhere(s)) {
-            out.push(OpenRule {
-                source: s,
-                ports: range_from_nums(
+        if !together_anywhere(&here) {
+            continue;
+        }
+        match out.last_mut() {
+            Some((_, end, n)) if *end + 1 == w[0] => {
+                *end = w[1] - 1;
+                *n = here.len().max(*n);
+            }
+            _ => out.push((w[0], w[1] - 1, here.len())),
+        }
+    }
+    out.into_iter()
+        .map(|(a, b, n)| OpenRule {
+            source: format!("{n} ranges that together cover much of the internet"),
+            ports: ((a, b) != (0, 65535)).then_some((a, b)),
+        })
+        .collect()
+}
+
+/// The rules in a planned resource state that admit traffic, whatever the
+/// source, or None when the resource is not a firewall this checker knows.
+fn ingress_rules(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
+    let mut out = Vec::new();
+    let mut add = |sources: Vec<String>, ports: &[Ports]| {
+        for source in sources {
+            out.extend(ports.iter().map(|p| OpenRule {
+                source: source.clone(),
+                ports: *p,
+            }));
+        }
+    };
+    let many = |v: &Value, keys: &[&str]| -> Vec<String> {
+        keys.iter().flat_map(|k| strings(v.get(*k))).collect()
+    };
+    let is = |v: &Value, key: &str, want: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|d| d.eq_ignore_ascii_case(want))
+    };
+    let ranges = |ports: Vec<String>| -> Vec<Ports> {
+        if ports.is_empty() {
+            return vec![None];
+        }
+        ports.iter().map(|p| range_from_str(p)).collect()
+    };
+    match rtype {
+        "aws_security_group"
+        | "aws_default_security_group"
+        | "aws_security_group_rule"
+        | "aws_vpc_security_group_ingress_rule" => {
+            for r in blocks(rtype, after) {
+                let port = range_from_nums(
                     r.get("from_port"),
                     r.get("to_port"),
                     r.get("protocol").or_else(|| r.get("ip_protocol")),
-                ),
-            });
-        }
-    };
-    match rtype {
-        "aws_security_group" => {
-            for r in after
-                .get("ingress")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                aws_rule(r);
+                );
+                add(many(r, source_keys(rtype)), &[port]);
             }
         }
-        "aws_security_group_rule" => {
-            if after.get("type").and_then(Value::as_str) == Some("ingress") {
-                aws_rule(after);
-            }
-        }
-        "aws_vpc_security_group_ingress_rule" => aws_rule(after),
         "google_compute_firewall" => {
             let dir = after
                 .get("direction")
                 .and_then(Value::as_str)
                 .unwrap_or("INGRESS");
             if dir.eq_ignore_ascii_case("INGRESS") {
-                let open: Vec<String> = strings(after.get("source_ranges"))
-                    .into_iter()
-                    .filter(|s| is_anywhere(s))
-                    .collect();
-                if !open.is_empty() {
-                    let mut ranges = Vec::new();
-                    for a in after
-                        .get("allow")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let ports = strings(a.get("ports"));
-                        if ports.is_empty() {
-                            ranges.push(None);
-                        }
-                        ranges.extend(ports.iter().map(|p| range_from_str(p)));
+                let mut ports = Vec::new();
+                for a in items(after, "allow") {
+                    ports.extend(ranges(strings(a.get("ports"))));
+                }
+                let mut sources = strings(after.get("source_ranges"));
+                // Google reads a rule without any source as one for all.
+                let any_source = ["source_ranges", "source_tags", "source_service_accounts"]
+                    .iter()
+                    .any(|k| {
+                        after
+                            .get(*k)
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty())
+                    });
+                if !any_source {
+                    sources.push("any".into());
+                }
+                add(sources, &ports);
+            }
+        }
+        t if t.starts_with("google_compute_") && t.ends_with("firewall_policy_rule") => {
+            if is(after, "direction", "INGRESS") && is(after, "action", "allow") {
+                for m in blocks(rtype, after) {
+                    let mut ports = Vec::new();
+                    for l4 in items(m, "layer4_configs") {
+                        ports.extend(ranges(strings(l4.get("ports"))));
                     }
-                    for s in open {
-                        for r in &ranges {
-                            out.push(OpenRule {
-                                source: s.clone(),
-                                ports: *r,
-                            });
-                        }
+                    if ports.is_empty() {
+                        ports.push(None);
                     }
+                    add(many(m, source_keys(rtype)), &ports);
                 }
             }
         }
-        "azurerm_network_security_rule" => {
-            let inbound = after
-                .get("direction")
-                .and_then(Value::as_str)
-                .is_some_and(|d| d.eq_ignore_ascii_case("Inbound"));
-            let allow = after
-                .get("access")
-                .and_then(Value::as_str)
-                .is_some_and(|d| d.eq_ignore_ascii_case("Allow"));
-            if inbound && allow {
-                let srcs: Vec<String> = strings(after.get("source_address_prefix"))
-                    .into_iter()
-                    .chain(strings(after.get("source_address_prefixes")))
-                    .filter(|s| is_anywhere(s))
-                    .collect();
-                let mut ports: Vec<Ports> = strings(after.get("destination_port_range"))
-                    .iter()
-                    .chain(strings(after.get("destination_port_ranges")).iter())
-                    .map(|p| range_from_str(p))
-                    .collect();
-                if ports.is_empty() {
-                    ports.push(None);
+        "azurerm_network_security_rule" | "azurerm_network_security_group" => {
+            for r in blocks(rtype, after) {
+                if is(r, "direction", "Inbound") && is(r, "access", "Allow") {
+                    let ports = many(r, &["destination_port_range", "destination_port_ranges"]);
+                    let ports = ports.into_iter().filter(|p| !p.is_empty()).collect();
+                    add(many(r, source_keys(rtype)), &ranges(ports));
                 }
-                for s in srcs {
-                    for p in &ports {
-                        out.push(OpenRule {
-                            source: s.clone(),
-                            ports: *p,
-                        });
-                    }
-                }
+            }
+        }
+        "digitalocean_firewall" => {
+            for r in blocks(rtype, after) {
+                let port = r.get("port_range").and_then(Value::as_str).unwrap_or("");
+                let port = match port {
+                    "" | "all" | "0" => None,
+                    p => range_from_str(p),
+                };
+                add(many(r, source_keys(rtype)), &[port]);
             }
         }
         _ => return None,
@@ -496,27 +633,89 @@ fn open_ingress(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
     Some(out)
 }
 
-fn unknown_source(rtype: &str, unknown: &Value) -> bool {
-    let keys: &[&str] = match rtype {
-        "aws_security_group" => &["ingress"],
-        "aws_security_group_rule" => &["cidr_blocks", "ipv6_cidr_blocks"],
-        "aws_vpc_security_group_ingress_rule" => &["cidr_ipv4", "cidr_ipv6"],
+fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+/// The parts of a firewall resource that each name a source: its blocks,
+/// or the resource itself. Also used on `after_unknown`, which has the
+/// same shape.
+fn blocks<'a>(rtype: &str, v: &'a Value) -> Vec<&'a Value> {
+    match block_key(rtype) {
+        Some(k) => items(v, k).collect(),
+        // An egress rule has no ingress; `after_unknown` states no type.
+        None if v.get("type").and_then(Value::as_str) == Some("egress") => Vec::new(),
+        None => vec![v],
+    }
+}
+
+fn block_key(rtype: &str) -> Option<&'static str> {
+    match rtype {
+        "aws_security_group" | "aws_default_security_group" => Some("ingress"),
+        "azurerm_network_security_group" => Some("security_rule"),
+        "digitalocean_firewall" => Some("inbound_rule"),
+        t if t.ends_with("firewall_policy_rule") => Some("match"),
+        _ => None,
+    }
+}
+
+fn source_keys(rtype: &str) -> &'static [&'static str] {
+    match rtype {
         "google_compute_firewall" => &["source_ranges"],
-        "azurerm_network_security_rule" => &["source_address_prefix", "source_address_prefixes"],
-        _ => &[],
-    };
-    keys.iter().any(|k| match unknown.get(*k) {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Array(a)) => a.iter().any(|x| x != &Value::Bool(false)),
-        Some(Value::Object(_)) => true,
-        _ => false,
+        "azurerm_network_security_rule" | "azurerm_network_security_group" => {
+            &["source_address_prefix", "source_address_prefixes"]
+        }
+        "digitalocean_firewall" => &["source_addresses"],
+        t if t.ends_with("firewall_policy_rule") => &["src_ip_ranges"],
+        _ => &["cidr_blocks", "ipv6_cidr_blocks", "cidr_ipv4", "cidr_ipv6"],
+    }
+}
+
+/// Whether a source is only known after apply. `after_unknown` mirrors the
+/// resource with `true` for each value not known yet; Terraform writes out
+/// the known ones as `false`, or as empty lists and objects.
+fn unknown_source(rtype: &str, unknown: &Value) -> bool {
+    fn any_true(v: &Value) -> bool {
+        match v {
+            Value::Bool(b) => *b,
+            Value::Array(a) => a.iter().any(any_true),
+            Value::Object(m) => m.values().any(any_true),
+            _ => false,
+        }
+    }
+    if let Some(k) = block_key(rtype)
+        && unknown.get(k) == Some(&Value::Bool(true))
+    {
+        return true;
+    }
+    blocks(rtype, unknown).into_iter().any(|b| {
+        b == &Value::Bool(true)
+            || source_keys(rtype)
+                .iter()
+                .any(|k| b.get(*k).is_some_and(any_true))
     })
+}
+
+/// What a rule kept in its own resource belongs to, when the plan knows.
+fn rule_group(rtype: &str, after: &Value) -> Option<String> {
+    let key = match rtype {
+        "aws_security_group_rule" | "aws_vpc_security_group_ingress_rule" => "security_group_id",
+        "azurerm_network_security_rule" => "network_security_group_name",
+        "google_compute_firewall" => "network",
+        t if t.ends_with("firewall_policy_rule") => "firewall_policy",
+        _ => return None,
+    };
+    let of = after.get(key).and_then(Value::as_str);
+    Some(format!("{rtype} {}", of.unwrap_or("(known after apply)")))
 }
 
 pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
     let mut checks = Vec::new();
     let (mut creates, mut updates, mut deletes, mut replaces) = (0usize, 0, 0, 0);
     let mut destroyed = Vec::new();
+    let mut not_judged = 0usize;
+    // Narrow rules in resources of their own, by what they belong to.
+    let mut groups: std::collections::BTreeMap<String, Vec<OpenRule>> = Default::default();
     let changes = plan
         .get("resource_changes")
         .and_then(Value::as_array)
@@ -528,6 +727,9 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         }
         let address = rc.get("address").and_then(Value::as_str).unwrap_or("?");
         let rtype = rc.get("type").and_then(Value::as_str).unwrap_or("");
+        if NOT_JUDGED.contains(&rtype) {
+            not_judged += 1;
+        }
         let actions = strings(rc.pointer("/change/actions"));
         let has = |a: &str| actions.iter().any(|x| x == a);
         if has("create") && has("delete") {
@@ -547,35 +749,36 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         let Some(after) = rc.pointer("/change/after") else {
             continue;
         };
-        let Some(open) = open_ingress(rtype, after) else {
+        let Some(rules) = ingress_rules(rtype, after) else {
             continue;
         };
+        let unknown = rc
+            .pointer("/change/after_unknown")
+            .is_some_and(|u| unknown_source(rtype, u));
+        let (mut open, narrow): (Vec<OpenRule>, Vec<OpenRule>) = rules
+            .into_iter()
+            // A source to come is not a missing one.
+            .filter(|r| !(unknown && r.source == "any"))
+            .partition(|r| is_anywhere(&r.source));
+        let joined = joined_rules(&narrow);
+        if joined.is_empty()
+            && let Some(group) = rule_group(rtype, after)
+        {
+            groups.entry(group).or_default().extend(narrow);
+        }
+        open.extend(joined);
         let mut c = Check::new(
             format!("terraform.ingress.{address}"),
             format!("{address}: no ingress open to the internet"),
             EvidenceKind::Static,
         )
         .attr("resource_type", rtype);
-        let blocked: Vec<&OpenRule> = open
-            .iter()
-            .filter(|r| match r.ports {
-                Some((a, b)) => !(a..=b)
-                    .all(|p| u16::try_from(p).is_ok_and(|p| opts.allow_open_ports.contains(&p))),
-                None => true,
-            })
-            .collect();
-        let unknown = rc
-            .pointer("/change/after_unknown")
-            .is_some_and(|u| unknown_source(rtype, u));
+        let blocked: Vec<&OpenRule> = open.iter().filter(|r| r.blocked(opts)).collect();
         c = c.measure("open_rules", open.len() as f64);
         if !blocked.is_empty() {
             c = c.verdict(CheckVerdict::Fail);
             for r in blocked.iter().take(5) {
-                c = c.reason(match r.ports {
-                    Some((a, b)) if a == b => format!("port {a} is open to {}", r.source),
-                    Some((a, b)) => format!("ports {a}-{b} are open to {}", r.source),
-                    None => format!("all ports are open to {}", r.source),
-                });
+                c = c.reason(r.describe());
             }
         } else if unknown {
             c = c
@@ -589,6 +792,25 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
                     open.len()
                 ));
             }
+        }
+        checks.push(c);
+    }
+    for (group, narrow) in &groups {
+        let blocked: Vec<OpenRule> = joined_rules(narrow)
+            .into_iter()
+            .filter(|r| r.blocked(opts))
+            .collect();
+        if blocked.is_empty() {
+            continue;
+        }
+        let mut c = Check::new(
+            format!("terraform.ingress.combined.{group}"),
+            format!("{group}: no ingress open to the internet by several rules together"),
+            EvidenceKind::Static,
+        )
+        .verdict(CheckVerdict::Fail);
+        for r in blocked.iter().take(5) {
+            c = c.reason(r.describe());
         }
         checks.push(c);
     }
@@ -606,6 +828,11 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
     }
     if destroyed.len() > 10 {
         summary = summary.reason(format!("… and {} more", destroyed.len() - 10));
+    }
+    if not_judged > 0 {
+        summary = summary.reason(format!(
+            "{not_judged} network ACL resource(s) are not judged by this check"
+        ));
     }
     if let Some(v) = plan.get("terraform_version").and_then(Value::as_str) {
         summary = summary.attr("terraform_version", v);

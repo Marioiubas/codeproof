@@ -96,8 +96,15 @@ struct GateParams {
     policy_digest: Option<String>,
     #[serde(default)]
     changed_paths: Option<Vec<String>>,
+    /// The policy's path in the repository, whose change is protected.
+    /// Worked out from `policy` and `repo_root`; needed only for a copy of
+    /// the policy kept outside the repository. One that contradicts what
+    /// was worked out is refused (1.0.0-rc.4)
     #[serde(default)]
     policy_repo_path: Option<String>,
+    /// Changed paths that are, or were, submodules (1.0.0-rc.4)
+    #[serde(default)]
+    changed_submodules: Vec<String>,
     #[serde(default)]
     approval: Option<PathBuf>,
     #[serde(default)]
@@ -117,6 +124,12 @@ struct GateParams {
 }
 
 fn params<T: for<'de> Deserialize<'de>>(v: &Value) -> std::result::Result<T, ApiError> {
+    if !v.is_object() && !v.is_null() {
+        return Err(ApiError {
+            code: "invalid_request",
+            message: "invalid params: `params` must be an object".to_string(),
+        });
+    }
     serde_json::from_value(v.clone()).map_err(|e| ApiError {
         code: "invalid_request",
         message: format!("invalid params: {e}"),
@@ -218,6 +231,27 @@ fn dispatch(req: &ApiRequest, cfg: &ApiConfig) -> std::result::Result<Value, Api
     }
 }
 
+/// Where the policy lies in the repository, as `codeproof gate` works it
+/// out: a caller that leaves the path out, or gets it wrong, must not end up
+/// with a policy the change itself may rewrite (1.0.0-rc.3 audit).
+fn protected_policy_path(p: &GateParams) -> Result<Option<String>> {
+    // Without a root: the repository the policy file is in, if any.
+    let own_top = || {
+        let file = p.policy.canonicalize().ok()?;
+        gate::repo_toplevel(file.parent()?).ok()
+    };
+    let found = match p.repo_root.clone().or_else(own_top) {
+        Some(root) => gate::policy_repo_path(&root, &p.policy)?,
+        None => None,
+    };
+    match (found, p.policy_repo_path.clone()) {
+        (Some(found), Some(given)) if given.trim_start_matches("./") != found => anyhow::bail!(
+            "policy_repo_path is {given:?}, but the policy lies at {found:?} in the repository"
+        ),
+        (found, given) => Ok(found.or(given)),
+    }
+}
+
 fn run_gate(p: GateParams) -> Result<gate::Decision> {
     let policy = Policy::load(&p.policy)?;
     let mut reports = Vec::with_capacity(p.reports.len());
@@ -234,6 +268,7 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
         Some(a) => Some(read_approval(a)?),
         None => None,
     };
+    let policy_repo_path = protected_policy_path(&p)?;
     gate::decide(
         &policy,
         &reports,
@@ -241,8 +276,8 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
             expected_policy_digest: p.policy_digest,
             changed_paths: p.changed_paths,
             changed_paths_from: None,
-            changed_submodules: Vec::new(),
-            policy_repo_path: p.policy_repo_path,
+            changed_submodules: p.changed_submodules,
+            policy_repo_path,
             approval,
             approver_key: p.approver_key,
             repo_root: p.repo_root,

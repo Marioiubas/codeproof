@@ -686,6 +686,51 @@ pub fn jvm_annotations(decl: Node<'_>, source: &str) -> Vec<String> {
             }
         }
     }
+    out.extend(kotlin_detached_annotations(decl, source));
+    out
+}
+
+/// The annotations the Kotlin grammar reads as an expression of their own
+/// before `decl`: with a one-line `{ … }` member further on (or before),
+/// `@Disabled("why")` above `class T {` becomes a sibling of the class, not
+/// one of its modifiers.
+pub fn kotlin_detached_annotations(decl: Node<'_>, source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    // Finding a sibling searches from the root, so look at the text first.
+    if !source
+        .get(..decl.start_byte())
+        .is_some_and(|before| before.trim_end().ends_with([')', '/']))
+    {
+        return out;
+    }
+    let mut before = decl.prev_named_sibling();
+    while let Some(b) = before {
+        if b.kind().contains("comment") {
+            before = b.prev_named_sibling();
+            continue;
+        }
+        let mut found = Vec::new();
+        let mut inner = Some(b);
+        // `@Tag("a")` over `@Disabled("b")` nests the second in the first.
+        while let Some(e) = inner.filter(|e| e.kind() == "annotated_expression") {
+            let mut w = e.walk();
+            inner = None;
+            for c in e.named_children(&mut w) {
+                if c.kind() == "annotation" {
+                    found.push(node_text(c, source).trim().to_string());
+                } else if !c.kind().contains("comment") {
+                    inner = Some(c);
+                }
+            }
+        }
+        // `@A("why")` leaves its arguments behind as `("why")`; anything
+        // else is an expression that the annotations belong to.
+        if found.is_empty() || inner.is_some_and(|e| e.kind() != "parenthesized_expression") {
+            break;
+        }
+        out.extend(found);
+        before = b.prev_named_sibling();
+    }
     out
 }
 
@@ -701,6 +746,16 @@ pub fn jvm_enclosing_class_skip<'t>(
     family: &str,
 ) -> Option<String> {
     let skips = |n: Node<'_>| -> Option<String> {
+        // `@Tag("a") @Disabled class T { … }` that the Kotlin grammar reads
+        // as an annotated expression: the class is inside it.
+        if n.kind() == "annotated_expression" {
+            let mut w = n.walk();
+            return n
+                .named_children(&mut w)
+                .filter(|c| c.kind() == "annotation")
+                .map(|a| node_text(a, source).trim().to_string())
+                .find(|a| annotation_skips(family, a));
+        }
         if !matches!(
             n.kind(),
             "class_declaration" | "object_declaration" | "enum_declaration"

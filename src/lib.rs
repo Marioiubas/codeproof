@@ -101,6 +101,8 @@ pub mod observed;
 #[doc(hidden)]
 pub mod oidc;
 #[doc(hidden)]
+pub mod output;
+#[doc(hidden)]
 pub mod packs;
 #[doc(hidden)]
 pub mod paths;

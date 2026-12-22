@@ -492,6 +492,11 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                 p.changed_paths_checked,
                 "strict acceptance requires the changed paths (--diff or --changed-files)",
             ),
+            (
+                opts.changed_paths_from.is_some()
+                    || opts.changed_paths.as_ref().is_none_or(|c| !c.is_empty()),
+                "strict acceptance does not accept an empty list of changed paths: a command that failed writes one too (use --diff)",
+            ),
         ] {
             if !done {
                 p.outcome = RuleOutcome::Violated;
@@ -1155,6 +1160,106 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// The paths in a list of changed files: separated by NUL if there is one
+/// (`git diff -z`), else one per line. A line git quoted, because the name
+/// is not plain ASCII, is decoded: `"golden/\\303\\251.jsonl"` is not a path
+/// under `golden/` (1.0.0-rc.3 audit).
+pub fn parse_changed_files(list: &[u8]) -> Vec<String> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    if list.contains(&0) {
+        let parts = list.split(|b| *b == 0).filter(|p| !p.is_empty());
+        return parts.map(text).collect();
+    }
+    let mut out = Vec::new();
+    for line in list.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(name) = unquote_path(trimmed) {
+            out.push(text(&name));
+        }
+        // A name may itself begin and end with a quote, or with a space.
+        out.push(text(trimmed));
+        if trimmed.len() != line.len() {
+            out.push(text(line));
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// Undoes git's C-style quoting; `None` if `s` is not a quoted name.
+fn unquote_path(s: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = s.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    let mut out = Vec::with_capacity(rest.len());
+    while let [first, tail @ ..] = rest {
+        rest = tail;
+        if *first != b'\\' {
+            out.push(*first);
+            continue;
+        }
+        let [escape, tail @ ..] = rest else {
+            return None;
+        };
+        rest = tail;
+        out.push(match escape {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            b'"' | b'\\' => *escape,
+            b'0'..=b'3' => {
+                let [b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..] = rest else {
+                    return None;
+                };
+                rest = tail;
+                (escape - b'0') * 64 + (b - b'0') * 8 + (c - b'0')
+            }
+            _ => return None,
+        });
+    }
+    Some(out)
+}
+
+/// The policy file's path inside `repo` (`None` when it lies outside), so
+/// that changing it counts as a protected change.
+///
+/// A symbolic link inside the repository is refused: the gate would read
+/// and protect the link's target while the change only replaces the link
+/// (1.0.0-rc.2 audit).
+pub fn policy_repo_path(repo: &Path, policy: &Path) -> Result<Option<String>> {
+    let (Ok(repo), Ok(file)) = (repo.canonical(), policy.canonical()) else {
+        return Ok(None);
+    };
+    let absolute = std::path::absolute(policy)?;
+    let mut walked = PathBuf::new();
+    for part in absolute.components() {
+        walked.push(part);
+        let is_link = std::fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link
+            && walked
+                .parent()
+                .and_then(|p| p.canonical().ok())
+                .is_some_and(|p| p.starts_with(&repo))
+        {
+            anyhow::bail!(
+                "the policy {} is reached through the symbolic link {} inside the repository, which a change could redirect; pass the real file",
+                policy.display(),
+                walked.display()
+            );
+        }
+    }
+    Ok(file
+        .strip_prefix(&repo)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/")))
 }
 
 /// The paths changed since `base_ref` that are a submodule now or were one

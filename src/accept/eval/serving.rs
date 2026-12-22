@@ -71,6 +71,8 @@ pub struct EndpointRun {
     pub errors: usize,
     /// Distinct `model` values the server reported.
     pub served_models: BTreeSet<String>,
+    /// Answers that did not say which model gave them.
+    pub unnamed: usize,
     /// The URL actually called, without credentials.
     pub url: String,
 }
@@ -78,12 +80,22 @@ pub struct EndpointRun {
 impl EndpointRun {
     /// Whether every response named the requested model (or a dated
     /// variant of it, as hosted APIs do: `gpt-x` → `gpt-x-2026-01-01`).
+    /// Any other ending names another model: `m1-mini` is not `m1`.
     pub fn model_matches(&self, requested: &str) -> bool {
-        !self.served_models.is_empty()
+        let dated = |m: &str| {
+            m.strip_prefix(requested)
+                .and_then(|rest| rest.strip_prefix(['-', '@']))
+                .is_some_and(|v| {
+                    v.chars().all(|c| c.is_ascii_digit() || c == '-')
+                        && v.chars().filter(char::is_ascii_digit).count() >= 3
+                })
+        };
+        self.unnamed == 0
+            && !self.served_models.is_empty()
             && self
                 .served_models
                 .iter()
-                .all(|m| m == requested || m.starts_with(&format!("{requested}-")))
+                .all(|m| m == requested || dated(m))
     }
 }
 
@@ -243,7 +255,8 @@ pub fn run_endpoint(ds: &Dataset, opts: &EndpointOptions, out: &Path) -> Result<
             Ok((_, text)) => match serde_json::from_str::<Value>(&text) {
                 Err(_) => Some("response is not JSON".into()),
                 Ok(v) => {
-                    if let Some(m) = v.get("model").and_then(Value::as_str) {
+                    let named = v.get("model").and_then(Value::as_str);
+                    if let Some(m) = named {
                         run.served_models.insert(m.to_string());
                     }
                     match v
@@ -251,6 +264,7 @@ pub fn run_endpoint(ds: &Dataset, opts: &EndpointOptions, out: &Path) -> Result<
                         .and_then(Value::as_str)
                     {
                         Some(content) => {
+                            run.unnamed += usize::from(named.is_none());
                             pred["output"] = content.into();
                             let toks =
                                 |k: &str| v.pointer(&format!("/usage/{k}")).and_then(Value::as_f64);
@@ -276,7 +290,7 @@ pub fn run_endpoint(ds: &Dataset, opts: &EndpointOptions, out: &Path) -> Result<
         lines.push_str(&serde_json::to_string(&pred)?);
         lines.push('\n');
     }
-    std::fs::write(out, lines).with_context(|| format!("Failed to write {}", out.display()))?;
+    crate::output::write_file(out, lines)?;
     Ok(run)
 }
 
@@ -297,6 +311,11 @@ pub fn annotate(
     let mismatch = if run.requests > run.errors && !run.model_matches(requested) {
         Some(if run.served_models.is_empty() {
             "the server did not report which model answered".to_string()
+        } else if run.unnamed > 0 {
+            format!(
+                "{} answer(s) did not report which model gave them",
+                run.unnamed
+            )
         } else {
             format!("requested model {requested:?} but the server answered as {served:?}")
         })
@@ -312,7 +331,9 @@ pub fn annotate(
         }
         if let Some(m) = &mismatch {
             c.reasons.push(m.clone());
-            if c.verdict == CheckVerdict::Pass {
+            // `info` too: without --min-score that is the verdict of a score,
+            // and a policy's metric rule accepts it.
+            if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
                 c.verdict = CheckVerdict::Inconclusive;
             }
         }

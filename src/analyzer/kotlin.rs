@@ -234,6 +234,7 @@ fn annotations(fun: Node<'_>, source: &str) -> Vec<String> {
             }
         }
     }
+    out.extend(super::decl::kotlin_detached_annotations(fun, source));
     out
 }
 

@@ -320,7 +320,7 @@ pub fn render_discovered_toml(
         ),
     }
     out.push_str(
-        "exclude = [\n    \"target/**\",\n    \"node_modules/**\",\n    \".git/**\",\n    \".codeproof/**\",\n]\n\n",
+        "# Untracked build output and dependencies are left out without being listed.\n# A pattern here also leaves out files git tracks:\n# exclude = [\"generated/**\"]\n\n",
     );
     out.push_str(
         "[thresholds]\nmax_placeholders = 0\nmax_skipped_tests = 0\nmax_weak_tests = 0\nmax_secrets = 0\nrequire_all_requirements = true\n# Uncomment to require mutation evidence (run `codeproof verify --mutate`):\n# min_mutation_score = 70.0\n\n",

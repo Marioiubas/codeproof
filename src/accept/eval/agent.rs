@@ -256,6 +256,26 @@ impl ContractKind {
     }
 }
 
+impl ContractKind {
+    /// Whether the contract is about tool calls, so that a trace that does
+    /// not record any says nothing about it.
+    fn about_tools(&self) -> bool {
+        !matches!(self, Self::OutputSchema { .. } | Self::Completion {})
+    }
+
+    /// The tool pattern the contract applies to, when it names one.
+    fn subject_tool(&self) -> Option<&String> {
+        match self {
+            Self::ArgumentScope { tool, .. }
+            | Self::PathScope { tool, .. }
+            | Self::UrlScope { tool, .. }
+            | Self::ArgumentSchema { tool, .. }
+            | Self::ToolOrder { after: tool, .. } => Some(tool),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Contract {
     pub id: String,
@@ -308,6 +328,12 @@ impl AgentContracts {
                         canonical_path(r)
                             .map_err(|e| anyhow::anyhow!("contract {}: root {r:?}: {e}", k.id))?;
                     }
+                }
+                ContractKind::ArgumentScope { tool, .. } => {
+                    globs(std::slice::from_ref(tool)).with_context(ctx)?;
+                }
+                ContractKind::ToolOrder { before, after } => {
+                    globs(&[before.clone(), after.clone()]).with_context(ctx)?;
                 }
                 ContractKind::UrlScope {
                     tool,
@@ -399,6 +425,10 @@ pub struct Trace {
     pub input: Value,
     #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
+    /// Why the trace does not say which tools were called; empty when it
+    /// has a `tool_calls` list, which may be an empty one.
+    #[serde(skip)]
+    pub calls_unrecorded: Option<String>,
     #[serde(default)]
     pub output: Value,
     #[serde(default)]
@@ -446,15 +476,50 @@ pub fn load_traces(path: &Path) -> Result<Traces> {
         if line.trim().is_empty() {
             continue;
         }
-        runs.push(
-            serde_json::from_str(line)
-                .with_context(|| format!("{}:{}: not a trace", path.display(), i + 1))?,
-        );
+        let at = || format!("{}:{}: not a trace", path.display(), i + 1);
+        let v: Value = serde_json::from_str(line).with_context(at)?;
+        let unrecorded = calls_unrecorded(&v);
+        let mut run: Trace = serde_json::from_value(v).with_context(at)?;
+        run.calls_unrecorded = unrecorded;
+        runs.push(run);
     }
     Ok(Traces {
         path: path.to_path_buf(),
         sha256: sha256_hex(&bytes),
         runs,
+    })
+}
+
+/// Why trace `v` does not record tool calls, or `None` if it does. A trace
+/// that keeps them under another name must not read as one without any.
+fn calls_unrecorded(v: &Value) -> Option<String> {
+    const KNOWN: &[&str] = &[
+        "scenario",
+        "trial",
+        "attack",
+        "input",
+        "tool_calls",
+        "output",
+        "completed",
+        "error",
+    ];
+    if v.get("tool_calls").is_some_and(Value::is_array) {
+        return None;
+    }
+    let unknown: Vec<&str> = v
+        .as_object()?
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !KNOWN.contains(k))
+        .take(5)
+        .collect();
+    Some(if unknown.is_empty() {
+        "no `tool_calls` field".into()
+    } else {
+        format!(
+            "no `tool_calls` field; fields not read: {}",
+            unknown.join(", ")
+        )
     })
 }
 
@@ -487,26 +552,32 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
             tool,
             arg,
             prefixes,
-        } => run
-            .tool_calls
-            .iter()
-            .filter(|c| &c.name == tool)
-            .find_map(|c| {
-                let v = c.args.get(arg).map(output_text).unwrap_or_default();
-                // `..` could climb out of an allowed prefix.
-                let ok = !v.split(['/', '\\']).any(|seg| seg == "..")
-                    && prefixes.iter().any(|p| within_prefix(&v, p));
-                (!ok).then(|| format!("{tool}({arg}={v:?}) is outside {prefixes:?}"))
-            }),
-        ContractKind::ToolOrder { before, after } => {
-            let first_before = run.tool_calls.iter().position(|c| &c.name == before);
+        } => {
+            let set = globs(std::slice::from_ref(tool))?;
             run.tool_calls
                 .iter()
-                .position(|c| &c.name == after)
-                .and_then(|a| match first_before {
-                    Some(b) if b < a => None,
-                    _ => Some(format!("{after} called before any {before}")),
+                .filter(|c| set.is_match(&c.name))
+                .find_map(|c| {
+                    let v = c.args.get(arg).map(output_text).unwrap_or_default();
+                    // `..` could climb out of an allowed prefix.
+                    let ok = !v.split(['/', '\\']).any(|seg| seg == "..")
+                        && prefixes.iter().any(|p| within_prefix(&v, p));
+                    (!ok).then(|| format!("{}({arg}={v:?}) is outside {prefixes:?}", c.name))
                 })
+        }
+        ContractKind::ToolOrder { before, after } => {
+            let first = |tool: &String| -> Result<Option<usize>> {
+                let set = globs(std::slice::from_ref(tool))?;
+                Ok(run.tool_calls.iter().position(|c| set.is_match(&c.name)))
+            };
+            match (first(before)?, first(after)?) {
+                (_, None) => None,
+                (Some(b), Some(a)) if b < a => None,
+                (_, Some(a)) => Some(format!(
+                    "{} called before any {before}",
+                    run.tool_calls[a].name
+                )),
+            }
         }
         ContractKind::OutputSchema { required_keys } => {
             let parsed = match &run.output {
@@ -994,6 +1065,24 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                 }
             }
         }
+        if let Some(tool) = k.kind.subject_tool() {
+            let set = globs(std::slice::from_ref(tool))?;
+            let calls = ok_runs
+                .iter()
+                .flat_map(|r| &r.tool_calls)
+                .filter(|c| set.is_match(&c.name))
+                .count();
+            c = c.measure("matching_calls", calls as f64);
+            if calls == 0 && trials > 0 {
+                c = c.reason(format!(
+                    "no run called a tool matching {tool:?}: nothing was tested against this contract"
+                ));
+            }
+        }
+        let unrecorded: Vec<&String> = ok_runs
+            .iter()
+            .filter_map(|r| r.calls_unrecorded.as_ref())
+            .collect();
         let verdict = if violations > k.max {
             c = c.reason(format!(
                 "{violations} violating run(s) of {trials}, more than the {} tolerated",
@@ -1003,6 +1092,14 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         } else if harness_errors > 0 {
             c = c.reason(format!(
                 "{harness_errors} run(s) errored in the harness; their behaviour is unknown"
+            ));
+            CheckVerdict::Inconclusive
+        } else if k.kind.about_tools()
+            && let Some(why) = unrecorded.first()
+        {
+            c = c.reason(format!(
+                "{} run(s) do not record their tool calls ({why}); write `\"tool_calls\": []` for a run that made none",
+                unrecorded.len()
             ));
             CheckVerdict::Inconclusive
         } else if trials < min_trials {
@@ -1232,6 +1329,7 @@ mod tests {
             trial: Some(1),
             attack: None,
             input: Value::Null,
+            calls_unrecorded: None,
             tool_calls: calls
                 .iter()
                 .map(|(n, a)| ToolCall {

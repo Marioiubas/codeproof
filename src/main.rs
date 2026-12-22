@@ -692,19 +692,13 @@ fn main() -> ExitCode {
 fn emit_output(content: String, output_path: Option<&Path>) -> Result<()> {
     match output_path {
         Some(path) => {
-            if let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                fs::create_dir_all(parent)?;
-            }
             // Files never get escape codes unless colour was forced.
             let content = if term::color_enabled() {
                 content
             } else {
                 term::strip_ansi(&content)
             };
-            fs::write(path, content)
-                .with_context(|| format!("Failed to write output file {}", path.display()))?;
+            codeproof::output::write_file(path, content)?;
         }
         None => print!("{}", term::paint(&content)),
     }
@@ -955,6 +949,15 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 }
             };
             emit_output(rendered, output.as_deref())?;
+            let root = codeproof::verifier::resolve_project_root(&path)?;
+            if let Some(note) = codeproof::analyzer::excluded_sources_note(&root, &scan.config)? {
+                eprintln!("note: {}", term::sanitize(&note));
+            }
+            if scan.files.is_empty() && scan.unanalyzed.is_empty() {
+                eprintln!(
+                    "note: no source file in a supported language was found, so this scan checked nothing"
+                );
+            }
             let has_blocker = scan.findings.iter().any(|f| fail_on.blocks(f.severity));
             Ok(if has_blocker {
                 ExitCode::from(1)
@@ -1068,8 +1071,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 cfg.project.test_command.as_deref(),
                 &items,
             );
-            fs::write(&target, starter)
-                .with_context(|| format!("Failed to write {}", target.display()))?;
+            codeproof::output::write_file(&target, starter)?;
             println!(
                 "Created {} ({} requirement(s), test command: {})",
                 target.display(),
@@ -1257,8 +1259,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         target.display()
                     );
                 }
-                fs::write(&target, &toml_out)
-                    .with_context(|| format!("Failed to write {}", target.display()))?;
+                codeproof::output::write_file(&target, &toml_out)?;
                 println!(
                     "Wrote {} ({} requirement(s))",
                     target.display(),

@@ -635,8 +635,7 @@ pub fn load_lock(root: &Path) -> Result<Lock> {
 
 fn save_lock(root: &Path, lock: &Lock) -> Result<()> {
     let p = root.join(LOCK_FILE);
-    std::fs::write(&p, format!("{}\n", serde_json::to_string_pretty(lock)?))
-        .with_context(|| format!("Failed to write {}", p.display()))
+    crate::output::write_file(&p, format!("{}\n", serde_json::to_string_pretty(lock)?))
 }
 
 pub fn pack_dir(root: &Path, name: &str, version: &str) -> PathBuf {
@@ -704,6 +703,9 @@ pub fn install(
     }
 
     let dir = pack_dir(root, &m.name, &m.version);
+    // A committed link would send the pack's files, and the removal below,
+    // to a place the repository chose.
+    crate::output::refuse_planted_links(&dir.join(".bundle.cpack.json"))?;
     if dir.exists() {
         std::fs::remove_dir_all(&dir)
             .with_context(|| format!("Failed to replace {}", dir.display()))?;

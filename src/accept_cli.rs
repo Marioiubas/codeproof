@@ -12,6 +12,7 @@ use codeproof::accept::intelos::{self, ExportOptions};
 use codeproof::accept::policy::Policy;
 use codeproof::accept::{fleet, keys, policy_layers, translog};
 use codeproof::api::{self, ApiConfig};
+use codeproof::output::write_file;
 use codeproof::paths::PathExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -103,7 +104,9 @@ pub struct GateArgs {
     /// Base ref of the change; changed files are checked against [protect]
     #[arg(long, conflicts_with = "changed_files")]
     pub diff: Option<String>,
-    /// File listing changed repository paths, one per line
+    /// File listing changed repository paths, one per line or separated by
+    /// NUL: write it with `git diff --name-only --no-renames -z BASE`, since
+    /// without `--no-renames` git leaves out the old name of a renamed file
     #[arg(long)]
     pub changed_files: Option<PathBuf>,
     /// Signed approval for protected-path changes (from `codeproof approve`)
@@ -309,14 +312,7 @@ pub struct ApiArgs {
 
 fn write_or_print(content: &str, output: Option<&Path>) -> Result<()> {
     match output {
-        Some(p) => {
-            if let Some(parent) = p.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(p, content).with_context(|| format!("Failed to write {}", p.display()))
-        }
+        Some(p) => write_file(p, content),
         None => {
             print!("{content}");
             Ok(())
@@ -330,38 +326,18 @@ pub fn run_evidence(a: EvidenceArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The policy file's path inside `repo` (`None` when it lies outside), so
-/// that changing it counts as a protected change.
-///
-/// A symbolic link inside the repository is refused: the gate would read
-/// and protect the link's target while the change only replaces the link
-/// (1.0.0-rc.2 audit).
-fn policy_repo_path(repo: &Path, policy: &Path) -> Result<Option<String>> {
-    let (Ok(repo), Ok(file)) = (repo.canonical(), policy.canonical()) else {
-        return Ok(None);
-    };
-    let absolute = std::path::absolute(policy)?;
-    let mut walked = PathBuf::new();
-    for part in absolute.components() {
-        walked.push(part);
-        let is_link = fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link
-            && walked
-                .parent()
-                .and_then(|p| p.canonical().ok())
-                .is_some_and(|p| p.starts_with(&repo))
-        {
-            anyhow::bail!(
-                "the policy {} is reached through the symbolic link {} inside the repository, which a change could redirect; pass the real file",
-                policy.display(),
-                walked.display()
-            );
+/// Protects the base policy files kept in the repository, and their
+/// signatures, as the policy file itself is: a change could otherwise put
+/// another signed layer in the place of one (1.0.0-rc.3 audit).
+fn protect_layer_files(policy: &mut Policy, repo: &Path, layers: &[PathBuf]) -> Result<()> {
+    for layer in layers {
+        if let Some(rel) = gate::policy_repo_path(repo, layer)? {
+            let pattern = globset::escape(&rel);
+            policy.protect.paths.push(format!("{pattern}.att.json"));
+            policy.protect.paths.push(pattern);
         }
     }
-    Ok(file
-        .strip_prefix(&repo)
-        .ok()
-        .map(|p| p.to_string_lossy().replace('\\', "/")))
+    Ok(())
 }
 
 /// Refuses an approver key that is also the gate's signing key: the gate
@@ -483,8 +459,14 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         }
     }
     refuse_self_approval(a.approver_key.as_deref(), a.sign_key.as_deref())?;
+    let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let mut policy = Policy::load(&a.policy)?;
     let mut layer_refs = Vec::new();
+    // A layer the log's decisions used and this run was not given: its
+    // floor cannot be checked, since a layer is known by its name.
+    let logged_layers: std::collections::BTreeSet<String> =
+        logged_serial.keys().map(|(n, _)| n.clone()).collect();
+    let mut missing_layers: Vec<String> = Vec::new();
     if !a.base_policies.is_empty() {
         if a.layer_key.is_none() && a.layer_keys.is_empty() {
             anyhow::bail!("--base-policy needs --layer-key or --layer-key-for NAME=PATH");
@@ -502,6 +484,11 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         )?;
         policy.policy = merged;
         layer_refs = refs;
+        missing_layers = logged_layers
+            .into_iter()
+            .filter(|n| !layer_refs.iter().any(|l| l.name == *n))
+            .collect();
+        protect_layer_files(&mut policy.policy, &repo_top, &a.base_policies)?;
     } else if !a.layer_keys.is_empty() || !a.min_layer_versions.is_empty() {
         anyhow::bail!("--layer-key-for and --min-layer-version apply to --base-policy layers");
     }
@@ -520,18 +507,11 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         reports.push(report);
         evidence.push(integrity);
     }
-    let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let changed_paths = match (&a.diff, &a.changed_files) {
         (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
-        (None, Some(f)) => Some(
-            fs::read_to_string(f)
-                .with_context(|| format!("Failed to read {}", f.display()))?
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect(),
-        ),
+        (None, Some(f)) => Some(gate::parse_changed_files(
+            &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
+        )),
         (None, None) => None,
     };
     let changed_submodules = match &a.diff {
@@ -549,7 +529,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             expected_policy_digest: a.policy_digest.clone(),
             changed_paths,
             changed_submodules,
-            policy_repo_path: policy_repo_path(&repo_top, &a.policy)?,
+            policy_repo_path: gate::policy_repo_path(&repo_top, &a.policy)?,
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             approval,
             approver_key: a.approver_key.clone(),
@@ -559,6 +539,11 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             strict: a.strict,
         },
     )?;
+    for name in &missing_layers {
+        decision.warnings.push(format!(
+            "policy layer `{name}` was used by earlier decisions in the log and is not among the layers of this one (--min-layer-version {name}=SERIAL requires it)"
+        ));
+    }
     if !layer_refs.is_empty() {
         decision.policy.layers = layer_refs;
         decision.seal()?;
@@ -609,9 +594,10 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
     }
     let changed = changed_paths_since(&a.repo, &a.diff)?;
     let root = gate::repo_toplevel(&a.repo)?;
+    protect_layer_files(&mut policy.policy, &root, &a.base_policies)?;
     let hits = gate::protected_hits(
         &policy.policy.protect.paths,
-        policy_repo_path(&root, &a.policy)?.as_deref(),
+        gate::policy_repo_path(&root, &a.policy)?.as_deref(),
         Some(&root),
         &changed,
         &gate::changed_submodules_since(&a.repo, &a.diff)?,
@@ -1315,6 +1301,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Model(a) => {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
+            a.scorer.check(&ds)?;
             let preds_out = || {
                 a.output
                     .as_deref()
@@ -1412,6 +1399,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Compare(a) => {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
+            a.scorer.check(&ds)?;
             let cand = model::load_predictions(&a.predictions)?;
             let base = model::load_predictions(&a.baseline)?;
             let report = model::compare_models(
@@ -1462,6 +1450,13 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Trials(a) => {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
+            a.scorer.check(&ds)?;
+            let mut files = std::collections::BTreeSet::new();
+            for p in &a.predictions {
+                if !files.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())) {
+                    anyhow::bail!("{} is given twice: one file is one trial", p.display());
+                }
+            }
             let trials = a
                 .predictions
                 .iter()
@@ -1513,8 +1508,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 text.push_str(&serde_json::to_string(c)?);
                 text.push('\n');
             }
-            fs::write(&a.output, text)
-                .with_context(|| format!("Failed to write {}", a.output.display()))?;
+            write_file(&a.output, text)?;
             eprintln!(
                 "{} candidate(s) from {} failing and {} near-miss item(s) ({} with nothing to perturb) in {}; all are pending_review",
                 g.candidates.len(),
@@ -1601,7 +1595,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     text.push_str(&serde_json::to_string(item)?);
                     text.push('\n');
                 }
-                fs::write(q, text).with_context(|| format!("Failed to write {}", q.display()))?;
+                write_file(q, text)?;
                 eprintln!(
                     "review queue: {} item(s) in {}",
                     out.queue.len(),
@@ -1732,8 +1726,7 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
                 out.push('\n');
             }
             match &o.output {
-                Some(p) => std::fs::write(p, out)
-                    .with_context(|| format!("Failed to write {}", p.display()))?,
+                Some(p) => write_file(p, out)?,
                 None => print!("{out}"),
             }
             eprintln!(
@@ -1942,8 +1935,7 @@ pub fn run_golden(cmd: GoldenCommand) -> Result<ExitCode> {
         GoldenCommand::Lock { lock, name, files } => {
             let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             let l = golden::lock(&lock, &name, &refs)?;
-            fs::write(&lock, format!("{}\n", serde_json::to_string_pretty(&l)?))
-                .with_context(|| format!("Failed to write {}", lock.display()))?;
+            write_file(&lock, format!("{}\n", serde_json::to_string_pretty(&l)?))?;
             eprintln!(
                 "locked {} file(s) in {}; add it and the files to the policy's [protect].paths",
                 l.files.len(),
@@ -2120,8 +2112,7 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
         } => {
             let att = attest::sign(&file, &purpose, &key, signer)?;
             let out = output.unwrap_or_else(|| default_att(&file));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))
-                .with_context(|| format!("Failed to write {}", out.display()))?;
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))?;
             eprintln!(
                 "attested {} ({}) for {purpose} with key {} in {}",
                 file.display(),
@@ -2147,8 +2138,7 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
             )?;
             let env = attest::sign_dsse(&st, &key)?;
             let out = output.unwrap_or_else(|| default_intoto(&report));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&env)?))
-                .with_context(|| format!("Failed to write {}", out.display()))?;
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&env)?))?;
             eprintln!(
                 "signed eval-run statement for {} with key {} in {}",
                 report.display(),
@@ -2337,8 +2327,7 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
         PackCommand::Build { dir, output } => {
             let b = pack::build(&dir)?;
             let out = output.unwrap_or_else(|| PathBuf::from(pack::bundle_file_name(&b)));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&b)?))
-                .with_context(|| format!("Failed to write {}", out.display()))?;
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&b)?))?;
             eprintln!(
                 "built {} {} ({} file(s), {}) in {}; sign it with `codeproof pack sign`",
                 b.manifest.pack.name,
@@ -2360,7 +2349,7 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
             )?;
             let att = attest::sign(&bundle, pack::PURPOSE, &key, publisher)?;
             let out = pack::att_path(&bundle);
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))?;
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))?;
             eprintln!(
                 "signed {} with key {} in {}",
                 bundle.display(),
@@ -2372,7 +2361,7 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
         PackCommand::Index { dir, name, output } => {
             let idx = pack::index(&dir, name)?;
             let out = output.unwrap_or_else(|| dir.join("index.json"));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&idx)?))?;
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&idx)?))?;
             eprintln!("indexed {} pack(s) in {}", idx.packs.len(), out.display());
             Ok(ExitCode::SUCCESS)
         }

@@ -315,3 +315,98 @@ fn bundle_digest_matches_sha256sum_format() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&sh.stdout).trim(), ours);
 }
+
+/// Runs the tests of a repository whose failing test the attributes try to
+/// keep out of the export.
+// @req(CP-72)
+#[test]
+#[cfg(unix)]
+fn attributes_cannot_keep_a_file_from_the_worker() {
+    let f = fixture();
+    let command = &["--command", "for t in t/*.sh; do sh $t || exit 1; done"];
+    std::fs::create_dir(f.repo.join("t")).unwrap();
+    std::fs::write(f.repo.join("t/a.sh"), "exit 0\n").unwrap();
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-qm", "a"]);
+    assert_eq!(remote(&f, "ok", command).0, 0);
+    std::fs::write(f.repo.join("t/b.sh"), "exit 1\n").unwrap();
+    std::fs::write(f.repo.join(".gitattributes"), "t/b.sh export-ignore\n").unwrap();
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-qm", "b"]);
+    let (code, r, err) = remote(&f, "ok", command);
+    assert_eq!(code, 1, "{r} {err}");
+
+    // `export-subst` would rewrite this file on the way.
+    std::fs::write(f.repo.join("t/b.sh"), "grep -q Format v.txt\n").unwrap();
+    std::fs::write(f.repo.join("v.txt"), "$Format:%H$\n").unwrap();
+    std::fs::write(f.repo.join(".gitattributes"), "v.txt export-subst\n").unwrap();
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-qm", "c"]);
+    let (code, r, err) = remote(&f, "ok", command);
+    assert_eq!(code, 0, "{r} {err}");
+}
+
+// @req(CP-72)
+#[test]
+#[cfg(unix)]
+fn a_project_in_a_subdirectory_is_sent_from_there() {
+    let mut f = fixture();
+    let sub = f.repo.join("app");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("only-here.txt"), "x").unwrap();
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-qm", "app"]);
+    f.repo = sub;
+    let command = &["--command", "test -f only-here.txt && test ! -e lib.txt"];
+    let (code, r, err) = remote(&f, "ok", command);
+    assert_eq!(code, 0, "{r} {err}");
+}
+
+// @req(CP-72)
+#[test]
+#[cfg(unix)]
+fn submodules_are_sent_and_a_missing_one_is_an_error() {
+    let f = fixture();
+    let lib = f._dir.path().join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    std::fs::write(lib.join("dep.txt"), "one\n").unwrap();
+    git(&lib, &["init", "-q"]);
+    git(&lib, &["add", "."]);
+    git(&lib, &["commit", "-qm", "one"]);
+    let lib = lib.to_str().unwrap();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        lib,
+        "dep",
+    ];
+    git(&f.repo, &add);
+    git(&f.repo, &["commit", "-qm", "dep"]);
+    // What the commit names, not what the work tree has.
+    std::fs::write(f.repo.join("dep/dep.txt"), "edited\n").unwrap();
+    let command = &["--command", "grep -q one dep/dep.txt"];
+    let (code, r, err) = remote(&f, "ok", command);
+    assert_eq!(code, 0, "{r} {err}");
+
+    std::fs::remove_dir_all(f.repo.join("dep")).unwrap();
+    std::fs::create_dir(f.repo.join("dep")).unwrap();
+    let (code, _, err) = remote(&f, "ok", command);
+    assert_eq!(code, 2);
+    assert!(err.contains("submodule dep is not checked out"), "{err}");
+}
+
+// @req(CP-72)
+#[test]
+#[cfg(unix)]
+fn a_run_without_tests_on_the_worker_is_inconclusive() {
+    let f = fixture();
+    let (code, r, _) = remote(&f, "ok", &["--command", "echo 'collected 0 items'"]);
+    assert_eq!(
+        (code, &check(&r)["verdict"]),
+        (3, &"inconclusive".into()),
+        "{r}"
+    );
+}

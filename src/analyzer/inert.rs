@@ -4,7 +4,7 @@
 //! Written in code that never runs, or where its failure is caught and
 //! dropped, it checks nothing, so the analyzers of every language withhold
 //! the credit for it ([`Inert::covers`]) and a test holding no other
-//! assertion is CP003. Four shapes are recognised, each read from the
+//! assertion is CP003. Five shapes are recognised, each read from the
 //! syntax alone:
 //!
 //! - after an unconditional `return` (Ruby `next`), or an unconditional
@@ -16,7 +16,14 @@
 //!   but log it, and leaves no result behind (`contextlib.suppress`, a
 //!   dropped `catch_unwind` or `runCatching`, and `.catch(() => {})`
 //!   likewise);
-//! - in a function or closure declared in the test and never named again.
+//! - in a function or closure declared in the test and never named again;
+//! - only in code that runs when something threw or returned an error (a
+//!   `catch`, `except` or `rescue`, `.catch(e => …)`, Rust's `if let Err(e)`,
+//!   Go's `if err != nil`): when nothing throws the test passes without it.
+//!   It counts when not throwing fails the test too: `fail()` or a `throw`
+//!   after the call, `expect.assertions(n)`, a `done` called nowhere else.
+//!   A handler that itself fails (`fail("threw")`) checks that nothing
+//!   throws and keeps its credit.
 //!
 //! Anything undecided keeps its credit: a handler that stores the error,
 //! passes it on or returns a value to a caller, a closure passed somewhere, a
@@ -33,7 +40,28 @@ use tree_sitter::Node;
 type Span = (usize, usize);
 
 /// The spans of one test body in which an assertion earns no credit.
-pub(crate) struct Inert(Vec<Span>);
+pub(crate) struct Inert<'s> {
+    source: &'s str,
+    /// Where nothing earns credit.
+    dead: Vec<Span>,
+    /// Handlers whose assertions run only after a failure, outermost only,
+    /// in document order.
+    handlers: Vec<OnFailure<'s>>,
+    /// The words of the test's own parameter list.
+    params: HashSet<&'s str>,
+}
+
+/// Code that runs only when something threw or returned an error.
+struct OnFailure<'s> {
+    span: Span,
+    /// The code that may throw, when it is not simply what comes before.
+    code: Option<Span>,
+    /// The name of the error, when it has one.
+    error: Option<&'s str>,
+    /// How many conditionals and loops enclose it.
+    depth: u16,
+    looped: bool,
+}
 
 fn span(n: Node<'_>) -> Span {
     (n.start_byte(), n.end_byte())
@@ -134,6 +162,115 @@ fn branches<'t>(n: Node<'t>) -> (Option<Node<'t>>, Vec<Node<'t>>) {
         }
     }
     (then, other)
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .filter(|w| !w.is_empty())
+}
+
+/// A statement or call that always fails the test where it runs: `fail()`,
+/// `throw …`, `assert False`, `expect(true).toBe(false)`; or, given the name
+/// of an error that was caught, a claim that there is none.
+fn always_fails(n: Node<'_>, error: Option<&str>, source: &str) -> bool {
+    match n.kind() {
+        "throw_statement" | "throw_expression" | "raise_statement" => return true,
+        "jump_expression" => return node_text(n, source).trim_start().starts_with("throw"),
+        "identifier" => return matches!(node_text(n, source), "raise" | "flunk"),
+        _ => {}
+    }
+    if let Some(f) = callee(n) {
+        let text = tail(f, source);
+        let last = text
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(text)
+            .trim_end_matches('!')
+            .to_ascii_lowercase();
+        if last.starts_with("fail")
+            || matches!(
+                last.as_str(),
+                "flunk"
+                    | "panic"
+                    | "unreachable"
+                    | "todo"
+                    | "unimplemented"
+                    | "raise"
+                    | "iferror"
+                    | "fatal"
+                    | "fatalf"
+            )
+            || (matches!(last.as_str(), "error" | "errorf") && text.starts_with("t."))
+        {
+            return true;
+        }
+    } else if !matches!(n.kind(), "assert_statement" | "assert_macro") {
+        return false;
+    }
+    let text = short(n, source);
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    const FALSE: &[&str] = &[
+        "assertfalse",
+        "assert(false",
+        "assert!(false",
+        "assert.ok(false",
+        "assert.true(false",
+        "assert.istrue(false",
+        "assert.false(true",
+        "assert.isfalse(true",
+        "asserttrue(false",
+        "assertfalse(true",
+        "assert_truefalse",
+        "assert_true(false",
+        "self.asserttrue(false",
+        "self.assertfalse(true",
+        "expect(false).tobe(true",
+        "expect(true).tobe(false",
+        "expect(true).tobefalsy",
+        "expect(false).tobetruthy",
+        "expect(false).toequal(true",
+        "expect(true).toequal(false",
+    ];
+    // `assertFalse(x)` is a check of `x`; `assert False` is not a call.
+    if FALSE.iter().any(|f| compact.starts_with(f))
+        && !(compact.starts_with("assertfalse(") && !compact.starts_with("assertfalse(true"))
+    {
+        return true;
+    }
+    error.is_some_and(|e| words(text).any(|w| w == e))
+        && [
+            "tobenull(",
+            "tobeundefined(",
+            "tobefalsy(",
+            "nottobedefined(",
+            "not.tobedefined(",
+            "not.toexist",
+            "notto.exist",
+            "to.not.exist",
+            "be_nil",
+            "isnone",
+            "assertnull(",
+            "assertisnone(",
+            "assert.null(",
+            "assert.isnull(",
+            "assert_nil",
+            "shouldbenull",
+            "isnull(",
+        ]
+        .iter()
+        .any(|w| compact.contains(w))
+}
+
+/// `if err != nil`: the name it finds an error in.
+fn go_error_check<'s>(cond: Node<'_>, source: &'s str) -> Option<&'s str> {
+    let (l, r) = short(cond, source).split_once("!=")?;
+    let l = l.trim();
+    (r.trim() == "nil" && (l.starts_with("err") || l.ends_with("Err")) && words(l).count() == 1)
+        .then_some(l)
 }
 
 /// A node whose children are statements run in order.
@@ -441,6 +578,41 @@ struct Found<'t> {
     leaves: HashMap<&'t str, Vec<usize>>,
     /// Leaves that only discard a value (`_ = check`).
     discards: Vec<usize>,
+    /// Statements that always fail the test: where, and how many
+    /// conditionals and loops enclose them.
+    fails: Vec<(usize, u16)>,
+    /// Handlers, judged with `fails`.
+    on_failure: Vec<OnFailure<'t>>,
+    /// Go: the branch of an `if` about an error, inside the check that there
+    /// is one, and that check.
+    go_errors: Vec<(Span, OnFailure<'t>)>,
+}
+
+impl OnFailure<'_> {
+    /// True when the test also fails if nothing is thrown, so that the
+    /// handler has to run.
+    fn required(&self, f: &Found<'_>) -> bool {
+        // `fail()` after the call, in the `try` or once it is over.
+        if f.fails.iter().take(4096).any(|&(p, depth)| {
+            depth <= self.depth
+                && (p >= self.span.1
+                    || match self.code {
+                        Some((start, end)) => p >= start && p < end,
+                        None => false,
+                    })
+        }) {
+            return true;
+        }
+        // `done()` or `resolve()` only here: otherwise the test times out.
+        ["done", "resolve", "cb", "next"].iter().any(|name| {
+            f.leaves.get(name).is_some_and(|at| {
+                let inside = |p: &&usize| **p >= self.span.0 && **p < self.span.1;
+                let within = at.iter().filter(inside).count();
+                // Its declaration is the one other place.
+                within > 0 && at.len() - within == 1
+            })
+        })
+    }
 }
 
 /// Code whose failure a handler receives, and drops if nothing it does says
@@ -500,11 +672,92 @@ struct At {
     logged: bool,
     /// In a function or closure declared in the body.
     nested: bool,
+    /// How many conditionals, loops and handlers enclose it.
+    depth: u16,
+    looped: bool,
+    /// In a loop that only an exception or a `break` ends.
+    endless: bool,
 }
 
-impl Inert {
+const LOOPS: &[&str] = &[
+    "for_statement",
+    "for_in_statement",
+    "for_expression",
+    "enhanced_for_statement",
+    "foreach_statement",
+    "for_each_statement",
+    "for",
+    "while_statement",
+    "while_expression",
+    "while",
+    "until",
+    "do_statement",
+    "loop_expression",
+];
+
+const HANDLERS: &[&str] = &[
+    "except_clause",
+    "except_group_clause",
+    "catch_clause",
+    "catch_block",
+    "rescue",
+];
+
+/// True when a test that makes no assertion fails, or generates its own
+/// inputs so that some of them throw: a handler's assertions then count.
+fn runs_handlers(body: Node<'_>, source: &str, family: Family) -> bool {
+    let text = node_text(body, source);
+    if family == Family::JavaScript {
+        let first = body
+            .child_by_field_name("parameters")
+            .and_then(|p| p.named_child(0))
+            .or_else(|| body.child_by_field_name("parameter"));
+        return [
+            "expect.assertions(",
+            "assert.expect(",
+            ".plan(",
+            "fc.property(",
+            "fc.asyncProperty(",
+        ]
+        .iter()
+        .any(|c| text.contains(c))
+            || source.contains("expect.hasAssertions(")
+            // QUnit and AVA fail a test that asserts nothing.
+            || first.is_some_and(|p| {
+                words(short(p, source)).next() == Some("assert")
+            })
+            || ["\"ava\"", "'ava'"].iter().any(|m| source.contains(m));
+    }
+    let Some(function) = body.parent() else {
+        return false;
+    };
+    let whole = function
+        .parent()
+        .filter(|p| p.kind() == "decorated_definition")
+        .unwrap_or(function);
+    let head = source
+        .get(whole.start_byte()..body.start_byte())
+        .unwrap_or("");
+    if family == Family::Rust {
+        // `#[quickcheck]`, `#[rstest]`: the inputs are parameters.
+        return function
+            .child_by_field_name("parameters")
+            .is_some_and(|p| p.named_child_count() > 0);
+    }
+    ["@given", "@hypothesis.given", "@Property", "[Property"]
+        .iter()
+        .any(|a| head.contains(a))
+        || (family == Family::Go && text.contains(".Fuzz("))
+}
+
+impl<'s> Inert<'s> {
     /// Reads a test body (or, for JavaScript, the test's callback).
-    pub(crate) fn of(body: Node<'_>, source: &str, family: Family, helpers: &FileHelpers) -> Self {
+    pub(crate) fn of(
+        body: Node<'s>,
+        source: &'s str,
+        family: Family,
+        helpers: &FileHelpers,
+    ) -> Self {
         // `t.skip()` ends only the subtest, or nothing, under node:test,
         // tape, tap and AVA.
         let context = (family == Family::JavaScript && !helpers.skip_returns)
@@ -534,6 +787,9 @@ impl Inert {
             statement: true,
             logged: false,
             nested: false,
+            depth: 0,
+            looped: false,
+            endless: false,
         };
         preorder_with(body, top, |n, at: &At| {
             if n.child_count() == 0 {
@@ -547,13 +803,27 @@ impl Inert {
                 if r.reports_failure(n) {
                     f.reports.push(n.start_byte());
                 }
+                if family == Family::Ruby && always_fails(n, None, source) {
+                    f.fails.push((n.start_byte(), at.depth));
+                }
                 return Some(*at);
             }
             if r.reports_failure(n) {
                 f.reports.push(n.start_byte());
             }
+            if always_fails(n, None, source) {
+                f.fails.push((n.start_byte(), at.depth));
+            }
             read(n, *at, &r, &mut f);
+            on_failure(n, *at, &r, &mut f);
             let kind = n.kind();
+            let looped = LOOPS.contains(&kind) && n.is_named();
+            let conditional = looped
+                || (n.is_named() && IFS.contains(&kind))
+                || HANDLERS.contains(&kind)
+                || kind.contains("switch")
+                || kind.contains("match")
+                || kind.starts_with("when");
             Some(At {
                 in_class: matches!(
                     kind,
@@ -569,6 +839,13 @@ impl Inert {
                 logged: at.logged || r.is_log_call(n),
                 nested: at.nested
                     || (n.id() != body.id() && (is_closure(n, source) || is_function(kind))),
+                depth: at.depth.saturating_add(u16::from(conditional)),
+                looped: at.looped || looped,
+                endless: at.endless
+                    || kind == "loop_expression"
+                    || (looped
+                        && n.child_by_field_name("condition")
+                            .is_some_and(|c| literal_condition(c, source) == Some(true))),
             })
         });
         let dropped: Vec<Span> = f
@@ -577,6 +854,34 @@ impl Inert {
             .filter(|g| !g.may_report(&f))
             .map(|g| g.code)
             .collect();
+        let mut handlers: Vec<OnFailure<'s>> = Vec::new();
+        if !f.on_failure.is_empty() && !runs_handlers(body, source, family) {
+            for (inner, check) in std::mem::take(&mut f.go_errors) {
+                if !check.required(&f) {
+                    f.inert.push(inner);
+                }
+            }
+            let mut found = std::mem::take(&mut f.on_failure);
+            found.retain(|h| !h.required(&f));
+            found.sort_by_key(|h| (h.span.0, std::cmp::Reverse(h.span.1)));
+            for h in found {
+                if handlers.last().is_none_or(|l| h.span.0 >= l.span.1) {
+                    handlers.push(OnFailure {
+                        error: h.error,
+                        ..h
+                    });
+                }
+            }
+        }
+        let params = if handlers.is_empty() {
+            HashSet::new()
+        } else {
+            body.child_by_field_name("parameters")
+                .or_else(|| body.parent()?.child_by_field_name("parameters"))
+                .and_then(|p| source.get(p.byte_range()))
+                .map(|p| words(p).collect())
+                .unwrap_or_default()
+        };
         let Found {
             mut inert,
             declared,
@@ -597,17 +902,45 @@ impl Inert {
                 inert.push(whole);
             }
         }
-        Inert(outermost(inert))
+        Inert {
+            source,
+            dead: outermost(inert),
+            handlers,
+            params,
+        }
     }
 
     /// True when a failure at `n` cannot fail the test.
     pub(crate) fn covers(&self, n: Node<'_>) -> bool {
-        encloses(&self.0, n, false)
+        encloses(&self.dead, n, false)
+    }
+
+    /// True for an assertion that runs only when something threw, in a test
+    /// that passes when nothing does.
+    fn needs_failure(&self, n: Node<'_>) -> bool {
+        let i = self
+            .handlers
+            .partition_point(|h| h.span.0 <= n.start_byte());
+        let Some(h) = i
+            .checked_sub(1)
+            .map(|i| &self.handlers[i])
+            .filter(|h| n.end_byte() <= h.span.1)
+        else {
+            return false;
+        };
+        if always_fails(n, h.error, self.source) {
+            return false;
+        }
+        // `except ValueError: assert not valid`, with `valid` the case's:
+        // it says which cases may throw.
+        let text = node_text(n, self.source);
+        let about_error = h.error.is_some_and(|e| words(text).any(|w| w == e));
+        about_error || !(h.looped || words(text).any(|w| self.params.contains(w)))
     }
 
     /// `count` assertions at `n`, less those that cannot fail the test.
     pub(crate) fn credit(&self, n: Node<'_>, count: usize) -> usize {
-        if count > 0 && self.covers(n) {
+        if count > 0 && (self.covers(n) || self.needs_failure(n)) {
             0
         } else {
             count
@@ -788,6 +1121,145 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     }
     if let Some(name) = declares_function(n, at, r) {
         f.declared.push((name, span(n)));
+    }
+}
+
+/// Notes code that runs only when something threw or returned an error.
+fn on_failure<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
+    let source = r.source;
+    // `while True: try: … except StopIteration: assert …`: it ends so.
+    if at.endless {
+        return;
+    }
+    let mut note = |handler: Node<'t>, code: Option<Span>, error: Option<&'t str>| {
+        f.on_failure.push(OnFailure {
+            span: span(handler),
+            code,
+            error,
+            depth: at.depth,
+            looped: at.looped,
+        });
+    };
+    let error = |handler: Node<'t>| r.caught(handler).map(|e| node_text(e, source));
+    match n.kind() {
+        "try_statement"
+        | "try_with_resources_statement"
+        | "try_expression"
+        | "begin"
+        | "body_statement" => {
+            let parts = named(n);
+            let Some(first) = parts.iter().find(|c| HANDLERS.contains(&c.kind())) else {
+                return;
+            };
+            let code = (n.start_byte(), first.start_byte());
+            for h in parts.iter().filter(|c| HANDLERS.contains(&c.kind())) {
+                note(*h, Some(code), error(*h));
+            }
+        }
+        "call_expression" if r.family == Family::JavaScript => {
+            let Some(m) = n
+                .child_by_field_name("function")
+                .filter(|m| m.kind() == "member_expression")
+            else {
+                return;
+            };
+            let Some(args) = n.child_by_field_name("arguments").map(named) else {
+                return;
+            };
+            let name = m
+                .child_by_field_name("property")
+                .map_or("", |p| node_text(p, source));
+            let handler = match name {
+                "catch" => args.first(),
+                "then" => args.get(1),
+                _ => None,
+            };
+            if let Some(h) = handler.filter(|h| is_closure(**h, source)) {
+                note(*h, Some((n.start_byte(), h.start_byte())), error(*h));
+            }
+        }
+        // `runCatching { … }.onFailure { assertEquals(…, it.message) }`.
+        "call_expression" if r.family == Family::Kotlin => {
+            let Some(f) = callee(n) else { return };
+            if tail(f, source).ends_with(".onFailure")
+                && let Some(h) = named(n).last().filter(|h| h.id() != f.id())
+            {
+                note(*h, Some(span(f)), Some("it"));
+            }
+        }
+        // `if let Err(e) = parse(x) { assert_eq!(…) }`, and nothing else.
+        "if_expression" if r.family == Family::Rust && !at.looped && !at.nested => {
+            let Some(c) = n
+                .child_by_field_name("condition")
+                .filter(|c| c.kind() == "let_condition")
+            else {
+                return;
+            };
+            let (Some(pattern), Some(value)) = (
+                c.child_by_field_name("pattern"),
+                c.child_by_field_name("value"),
+            ) else {
+                return;
+            };
+            let pattern = short(pattern, source);
+            if n.child_by_field_name("alternative").is_none()
+                && (pattern.starts_with("Err(") || pattern.starts_with("Ok("))
+                // Whether a variable is set decides where the test applies.
+                && !node_text(value, source).contains("env::")
+                && let Some(then) = n.child_by_field_name("consequence")
+            {
+                let error = pattern
+                    .split_once('(')
+                    .and_then(|(_, p)| words(p).find(|w| !matches!(*w, "ref" | "mut")));
+                note(then, None, error);
+            }
+        }
+        // `if err != nil { if err.Error() != "bad" { t.Fatal(err) } }`.
+        "if_statement" if r.family == Family::Go && !at.looped => {
+            let Some(name) = n
+                .child_by_field_name("condition")
+                .and_then(|c| go_error_check(c, source))
+            else {
+                return;
+            };
+            let Some(then) = n
+                .child_by_field_name("consequence")
+                .filter(|_| n.child_by_field_name("alternative").is_none())
+            else {
+                return;
+            };
+            note(then, None, Some(name));
+            let handler = OnFailure {
+                span: span(then),
+                code: None,
+                error: Some(name),
+                depth: at.depth,
+                looped: false,
+            };
+            // `t.Fatal` always fails, but here only for some errors.
+            let statements = named(then).into_iter().flat_map(|c| {
+                if is_block(c.kind()) {
+                    named(c)
+                } else {
+                    vec![c]
+                }
+            });
+            for inner in statements.filter(|s| s.kind() == "if_statement") {
+                let about_error = inner
+                    .child_by_field_name("condition")
+                    .is_some_and(|c| words(short(c, source)).any(|w| w == name));
+                if about_error && let Some(b) = inner.child_by_field_name("consequence") {
+                    f.go_errors.push((
+                        span(b),
+                        OnFailure {
+                            span: handler.span,
+                            ..handler
+                        },
+                    ));
+                }
+            }
+        }
+        _ => {}
     }
 }
 

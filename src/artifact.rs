@@ -240,100 +240,119 @@ pub fn build_artifact_manifest_with_isolation(
     }
 }
 
-/// Digest of every input file under `src`: each non-ignored path (honouring
-/// `.gitignore`, skipping `.git/` and the default excludes such as
-/// `target/` and `.codeproof/`) with its content, or its target for a
-/// symlink. Unlike the source tree hash it covers test data, fixtures,
-/// build configuration and every other file the tests could read; it is the
-/// same set the mutation sandbox copies.
-pub fn input_tree_digest(src: &Path) -> Result<String> {
-    use ignore::WalkBuilder;
-    use std::collections::BTreeSet;
+/// The files of the project at `src` that its tests may read, relative to
+/// it: everything git tracks, and everything else that no ignore pattern
+/// and no built-in exclude covers (`target/`, caches). `.git/` and
+/// `.codeproof/` are left out even when tracked: CodeProof writes there.
+///
+/// Names are kept as they are. A lossy copy of a name that is not UTF-8
+/// names no file, so the file's content would go unread (1.0.0-rc.3 audit).
+pub fn project_files(src: &Path) -> Result<Vec<PathBuf>> {
+    use std::collections::{BTreeMap, BTreeSet};
     let excludes = crate::analyzer::build_exclude_globset(&crate::config::default_excludes())?;
-    // The union of what the mutation sandbox copies (the walker) and, inside
-    // a git work tree, every tracked or unignored file git lists. A file git
-    // tracks is an input even when a `.gitignore` or `.ignore` pattern
-    // matches it.
-    let mut paths: BTreeSet<String> = BTreeSet::new();
-    let walker = WalkBuilder::new(src)
+    // Keyed by the bytes of the `/`-separated name: the digest's order.
+    let mut paths: BTreeMap<Vec<u8>, PathBuf> = BTreeMap::new();
+    let walker = ignore::WalkBuilder::new(src)
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
         .build();
     for entry in walker.flatten() {
-        let path = entry.path();
-        if path == src {
-            continue;
-        }
         if entry
             .file_type()
             .is_some_and(|t| t.is_file() || t.is_symlink())
+            && let Ok(rel) = entry.path().strip_prefix(src)
+            && !rel.as_os_str().is_empty()
         {
-            paths.insert(
-                path.strip_prefix(src)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
+            paths.insert(slash_bytes(rel), rel.to_path_buf());
         }
     }
-    let on_disk = paths.clone();
-    if let Ok(o) = crate::git::hardened_git(src)
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .output()
-        && o.status.success()
-    {
-        for p in String::from_utf8_lossy(&o.stdout).split('\0') {
-            if !p.is_empty() {
-                paths.insert(p.to_string());
-            }
-        }
+    let on_disk: BTreeSet<String> = utf8_names(&paths);
+    for rel in crate::git::unignored_files(src) {
+        paths.insert(slash_bytes(&rel), rel);
+    }
+    let mut tracked = std::collections::HashSet::new();
+    for rel in crate::git::tracked_files(src).files() {
+        tracked.insert(slash_bytes(rel));
+        paths.insert(slash_bytes(rel), rel.clone());
     }
     // On a case-insensitive filesystem git can list `A.rs` and `a.rs` while
     // only one is on disk, and both names would read that one file: keep
     // the spelling on disk, so the file is hashed once.
-    let paths = if crate::paths::CASE_INSENSITIVE_DEFAULT_FS {
-        crate::paths::resolve_case_collisions(&paths, &on_disk)
+    if crate::paths::CASE_INSENSITIVE_DEFAULT_FS {
+        let kept = crate::paths::resolve_case_collisions(&utf8_names(&paths), &on_disk);
+        paths.retain(|k, _| std::str::from_utf8(k).map_or(true, |k| kept.contains(k)));
+    }
+    paths.retain(|key, rel| {
+        let own = rel
+            .components()
+            .any(|c| c.as_os_str() == ".codeproof" || c.as_os_str() == ".git");
+        let covered = excludes.is_match(String::from_utf8_lossy(key).as_ref());
+        !(covered && (own || !tracked.contains(key)))
+    });
+    Ok(paths.into_values().collect())
+}
+
+/// `rel` with `/` between its parts, as bytes that keep every name apart.
+fn slash_bytes(rel: &Path) -> Vec<u8> {
+    let bytes = rel.as_os_str().as_encoded_bytes();
+    if cfg!(windows) {
+        let slash = |b: &u8| if *b == b'\\' { b'/' } else { *b };
+        bytes.iter().map(slash).collect()
     } else {
-        paths
-    };
+        bytes.to_vec()
+    }
+}
+
+fn utf8_names(
+    paths: &std::collections::BTreeMap<Vec<u8>, PathBuf>,
+) -> std::collections::BTreeSet<String> {
+    paths
+        .keys()
+        .filter_map(|k| String::from_utf8(k.clone()).ok())
+        .collect()
+}
+
+/// Digest of every file in [`project_files`] with its content, or its
+/// target for a symlink. Unlike the source tree hash it covers test data,
+/// fixtures, build configuration and every other file the tests could read;
+/// it is the same set the mutation sandbox copies.
+pub fn input_tree_digest(src: &Path) -> Result<String> {
     let mut h = Sha256::new();
-    for rel in paths {
-        if rel.starts_with(".git/") || rel == ".git" || excludes.is_match(&rel) {
-            continue;
-        }
+    for rel in project_files(src)? {
         let path = src.join(&rel);
-        let (key, value) = match fs::symlink_metadata(&path) {
+        let (kind, value) = match fs::symlink_metadata(&path) {
+            // Windows spells a link target with `\`; the digest uses `/`
+            // so the same tree hashes the same on every platform.
             Ok(m) if m.file_type().is_symlink() => {
                 let target = fs::read_link(&path).unwrap_or_default();
-                // Windows spells a link target with `\`; the digest uses `/`
-                // so the same tree hashes the same on every platform.
                 let target = if cfg!(windows) {
-                    crate::paths::to_slash(&target)
+                    crate::paths::to_slash(&target).into_bytes()
                 } else {
-                    target.to_string_lossy().into_owned()
+                    slash_bytes(&target)
                 };
-                (format!("L:{rel}"), target.into_bytes())
+                (b"L:", target)
             }
             Ok(m) if m.is_file() => {
-                let mut fh = Sha256::new();
-                // A reserved device name reads as empty, like an unreadable file.
-                fh.update(crate::paths::read(&path).unwrap_or_default());
-                (format!("F:{rel}"), fh.finalize().to_vec())
+                // A reserved device name reads as empty.
+                if crate::paths::is_reserved_on_this_platform(&path) {
+                    (b"F:", Sha256::digest(b"").to_vec())
+                } else {
+                    match crate::paths::read(&path) {
+                        Ok(bytes) => (b"F:", Sha256::digest(bytes).to_vec()),
+                        // Not the same as an empty file.
+                        Err(_) => (b"U:", Vec::new()),
+                    }
+                }
             }
             // Submodule work trees and other directories are not files.
             Ok(_) => continue,
             // Tracked but deleted from the work tree.
-            Err(_) => (format!("D:{rel}"), Vec::new()),
+            Err(_) => (b"D:", Vec::new()),
         };
-        h.update(key.as_bytes());
+        h.update(kind);
+        h.update(slash_bytes(&rel));
         h.update([0u8]);
         h.update(&value);
         h.update([0u8]);
@@ -546,6 +565,7 @@ pub fn seal_report(report: &mut VerificationReport) -> Result<()> {
 /// Atomically writes `.codeproof/report.json` inside `root` and returns the written file path.
 pub fn write_report_artifact(root: &Path, report: &VerificationReport) -> Result<PathBuf> {
     let dir = root.join(".codeproof");
+    crate::output::refuse_planted_links(&dir.join("report.json"))?;
     fs::create_dir_all(&dir)
         .with_context(|| format!("Failed to create artifact directory {}", dir.display()))?;
     let path = dir.join("report.json");

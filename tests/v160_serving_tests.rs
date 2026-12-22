@@ -495,3 +495,37 @@ fn http_api_tokens_and_root_confine_what_a_client_can_reach() {
     assert!(!st.status.success());
     assert!(String::from_utf8_lossy(&st.stderr).contains("shorter than 16"));
 }
+
+/// Params, or a whole request, sent as a list: serde reads the items as the
+/// fields in order, which the check of the paths once let through.
+// @req(CP-72)
+#[test]
+fn list_requests_do_not_escape_the_root() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("app.py"), "x = 1\n").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.py"), "x = 1\n").unwrap();
+    let cfg = HttpConfig {
+        root: Some(root.path().to_path_buf()),
+        ..HttpConfig::default()
+    };
+    let (addr, h) = start(cfg, 3);
+    let host = "127.0.0.1";
+    let (st, v) = post(
+        &addr,
+        host,
+        "",
+        &json!({"id": 1, "method": "scan", "params": {"path": "."}}).to_string(),
+    );
+    assert!(st == 200 && v["ok"] == true, "{st} {v}");
+    let at = outside.path().to_str().unwrap();
+    for body in [
+        json!({"id": 1, "method": "scan", "params": [at]}),
+        json!([1, "scan", [at]]),
+    ] {
+        let (st, v) = post(&addr, host, "", &body.to_string());
+        assert!(st >= 400 && v["ok"] != true, "{body}: {st} {v}");
+        assert!(!v.to_string().contains("secret"), "{v}");
+    }
+    h.join().unwrap();
+}
