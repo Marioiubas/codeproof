@@ -409,6 +409,7 @@ fn tests_lost_to_syntax_errors(
     language: Language,
     root: tree_sitter::Node<'_>,
     source: &str,
+    found: &[crate::model::TestCase],
 ) -> Option<String> {
     let markers: &[&str] = match language {
         Language::Java | Language::Kotlin => &[
@@ -417,21 +418,57 @@ fn tests_lost_to_syntax_errors(
             "@RepeatedTest",
             "@TestFactory",
         ],
-        Language::CSharp => &["[Test", "[Fact", "[Theory", "[DataTestMethod"],
+        Language::CSharp => &[
+            "[Test",
+            "[TestMethod",
+            "[TestCase",
+            "[TestCaseSource",
+            "[DataTestMethod",
+            "[Fact",
+            "[Theory",
+        ],
         _ => return None,
     };
     if !root.has_error() {
         return None;
     }
+    // `@Test`, not `@TestInstance`: the whole name.
+    let marks = |line: &str| {
+        markers.iter().any(|m| {
+            line.match_indices(m).any(|(at, _)| {
+                !line[at + m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            })
+        })
+    };
+    let marked: Vec<usize> = source
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| marks(l))
+        .map(|(i, _)| i + 1)
+        .collect();
+    // A marker whose test was read all the same: the test starts on its
+    // line, or below it and before the next marker.
+    let lost = |line: usize| {
+        let next = marked.iter().find(|&&m| m > line).copied();
+        !found
+            .iter()
+            .any(|t| t.line >= line && next.is_none_or(|m| t.line < m))
+    };
     let mut line = None;
     crate::walk::preorder(root, |n, _| {
         if n.is_error() {
-            let text = node_text(n, source);
-            if let Some(at) = markers.iter().filter_map(|m| text.find(m)).min() {
-                line = Some(n.start_position().row + 1 + text[..at].matches('\n').count());
-                return crate::walk::Visit::Stop;
-            }
-            return crate::walk::Visit::Skip;
+            let (first, last) = (n.start_position().row + 1, n.end_position().row + 1);
+            let from = marked.partition_point(|&m| m < first);
+            line = marked[from..]
+                .iter()
+                .take_while(|&&m| m <= last)
+                .copied()
+                .find(|&m| lost(m));
+            return if line.is_some() {
+                crate::walk::Visit::Stop
+            } else {
+                crate::walk::Visit::Skip
+            };
         }
         if n.has_error() {
             crate::walk::Visit::Descend
@@ -1480,8 +1517,6 @@ fn analyze_source_with_helpers(
     };
 
     let root = tree.root_node();
-    // What was read is still reported; what was lost makes the file partial.
-    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source);
     match language {
         Language::Rust => {
             rust::analyze(root, source, rel_path, is_test_file, package, &mut analysis);
@@ -1553,6 +1588,8 @@ fn analyze_source_with_helpers(
             );
         }
     }
+    // What was read is still reported; what was lost makes the file partial.
+    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests);
 
     if !is_test_file {
         detect_hardcoded_secrets(source, rel_path, &mut analysis);

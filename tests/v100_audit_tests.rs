@@ -374,7 +374,7 @@ fn the_action_fails_a_verify_run_that_could_not_analyse_a_file() {
     // The verify branch sets the output only when the report names an
     // unanalysed file.
     let yml = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("action.yml")).unwrap();
-    assert!(yml.contains("grep -q ': not analysed: ' \"$out/report.json\""));
+    assert!(yml.contains("grep -Eq ': not analysed: |\"unanalysed\": [1-9]' \"$out/report.json\""));
     assert!(yml.contains("UNANALYSED: ${{ steps.run.outputs.unanalysed }}"));
 }
 

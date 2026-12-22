@@ -18,8 +18,11 @@ codeproof api flag --token-env
 codeproof api flag --workers
 codeproof approve command
 codeproof approve flag --approved-by
+codeproof approve flag --base-policy
 codeproof approve flag --color
 codeproof approve flag --diff
+codeproof approve flag --layer-key
+codeproof approve flag --layer-key-for
 codeproof approve flag --otel-file
 codeproof approve flag --output
 codeproof approve flag --policy

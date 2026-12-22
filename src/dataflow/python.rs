@@ -22,7 +22,10 @@ pub fn analyze_python_dataflow_with_package(
     out: &mut FileAnalysis,
 ) {
     let mut imports = collect_python_imports(root, source);
-    imports.helpers = Some(helpers::python_file_helpers(root, source).with_package(package));
+    let mut h = helpers::python_file_helpers(root, source).with_package(package);
+    h.imported_asserting
+        .extend(helpers::python_testing_imports(root, source));
+    imports.helpers = Some(h);
     visit_python_tests(root, source, file, &imports, out);
 }
 

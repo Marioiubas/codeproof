@@ -400,12 +400,14 @@ impl Inert {
             family,
             helpers,
             context,
-            records_failures: family == Family::CSharp && source.contains("NUnit.Framework"),
+            records_failures: helpers.records_failures,
         };
         let mut f = Found::default();
         let top = At {
             in_class: false,
-            decorated: false,
+            // `it("adds", checkAdd)`: the body itself is what runs, though
+            // nothing in it names it.
+            decorated: true,
             statement: true,
         };
         preorder_with(body, top, |n, at: &At| {

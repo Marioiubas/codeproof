@@ -15,6 +15,8 @@ pub fn analyze(
 ) {
     use crate::dataflow::helpers as hp;
     let mut h = hp::python_file_helpers(root, source).with_package(package);
+    h.imported_asserting
+        .extend(hp::python_testing_imports(root, source));
     // Overrides within this file (the package index has the rest).
     h.overridden
         .extend(hp::python_overridden(&hp::python_classes(root, source)));

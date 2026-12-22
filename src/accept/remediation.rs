@@ -265,7 +265,7 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     let same_sources = digests(o) == digests(f);
     // Leaving a report out changes the set of sources without adding any
     // evidence: that is how a failing check disappears (1.0.0-rc.2 audit).
-    let nothing_new = digests(f).is_subset(&digests(o));
+    let nothing_new = !f.sources.is_empty() && digests(f).is_subset(&digests(o));
     let fewer = f.sources.len() < o.sources.len();
     // Checks the original's unmet rules read and the fresh decision never
     // saw. Per-finding checks are named after the finding, so a fixed one is

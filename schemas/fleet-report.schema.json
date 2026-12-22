@@ -163,7 +163,7 @@
         "minimum": 0,
         "type": "integer"
       },
-      "description": "Repositories by latest verdict (`pass`, `fail`, `inconclusive`, `info`).",
+      "description": "Repositories by latest verdict (`pass`, `fail`, `inconclusive`,\n`info`). A latest pass beside files that could not be read counts as\n`inconclusive`: one of them may be newer.",
       "type": "object"
     }
   },

@@ -120,6 +120,10 @@ pub struct FileHelpers {
     /// rather than guessed from the file alone. Per file.
     #[serde(default)]
     pub production_indexed: bool,
+    /// C#: the file uses NUnit, which records a failed assertion as it
+    /// throws, so catching the exception does not save the test. Per file.
+    #[serde(default)]
+    pub records_failures: bool,
 }
 
 impl FileHelpers {
@@ -1322,9 +1326,9 @@ pub fn python_call_asserts(call_text: &str) -> bool {
 pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers {
         foreign: python_stdlib_bindings(root, source),
-        imported_asserting: python_testing_imports(root, source),
         ..FileHelpers::default()
     };
+    let imported = python_testing_imports(root, source);
     let fam = crate::walk::Links::new(root);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -1358,6 +1362,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                 asserts = true;
                             }
                             if let Some(f) = c.child_by_field_name("function") {
+                                asserts |= imported.contains(node_text(f, source).trim());
                                 callees.insert(base_name(node_text(f, source)).to_string());
                                 sites.insert(as_written(node_text(f, source)));
                             }
@@ -1444,7 +1449,7 @@ fn python_returns(body: Node<'_>, source: &str) -> PyReturns {
 /// Assertions a file imports by name from a library's `testing` module
 /// (`from numpy.testing import assert_allclose`): theirs by the import, not
 /// by a name any helper could have.
-fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> {
+pub fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut w = root.walk();
     for item in root.named_children(&mut w) {
