@@ -416,6 +416,9 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
         .prefix("codeproof-remote-")
         .tempdir()
         .context("creating a staging directory")?;
+    let _staging = crate::interrupt::register(crate::interrupt::Cleanup::Tree(
+        staging.path().to_path_buf(),
+    ));
     let staging = staging.path();
     let Bundle {
         commit,
@@ -516,6 +519,10 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
             ));
         }
     };
+    let job_cancel = crate::interrupt::register(crate::interrupt::Cleanup::Command(
+        opts.cmesh.clone(),
+        vec!["cancel".to_string(), job.to_string()],
+    ));
     let base = base
         .attr("job_id", job.to_string())
         .measure("job_id", job as f64);
@@ -543,6 +550,7 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
         }
         break Some(w);
     };
+    drop(job_cancel);
     let Some(wait) = wait else {
         let _ = run(
             Command::new(&opts.cmesh).args(["cancel", &job.to_string()]),

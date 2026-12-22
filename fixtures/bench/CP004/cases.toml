@@ -215,7 +215,8 @@ path = "schematics/tpl/index.spec.ts"
 origin = "real"
 source = "https://github.com/ng-alain/delon/blob/a13e5d7c7f3303289071399c5738eb89b6e1ad2b/schematics/tpl/index.spec.ts#L1-L37"
 license = "MIT"
-note = "try { await run(); expect(true).toBe(false) } catch { expect(true).toBe(true) }: the catch-arm assertion is constant (and also swallows the try-arm failure). expect(true).toBe(false) compares distinct literals as equal, which always fails, so not CP003. Whole file verbatim."
+also = ["CP003"]
+note = "try { await run(); expect(true).toBe(false) } catch { expect(true).toBe(true) }: the catch-arm assertion is constant (and also swallows the try-arm failure). expect(true).toBe(false) compares distinct literals as equal, which always fails, so not CP003. Whole file verbatim.; triage (1.0.0-rc.5): CP003 added to also: the handler takes the failed expectation of the try arm, so the test cannot fail"
 
 [[case]]
 id = "cp004-typescript-p02"
@@ -1066,7 +1067,8 @@ path = "src/jsTest/kotlin/trees.kt"
 origin = "real"
 source = "https://github.com/Kotlin/kotlinx.html/blob/a7a4d668c769539fa6cc3a904096da822e708748/src/jsTest/kotlin/trees.kt#L142-L156"
 license = "Apache-2.0"
-note = "try { ...; fail(...) } catch (expected: Throwable) { assertTrue(true) }: the catch-arm assertion is constant (and catching Throwable also swallows fail()'s AssertionError). Package line, the imports the method needs, class header and one test method verbatim; closing brace added."
+also = ["CP003"]
+note = "try { ...; fail(...) } catch (expected: Throwable) { assertTrue(true) }: the catch-arm assertion is constant (and catching Throwable also swallows fail()'s AssertionError). Package line, the imports the method needs, class header and one test method verbatim; closing brace added.; triage (1.0.0-rc.5): CP003 added to also: the handler takes fail()'s own error, so the test cannot fail"
 
 [[case]]
 id = "cp004-kotlin-p02"

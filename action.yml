@@ -196,6 +196,8 @@ runs:
         CP_MODE: ${{ inputs.mode }}
         UNANALYSED: ${{ steps.run.outputs.unanalysed }}
       run: |
+        # Empty is what an unset variable gives: the default then applies.
+        FAIL_ON="${FAIL_ON:-fail}"
         # A scan is INCONCLUSIVE only when a file could not be analysed; a
         # verify run says so in its inconclusive gates. Either way the file's
         # findings are unknown, so a PR must not pass on it by default.

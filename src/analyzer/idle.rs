@@ -459,8 +459,29 @@ pub(crate) fn holds_nothing(n: Node<'_>, source: &str, tables: &BTreeSet<String>
     is_empty_table(n, source) || (n.child_count() == 0 && tables.contains(node_text(n, source)))
 }
 
+/// The first named child that is no comment.
+fn first_named(n: Node<'_>) -> Option<Node<'_>> {
+    named(n).first().copied()
+}
+
 /// A list, map or set written with nothing in it.
 fn is_empty_table(n: Node<'_>, source: &str) -> bool {
+    let mut n = n;
+    // A loop: source nests parentheses as deep as it likes.
+    while matches!(
+        n.kind(),
+        "as_expression"
+            | "satisfies_expression"
+            | "parenthesized_expression"
+            | "reference_expression"
+            | "expression_list"
+            | "equals_value_clause"
+    ) {
+        let Some(inner) = first_named(n) else {
+            return false;
+        };
+        n = inner;
+    }
     match n.kind() {
         // Comments do not count: `[ // TODO`.
         "list"
@@ -473,14 +494,6 @@ fn is_empty_table(n: Node<'_>, source: &str) -> bool {
         | "array_initializer"
         | "collection_literal"
         | "collection_expression" => named(n).is_empty(),
-        "as_expression"
-        | "satisfies_expression"
-        | "parenthesized_expression"
-        | "reference_expression"
-        | "expression_list"
-        | "equals_value_clause" => named(n)
-            .first()
-            .is_some_and(|c| c.id() != n.id() && is_empty_table(*c, source)),
         "composite_literal" => {
             let table = n
                 .child_by_field_name("type")

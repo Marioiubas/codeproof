@@ -409,13 +409,13 @@ fn execute_uncached_mutants(
     // Never written to: what a test run changed is copied back from here.
     let pristine = workspace.path().join("pristine");
     fs::create_dir_all(&pristine)?;
-    copy_project_to_workspace(root, &pristine, config)?;
+    let names = copy_project_to_workspace(root, &pristine, config)?;
 
     for worker_idx in 0..worker_count {
         let sb = workspace.path().join(format!("repo-{worker_idx}"));
         fs::create_dir_all(&sb)?;
-        let entries = copy_project_to_workspace(&pristine, &sb, config)?;
-        let tree = Tree::of(&sb, &pristine, entries);
+        copy_entries(&pristine, &sb, &names)?;
+        let tree = Tree::of(&sb, &pristine, names.clone());
         let tgt = if sb.join("Cargo.toml").exists() {
             let t = workspace.path().join(format!("cargo-target-{worker_idx}"));
             fs::create_dir_all(&t)?;
@@ -628,6 +628,18 @@ fn looks_like_compile_error(stdout: &str, stderr: &str) -> bool {
         || combined.contains("cannot find symbol")
         || combined.contains("[ERROR] COMPILATION ERROR")
         || combined.lines().any(is_compile_error_line)
+        // `go vet`, `go build` or `go test -c` before the tests: the
+        // compiler's lines, with no test that failed.
+        || (!combined.contains("--- FAIL:") && combined.lines().any(is_go_compiler_line))
+}
+
+/// `./name.go:4:9: invalid operation: …`, also after `vet: `. What a test
+/// logs is indented and has no column.
+fn is_go_compiler_line(line: &str) -> bool {
+    static FORM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(vet: )?\S+\.go:\d+:\d+: \S").expect("a constant pattern")
+    });
+    FORM.is_match(line)
 }
 
 /// A line in which a build tool says that the code did not compile, in the
@@ -693,6 +705,7 @@ fn copy_project_to_workspace(
     // The files the input tree digest covers: the cached result of a mutant
     // is only as good as the digest is complete.
     let mut initial = HashSet::new();
+    let mut links = Vec::new();
     for rel in crate::artifact::project_files(src)? {
         let path = src.join(&rel);
         let target = dst.join(&rel);
@@ -700,10 +713,8 @@ fn copy_project_to_workspace(
             continue;
         };
         let copied = if meta.file_type().is_symlink() {
-            // Never dereference: a link such as `key -> ~/.ssh/id_rsa` would copy
-            // host files into the sandbox. Recreate links that stay inside the
-            // project; drop everything else.
-            copy_contained_symlink(src, &path, &target)?
+            links.push(rel);
+            continue;
         } else if meta.is_file() && !crate::paths::is_reserved_on_this_platform(&path) {
             // A reserved device name (`con.py`) would open the console on
             // Windows: such a file cannot be read, so it is not copied.
@@ -742,7 +753,49 @@ fn copy_project_to_workspace(
             initial.insert(rel.to_path_buf());
         }
     }
+    // Never dereference: a link such as `key -> ~/.ssh/id_rsa` would copy
+    // host files into the sandbox. Recreate links that stay inside the
+    // project; drop everything else. They come last, and again while any
+    // was made, as each is checked against what it leads to in the copy.
+    loop {
+        let before = links.len();
+        let mut left = Vec::new();
+        for rel in links {
+            if copy_contained_symlink(src, &src.join(&rel), &dst.join(&rel))? {
+                initial.extend(rel.ancestors().map(Path::to_path_buf));
+            } else {
+                left.push(rel);
+            }
+        }
+        if left.is_empty() || left.len() == before {
+            break;
+        }
+        links = left;
+    }
     Ok(initial)
+}
+
+/// Copies the entries `names` of `src`, itself such a copy, to `dst`. Which
+/// files are the project's was settled when `src` was made: it is no
+/// repository, so git cannot say again what is tracked there.
+fn copy_entries(src: &Path, dst: &Path, names: &HashSet<PathBuf>) -> Result<()> {
+    let sorted: std::collections::BTreeSet<&PathBuf> = names.iter().collect();
+    for rel in sorted {
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let (from, to) = (src.join(rel), dst.join(rel));
+        let kind = fs::symlink_metadata(&from)?.file_type();
+        if kind.is_dir() {
+            fs::create_dir(&to)?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// Recreates `link` at `target` only when it resolves to a path inside `src_root`.
@@ -853,7 +906,8 @@ struct Tree {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Entry {
-    Dir,
+    /// With its mode, on Unix.
+    Dir(u32),
     Link(PathBuf),
     File(Stamp),
 }
@@ -875,7 +929,11 @@ fn entry_at(path: &Path) -> Option<Entry> {
         return fs::read_link(path).ok().map(Entry::Link);
     }
     if meta.is_dir() {
-        return Some(Entry::Dir);
+        #[cfg(unix)]
+        let mode = std::os::unix::fs::MetadataExt::mode(&meta);
+        #[cfg(not(unix))]
+        let mode = 0;
+        return Some(Entry::Dir(mode));
     }
     if !meta.is_file() {
         return None;
@@ -912,7 +970,19 @@ impl Tree {
     /// left a tracked file changed would otherwise fail for every mutant
     /// after it, and each would count as killed.
     fn reset(&mut self, mutated: Option<&Path>) -> Result<()> {
-        cleanup_workspace_contaminants(&self.root, &self.names);
+        // First the directories that were closed: nothing in them could be
+        // put right.
+        #[cfg(unix)]
+        for (rel, was) in &self.entries {
+            let path = self.root.join(rel);
+            if let (Entry::Dir(mode), Some(Entry::Dir(is))) = (was, entry_at(&path))
+                && *mode != is
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&path, fs::Permissions::from_mode(*mode))?;
+            }
+        }
+        remove_what_a_run_added(&self.root, &self.names);
         for (rel, was) in &mut self.entries {
             if mutated == Some(rel.as_path()) {
                 continue;
@@ -933,13 +1003,16 @@ impl Tree {
 }
 
 fn put_back(path: &Path, from: &Path, was: &Entry, is: Option<&Entry>) -> Result<()> {
-    if is == Some(&Entry::Dir) {
+    if matches!(is, Some(Entry::Dir(_))) {
         crate::confined::remove_tree(path);
     } else if fs::symlink_metadata(path).is_ok() {
         fs::remove_file(path)?;
     }
     match was {
-        Entry::Dir => fs::create_dir(path)?,
+        Entry::Dir(_) => {
+            fs::create_dir(path)?;
+            fs::set_permissions(path, fs::metadata(from)?.permissions())?;
+        }
         Entry::File(_) => {
             // A new modification time: a build tool has to see the change.
             fs::write(path, fs::read(from)?)?;
@@ -955,40 +1028,27 @@ fn put_back(path: &Path, from: &Path, was: &Entry, is: Option<&Entry>) -> Result
     Ok(())
 }
 
-fn cleanup_workspace_contaminants(workspace_root: &Path, initial: &HashSet<PathBuf>) {
-    let walker = WalkBuilder::new(workspace_root)
-        .hidden(false)
-        .git_ignore(false)
-        .git_global(false)
-        .git_exclude(false)
-        .build();
-
-    let mut extra_files = Vec::new();
-    let mut extra_dirs = Vec::new();
-
-    for entry in walker.flatten() {
-        let path = entry.path();
-        if path == workspace_root {
-            continue;
-        }
-        let Ok(rel) = path.strip_prefix(workspace_root) else {
-            continue;
-        };
-        if !initial.contains(rel) {
-            if path.is_dir() {
-                extra_dirs.push(path.to_path_buf());
-            } else {
-                extra_files.push(path.to_path_buf());
+/// Removes everything below `root` that is not one of `names`, whatever an
+/// ignore file says of it. Links are removed, never followed.
+fn remove_what_a_run_added(root: &Path, names: &HashSet<PathBuf>) {
+    let mut open = vec![root.to_path_buf()];
+    while let Some(dir) = open.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            let own = path.strip_prefix(root).is_ok_and(|rel| names.contains(rel));
+            match (own, is_dir) {
+                (true, true) => open.push(path),
+                (true, false) => {}
+                (false, true) => crate::confined::remove_tree(&path),
+                (false, false) => {
+                    // A link to a directory is a directory to Windows.
+                    if fs::remove_file(&path).is_err() {
+                        let _ = fs::remove_dir(&path);
+                    }
+                }
             }
         }
-    }
-
-    for f in extra_files {
-        let _ = fs::remove_file(f);
-    }
-    extra_dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-    for d in extra_dirs {
-        let _ = fs::remove_dir(d);
     }
 }
 

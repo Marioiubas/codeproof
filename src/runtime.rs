@@ -304,8 +304,17 @@ pub fn collect_runtime_coverage(
                 .rev()
                 .collect::<Vec<_>>()
                 .join("\n");
+            let was_there = if old.is_empty() {
+                String::new()
+            } else {
+                let names: Vec<String> = left_out.iter().map(|p| p.display().to_string()).collect();
+                format!(
+                    " (while it ran, the report that was there before, {}, was out of the way: a coverage command has to write the report itself)",
+                    names.join(", ")
+                )
+            };
             anyhow::bail!(
-                "Coverage command `{cov_cmd}` failed (exit {}): {err_tail}",
+                "Coverage command `{cov_cmd}` failed (exit {}): {err_tail}{was_there}",
                 exec.exit_code
             );
         }
@@ -365,7 +374,9 @@ fn reports_already_there(root: &Path, places: &[&str]) -> Vec<std::path::PathBuf
             continue;
         };
         out.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+            // Reading a named pipe would wait for ever.
             p.extension().is_some_and(|e| e == "json")
+                && p.is_file()
                 && fs::read_to_string(p).is_ok_and(|raw| {
                     serde_json::from_str::<V8CoverageDocument>(&raw)
                         .is_ok_and(|d| !d.result.is_empty())
@@ -609,36 +620,26 @@ fn load_coverage_from(
     Ok(loaded)
 }
 
-/// Leaves out the lines a report gives for a file of the project beyond the
-/// file's last one: they are of another file, or of another version of it.
+/// Leaves out the lines a report says were run beyond the last one of a file:
+/// they are of another file, or of another version of it. Such lines that
+/// were *not* run still count, so a report never gets better by being old.
 fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
     let mut dropped = Vec::new();
     for f in &mut summary.files {
-        let highest = [&f.executed_lines, &f.missed_lines]
-            .iter()
-            .filter_map(|l| l.iter().max())
-            .max()
-            .copied()
-            .unwrap_or(0);
+        let past = |l: &[usize], last: usize| l.iter().filter(|l| **l > last).count();
         let Ok(source) = crate::analyzer::read_source_lossy(&root.join(&f.file)) else {
             continue;
         };
         // The empty line after the last line break counts for some tools.
         let last = source.split('\n').count();
-        if highest <= last {
+        let (run, missed) = (past(&f.executed_lines, last), past(&f.missed_lines, last));
+        if run + missed == 0 {
             continue;
         }
-        let before = f.executed_lines.len() + f.missed_lines.len();
         f.executed_lines.retain(|l| *l <= last);
-        f.missed_lines.retain(|l| *l <= last);
-        f.missed_branch_lines.retain(|l| *l <= last);
         f.lines_executed = f.executed_lines.len();
         f.lines_instrumented = f.executed_lines.len() + f.missed_lines.len();
-        dropped.push(format!(
-            "{} ({} of {before} lines)",
-            f.file,
-            before - f.lines_instrumented
-        ));
+        dropped.push(format!("{} ({run} run, {missed} missed)", f.file));
     }
     if dropped.is_empty() {
         return;
@@ -651,7 +652,7 @@ fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
         std::mem::take(&mut summary.limitations),
     );
     again.limitations.push(format!(
-        "Lines past the end of the file were left out, so the report may be of another version of it: {}.",
+        "The report has lines past the end of a file, so it may be of another version of it; those it calls run are not counted: {}.",
         dropped.join(", ")
     ));
     *summary = again;
@@ -688,6 +689,8 @@ fn read_coverage_from(
         for entry in entries {
             if confine.is_some() {
                 json_docs.push(read(&entry)?);
+            } else if !entry.is_file() {
+                anyhow::bail!("{} is not a regular file", entry.display());
             } else if let Ok(raw) = fs::read_to_string(&entry) {
                 json_docs.push(raw);
             }

@@ -206,7 +206,16 @@ pub fn interpret_result(result: &Value) -> Result<Outcome> {
     let state = result["state"].as_str().unwrap_or_default();
     let code = result["exit_code"].as_i64().map(|c| c as i32);
     let reason = result["failure"]["reason"].as_str().unwrap_or("none");
+    if !result["exit_code"].is_null() && code.is_none() {
+        bail!(
+            "ExecutionMode::Brokered: the result's exit code is no whole number ({})",
+            result["exit_code"]
+        );
+    }
     match state {
+        "succeeded" if !matches!(reason, "none" | "") => bail!(
+            "ExecutionMode::Brokered: the result contradicts itself (state `succeeded`, reason `{reason}`)"
+        ),
         "succeeded" if code.is_some_and(|c| c != 0) => bail!(
             "ExecutionMode::Brokered: the result contradicts itself (state `succeeded`, exit code {})",
             code.unwrap_or_default()

@@ -178,6 +178,48 @@ fn only_coverage_the_command_wrote_is_used() {
     );
 }
 
+/// A command that only looks at the report of the test run is told why not.
+// @req(CP-73)
+#[test]
+fn a_coverage_command_that_wants_the_old_report_says_so() {
+    let look = if cfg!(windows) {
+        "type lcov.info"
+    } else {
+        "cat lcov.info"
+    };
+    let r = coverage_repo(look, "");
+    r.write("lcov.info", &lcov(10));
+    r.commit();
+    let (code, out) = r.run(&["verify", ".", "--collect-coverage"]);
+    assert!(
+        code == 2 && out.contains("was out of the way"),
+        "{code} {out}"
+    );
+}
+
+/// A report of another version of a file has lines past its end. Those it
+/// calls run count for nothing, and those that never ran still count.
+// @req(CP-73)
+#[test]
+fn a_report_gets_no_better_by_being_of_another_version() {
+    let r = coverage_repo("unused", "");
+    r.commit();
+    let verify = |hit: usize, past: &str| {
+        let extra: String = (20..60).map(|l| format!("DA:{l},{past}\n")).collect();
+        r.write(
+            "old.info",
+            &lcov(hit).replace("end_of_record", &format!("{extra}end_of_record")),
+        );
+        r.run(&["verify", ".", "--coverage", "old.info"])
+    };
+    r.write("old.info", &lcov(10));
+    assert_eq!(r.run(&["verify", ".", "--coverage", "old.info"]).0, 0);
+    for (hit, past) in [(10, "0"), (4, "1")] {
+        let (code, out) = verify(hit, past);
+        assert_eq!(code, 1, "{past}: {out}");
+    }
+}
+
 /// A broker that runs `run.sh` of the workspace and answers `$RESULT`, or
 /// what the script's exit code means.
 #[cfg(unix)]
@@ -259,6 +301,18 @@ fn a_broker_result_must_be_consistent_and_about_this_command() {
             "contradicts itself",
         ),
         (
+            r#"{"version":"broker.exec/v1","state":"succeeded","exit_code":0,"failure":{"reason":"output_invalid"}}"#,
+            "contradicts itself",
+        ),
+        (
+            r#"{"version":"broker.exec/v1","state":"succeeded","exit_code":"1"}"#,
+            "no whole number",
+        ),
+        (
+            r#"{"version":"broker.exec/v1","state":"succeeded","exit_code":1.0}"#,
+            "no whole number",
+        ),
+        (
             r#"{"version":"broker.exec/v1","state":"succeeded","exit_code":0,"attempt_id":"other"}"#,
             "another attempt",
         ),
@@ -305,6 +359,25 @@ fn a_directory_dressed_as_a_repository_hides_nothing_from_a_run() {
     r.commit();
     let (code, out) = brokered(&r, &[], "");
     assert_eq!(code, 1, "{out}");
+    // The rest of it may lie elsewhere.
+    for old in ["config", "info", "objects", "refs"] {
+        r.git(&["rm", "-rqf", &format!("svc/{old}")]);
+    }
+    r.write("svc/commondir", "gd\n");
+    r.write(
+        "svc/config.worktree",
+        "[core]\n\tbare = false\n\tworktree = .\n",
+    );
+    r.write("svc/gd/objects/.keep", "");
+    r.write("svc/gd/refs/.keep", "");
+    r.write(
+        "svc/gd/config",
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n",
+    );
+    r.write("svc/gd/info/exclude", "target\n");
+    r.commit();
+    let (code, out) = brokered(&r, &[], "");
+    assert_eq!(code, 1, "{out}");
 }
 
 /// Stopping a brokered run removes the copy of the project.
@@ -328,10 +401,28 @@ fn an_interrupted_brokered_run_leaves_no_copy() {
     std::fs::create_dir(&temp).unwrap();
     let broker = r.dir.path().join("broker");
     script(&broker, BROKER);
-    let mut child = r
-        .command(&["verify", ".", "--exec-mode", "brokered"])
-        .env("CODEPROOF_BROKER", broker)
-        .env("TMPDIR", &temp)
+    let copies = || {
+        ignore::WalkBuilder::new(&temp)
+            .standard_filters(false)
+            .build()
+            .flatten()
+            .filter(|e| e.file_name() == "test_a.py")
+            .count()
+    };
+    // Also when the terminal closes.
+    for signal in ["-TERM", "-HUP"] {
+        let _ = std::fs::remove_file(&started);
+        let mut c = r.command(&["verify", ".", "--exec-mode", "brokered"]);
+        c.env("CODEPROOF_BROKER", &broker).env("TMPDIR", &temp);
+        interrupt(c, &started, signal, || assert_eq!(copies(), 1, "{signal}"));
+        assert_eq!(copies(), 0, "{signal}");
+    }
+}
+
+/// Starts `c`, waits for the file `started`, looks, and sends `signal`.
+#[cfg(unix)]
+fn interrupt(mut c: Command, started: &Path, signal: &str, look: impl FnOnce()) {
+    let mut child = c
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -344,22 +435,60 @@ fn an_interrupted_brokered_run_leaves_no_copy() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let copies = || {
-        ignore::WalkBuilder::new(&temp)
-            .standard_filters(false)
-            .build()
-            .flatten()
-            .filter(|e| e.file_name() == "test_a.py")
-            .count()
-    };
-    assert_eq!(copies(), 1);
+    look();
     let ok = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
+        .args([signal, &child.id().to_string()])
         .status()
         .unwrap();
     assert!(ok.success());
     assert!(!child.wait().unwrap().success());
-    assert_eq!(copies(), 0);
+}
+
+/// The report set aside for the coverage command is back when the run is cut
+/// short, also by a terminal that closes.
+// @req(CP-73)
+#[cfg(unix)]
+#[test]
+fn an_interrupted_coverage_run_puts_the_old_report_back() {
+    for signal in ["-INT", "-HUP", "-QUIT"] {
+        let r = coverage_repo("touch started; sleep 20", "");
+        r.write("lcov.info", &lcov(10));
+        r.commit();
+        let c = r.command(&["verify", ".", "--collect-coverage"]);
+        interrupt(c, &r.path("started"), signal, || {
+            assert!(!r.path("lcov.info").exists(), "{signal}");
+        });
+        let back = std::fs::read_to_string(r.path("lcov.info"));
+        assert_eq!(back.ok(), Some(lcov(10)), "{signal}");
+    }
+}
+
+/// A remote job that nobody waits for any more is cancelled, and the bundle
+/// goes.
+// @req(CP-73)
+#[cfg(unix)]
+#[test]
+fn an_interrupted_remote_run_cancels_its_job() {
+    let r = Repo::new();
+    r.write("test_a.py", "def test_a():\n    assert f() == 1\n");
+    r.write(
+        "codeproof.toml",
+        "[project]\nname = \"x\"\ntest_command = \"echo 1 passed\"\n",
+    );
+    r.commit();
+    let at = |n: &str| r.dir.path().join(n);
+    script(
+        &at("cmesh"),
+        "#!/bin/sh\ncase \"$1\" in\nsubmit) echo 'submitted job 7 (1 tasks)' ;;\nwait) touch \"$STATE/waits\"; sleep 20 ;;\ncancel) echo \"$2\" > \"$STATE/cancelled\" ;;\nesac\n",
+    );
+    std::fs::create_dir(at("temp")).unwrap();
+    let mut c = remote_command(&r, "remote.json");
+    c.env("STATE", r.dir.path()).env("TMPDIR", at("temp"));
+    let left = || std::fs::read_dir(at("temp")).unwrap().count();
+    interrupt(c, &at("waits"), "-TERM", || assert_ne!(left(), 0));
+    assert_eq!(left(), 0);
+    let cancelled = std::fs::read_to_string(at("cancelled")).unwrap_or_default();
+    assert_eq!(cancelled.trim(), "7");
 }
 
 /// V8 counts UTF-16 units. Text outside ASCII above a function moves
@@ -550,6 +679,22 @@ fn a_mutant_that_does_not_compile_is_no_kill() {
             CompileError,
         ),
         ("//pkg:calc_test    FAILED TO BUILD\n", "", CompileError),
+        // `go vet ./... && go test ./...`, and `go test -c`.
+        (
+            "",
+            "# ex.com/x\nvet: ./name.go:4:9: invalid operation: operator - not defined on first (variable of type string)\n",
+            CompileError,
+        ),
+        (
+            "",
+            "# ex.com/x\n./name.go:4:9: invalid operation: operator - not defined on first (variable of type string)\n",
+            CompileError,
+        ),
+        (
+            "--- FAIL: TestParse (0.00s)\n    p_test.go:9: got:\nin.go:4:9: expected ';'\nFAIL\tex.com/x\t0.002s\n",
+            "",
+            Killed,
+        ),
         // Tests that failed, some with such words in what they print.
         (
             "--- FAIL: TestFull (0.00s)\n    name_test.go:8: got \"\"\nFAIL\nFAIL\tex.com/x\t0.002s\n",
@@ -577,43 +722,88 @@ fn a_mutant_that_does_not_compile_is_no_kill() {
     }
 }
 
+/// How many mutants `sh run.sh` kills and lets live.
+#[cfg(unix)]
+fn mutation_score(r: &Repo) -> (Option<u64>, Option<u64>) {
+    r.write(
+        "codeproof.toml",
+        "[project]\nname = \"x\"\ntest_command = \"sh run.sh\"\n",
+    );
+    r.git(&["add", "-Af"]);
+    r.commit();
+    let o = r
+        .command(&["mutate", ".", "--jobs", "1", "--format", "json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout);
+    let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {o:?}"));
+    let m = report.get("mutation").unwrap_or(&report);
+    (m["killed"].as_u64(), m["survived"].as_u64())
+}
+
 /// What one mutant's run leaves behind does not decide about the next.
 // @req(CP-73)
 #[cfg(unix)]
 #[test]
 fn each_mutant_starts_from_the_same_tree() {
-    let score = |fresh: bool| {
+    // Leaves something once `a` is changed; `$left` says whether it is there.
+    let score = |leave: &str, left: &str| {
         let r = Repo::new();
         r.write("calc.py", "def a(x):\n    if x > 100:\n        return x * 2\n    return x - 1\n\n\ndef b(x):\n    if x > 200:\n        return x * 3\n    return x * 5\n");
         r.write("test_calc.py", "def test_a():\n    assert a(5) == 4\n");
         r.write("state.txt", "clean\n");
-        // Fails once `a` is changed, and in the first form ever after.
-        let state = if fresh {
-            "cp state.txt work.txt; f=work.txt"
-        } else {
-            "f=state.txt"
-        };
-        r.write("run.sh", &format!("{state}\ngrep -q 'return x - 1' calc.py || echo broken > $f\nif grep -q broken $f; then echo 1 failed; exit 1; fi\necho 1 passed\n"));
-        r.write(
-            "codeproof.toml",
-            "[project]\nname = \"x\"\ntest_command = \"sh run.sh\"\n",
-        );
-        r.commit();
-        let o = r
-            .command(&["mutate", ".", "--jobs", "1", "--format", "json"])
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&o.stdout);
-        let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {o:?}"));
-        let m = report.get("mutation").unwrap_or(&report);
-        (m["killed"].clone(), m["survived"].clone())
+        r.write("data/a.txt", "1\n");
+        r.write(".ignore", "out.db\n");
+        r.write("run.sh", &format!("ok=0; grep -q 'return x - 1' calc.py || {{ ok=1; {leave}; }}\nif [ $ok = 1 ] || {left}; then echo 1 failed; exit 1; fi\necho 1 passed\n"));
+        mutation_score(&r)
     };
-    let clean = score(true);
-    assert!(
-        clean.0.as_u64() > Some(0) && clean.1.as_u64() > Some(0),
-        "{clean:?}"
-    );
-    assert_eq!(score(false), clean);
+    let clean = score("true", "false");
+    assert!(clean.0 > Some(0) && clean.1 > Some(0), "{clean:?}");
+    for (what, leave, left) in [
+        (
+            "a changed file",
+            "echo broken > state.txt",
+            "grep -q broken state.txt",
+        ),
+        ("a removed file", "rm state.txt", "[ ! -e state.txt ]"),
+        (
+            "a link to a directory",
+            "ln -s data latest",
+            "[ -L latest ]",
+        ),
+        ("an ignored file", "echo x > out.db", "[ -e out.db ]"),
+        (
+            "a file its own ignore file names",
+            "mkdir -p new/x; echo x > new/x/f; echo f > new/.ignore",
+            "[ -e new ]",
+        ),
+        (
+            "a closed directory",
+            "chmod 555 data",
+            "ls -ld data | grep -q '^dr-x'",
+        ),
+    ] {
+        assert_eq!(score(leave, left), clean, "{what}");
+    }
+}
+
+/// A tracked file is in every copy the tests run on, wherever it lies.
+// @req(CP-73)
+#[cfg(unix)]
+#[test]
+fn mutants_are_tested_with_every_tracked_file() {
+    let r = Repo::new();
+    r.write("calc.py", "def a(x):\n    return x - 1\n");
+    r.write("test_calc.py", "def test_a():\n    assert a(5) == 4\n");
+    r.write("dist/want.txt", "3\n");
+    r.write("build/cases.json", "[]\n");
+    r.write("fixtures/f.txt", "x\n");
+    r.write(".ignore", "fixtures/\n");
+    // Sorts before the file it leads to.
+    std::os::unix::fs::symlink("fixtures/f.txt", r.path("a_link")).unwrap();
+    r.write("run.sh", "for f in dist/want.txt build/cases.json fixtures/f.txt a_link; do [ -e $f ] || { echo no $f; exit 1; }; done\ngrep -q 'return x - 1' calc.py || { echo 1 failed; exit 1; }\necho 1 passed\n");
+    let (killed, survived) = mutation_score(&r);
+    assert!(killed > Some(0) && survived == Some(0), "{killed:?}");
 }
 
 #[cfg(unix)]
@@ -641,15 +831,21 @@ esac
 
 #[cfg(unix)]
 fn remote(r: &Repo, report: &str) -> (i32, String) {
+    script(&r.dir.path().join("cmesh"), CMESH);
+    finish(remote_command(r, report))
+}
+
+/// `codeproof remote` with the `cmesh` of [`Repo::dir`].
+#[cfg(unix)]
+fn remote_command(r: &Repo, report: &str) -> Command {
     let cmesh = r.dir.path().join("cmesh");
-    script(&cmesh, CMESH);
     let mut c = r.command(&["remote", ".", "--cmesh", cmesh.to_str().unwrap()]);
     c.args(["-o", &format!("../{report}")])
         .env("STATE", r.dir.path())
         .env("CMESH_COORDINATOR", "mesh.example.invalid:7070")
         .env("CMESH_FINGERPRINT", "ab".repeat(32))
         .env("CMESH_ADMIN_TOKEN", "a_00000000000000000000000000000000");
-    finish(c)
+    c
 }
 
 /// A remote report names the commit it tested, and a strict gate takes it
@@ -923,16 +1119,23 @@ fn an_action_step_reports_its_own_result() {
     );
     assert!(!mark.exists());
 
-    let policy = |verdict: &str| {
+    let policy_for = |fail_on: &str, verdict: &str| {
         let mut c = Command::new("bash");
         c.args(["-c", &action_step("Apply fail-on policy")])
             .env("VERDICT", verdict)
-            .env("FAIL_ON", "fail")
+            .env("FAIL_ON", fail_on)
             .env("CP_MODE", "scan")
             .env("UNANALYSED", "");
         finish(c).0
     };
+    let policy = |verdict: &str| policy_for("fail", verdict);
     assert_eq!((policy("PASS"), policy("")), (0, 1));
+    // An unset variable gives an empty input: that is the default.
+    for given in ["fail", ""] {
+        assert_eq!(policy_for(given, "INCONCLUSIVE"), 1, "{given:?}");
+        assert_eq!(policy_for(given, "PASS"), 0, "{given:?}");
+    }
+    assert_eq!(policy_for("never", "INCONCLUSIVE"), 0);
 }
 
 /// Serves one connection with `write` and returns its port.
@@ -975,6 +1178,33 @@ fn an_http_contract_ends_in_time_whatever_the_server_sends() {
         let (_, out) = verify(sends(body));
         assert!(!out.contains("panicked"), "{out}");
         assert!(out.contains("Verdict"), "{out}");
+    }
+    // An answer that was cut off says nothing, whatever came before the cut.
+    for (answer, waits, passes) in [
+        ("Content-Length: 100\r\n\r\nok text", true, false),
+        ("Content-Length: 100\r\n\r\nok text", false, false),
+        (
+            "Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n",
+            false,
+            false,
+        ),
+        ("\r\nok", true, false),
+        ("Content-Length: 2\r\n\r\nok", true, true),
+        ("\r\nok", false, true),
+        (
+            "Content-Type: text/event-stream\r\n\r\ndata: ok",
+            true,
+            true,
+        ),
+    ] {
+        let port = serve(move |s| {
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\n{answer}").as_bytes());
+            if waits {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+        let (code, out) = verify(port);
+        assert_eq!(code == 0, passes, "{answer:?} {waits}: {out}");
     }
     let slow = serve(|s| {
         let _ = s.write_all(b"HTTP/1.1 200 OK\r\nX: ");

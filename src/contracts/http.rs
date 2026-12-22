@@ -135,7 +135,7 @@ fn evaluate_http_inner(
     })?;
     let _ = stream.flush();
 
-    let raw_bytes = read_bounded_response(&mut stream, timeout).map_err(|e| {
+    let (raw_bytes, ended) = read_bounded_response(&mut stream, timeout).map_err(|e| {
         (
             parsed.display_url.clone(),
             format!("Response read failed: {e}"),
@@ -145,6 +145,10 @@ fn evaluate_http_inner(
     let status = resp.status;
     let headers_lower = resp.headers;
     let body_bytes = resp.body;
+    let bodiless = method == "HEAD" || status == 204 || status == 304 || status < 200;
+    if !bodiless && let Err(why) = whole_body(&headers_lower, &body_bytes, ended, timeout) {
+        return Err((parsed.display_url.clone(), why));
+    }
 
     let decoded_body = if headers_lower
         .iter()
@@ -297,13 +301,22 @@ fn sanitize_header_piece(s: &str) -> String {
         .to_string()
 }
 
+/// Why reading an answer stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    Closed,
+    Timeout,
+    /// At the most that is read.
+    Full,
+}
+
 /// What the server sends within `timeout`, which is for the whole response: a
 /// server that sends a byte now and then would otherwise hold the run for as
-/// long as it likes.
+/// long as it likes. Also why it stopped.
 fn read_bounded_response(
     stream: &mut TcpStream,
     timeout: std::time::Duration,
-) -> std::io::Result<Vec<u8>> {
+) -> std::io::Result<(Vec<u8>, Ended)> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
     let until = std::time::Instant::now() + timeout;
@@ -313,20 +326,20 @@ fn read_bounded_response(
             if out.is_empty() {
                 return Err(std::io::ErrorKind::TimedOut.into());
             }
-            break;
+            return Ok((out, Ended::Timeout));
         }
         stream.set_read_timeout(Some(left))?;
         match stream.read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => return Ok((out, Ended::Closed)),
             Ok(n) => {
                 let remaining = MAX_RESPONSE_BYTES.saturating_sub(out.len());
                 if remaining == 0 {
-                    break;
+                    return Ok((out, Ended::Full));
                 }
                 let take = n.min(remaining);
                 out.extend_from_slice(&buf[..take]);
                 if take < n {
-                    break;
+                    return Ok((out, Ended::Full));
                 }
             }
             Err(e)
@@ -336,12 +349,63 @@ fn read_bounded_response(
                 if out.is_empty() {
                     return Err(e);
                 }
-                break;
+                return Ok((out, Ended::Timeout));
             }
             Err(e) => return Err(e),
         }
     }
-    Ok(out)
+}
+
+/// Whether the body is all there: what a cut-off answer holds says nothing
+/// of the rest. One that ends when the connection does, or a stream of
+/// events, is taken as it is.
+fn whole_body(
+    headers: &[(String, String)],
+    body: &[u8],
+    ended: Ended,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let value = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    let stream = value("content-type").is_some_and(|v| v.starts_with("text/event-stream"));
+    if ended == Ended::Full || stream {
+        return Ok(());
+    }
+    let chunked =
+        value("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let length = value("content-length").and_then(|v| v.parse::<usize>().ok());
+    let whole = if chunked {
+        last_chunk_is_there(body)
+    } else if let Some(n) = length {
+        body.len() >= n
+    } else {
+        ended == Ended::Closed
+    };
+    match (whole, ended) {
+        (true, _) => Ok(()),
+        (false, Ended::Timeout) => Err(format!(
+            "The response did not end within {} ms",
+            timeout.as_millis()
+        )),
+        (false, _) => Err("The connection closed before the response was complete".to_string()),
+    }
+}
+
+/// Follows the chunks to the one of size 0.
+fn last_chunk_is_there(raw: &[u8]) -> bool {
+    let mut rest = raw;
+    while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
+        let line = String::from_utf8_lossy(&rest[..eol]);
+        let hex = line.split(';').next().unwrap_or("").trim();
+        match usize::from_str_radix(hex, 16) {
+            Ok(0) => return true,
+            Ok(n) => match n.checked_add(eol + 4).and_then(|end| rest.get(end..)) {
+                Some(after) => rest = after,
+                None => return false,
+            },
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 struct ParsedHttpResponse {

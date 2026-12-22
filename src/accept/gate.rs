@@ -1270,6 +1270,17 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
             .output()
             .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
     };
+    // Without its history the repository cannot tell a deleted file from
+    // another way to write the list, and the list may hide a protected one.
+    let full = crate::git::hardened_git(root)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"false");
+    let shallow = if full {
+        ""
+    } else {
+        ". If it is a deleted file, the repository's history is needed to tell: fetch it (`fetch-depth: 0`)"
+    };
     let mut missing = Vec::new();
     for p in listed {
         let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
@@ -1318,12 +1329,12 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
         }
         if let Some(w) = within.as_deref().or(prefixed) {
             anyhow::bail!(
-                "the list of changed files has the line {p:?}, which is no file here but names {w:?}; {HOW}"
+                "the list of changed files has the line {p:?}, which is no file here but names {w:?}; {HOW}{shallow}"
             );
         }
         if marked {
             anyhow::bail!(
-                "the list of changed files has the line {p:?}, which is no file here and not how a path is written; {HOW}"
+                "the list of changed files has the line {p:?}, which is no file here and not how a path is written; {HOW}{shallow}"
             );
         }
     }
@@ -1332,10 +1343,6 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
     }
     // Deleted, or no path from the top of this repository. Without its
     // history there is nothing to tell by.
-    let full = crate::git::hardened_git(root)
-        .args(["rev-parse", "--is-shallow-repository"])
-        .output()
-        .is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"false");
     if !full {
         return Ok(());
     }
