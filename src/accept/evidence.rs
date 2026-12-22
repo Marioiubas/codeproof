@@ -786,6 +786,9 @@ pub fn load_report_checked(
     report_from_str(&raw, path, evidence_key)
 }
 
+const NO_EVIDENCE_KEY: &str =
+    "it is signed, but no evidence key was given to check the signature (--evidence-key)";
+
 /// [`load_report_checked`] on text already read from `path` (which is
 /// only named in errors and in the report's sources).
 #[doc(hidden)]
@@ -845,6 +848,8 @@ pub fn report_from_str(
                         }
                     } else if evidence_key.is_some() {
                         integrity.note = Some("the seal is not signed".into());
+                    } else if seal.signature.is_some() {
+                        integrity.note = Some(NO_EVIDENCE_KEY.into());
                     }
                 }
             }
@@ -905,6 +910,8 @@ pub fn report_from_str(
                         }
                         None => integrity.note = Some("the report is not signed".into()),
                     }
+                } else if vr.signature.is_some() {
+                    integrity.note = Some(NO_EVIDENCE_KEY.into());
                 }
             }
         }

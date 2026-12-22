@@ -17,7 +17,7 @@
 //! as is evidence the evidence key did not sign.
 
 use super::evidence::{
-    AcceptanceReport, EvidenceIntegrity, Integrity, SourceRef, Subject, sha256_hex,
+    AcceptanceReport, EvidenceIntegrity, Integrity, SourceRef, Subject, SubjectKind, sha256_hex,
 };
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
 use crate::paths::PathExt as _;
@@ -329,6 +329,10 @@ pub struct GateOptions {
     pub repo_root: Option<PathBuf>,
     /// Integrity of each evidence report, in the order of the reports.
     pub evidence: Vec<EvidenceIntegrity>,
+    /// For each report, in order, why it is not shown to be about the gated
+    /// commit ([`bind_evidence`]); `None` when it is, or claims no commit.
+    /// Only a strict decision reads it, and one entry per report is needed.
+    pub unbound: Vec<Option<String>>,
     /// Decide strictly even if the policy does not ask for it. The pipeline
     /// sets this: a policy that is not pinned could drop its own `strict`.
     pub strict: bool,
@@ -773,13 +777,20 @@ fn decide_inner(
             }
         }
     }
-    let unbound = if strict {
-        unbound_reports(reports, opts.repo_root.as_deref())
-    } else {
-        Vec::new()
-    };
-    let any_unbound = !unbound.is_empty();
-    reasons.extend(unbound);
+    let mut any_unbound = false;
+    if strict {
+        if opts.unbound.len() != reports.len() {
+            any_unbound = true;
+            reasons.push(
+                "strict acceptance: it was not established which commit each report is about"
+                    .into(),
+            );
+        }
+        for why in opts.unbound.iter().flatten() {
+            any_unbound = true;
+            reasons.push(format!("strict acceptance: {why}"));
+        }
+    }
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
             for why in &r.reasons {
@@ -832,39 +843,6 @@ fn decide_inner(
     Ok(d)
 }
 
-/// Why each imported AegisQ report about code is not shown to be about the
-/// commit checked out at `repo`; empty when every one is. AegisQ does not
-/// record the commit it scanned, so the importer is told (`--commit`).
-fn unbound_reports(reports: &[AcceptanceReport], repo: Option<&Path>) -> Vec<String> {
-    let about_code = |r: &&AcceptanceReport| {
-        r.sources
-            .iter()
-            .any(|s| super::import::aegisq::is_about_code(&s.kind))
-    };
-    let head = repo.and_then(|r| crate::git::resolve_commit(r, "HEAD").ok());
-    reports
-        .iter()
-        .filter(about_code)
-        .filter_map(|r| {
-            let name = &r.subject.name;
-            let Some(c) = r.subject.version.as_deref().filter(|v| is_commit_id(v)) else {
-                return Some(format!(
-                    "strict acceptance: the AegisQ report about {name} does not say which commit was scanned (import it with --commit)"
-                ));
-            };
-            match &head {
-                Some(h) if h.eq_ignore_ascii_case(c) => None,
-                Some(h) => Some(format!(
-                    "strict acceptance: the AegisQ report about {name} is for commit {c}, but the gated repository is at {h}"
-                )),
-                None => Some(format!(
-                    "strict acceptance: the AegisQ report about {name} is for commit {c}, but there is no gated repository to compare it with"
-                )),
-            }
-        })
-        .collect()
-}
-
 /// Whether `s` has the form of a full git object id (SHA-1 or SHA-256).
 pub(crate) fn is_commit_id(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
@@ -907,10 +885,36 @@ pub fn check_evidence_freshness(
     integrity: &mut EvidenceIntegrity,
     repo: &Path,
 ) -> Result<()> {
-    let Ok(top) = repo_toplevel(repo) else {
-        return Ok(());
+    bind_evidence(report_path, report, integrity, Some(repo)).map(drop)
+}
+
+/// [`check_evidence_freshness`], and why the report could not be compared
+/// with the gated commit, if it could not (1.0.0-rc.3): there is no
+/// repository, or git refuses it, or the repository does not contain the
+/// commit, or a verification report or an AegisQ report about code names
+/// none. By default such a report counts, since it may be about something
+/// else; a strict decision leaves it unresolved ([`GateOptions::unbound`]).
+/// A report that is stale is graded `broken` and needs no reason here.
+///
+/// An acceptance report that names no commit, or whose subject is not
+/// software (a model's `version` may look like a commit id), claims nothing
+/// to compare. An AegisQ report must, because AegisQ does not record what it
+/// scanned and the importer can say (`import aegisq --commit`).
+pub fn bind_evidence(
+    report_path: &Path,
+    report: &mut AcceptanceReport,
+    integrity: &mut EvidenceIntegrity,
+    repo: Option<&Path>,
+) -> Result<Option<String>> {
+    let named = format!(
+        "{} (about {})",
+        report_path.display(),
+        report.subject.name.escape_debug()
+    );
+    let opened = match repo {
+        Some(r) => repo_toplevel(r).map_err(|e| format!("{e:#}")),
+        None => Err("no repository was given".to_string()),
     };
-    let top_canon = top.canonical().unwrap_or_else(|_| top.clone());
     let raw = std::fs::read_to_string(report_path)
         .with_context(|| format!("Failed to read report {}", report_path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&raw)
@@ -923,16 +927,37 @@ pub fn check_evidence_freshness(
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
+    let commit_id = str_at("/subject/version")
+        .filter(|v| is_commit_id(v))
+        .map(str::to_ascii_lowercase);
+    let software = report.subject.kind == SubjectKind::Software;
+    if is_acceptance && commit_id.is_none() {
+        let from_aegisq = report
+            .sources
+            .iter()
+            .any(|s| super::import::aegisq::is_about_code(&s.kind));
+        return Ok(from_aegisq.then(|| {
+            format!("{named} does not say which commit AegisQ scanned (import it with --commit)")
+        }));
+    }
+    let top = match opened {
+        Ok(t) => t,
+        Err(why) => {
+            return Ok((!is_acceptance || software)
+                .then(|| format!("{named} cannot be compared with the gated commit: {why}")));
+        }
+    };
+    let top_canon = top.canonical().unwrap_or_else(|_| top.clone());
     let mut stale = Vec::new();
     if is_acceptance {
-        let Some(c) = str_at("/subject/version")
-            .filter(|v| is_commit_id(v))
-            .map(str::to_ascii_lowercase)
-        else {
-            return Ok(());
-        };
+        let c = commit_id.unwrap_or_default();
         let Ok(resolved) = crate::git::resolve_commit(&top, &c) else {
-            return Ok(());
+            return Ok(software.then(|| {
+                format!(
+                    "{named} is for commit {c}, which the gated repository at {} does not contain",
+                    top.display()
+                )
+            }));
         };
         let head = crate::git::resolve_commit(&top, "HEAD").ok();
         if Some(&resolved) != head.as_ref() {
@@ -974,7 +999,11 @@ pub fn check_evidence_freshness(
             }
             // No commit recorded (verify outside git): only a root inside
             // the tree ties it to this change, through the source digest.
-            None if root.is_none() => return Ok(()),
+            None if root.is_none() => {
+                return Ok(Some(format!(
+                    "{named} records no commit, and describes a directory outside the gated repository"
+                )));
+            }
             None => {}
         }
         if stale.is_empty()
@@ -1020,7 +1049,7 @@ pub fn check_evidence_freshness(
         });
         super::evidence::demote(report, &why);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Tracked files under `root` that differ from `HEAD`, apart from CodeProof's
@@ -1226,6 +1255,17 @@ pub fn render_decision(d: &Decision) -> String {
     }
     for why in &d.protection.reasons {
         s.push_str(&format!("  protection: {why}\n"));
+    }
+    // The rest: whatever is not a rule's reason or protection's, above.
+    for why in &d.reasons {
+        let shown = d.protection.reasons.contains(why)
+            || d.rules.iter().any(|r| {
+                why.strip_prefix(&format!("[{}] ", r.rule))
+                    .is_some_and(|w| r.reasons.iter().any(|x| x == w))
+            });
+        if !shown {
+            s.push_str(&format!("  reason: {}\n", crate::term::sanitize(why)));
+        }
     }
     for w in &d.warnings {
         s.push_str(&format!("  warning: {w}\n"));

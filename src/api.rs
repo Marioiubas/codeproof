@@ -85,7 +85,10 @@ struct EvidenceParams {
     report: PathBuf,
 }
 
+/// A misspelt parameter is refused: ignoring `Strict` or `policy_diggest`
+/// would decide with less protection than was asked for (1.0.0-rc.3).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GateParams {
     policy: PathBuf,
     reports: Vec<PathBuf>,
@@ -219,11 +222,11 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
     let policy = Policy::load(&p.policy)?;
     let mut reports = Vec::with_capacity(p.reports.len());
     let mut evidence = Vec::with_capacity(p.reports.len());
+    let mut unbound = Vec::with_capacity(p.reports.len());
     for r in &p.reports {
         let (mut report, mut integrity) = load_report_checked(r, p.evidence_key.as_deref())?;
-        if let Some(root) = &p.repo_root {
-            gate::check_evidence_freshness(r, &mut report, &mut integrity, root)?;
-        }
+        let root = p.repo_root.as_deref();
+        unbound.push(gate::bind_evidence(r, &mut report, &mut integrity, root)?);
         reports.push(report);
         evidence.push(integrity);
     }
@@ -244,6 +247,7 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
             approver_key: p.approver_key,
             repo_root: p.repo_root,
             evidence,
+            unbound,
             strict: p.strict,
         },
     )

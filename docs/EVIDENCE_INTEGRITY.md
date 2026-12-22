@@ -46,7 +46,8 @@ By default the gate only warns when it was not given the means to protect itself
 | A pinned policy digest (`--policy-digest`) | warning | block |
 | The changed paths (`--diff` or `--changed-files`) | warning | block |
 | A signature by `--evidence-key` on every report | warning, or none for a sealed report | block |
-| The scanned commit of an AegisQ scan, policy check or diff | not looked at | unresolved: the policy's `on_inconclusive` decides |
+| A way to compare a report about code with the gated commit (below) | counts without comment | unresolved: the policy's `on_inconclusive` decides |
+| A current report, not a stale one (above) | inconclusive | block, as with `require_signed_evidence` |
 | A version 2 approval, where one is needed | version 1 if the policy accepts it | version 2 only |
 
 Switch it on in either place:
@@ -67,7 +68,16 @@ codeproof gate --strict --policy release.toml --policy-digest "$PINNED" \
 - Neither place can switch the other off, and no policy layer can drop what a layer above it asked for.
 - The decision records `protection.strict`. `remediation` fails a fix that was gated less strictly than the original.
 
-*Limits.* Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
+A report about code cannot be compared when:
+
+- the gated repository does not contain its commit, as in a shallow clone. Without strict acceptance an earlier signed report counts there, because the commit might belong to another repository;
+- there is no repository to compare with: `--repo` is not a git work tree, git refuses it (its "dubious ownership" check, in some containers), or the API was given no `repo_root`;
+- it is a verification report that records no commit, about a directory outside the repository;
+- it is an AegisQ scan, policy check or diff that names no commit.
+
+So a strict gate does not take evidence about a second repository, nor an acceptance report about a submodule's commit. Gate each repository on its own.
+
+*Limits.* An acceptance report about software that names no commit, from a tool other than AegisQ, is not tied to one. Strict acceptance checks that the inputs were supplied, not that they are right: `--diff HEAD`, or a `--changed-files` list that leaves a file out, hides a change from it. A signature shows who sealed a report, not that they were entitled to decide.
 
 ### AegisQ reports
 
@@ -81,7 +91,7 @@ codeproof seal aegisq.json --sign-key ci.pem
 
 - The SHA-256 of `scan.json` is in the report's `sources` and in the decision's, so a file substituted later does not match.
 - `--commit` becomes the subject's `version`. The gate then treats a report for another commit of the repository as stale. The commit is the word of whoever runs the import, and the report says so.
-- Under strict acceptance, a report about code without `--commit`, or for a commit that is not the gated `HEAD`, is unresolved.
+- Under strict acceptance, a report about code without `--commit`, or for a commit the repository does not contain, is unresolved. One for another commit of the repository is stale, and blocks.
 
 ### Stale evidence (1.0.0-rc.1)
 
@@ -94,7 +104,7 @@ Stale evidence is graded `broken`, with a note `stale: the report is for commit 
 
 The grade reuses `broken` rather than adding a `stale` value: the decision schema enumerates the grades, and a new value would need a new decision schema version ([DEPRECATION.md](../DEPRECATION.md) rule 4). Read the note to tell the two apart.
 
-Not bound: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report without a commit id, and a `--repo` that is not a git work tree. Re-run `verify` (or the producer) at the commit you gate.
+Not bound, unless acceptance is strict: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report without a commit id, and a `--repo` that is not a git work tree. Re-run `verify` (or the producer) at the commit you gate.
 
 ## Approvals (version 2)
 

@@ -96,9 +96,9 @@ pub struct PolicyMeta {
     /// Strict acceptance (1.0.0-rc.3, format version 2). What is otherwise
     /// a warning blocks: a policy digest that was not pinned, changed paths
     /// that were not supplied, and evidence not signed by the evidence key.
-    /// Version 1 approvals are refused, and an AegisQ report about code
-    /// that does not name the gated commit is unresolved. `gate --strict`
-    /// asks for the same; neither can switch the other off.
+    /// Version 1 approvals are refused, and a report about code that cannot
+    /// be compared with the gated commit is unresolved. `gate --strict` asks
+    /// for the same; neither can switch the other off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict: bool,
     /// Correction across every statistical threshold comparison in one
@@ -117,12 +117,15 @@ pub struct PolicyMeta {
     pub correcting_rules: Option<std::collections::BTreeSet<String>>,
 }
 
-impl PolicyMeta {
-    fn states_version_2(&self) -> bool {
-        self.schema_version
-            .as_deref()
-            .is_some_and(|v| v.trim().split('.').next() == Some("2"))
-    }
+/// The major version of a dotted number (`2`, `2.1`); `None` for anything
+/// else.
+fn major_version(v: &str) -> Option<&str> {
+    let v = v.trim();
+    let numeric = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    v.split('.')
+        .all(numeric)
+        .then(|| v.split('.').next())
+        .flatten()
 }
 
 fn default_version() -> String {
@@ -287,15 +290,15 @@ impl Policy {
 
     fn validate(&self) -> Result<()> {
         if let Some(v) = &self.policy.schema_version {
-            let major = v.trim().split('.').next().unwrap_or_default();
-            if !POLICY_SCHEMA_VERSIONS.contains(&major) {
+            if !major_version(v).is_some_and(|m| POLICY_SCHEMA_VERSIONS.contains(&m)) {
                 anyhow::bail!(
                     "[policy].schema_version {v:?} is not supported: this CodeProof reads policy schema versions {}",
                     POLICY_SCHEMA_VERSIONS.join(" and ")
                 );
             }
         }
-        if self.policy.strict && !self.policy.states_version_2() {
+        let stated = self.policy.schema_version.as_deref();
+        if self.policy.strict && stated.and_then(major_version) != Some(POLICY_SCHEMA_VERSION) {
             anyhow::bail!(
                 "[policy].strict needs `schema_version = \"2\"`, so that a CodeProof too old to know the setting refuses the policy"
             );

@@ -14,6 +14,17 @@ Strict acceptance (#46). By default `gate` only warns when nobody pinned the pol
 - **Decision format 1.1.0** adds `protection.strict`. Decisions written before are read and verified as before; **an older CodeProof refuses decisions written by this release**, by version. Upgrade whatever runs `check-decision`, `remediation` or `audit` together with the gate.
 - **`remediation`** fails a fix that was gated less strictly than the original.
 
+- **The gate says why on the terminal** for every reason it records. Unsigned evidence was named only in the decision file.
+- **The API refuses a misspelt `gate` parameter** instead of ignoring it.
+- A policy's `schema_version` must be a number (`2`, `2.1`), as the published schema says; `2.x` was read as 2.
+
+### Fixed (review of this release)
+An independent reviewer attacked the change before release. It found no way past the pinned policy, the changed paths or the signature. It did find one way, older than this release, for a strict gate to accept the wrong evidence:
+- **A signed report for an earlier commit was accepted** where the clone did not contain that commit (a shallow clone), or where there was no repository to compare with. A strict gate now leaves such a report unresolved. **Without `--strict` the first case still passes**, because the commit may belong to another repository; fetch full history, or use `--strict`.
+- The other findings were messages, help text and missing tests.
+
+Test suite growth: 731 to 868 tests (+18.7%) in 65 binaries.
+
 ### Not included
 - Verifying AegisQ's own report signatures (`aegisq attest`), which are still under review. #46 stays open for it.
 

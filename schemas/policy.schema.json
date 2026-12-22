@@ -137,7 +137,7 @@
           ]
         },
         "strict": {
-          "description": "Strict acceptance (1.0.0-rc.3, format version 2). What is otherwise\na warning blocks: a policy digest that was not pinned, changed paths\nthat were not supplied, and evidence not signed by the evidence key.\nVersion 1 approvals are refused, and an AegisQ report about code\nthat does not name the gated commit is unresolved. `gate --strict`\nasks for the same; neither can switch the other off.",
+          "description": "Strict acceptance (1.0.0-rc.3, format version 2). What is otherwise\na warning blocks: a policy digest that was not pinned, changed paths\nthat were not supplied, and evidence not signed by the evidence key.\nVersion 1 approvals are refused, and a report about code that cannot\nbe compared with the gated commit is unresolved. `gate --strict` asks\nfor the same; neither can switch the other off.",
           "type": "boolean"
         },
         "subjects": {

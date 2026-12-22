@@ -168,6 +168,8 @@ fn strict_acceptance_blocks_whatever_is_otherwise_a_warning() {
             assert_eq!(code, 1, "without {missing}: {out}");
             let d = b.json("d.json");
             assert!(d["reasons"].to_string().contains(why), "{missing}: {d}");
+            // The person reading the terminal is told, and which option.
+            assert!(out.contains(why) && out.contains(missing), "{out}");
             // The same gate, not strict, accepts.
             let (code, out) = b.gate(LAX, "r.json", &[missing], &[]);
             assert_eq!(code, 0, "control without {missing}: {out}");
@@ -273,6 +275,10 @@ fn strict_acceptance_refuses_a_version_1_approval() {
 // @req(CP-71)
 #[test]
 fn a_strict_policy_states_the_format_that_has_the_setting() {
+    for v in ["2.", "2.x", "2-rc"] {
+        let text = STRICT.replace("\"2\"", &format!("{v:?}"));
+        assert!(Policy::parse(&format!("{text}{RULE}")).is_err(), "{v}");
+    }
     for v in ["", "schema_version = \"1\"\n"] {
         let text = format!("[policy]\nname = \"p\"\n{v}strict = true\n{RULE}");
         let e = format!("{:#}", Policy::parse(&text).unwrap_err());
@@ -318,7 +324,7 @@ fn a_layer_can_ask_for_strict_acceptance_but_not_drop_it() {
         "org.toml",
         &format!("{STRICT}{RULE}").replace("\"p\"", "\"org\""),
     );
-    b.ok(&[
+    let sign = [
         "attest",
         "sign",
         "--purpose",
@@ -326,7 +332,8 @@ fn a_layer_can_ask_for_strict_acceptance_but_not_drop_it() {
         "--key",
         "org.pem",
         "org.toml",
-    ]);
+    ];
+    b.ok(&sign);
     let layers: &[&str] = &["--base-policy", "org.toml", "--layer-key", "org.pub"];
     // A repository layer that says nothing, or tries to say no.
     for repo in [
@@ -338,6 +345,20 @@ fn a_layer_can_ask_for_strict_acceptance_but_not_drop_it() {
         assert_eq!(code, 1, "{out}");
         assert_eq!(b.json("d.json")["protection"]["strict"], true);
     }
+    // The other way round: a strict repository layer under a base that says
+    // nothing.
+    b.write(
+        "org.toml",
+        &format!("{LAX}{RULE}").replace("\"p\"", "\"org\""),
+    );
+    b.ok(&sign);
+    assert_eq!(b.gate(STRICT, "r.json", &["--diff"], layers).0, 1);
+    assert_eq!(b.gate(LAX, "r.json", &["--diff"], layers).0, 0, "control");
+    b.write(
+        "org.toml",
+        &format!("{STRICT}{RULE}").replace("\"p\"", "\"org\""),
+    );
+    b.ok(&sign);
     // What `policy resolve` prints is itself a valid strict policy.
     b.ok(&[
         "policy",
@@ -361,13 +382,7 @@ fn a_strict_gate_takes_an_aegisq_report_only_for_the_gated_commit() {
     for (name, commit, strict, lax, why) in [
         ("head", Some(b.head.as_str()), 0, 0, ""),
         ("none", None, 3, 0, "does not say which commit"),
-        (
-            "elsewhere",
-            Some(elsewhere),
-            3,
-            0,
-            "the gated repository is at",
-        ),
+        ("elsewhere", Some(elsewhere), 3, 0, "does not contain"),
         // An older commit of this repository is stale for any gate.
         ("parent", Some(b.parent.as_str()), 1, 3, "stale"),
     ] {
@@ -377,6 +392,10 @@ fn a_strict_gate_takes_an_aegisq_report_only_for_the_gated_commit() {
         assert_eq!(code, strict, "{name}: {out}");
         let d = b.json("d.json");
         assert!(d["reasons"].to_string().contains(why), "{name}: {d}");
+        assert!(
+            out.contains(why),
+            "{name}: the terminal does not say why: {out}"
+        );
         let (code, out) = b.gate(LAX, &report, &[], &[]);
         assert_eq!(code, lax, "{name}, not strict: {out}");
     }
@@ -453,5 +472,123 @@ fn the_api_gate_can_be_asked_to_be_strict() {
     assert_eq!(gate(json!({"strict": true})), "block");
     let pinned =
         json!({"strict": true, "policy_digest": b.digest("p.toml"), "changed_paths": ["a.txt"]});
-    assert_eq!(gate(pinned), "accept");
+    assert_eq!(gate(pinned.clone()), "accept");
+    // With no repository, no commit can be compared.
+    let mut nowhere = pinned.clone();
+    nowhere["repo_root"] = Value::Null;
+    assert_eq!(gate(nowhere), "escalate");
+    // A misspelt parameter is refused, not ignored.
+    assert_eq!(gate(json!({"Strict": true})), "none");
+}
+
+// The review of rc.3: an earlier, genuinely signed report was accepted when
+// the clone did not contain its commit, and when there was no repository.
+// @req(CP-71)
+#[test]
+fn a_strict_gate_does_not_take_an_old_report_it_cannot_place() {
+    let b = Bed::new();
+    b.git(&[
+        "clone",
+        "-q",
+        "--no-local",
+        "--depth",
+        "1",
+        ".",
+        "../shallow",
+    ]);
+    std::fs::create_dir(b.path("plain")).unwrap();
+    b.write("changed.txt", "a.txt\n");
+    let report = |out: &str, kind: &str, commit: &str| {
+        let r = json!({"schema_version": "1.0.0", "tool_version": "1.0.0",
+            "generated_at": "2026-12-22T00:00:00Z", "verdict": "info",
+            "subject": {"kind": kind, "name": "app", "version": commit},
+            "checks": [{"id": "aegisq.scan.priority.critical", "title": "t", "kind": "static",
+                "verdict": "info", "measurements": {"count": 0.0}, "attributes": {},
+                "evidence": [], "reasons": []}]});
+        b.write(out, &r.to_string());
+        b.ok(&["seal", out, "--sign-key", "ci.pem"]);
+    };
+    report("old.json", "software", &b.parent);
+    report("now.json", "software", &b.head);
+    // A model's version may look like a commit id and is not one of ours.
+    report("model.json", "model", &b.parent);
+    let gate = |policy: &str, repo: &str, report: &str| {
+        let more = ["--repo", repo, "--changed-files", "changed.txt"];
+        b.write("p.toml", &format!("{policy}{RULE}"));
+        let digest = b.digest("p.toml");
+        let mut args = vec!["gate", "--policy", "p.toml", "--policy-digest", &digest];
+        args.extend(["--evidence-key", "ci.pub", "--report", report]);
+        args.extend(more);
+        b.run(&args)
+    };
+    for (repo, report, want, why) in [
+        ("shallow", "now.json", 0, ""),
+        ("shallow", "old.json", 3, "does not contain"),
+        ("shallow", "model.json", 0, ""),
+        ("repo", "old.json", 1, "stale"),
+        ("plain", "now.json", 3, "cannot be compared"),
+        ("plain", "model.json", 0, ""),
+    ] {
+        let (code, out) = gate(STRICT, repo, report);
+        assert_eq!(code, want, "{repo} {report}: {out}");
+        assert!(out.contains(why), "{repo} {report}: {out}");
+    }
+    assert_eq!(
+        gate(LAX, "shallow", "old.json").0,
+        0,
+        "not strict: as before"
+    );
+}
+
+// @req(CP-71)
+#[test]
+fn a_verification_report_that_cannot_be_compared_says_so() {
+    use codeproof::accept::evidence::load_report_checked;
+    let b = Bed::new();
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/compat/0.39.0/verification-report.json");
+    let bind = |repo: Option<PathBuf>| {
+        let (mut r, mut i) = load_report_checked(&file, None).unwrap();
+        let why = gate::bind_evidence(&file, &mut r, &mut i, repo.as_deref()).unwrap();
+        (why.unwrap_or_default(), i.note.unwrap_or_default())
+    };
+    assert!(bind(None).0.contains("no repository was given"));
+    assert!(
+        bind(Some(b.dir.path().into()))
+            .0
+            .contains("not inside a git")
+    );
+    // In a repository it is judged: stale here, and that is the grade's note.
+    let (why, note) = bind(Some(b.path("repo")));
+    assert!(
+        why.contains("records no commit") || note.starts_with("stale"),
+        "{why} {note}"
+    );
+}
+
+// @req(CP-71)
+#[test]
+fn a_strict_decision_needs_every_report_placed() {
+    let policy = LoadedPolicy {
+        policy: Policy::parse("[policy]\nname = \"p\"\nrequire_all_checks_pass = true\n").unwrap(),
+        digest: "sha256:0".into(),
+        path: "p.toml".into(),
+    };
+    let report: codeproof::accept::evidence::AcceptanceReport = serde_json::from_value(json!({
+        "schema_version": "1.0.0", "tool_version": "1", "generated_at": "2026-12-22T00:00:00Z",
+        "subject": {"kind": "software", "name": "app"}, "verdict": "pass", "checks": []}))
+    .unwrap();
+    let reasons = |unbound: Vec<Option<String>>| {
+        let opts = GateOptions {
+            strict: true,
+            unbound,
+            ..GateOptions::default()
+        };
+        let d = gate::decide(&policy, std::slice::from_ref(&report), &opts).unwrap();
+        d.reasons.join("\n")
+    };
+    // A caller that never looked is told so, not trusted.
+    assert!(reasons(vec![]).contains("was not established which commit"));
+    assert!(!reasons(vec![None]).contains("which commit"));
+    assert!(reasons(vec![Some("because".into())]).contains("strict acceptance: because"));
 }
