@@ -719,3 +719,68 @@ mod tests {
         assert!(is_inside(Path::new("/repo"), Path::new("/repo/src/a.rs")));
     }
 }
+
+/// A file, or a link, taken out of the way: see [`SavedFile::take`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedFile {
+    path: PathBuf,
+    content: Saved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Saved {
+    Bytes(Vec<u8>, std::fs::Permissions, Option<std::time::SystemTime>),
+    Link(PathBuf),
+}
+
+impl SavedFile {
+    /// Removes the file or link at `path` and returns what it was; `None`
+    /// when there is none.
+    pub fn take(path: &Path) -> std::io::Result<Option<Self>> {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Ok(None);
+        };
+        let content = if meta.file_type().is_symlink() {
+            Saved::Link(std::fs::read_link(path)?)
+        } else if meta.is_file() {
+            Saved::Bytes(std::fs::read(path)?, meta.permissions(), meta.modified().ok())
+        } else {
+            return Ok(None);
+        };
+        std::fs::remove_file(path)?;
+        Ok(Some(Self {
+            path: path.to_path_buf(),
+            content,
+        }))
+    }
+
+    /// Puts it back as it was, unless something else is there now.
+    pub fn restore(&self) {
+        if std::fs::symlink_metadata(&self.path).is_ok() {
+            return;
+        }
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match &self.content {
+            Saved::Bytes(bytes, permissions, modified) => {
+                if std::fs::write(&self.path, bytes).is_err() {
+                    return;
+                }
+                if let (Some(at), Ok(f)) = (
+                    modified,
+                    std::fs::OpenOptions::new().write(true).open(&self.path),
+                ) {
+                    let _ = f.set_modified(*at);
+                }
+                let _ = std::fs::set_permissions(&self.path, permissions.clone());
+            }
+            Saved::Link(target) => {
+                #[cfg(unix)]
+                let _ = std::os::unix::fs::symlink(target, &self.path);
+                #[cfg(windows)]
+                let _ = std::os::windows::fs::symlink_file(target, &self.path);
+            }
+        }
+    }
+}

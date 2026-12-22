@@ -86,6 +86,43 @@ pub fn run_command_keeping_workspace(
     timeout_override: Option<Duration>,
     extra_env: &[(&str, &Path)],
 ) -> Result<(CommandExecution, Option<Workspace>)> {
+    run_command_leaving_out(
+        command,
+        working_dir,
+        policy,
+        timeout_override,
+        extra_env,
+        &[],
+    )
+}
+
+/// [`run_command_keeping_workspace`], where the copy of the tree that an
+/// isolated or brokered run works on does not hold the files `left_out`
+/// (relative to it). A run in the tree itself ignores `left_out`.
+pub(crate) fn run_command_leaving_out(
+    command: &str,
+    working_dir: &Path,
+    policy: &ExecutionPolicy,
+    timeout_override: Option<Duration>,
+    extra_env: &[(&str, &Path)],
+    left_out: &[std::path::PathBuf],
+) -> Result<(CommandExecution, Option<Workspace>)> {
+    // Never through a link that leads out of the copy.
+    let leave_out = |copy: &Path| -> Result<()> {
+        let within = crate::paths::canonicalize(copy)?;
+        for rel in left_out {
+            let path = copy.join(rel);
+            let inside = path
+                .parent()
+                .and_then(|d| crate::paths::canonicalize(d).ok())
+                .is_some_and(|d| d.starts_with(&within));
+            if inside && std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("Failed to remove {} from the copy", rel.display()))?;
+            }
+        }
+        Ok(())
+    };
     policy.ensure_can_execute()?;
 
     let timeout = timeout_override.unwrap_or(policy.timeout);
@@ -124,6 +161,7 @@ pub fn run_command_keeping_workspace(
         let (io, ws) = (&staged.io, &staged.root);
         std::fs::create_dir(ws)?;
         crate::broker_exec::stage_workspace(working_dir, ws)?;
+        leave_out(ws)?;
         let env: Vec<(String, String)> = policy
             .allow_env_passthrough
             .iter()
@@ -164,6 +202,7 @@ pub fn run_command_keeping_workspace(
         // a private copy (S11). Paths the caller gave inside the tree are
         // moved into the copy.
         let ws = IsolatedWorkspace::copy_of(working_dir)?;
+        leave_out(ws.path())?;
         let rebased: Vec<(&str, std::path::PathBuf)> = extra_env
             .iter()
             .map(|(k, p)| match p.strip_prefix(working_dir) {

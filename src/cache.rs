@@ -130,6 +130,8 @@ pub fn compute_mutant_cache_key(
 ) -> String {
     let mut hasher = Sha256::new();
     for part in [
+        // How an outcome is read from a run's output changes between versions.
+        env!("CARGO_PKG_VERSION"),
         mutant.id.as_str(),
         mutant.original.as_str(),
         mutant.replacement.as_str(),

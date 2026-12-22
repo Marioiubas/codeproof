@@ -404,13 +404,18 @@ fn execute_uncached_mutants(
         buckets[idx % worker_count].push(mutant);
     }
 
-    let mut worker_sandboxes: Vec<(PathBuf, Option<PathBuf>, HashSet<PathBuf>)> =
+    let mut worker_sandboxes: Vec<(PathBuf, Option<PathBuf>, Tree)> =
         Vec::with_capacity(worker_count);
+    // Never written to: what a test run changed is copied back from here.
+    let pristine = workspace.path().join("pristine");
+    fs::create_dir_all(&pristine)?;
+    copy_project_to_workspace(root, &pristine, config)?;
 
     for worker_idx in 0..worker_count {
         let sb = workspace.path().join(format!("repo-{worker_idx}"));
         fs::create_dir_all(&sb)?;
-        let initial_entries = copy_project_to_workspace(root, &sb, config)?;
+        let entries = copy_project_to_workspace(&pristine, &sb, config)?;
+        let tree = Tree::of(&sb, &pristine, entries);
         let tgt = if sb.join("Cargo.toml").exists() {
             let t = workspace.path().join(format!("cargo-target-{worker_idx}"));
             fs::create_dir_all(&t)?;
@@ -418,12 +423,12 @@ fn execute_uncached_mutants(
         } else {
             None
         };
-        worker_sandboxes.push((sb, tgt, initial_entries));
+        worker_sandboxes.push((sb, tgt, tree));
     }
 
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
-        for (bucket, (sb_dir, tgt_dir, initial_entries)) in
+        for (bucket, (sb_dir, tgt_dir, mut tree)) in
             buckets.into_iter().zip(worker_sandboxes)
         {
             handles.push(scope.spawn(move || -> Result<(Vec<MutantResult>, usize)> {
@@ -431,7 +436,7 @@ fn execute_uncached_mutants(
                     bucket,
                     &sb_dir,
                     tgt_dir.as_deref(),
-                    &initial_entries,
+                    &mut tree,
                     test_command,
                     policy,
                     per_file_tests,
@@ -456,7 +461,7 @@ fn run_worker_bucket(
     mutants: Vec<Mutant>,
     workspace_root: &Path,
     target_dir: Option<&Path>,
-    initial_entries: &HashSet<PathBuf>,
+    tree: &mut Tree,
     test_command: &str,
     policy: &ExecutionPolicy,
     per_file_tests: &BTreeMap<String, Vec<String>>,
@@ -493,7 +498,7 @@ fn run_worker_bucket(
             out_tail
         );
     }
-    cleanup_workspace_contaminants(workspace_root, initial_entries);
+    tree.reset(None)?;
 
     let mutant_timeout = Duration::from_millis(
         (baseline.duration_ms.saturating_mul(4))
@@ -505,6 +510,7 @@ fn run_worker_bucket(
     let mut fast_fail_kills = 0usize;
     for mutant in mutants {
         let target_file = workspace_root.join(&mutant.file);
+        let mutated = Path::new(&mutant.file);
         let original_bytes = fs::read(&target_file)
             .with_context(|| format!("Missing mutant target file {}", target_file.display()))?;
 
@@ -538,6 +544,7 @@ fn run_worker_bucket(
                     final_status = Some(MutantStatus::Killed);
                     break;
                 }
+                tree.reset(Some(mutated))?;
             }
         }
 
@@ -564,9 +571,9 @@ fn run_worker_bucket(
             }
         };
 
-        // Restore mutated file and remove any untracked side-effect files created during test run.
-        write_contained(workspace_root, &target_file, &original_bytes)?;
-        cleanup_workspace_contaminants(workspace_root, initial_entries);
+        // The next mutant starts from the project as it is: the mutated file,
+        // and every file the tests changed, removed or added.
+        tree.reset(None)?;
 
         out.push(MutantResult {
             mutant,
@@ -622,6 +629,35 @@ fn looks_like_compile_error(stdout: &str, stderr: &str) -> bool {
         || combined.contains("cannot use ")
         || combined.contains("cannot find symbol")
         || combined.contains("[ERROR] COMPILATION ERROR")
+        || combined.lines().any(is_compile_error_line)
+}
+
+/// A line in which a build tool says that the code did not compile, in the
+/// form the tool prints it: a test that fails with such text in its own
+/// message is a kill.
+fn is_compile_error_line(line: &str) -> bool {
+    use std::sync::LazyLock;
+    static FORMS: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
+        [
+            // `go test`, also for what its `go vet` refuses; the second is
+            // `go test -json`.
+            r"^FAIL\s+\S+ \[(build|setup) failed\]\s*$",
+            r#"^\{.*("Output":"FAIL\\t[^"]* \[(build|setup) failed\]\\n"|"FailedBuild":")"#,
+            // Gradle: `Execution failed for task ':app:compileKotlin'.`
+            r"^\s*>?\s*Execution failed for task '[^']*:compile\w*'",
+            // javac and kotlinc, alone or through Ant.
+            r"^(\s*\[javac\]\s+)?\S.*\.(java|kts?|scala):\d+(:\d+)?: error: ",
+            r"^e: \S.*\.kts?\b.*\d+[:,]\s?\d+",
+            // The .NET compilers, through MSBuild.
+            r"\(\d+,\d+\): error (CS|BC|FS)\d+: ",
+            // Bazel.
+            r"^//\S+\s+FAILED TO BUILD\s*$",
+        ]
+        .iter()
+        .map(|p| regex::Regex::new(p).expect("a constant pattern"))
+        .collect()
+    });
+    FORMS.iter().any(|f| f.is_match(line))
 }
 
 fn has_test_failure_signal(stdout: &str, stderr: &str) -> bool {
@@ -804,6 +840,120 @@ pub fn write_contained(root: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
         .open(&canon)
         .with_context(|| format!("opening {} for writing", file.display()))?;
     std::io::Write::write_all(&mut f, bytes)?;
+    Ok(())
+}
+
+/// A worker's copy of the project, and how each of its entries was when it was
+/// last known to be the project's own.
+struct Tree {
+    root: PathBuf,
+    pristine: PathBuf,
+    /// Sorted, so that a directory comes before what is in it.
+    entries: BTreeMap<PathBuf, Entry>,
+    names: HashSet<PathBuf>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Entry {
+    Dir,
+    Link(PathBuf),
+    File(Stamp),
+}
+
+/// What changes when a file is written to, replaced or made read-only. The
+/// change time is there for a test that sets the modification time back.
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    readonly: bool,
+    #[cfg(unix)]
+    unix: (u64, u32, i64, i64),
+}
+
+fn entry_at(path: &Path) -> Option<Entry> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return fs::read_link(path).ok().map(Entry::Link);
+    }
+    if meta.is_dir() {
+        return Some(Entry::Dir);
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    Some(Entry::File(Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        readonly: meta.permissions().readonly(),
+        #[cfg(unix)]
+        unix: {
+            use std::os::unix::fs::MetadataExt as _;
+            (meta.ino(), meta.mode(), meta.ctime(), meta.ctime_nsec())
+        },
+    }))
+}
+
+impl Tree {
+    fn of(root: &Path, pristine: &Path, names: HashSet<PathBuf>) -> Self {
+        let entries = names
+            .iter()
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .filter_map(|rel| Some((rel.clone(), entry_at(&root.join(rel))?)))
+            .collect();
+        Self {
+            root: root.to_path_buf(),
+            pristine: pristine.to_path_buf(),
+            entries,
+            names,
+        }
+    }
+
+    /// Makes the copy the project again, except for `mutated`: what a run
+    /// added goes, and what it changed or removed comes back. A test that
+    /// left a tracked file changed would otherwise fail for every mutant
+    /// after it, and each would count as killed.
+    fn reset(&mut self, mutated: Option<&Path>) -> Result<()> {
+        cleanup_workspace_contaminants(&self.root, &self.names);
+        for (rel, was) in &mut self.entries {
+            if mutated == Some(rel.as_path()) {
+                continue;
+            }
+            let path = self.root.join(rel);
+            let is = entry_at(&path);
+            if is.as_ref() == Some(&*was) {
+                continue;
+            }
+            put_back(&path, &self.pristine.join(rel), was, is.as_ref())
+                .with_context(|| format!("restoring {} after a test run", rel.display()))?;
+            if let Some(now) = entry_at(&path) {
+                *was = now;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn put_back(path: &Path, from: &Path, was: &Entry, is: Option<&Entry>) -> Result<()> {
+    if is == Some(&Entry::Dir) {
+        crate::confined::remove_tree(path);
+    } else if fs::symlink_metadata(path).is_ok() {
+        fs::remove_file(path)?;
+    }
+    match was {
+        Entry::Dir => fs::create_dir(path)?,
+        Entry::File(_) => {
+            // A new modification time: a build tool has to see the change.
+            fs::write(path, fs::read(from)?)?;
+            fs::set_permissions(path, fs::metadata(from)?.permissions())?;
+        }
+        Entry::Link(target) => {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, path)?;
+            #[cfg(not(unix))]
+            let _ = target;
+        }
+    }
     Ok(())
 }
 

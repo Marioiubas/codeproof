@@ -36,6 +36,8 @@ pub enum Cleanup {
     Container { runtime: String, name: String },
     /// A directory tree to remove (made writable first).
     Tree(PathBuf),
+    /// A file set aside for the run, to write back if it is not there.
+    File(crate::paths::SavedFile),
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -121,6 +123,9 @@ pub fn run_cleanups() {
     for c in &all {
         if let Cleanup::Tree(p) = c {
             crate::confined::remove_tree(p);
+        }
+        if let Cleanup::File(f) = c {
+            f.restore();
         }
     }
 }

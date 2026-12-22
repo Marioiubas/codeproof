@@ -5,7 +5,7 @@ use crate::model::{
     CoverageAttribution, ExecutionEdge, ExecutionGraph, FileCoverage, RequirementCoverageEvidence,
     RuntimeEvidenceSummary, TestCase,
 };
-use crate::runner::{run_command_keeping_workspace, run_command_with_policy};
+use crate::runner::{run_command_leaving_out, run_command_with_policy};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -259,9 +259,36 @@ pub fn collect_runtime_coverage(
     policy.ensure_can_execute()?;
 
     if let Some(ref cov_cmd) = config.project.coverage_command {
+        const CANDIDATES: &[&str] = &[
+            "coverage/lcov.info",
+            "coverage/coverage-final.json",
+            "lcov.info",
+            "coverage",
+        ];
+        let places: Vec<&str> = match &config.project.coverage_path {
+            Some(p) => vec![p.as_str()],
+            None => CANDIDATES.to_vec(),
+        };
+        // A report that is there before the command runs, committed or left by
+        // an earlier run, is not what the command measured: it is out of the
+        // way during the run, and back afterwards unless the command wrote
+        // another. Removing it also makes a build tool that skips up-to-date
+        // work write it again.
+        let old = reports_already_there(root, &places);
+        let in_place = matches!(policy.mode, crate::model::ExecutionMode::TrustedLocal);
+        let _set_aside = if in_place {
+            SetAside::take(&old)?
+        } else {
+            SetAside::default()
+        };
+        let left_out: Vec<std::path::PathBuf> = old
+            .iter()
+            .filter_map(|p| p.strip_prefix(root).ok().map(Path::to_path_buf))
+            .collect();
         // Isolated and brokered modes run on a copy of the tree: the coverage
         // output is read from the copy, as that is where the command wrote it.
-        let (exec, workspace) = run_command_keeping_workspace(cov_cmd, root, policy, None, &[])?;
+        let (exec, workspace) =
+            run_command_leaving_out(cov_cmd, root, policy, None, &[], &left_out)?;
         let out_root = workspace.as_ref().map_or(root, |w| w.path());
         if exec.timed_out {
             anyhow::bail!("Coverage command timed out: `{cov_cmd}`");
@@ -283,26 +310,21 @@ pub fn collect_runtime_coverage(
             );
         }
 
-        let cov_rel = if let Some(ref configured) = config.project.coverage_path {
-            Path::new(configured).to_path_buf()
-        } else {
-            const CANDIDATES: &[&str] = &[
-                "coverage/lcov.info",
-                "coverage/coverage-final.json",
-                "lcov.info",
-                "coverage",
-            ];
-            CANDIDATES
-                .iter()
-                .map(Path::new)
-                .find(|rel| out_root.join(rel).exists())
-                .map(Path::to_path_buf)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "Coverage command `{cov_cmd}` succeeded but no coverage output found (configure `[project].coverage_path`)"
-                    )
-                })?
-        };
+        let cov_rel = places
+            .iter()
+            .map(Path::new)
+            .find(|rel| out_root.join(rel).exists())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| {
+                let was_there = if old.is_empty() {
+                    ""
+                } else {
+                    "; a report was there before the command ran, and it is not used: pass it with `--coverage <PATH>` if it is the one to read"
+                };
+                anyhow::anyhow!(
+                    "Coverage command `{cov_cmd}` succeeded but no coverage output found (configure `[project].coverage_path`){was_there}"
+                )
+            })?;
         let Some(ws) = workspace else {
             return load_runtime_coverage(root, &cov_rel);
         };
@@ -325,6 +347,63 @@ pub fn collect_runtime_coverage(
     }
 
     collect_node_per_test_v8_coverage(root, tests, policy)
+}
+
+/// The coverage reports at `places` now: a file or a link, or in a directory
+/// the V8 documents, which are all read together.
+fn reports_already_there(root: &Path, places: &[&str]) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for place in places {
+        let path = root.join(place);
+        if !path.is_dir() {
+            if fs::symlink_metadata(&path).is_ok() {
+                out.push(path);
+            }
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&path) else {
+            continue;
+        };
+        out.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+            p.extension().is_some_and(|e| e == "json")
+                && fs::read_to_string(p).is_ok_and(|raw| {
+                    serde_json::from_str::<V8CoverageDocument>(&raw)
+                        .is_ok_and(|d| !d.result.is_empty())
+                })
+        }));
+    }
+    out
+}
+
+/// Files out of the way until this is dropped.
+#[derive(Default)]
+struct SetAside(Vec<(crate::paths::SavedFile, crate::interrupt::Registration)>);
+
+impl SetAside {
+    fn take(paths: &[std::path::PathBuf]) -> Result<Self> {
+        let mut out = Self::default();
+        for p in paths {
+            let saved = crate::paths::SavedFile::take(p).with_context(|| {
+                format!(
+                    "Cannot set aside the coverage report {} that was there before the coverage command",
+                    p.display()
+                )
+            })?;
+            if let Some(s) = saved {
+                let undo = crate::interrupt::register(crate::interrupt::Cleanup::File(s.clone()));
+                out.0.push((s, undo));
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        for (f, _) in &self.0 {
+            f.restore();
+        }
+    }
 }
 
 fn collect_node_per_test_v8_coverage(
@@ -525,6 +604,64 @@ fn load_coverage_from(
     resolved: &Path,
     confine: Option<&Path>,
 ) -> Result<LoadedRuntimeCoverage> {
+    let mut loaded = read_coverage_from(root, resolved, confine)?;
+    drop_lines_past_the_end(root, &mut loaded.summary);
+    Ok(loaded)
+}
+
+/// Leaves out the lines a report gives for a file of the project beyond the
+/// file's last one: they are of another file, or of another version of it.
+fn drop_lines_past_the_end(root: &Path, summary: &mut RuntimeEvidenceSummary) {
+    let mut dropped = Vec::new();
+    for f in &mut summary.files {
+        let highest = [&f.executed_lines, &f.missed_lines]
+            .iter()
+            .filter_map(|l| l.iter().max())
+            .max()
+            .copied()
+            .unwrap_or(0);
+        let Ok(source) = crate::analyzer::read_source_lossy(&root.join(&f.file)) else {
+            continue;
+        };
+        // The empty line after the last line break counts for some tools.
+        let last = source.split('\n').count();
+        if highest <= last {
+            continue;
+        }
+        let before = f.executed_lines.len() + f.missed_lines.len();
+        f.executed_lines.retain(|l| *l <= last);
+        f.missed_lines.retain(|l| *l <= last);
+        f.missed_branch_lines.retain(|l| *l <= last);
+        f.lines_executed = f.executed_lines.len();
+        f.lines_instrumented = f.executed_lines.len() + f.missed_lines.len();
+        dropped.push(format!(
+            "{} ({} of {before} lines)",
+            f.file,
+            before - f.lines_instrumented
+        ));
+    }
+    if dropped.is_empty() {
+        return;
+    }
+    let mut again = finalize_runtime_summary(
+        &summary.source_format,
+        Path::new(&summary.report_path),
+        summary.attribution,
+        std::mem::take(&mut summary.files),
+        std::mem::take(&mut summary.limitations),
+    );
+    again.limitations.push(format!(
+        "Lines past the end of the file were left out, so the report may be of another version of it: {}.",
+        dropped.join(", ")
+    ));
+    *summary = again;
+}
+
+fn read_coverage_from(
+    root: &Path,
+    resolved: &Path,
+    confine: Option<&Path>,
+) -> Result<LoadedRuntimeCoverage> {
     let read = |p: &Path| -> Result<String> {
         match confine {
             Some(c) => {
@@ -664,8 +801,14 @@ pub fn parse_v8_coverage_json(
                 continue;
             };
 
-            let line_starts = compute_line_starts(&source);
-            let mut byte_cov: Vec<Option<bool>> = vec![None; source.len()];
+            // V8 counts in UTF-16 units, of a text without its byte-order mark.
+            let units: Vec<u16> = source
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&source)
+                .encode_utf16()
+                .collect();
+            let line_starts = compute_line_starts(&units);
+            let mut unit_cov: Vec<Option<bool>> = vec![None; units.len()];
             let entry = per_file.entry(rel).or_default();
 
             let mut all_ranges: Vec<(usize, usize, u64)> = Vec::new();
@@ -691,25 +834,25 @@ pub fn parse_v8_coverage_json(
             // Paint outer spans before inner spans so uncovered inner blocks (`count == 0`) override parent ranges.
             all_ranges.sort_by_key(|(s, e, _)| std::cmp::Reverse(e.saturating_sub(*s)));
             for (s, e, count) in all_ranges {
-                let start = s.min(byte_cov.len());
-                let end = e.min(byte_cov.len());
+                let start = s.min(unit_cov.len());
+                let end = e.min(unit_cov.len());
                 let is_exec = count > 0;
-                for slot in &mut byte_cov[start..end] {
+                for slot in &mut unit_cov[start..end] {
                     *slot = Some(is_exec);
                 }
             }
 
-            let bytes = source.as_bytes();
+            let is_space = |u: &u16| u8::try_from(*u).is_ok_and(|b| b.is_ascii_whitespace());
             for (idx, start_off) in line_starts.iter().enumerate() {
                 let line_no = idx + 1;
-                let end_off = line_starts.get(idx + 1).copied().unwrap_or(bytes.len());
+                let end_off = line_starts.get(idx + 1).copied().unwrap_or(units.len());
                 let mut any_inst = false;
                 let mut any_exec = false;
                 for off in *start_off..end_off {
-                    if bytes.get(off).is_none_or(|b| b.is_ascii_whitespace()) {
+                    if units.get(off).is_none_or(is_space) {
                         continue;
                     }
-                    if let Some(exec) = byte_cov.get(off).copied().flatten() {
+                    if let Some(exec) = unit_cov.get(off).copied().flatten() {
                         any_inst = true;
                         if exec {
                             any_exec = true;
@@ -760,10 +903,10 @@ pub fn parse_v8_coverage_json(
     ))
 }
 
-fn compute_line_starts(source: &str) -> Vec<usize> {
+fn compute_line_starts(units: &[u16]) -> Vec<usize> {
     let mut starts = vec![0usize];
-    for (idx, b) in source.as_bytes().iter().enumerate() {
-        if *b == b'\n' {
+    for (idx, u) in units.iter().enumerate() {
+        if *u == u16::from(b'\n') {
             starts.push(idx + 1);
         }
     }
@@ -817,6 +960,10 @@ fn parse_per_test_json(
         let test_file = normalize_coverage_path(root, &test.test_file);
         for f in test.files {
             let rel = normalize_coverage_path(root, &f.file);
+            // As in every format: another project's file is not this one's.
+            if !stays_in_root(&rel) {
+                continue;
+            }
             edges.push(ExecutionEdge {
                 requirement_id: req_id.clone(),
                 test_name: test.test_name.clone(),
@@ -894,7 +1041,6 @@ pub fn parse_lcov(
         source_file: Option<String>,
         da: BTreeMap<usize, u64>,
         lf: Option<usize>,
-        lh: Option<usize>,
         brda: Vec<(usize, u64)>,
         brf: Option<usize>,
         brh: Option<usize>,
@@ -937,8 +1083,6 @@ pub fn parse_lcov(
             }
         } else if let Some(rest) = line.strip_prefix("LF:") {
             cur.lf = rest.trim().parse::<usize>().ok();
-        } else if let Some(rest) = line.strip_prefix("LH:") {
-            cur.lh = rest.trim().parse::<usize>().ok();
         } else if let Some(rest) = line.strip_prefix("BRDA:") {
             saw_lcov_directive = true;
             let parts: Vec<&str> = rest.split(',').collect();
@@ -973,7 +1117,6 @@ pub fn parse_lcov(
     struct MergedFile {
         da: BTreeMap<usize, u64>,
         lf_sum: Option<usize>,
-        lh_sum: Option<usize>,
         brda: Vec<(usize, u64)>,
         brf_sum: usize,
         brh_sum: usize,
@@ -991,9 +1134,6 @@ pub fn parse_lcov(
         }
         if let Some(lf) = rec.lf {
             entry.lf_sum = Some(entry.lf_sum.unwrap_or(0).max(lf));
-        }
-        if let Some(lh) = rec.lh {
-            entry.lh_sum = Some(entry.lh_sum.unwrap_or(0).max(lh));
         }
         entry.brda.extend(rec.brda);
         entry.brf_sum = entry.brf_sum.max(rec.brf.unwrap_or(0));
@@ -1017,11 +1157,8 @@ pub fn parse_lcov(
             } else {
                 m.lf_sum.unwrap_or(0)
             };
-            let lines_executed = if !m.da.is_empty() {
-                executed_lines.len()
-            } else {
-                m.lh_sum.unwrap_or(0)
-            };
+            // `LH:` without a line that was hit is a claim, not a measurement.
+            let lines_executed = executed_lines.len();
 
             let (branches_instrumented, branches_executed, missed_branch_lines) =
                 if !m.brda.is_empty() {
@@ -1072,9 +1209,15 @@ pub fn parse_istanbul_json(
         .with_context(|| format!("Failed to parse Istanbul JSON in {}", report_path.display()))?;
 
     let mut files = Vec::with_capacity(map.len());
+    let mut outside = None;
     for (key, entry) in map {
         let raw_path = entry.path.as_deref().unwrap_or(&key);
         let file = normalize_coverage_path(root, raw_path);
+        // A report over a whole monorepo has the other packages' files too.
+        if !stays_in_root(&file) {
+            outside.get_or_insert(file);
+            continue;
+        }
 
         let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
         if !entry.l.is_empty() {
@@ -1137,12 +1280,18 @@ pub fn parse_istanbul_json(
         });
     }
 
+    let mut limitations = vec!["Istanbul coverage-final.json is aggregate suite data; individual test-to-line attribution is not claimed.".to_string()];
+    if let Some(first) = outside.filter(|_| files.is_empty()) {
+        limitations.push(format!(
+            "No file in this report is inside the project (it has {first}, for one)."
+        ));
+    }
     Ok(finalize_runtime_summary(
         "istanbul_json",
         report_path,
         CoverageAttribution::AggregateOnly,
         files,
-        vec!["Istanbul coverage-final.json is aggregate suite data; individual test-to-line attribution is not claimed.".to_string()],
+        limitations,
     ))
 }
 
