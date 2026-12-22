@@ -259,8 +259,8 @@ pub fn collect_runtime_coverage(
     policy.ensure_can_execute()?;
 
     if let Some(ref cov_cmd) = config.project.coverage_command {
-        // Isolated mode runs on a copy of the tree: the coverage output is
-        // read from the copy, as that is where the command wrote it.
+        // Isolated and brokered modes run on a copy of the tree: the coverage
+        // output is read from the copy, as that is where the command wrote it.
         let (exec, workspace) = run_command_keeping_workspace(cov_cmd, root, policy, None, &[])?;
         let out_root = workspace.as_ref().map_or(root, |w| w.path());
         if exec.timed_out {

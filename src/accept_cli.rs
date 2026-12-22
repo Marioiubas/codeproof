@@ -2237,9 +2237,8 @@ pub struct RemediationArgs {
 
 pub fn run_remediation(a: RemediationArgs) -> Result<ExitCode> {
     let load = |p: &Path| -> Result<Decision> {
-        let raw =
-            fs::read_to_string(p).with_context(|| format!("Failed to read {}", p.display()))?;
-        serde_json::from_str(&raw)
+        let raw = fs::read(p).with_context(|| format!("Failed to read {}", p.display()))?;
+        codeproof::schemas::read_signed("decision", &raw)
             .with_context(|| format!("{} is not a decision record", p.display()))
     };
     let (o, f) = (load(&a.original)?, load(&a.fresh)?);

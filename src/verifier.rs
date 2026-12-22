@@ -630,7 +630,7 @@ fn run_baseline_tests(
     policy.ensure_can_execute()?;
     let there = crate::results_import::before(root, &config.project.results);
     let started = std::time::SystemTime::now();
-    // Isolated mode runs on a copy of the tree: results files are read
+    // Isolated and brokered modes run on a copy of the tree: results files are read
     // from the copy, as that is where the run wrote them.
     let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
     let mut summary = exec.into_summary_in(cmd, Some(root));

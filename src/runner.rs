@@ -85,7 +85,7 @@ pub fn run_command_keeping_workspace(
     policy: &ExecutionPolicy,
     timeout_override: Option<Duration>,
     extra_env: &[(&str, &Path)],
-) -> Result<(CommandExecution, Option<IsolatedWorkspace>)> {
+) -> Result<(CommandExecution, Option<Workspace>)> {
     policy.ensure_can_execute()?;
 
     let timeout = timeout_override.unwrap_or(policy.timeout);
@@ -93,9 +93,8 @@ pub fn run_command_keeping_workspace(
 
     let mut container_cleanup: Option<(&'static str, String)> = None;
     let mut isolated_workspace: Option<IsolatedWorkspace> = None;
-    // Brokered: the staged workspace and the request/result files live
-    // until the result is read.
-    let mut brokered: Option<(tempfile::TempDir, std::path::PathBuf)> = None;
+    // Brokered: the staged workspace, beside the request and result files.
+    let mut brokered: Option<(StagedWorkspace, serde_json::Value, std::path::PathBuf)> = None;
     let mut wait_for = timeout;
     let mut cmd = if policy.mode == ExecutionMode::Brokered {
         let cfg = policy
@@ -114,24 +113,30 @@ pub fn run_command_keeping_workspace(
         }
         let digest = crate::broker_exec::probe(cfg)?;
         let io = tempfile::tempdir().context("Failed to create broker request dir")?;
-        let ws = io.path().join("workspace");
-        std::fs::create_dir(&ws)?;
-        crate::broker_exec::stage_workspace(working_dir, &ws)?;
         // The broker requires the workspace, canonical, as its working directory.
-        let ws = ws.canonical()?;
+        let staged = StagedWorkspace {
+            _cleanup: crate::interrupt::register(crate::interrupt::Cleanup::Tree(
+                io.path().to_path_buf(),
+            )),
+            root: io.path().canonical()?.join("workspace"),
+            io,
+        };
+        let (io, ws) = (&staged.io, &staged.root);
+        std::fs::create_dir(ws)?;
+        crate::broker_exec::stage_workspace(working_dir, ws)?;
         let env: Vec<(String, String)> = policy
             .allow_env_passthrough
             .iter()
             .filter_map(|k| std::env::var(k).ok().map(|v| (k.clone(), v)))
             .collect();
-        let req = crate::broker_exec::build_request(cfg, command, &ws, &env, timeout, &digest);
+        let req = crate::broker_exec::build_request(cfg, command, ws, &env, timeout, &digest);
         let req_path = io.path().join("request.json");
         let res_path = io.path().join("result.json");
         std::fs::write(&req_path, serde_json::to_vec(&req)?)?;
         // The broker enforces the deadline itself; ours is a backstop.
         wait_for = timeout + Duration::from_secs(15);
         let mut c = Command::new(&cfg.binary);
-        c.current_dir(&ws)
+        c.current_dir(ws)
             .arg("exec")
             .arg("--request")
             .arg(&req_path)
@@ -139,7 +144,7 @@ pub fn run_command_keeping_workspace(
             .arg(&res_path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        brokered = Some((io, res_path));
+        brokered = Some((staged, req, res_path));
         c
     } else if policy.mode == ExecutionMode::Isolated {
         let cfg = policy
@@ -295,7 +300,7 @@ pub fn run_command_keeping_workspace(
     let (stderr, err_trunc) = recv(err_rx);
     let mut exit_code = if timed_out { -1 } else { exit_code };
     let mut broker_evidence = None;
-    if let Some((_io, res_path)) = &brokered {
+    if let Some((_, request, res_path)) = &brokered {
         if timed_out {
             anyhow::bail!("ExecutionMode::Brokered: `broker exec` did not finish by its deadline");
         }
@@ -303,6 +308,7 @@ pub fn run_command_keeping_workspace(
             .context("ExecutionMode::Brokered: `broker exec` wrote no result")?;
         let result: serde_json::Value = serde_json::from_slice(&raw)
             .context("ExecutionMode::Brokered: unparseable `broker exec` result")?;
+        crate::broker_exec::check_attempt(request, &result)?;
         let outcome = crate::broker_exec::interpret_result(&result)?;
         timed_out = outcome.timed_out;
         exit_code = outcome.exit_code;
@@ -333,8 +339,43 @@ pub fn run_command_keeping_workspace(
             stderr,
             broker_evidence,
         },
-        isolated_workspace,
+        isolated_workspace
+            .map(Workspace::Isolated)
+            .or(brokered.map(|(ws, _, _)| Workspace::Staged(ws))),
     ))
+}
+
+/// The copy of the tree a command ran in, where it left its files. Removed
+/// when dropped.
+pub enum Workspace {
+    /// What the container mounted.
+    Isolated(IsolatedWorkspace),
+    /// What the broker was given.
+    Staged(StagedWorkspace),
+}
+
+impl Workspace {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Isolated(w) => w.path(),
+            Self::Staged(w) => &w.root,
+        }
+    }
+}
+
+/// A copy of the tree for the broker, with the request and the result
+/// beside it.
+pub struct StagedWorkspace {
+    io: tempfile::TempDir,
+    root: std::path::PathBuf,
+    /// Removes the copy if CodeProof is interrupted.
+    _cleanup: crate::interrupt::Registration,
+}
+
+impl Drop for StagedWorkspace {
+    fn drop(&mut self) {
+        crate::confined::make_tree_removable(self.io.path());
+    }
 }
 
 /// The command that runs a shell `command` line: `sh -c COMMAND` on Unix.

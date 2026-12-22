@@ -602,8 +602,7 @@ pub fn verify_proof_artifact_with_key(
         .with_context(|| format!("Invalid proof JSON in {}", artifact_path.display()))?;
 
     let actual_proof_hash = compute_canonical_proof_hash(&report)?;
-    let unknown =
-        crate::schemas::unknown_field("verification-report", &serde_json::from_str(&raw)?);
+    let unknown = crate::schemas::unsigned_part("verification-report", &raw)?;
     let proof_hash_valid = actual_proof_hash == report.proof_hash && unknown.is_none();
 
     let root = repo_root

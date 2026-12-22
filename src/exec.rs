@@ -570,8 +570,7 @@ fn copy_tree_by_path(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn copy_file_faithfully(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn copy_file_faithfully(from: &Path, to: &Path) -> Result<()> {
     // `fs::copy` copies the permission bits; on Linux it may share extents
     // (reflink) where the filesystem allows, which makes large trees cheap.
     std::fs::copy(from, to).with_context(|| format!("copying {}", from.display()))?;
@@ -1068,13 +1067,60 @@ const TOKENS: &[(&str, usize, &str)] = &[
 /// URLs. A secret of no known shape is not recognised.
 pub fn redact_secrets(input: &str) -> String {
     let mut out = redact_url_passwords(&redact_pem_private_keys(input));
-    for scheme in ["Bearer ", "bearer "] {
-        out = redact_prefixed(&out, scheme, scheme, 16, "._~+/=-");
-    }
+    out = redact_authorization(&out);
     for (prefix, min, extra) in TOKENS {
-        out = redact_prefixed(&out, prefix, "", *min, extra);
+        out = redact_prefixed(&out, prefix, *min, extra);
     }
     out
+}
+
+/// The value of a header that carries a credential, with the scheme before
+/// it kept (`Authorization: Basic …`), and a bearer token anywhere.
+fn redact_authorization(input: &str) -> String {
+    static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)\b((?:proxy-)?authorization|x-api-key|api-key|x-auth-token|x-access-token|private-token)(["']?[ \t]*[:=][ \t]*["']?)(?:([a-z][a-z0-9-]*)([ \t]+))?([a-z0-9._~+/=-]{8,})"#,
+        )
+        .expect("a valid pattern")
+    });
+    static BEARER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(bearer[ \t]+)([a-z0-9._~+/=-]{16,})").expect("a valid pattern")
+    });
+    static BASIC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(basic[ \t]+)([a-z0-9+/]{8,}={0,2})").expect("a valid pattern")
+    });
+    // `Bearer authentication-required` is a sentence, not a token.
+    let words = |t: &str| {
+        t.chars()
+            .all(|c| c.is_ascii_lowercase() || matches!(c, '-' | '_' | '.'))
+    };
+    let out = HEADER.replace_all(input, |c: &regex::Captures| {
+        if words(&c[5]) {
+            return c[0].to_string();
+        }
+        let of = |i: usize| c.get(i).map_or("", |m| m.as_str());
+        format!("{}{}{}{}[REDACTED_SECRET]", &c[1], &c[2], of(3), of(4))
+    });
+    let out = BEARER.replace_all(&out, |c: &regex::Captures| {
+        if words(&c[2]) {
+            c[0].to_string()
+        } else {
+            format!("{}[REDACTED_SECRET]", &c[1])
+        }
+    });
+    // Only what decodes to `user:password` is one, in any sentence.
+    BASIC
+        .replace_all(&out, |c: &regex::Captures| {
+            let pair = crate::accept::attest::base64_decode(&c[2])
+                .and_then(|b| String::from_utf8(b).ok())
+                .is_some_and(|t| t.contains(':') && !t.chars().any(char::is_control));
+            if pair {
+                format!("{}[REDACTED_SECRET]", &c[1])
+            } else {
+                c[0].to_string()
+            }
+        })
+        .into_owned()
 }
 
 /// `scheme://user:password@host`: the password.
@@ -1137,9 +1183,8 @@ fn redact_pem_private_keys(input: &str) -> String {
 }
 
 /// Replaces each `prefix` followed by at least `min_tail` characters that are
-/// letters, digits or in `extra`, and those characters, by `keep` and a
-/// marker. A prefix in the middle of a word is not one.
-fn redact_prefixed(input: &str, prefix: &str, keep: &str, min_tail: usize, extra: &str) -> String {
+/// letters, digits or in `extra`, and those characters, by a marker. A prefix in the middle of a word is not one.
+fn redact_prefixed(input: &str, prefix: &str, min_tail: usize, extra: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     let mut inside_word = false;
@@ -1156,14 +1201,7 @@ fn redact_prefixed(input: &str, prefix: &str, keep: &str, min_tail: usize, extra
                 .unwrap_or(tail.len())
         };
         out.push_str(&rest[..i]);
-        // `Bearer authentication-required` is a sentence, not a token.
-        let words = || {
-            tail[..len]
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || matches!(c, '-' | '_' | '.'))
-        };
-        if len >= min_tail && !(prefix.ends_with(' ') && words()) {
-            out.push_str(keep);
+        if len >= min_tail {
             out.push_str("[REDACTED_SECRET]");
             rest = &tail[len..];
         } else {

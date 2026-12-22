@@ -158,7 +158,10 @@ pub fn log_anchors(log: &Path) -> Result<HashMap<String, u64>> {
         if e.kind != "decision" {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<crate::accept::gate::Decision>(&e.record) else {
+        let Ok(d) = crate::schemas::read_signed::<crate::accept::gate::Decision>(
+            "decision",
+            e.record.as_bytes(),
+        ) else {
             continue;
         };
         for ev in &d.evidence {

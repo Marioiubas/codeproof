@@ -185,6 +185,12 @@ fn scope_notes(baseline: &VerificationReport, current: &VerificationReport) -> V
             ));
         }
     }
+    let (was, is) = (baseline.suppressed_findings, current.suppressed_findings);
+    if is > was {
+        out.push(format!(
+            "{is} findings are suppressed in the source and were {was}: a finding listed as resolved may only be hidden"
+        ));
+    }
     if baseline.diff_base.is_none()
         && let Some(base) = &current.diff_base
     {
@@ -203,13 +209,34 @@ fn verdict_rank(v: crate::model::Verdict) -> u8 {
     }
 }
 
-fn finding_key(f: &Finding) -> (String, usize, String, String) {
-    (
-        f.file.clone(),
-        f.line,
-        f.kind.slug().to_string(),
-        f.symbol.clone(),
-    )
+/// The findings of `these` that `those` does not have. A finding is known
+/// by its file, rule, symbol and source line, not by where the line now is:
+/// a comment added above it makes no new finding. Of several alike, as many
+/// are new as there are more of them, the last ones.
+fn beyond(these: &[Finding], those: &[Finding]) -> Vec<Finding> {
+    let key = |f: &Finding| {
+        (
+            f.file.clone(),
+            f.kind.slug(),
+            f.symbol.clone(),
+            f.snippet.trim().to_string(),
+        )
+    };
+    let mut left: HashMap<_, usize> = HashMap::new();
+    for f in those {
+        *left.entry(key(f)).or_default() += 1;
+    }
+    these
+        .iter()
+        .filter(|f| match left.get_mut(&key(f)) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect()
 }
 
 fn requirement_rank(status: RequirementStatus) -> u8 {
@@ -232,24 +259,15 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         _ => None,
     };
 
-    let base_keys: HashSet<_> = baseline.findings.iter().map(finding_key).collect();
-    let curr_keys: HashSet<_> = current.findings.iter().map(finding_key).collect();
-
-    let new_findings: Vec<Finding> = current
-        .findings
-        .iter()
-        .filter(|f| !base_keys.contains(&finding_key(f)))
-        .cloned()
-        .collect();
+    let new_findings = beyond(&current.findings, &baseline.findings);
     // A report limited to a diff does not show that a finding outside it is
     // resolved.
     let narrower = current.diff_base.is_some() && baseline.diff_base != current.diff_base;
-    let resolved_findings: Vec<Finding> = baseline
-        .findings
-        .iter()
-        .filter(|f| !narrower && !curr_keys.contains(&finding_key(f)))
-        .cloned()
-        .collect();
+    let resolved_findings = if narrower {
+        Vec::new()
+    } else {
+        beyond(&baseline.findings, &current.findings)
+    };
 
     let base_reqs: HashMap<&str, RequirementStatus> = baseline
         .requirements

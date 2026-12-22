@@ -814,15 +814,14 @@ pub fn report_from_str(
         note: None,
     };
     let acceptance = value.get("checks").is_some() && value.get("subject").is_some();
-    let unknown = crate::schemas::unknown_field(
+    let unknown = crate::schemas::unsigned_part(
         if acceptance {
             "acceptance-report"
         } else {
             "verification-report"
         },
-        &value,
-    )
-    .map(|field| crate::schemas::uncovered(&field));
+        raw,
+    )?;
     let mut report = if acceptance {
         let mut r = serde_json::from_value::<AcceptanceReport>(value)
             .with_context(|| format!("{} is not a valid acceptance report", path.display()))?;
