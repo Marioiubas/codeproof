@@ -144,6 +144,8 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    scope: Vec::new(),
+                    titles: Vec::new(),
                     reported_as: suite_type
                         .map(|t| h.go_suite_test_names(t, &fn_name))
                         .unwrap_or_default(),

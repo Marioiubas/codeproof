@@ -9,6 +9,7 @@ pub mod kotlin;
 pub mod python;
 pub mod ruby;
 pub mod rust;
+pub(crate) mod scope;
 
 use crate::config::CodeProofConfig;
 use crate::language::Language;
@@ -2140,6 +2141,12 @@ fn analyze_source_with_helpers(
                 .then(|| placeholder_lost_to_syntax_errors(root, source))
                 .flatten()
         });
+    if language != Language::JavaScript
+        && language != Language::TypeScript
+        && language != Language::Tsx
+    {
+        scope::attach(language, root, source, &mut analysis.tests);
+    }
     if matches!(language, Language::Python | Language::Ruby) {
         mark_redefined_tests(root, source, rel_path, &mut analysis);
     }

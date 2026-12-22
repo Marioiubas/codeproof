@@ -628,13 +628,15 @@ fn run_baseline_tests(
         return Ok(None);
     };
     policy.ensure_can_execute()?;
+    let there = crate::results_import::before(root, &config.project.results);
     let started = std::time::SystemTime::now();
     // Isolated mode runs on a copy of the tree: results files are read
     // from the copy, as that is where the run wrote them.
     let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
-    let mut summary = exec.into_summary(cmd);
+    let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
-    let imported = crate::results_import::import(results_root, &config.project.results, started);
+    let imported =
+        crate::results_import::import_new(results_root, &config.project.results, started, &there);
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;
@@ -864,6 +866,8 @@ fn evaluate_requirements(
     observed: Option<&ObservedTests>,
     min_level: Option<EvidenceLevel>,
 ) -> Vec<RequirementResult> {
+    let matches = observed.map(|o| crate::observed_match::match_results(o, tests));
+    let observed = observed.zip(matches.as_ref());
     specs
         .iter()
         .map(|spec| {
@@ -893,7 +897,7 @@ fn evaluate_single_requirement(
     runtime_cov: Option<&RuntimeEvidenceSummary>,
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
-    observed: Option<&ObservedTests>,
+    observed: Option<(&ObservedTests, &crate::observed_match::Matches)>,
     global_min_level: Option<EvidenceLevel>,
 ) -> RequirementResult {
     let matched: Vec<&TestCase> = tests
@@ -1070,20 +1074,24 @@ fn evaluate_single_requirement(
         && runtime_status == RuntimeEvidenceStatus::Passed
     {
         match observed {
-            Some(obs) => {
+            Some((obs, matches)) => {
                 per_test_confirmed = true;
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
+                let mut unclear = Vec::new();
                 for t in &active_tests {
-                    match obs.observe_test(t) {
+                    match matches.of(t) {
                         Observation::Passed => {}
                         Observation::Failed => failed.push(t.name.clone()),
+                        Observation::Ambiguous => {
+                            unclear.push(format!("{} ({}:{})", t.name, t.file, t.line))
+                        }
                         Observation::Ignored | Observation::NotObserved => {
                             missing.push(t.name.clone())
                         }
                     }
                 }
-                if !failed.is_empty() || !missing.is_empty() {
+                if !failed.is_empty() || !missing.is_empty() || !unclear.is_empty() {
                     per_test_confirmed = false;
                 }
                 if !failed.is_empty() {
@@ -1102,6 +1110,12 @@ fn evaluate_single_requirement(
                     reasons.push(format!(
                         "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}",
                         missing.join(", ")
+                    ));
+                    force_inconclusive = true;
+                } else if !unclear.is_empty() {
+                    reasons.push(format!(
+                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class (JUnit XML, `[project] results`)",
+                        unclear.join(", ")
                     ));
                     force_inconclusive = true;
                 }

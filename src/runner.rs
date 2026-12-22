@@ -30,6 +30,11 @@ pub struct CommandExecution {
 
 impl CommandExecution {
     pub fn into_summary(self, command: &str) -> TestRunSummary {
+        self.into_summary_in(command, None)
+    }
+
+    /// [`CommandExecution::into_summary`] of a command that ran in `root`.
+    pub fn into_summary_in(self, command: &str, root: Option<&Path>) -> TestRunSummary {
         TestRunSummary {
             command: command.to_string(),
             passed: self.passed,
@@ -40,7 +45,8 @@ impl CommandExecution {
             output_truncated: self.output_truncated,
             stdout_tail: tail_lines(&redact_secrets(&self.stdout), 40),
             stderr_tail: tail_lines(&redact_secrets(&self.stderr), 40),
-            observed_tests: crate::observed::parse_observed_tests(
+            observed_tests: crate::observed::parse_observed_tests_in(
+                root,
                 &self.stdout,
                 &self.stderr,
                 !self.output_truncated,
@@ -621,9 +627,15 @@ pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
         return true;
     }
 
+    // Go says so of each package without tests; the others may have some.
+    let go_ran = combined.lines().any(|l| {
+        l.split_once('\t').is_some_and(|(word, rest)| {
+            word.trim_end() == "ok" && !rest.contains("[no tests to run]")
+        }) || l.trim_start().starts_with("--- PASS: ")
+    });
     combined.contains("collected 0 items")
         || combined.contains("no tests ran")
-        || combined.contains("[no test files]")
+        || (combined.contains("[no test files]") && !go_ran)
 }
 
 fn tail_lines(text: &str, max_lines: usize) -> String {

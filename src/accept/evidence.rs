@@ -630,8 +630,8 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
             .attr("command", run.command.clone());
         if let Some(obs) = &run.observed_tests {
             c = c
-                .measure("observed_passed", obs.passed.len() as f64)
-                .measure("observed_failed", obs.failed.len() as f64);
+                .measure("observed_passed", obs.passed_count() as f64)
+                .measure("observed_failed", obs.failed_count() as f64);
         }
         checks.push(c);
     }

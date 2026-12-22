@@ -149,6 +149,30 @@ fn string_arg(call: Node<'_>, source: &str) -> Option<String> {
     )
 }
 
+/// What `describe Calculator, "#add" do` is reported as, `None` when the
+/// call opens no group.
+pub(super) fn group_description(call: Node<'_>, source: &str) -> Option<String> {
+    let (m, recv) = call_parts(call, source)?;
+    let group =
+        CONTAINERS.contains(&m) || (m.starts_with(['x', 'f']) && CONTAINERS.contains(&&m[1..]));
+    if !group || recv.is_some_and(|r| node_text(r, source).trim() != "RSpec") {
+        return None;
+    }
+    let args = call.child_by_field_name("arguments")?;
+    let mut c = args.walk();
+    let parts: Vec<String> = args
+        .named_children(&mut c)
+        .filter(|a| matches!(a.kind(), "string" | "constant" | "scope_resolution"))
+        .map(|a| {
+            node_text(a, source)
+                .trim()
+                .trim_matches(['"', '\''])
+                .to_string()
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// RSpec metadata on a call: `focus: true`, `:focus`, `skip: "…"`,
 /// `:skip`, `pending: true`, `:pending`. Only symbol and pair arguments
 /// count: the example's description is never read as metadata.

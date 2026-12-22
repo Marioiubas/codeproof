@@ -73,6 +73,7 @@ pub(crate) fn analyze_with(
             }
         }
     }
+    super::scope::attach_spans(state.suites, &mut out.tests[first..]);
 }
 
 /// The `describe` blocks a node sits in.
@@ -87,6 +88,8 @@ struct Scope {
 struct Focus {
     any: bool,
     per_test: Vec<bool>,
+    /// The suites of the file, in document order.
+    suites: Vec<super::scope::Span>,
 }
 
 /// Reads one node; returns the scope its children are in, or `None` to
@@ -202,6 +205,11 @@ fn suite_scope(
     out: &mut FileAnalysis,
 ) -> Scope {
     let callee = &decl.callee;
+    focus.suites.push(super::scope::Span {
+        start: node.start_position().row + 1,
+        end: node.end_position().row + 1,
+        names: vec![decl.name.clone()],
+    });
     match decl.kind {
         TestKind::Skipped => out.findings.push(make_finding(
             FindingKind::SkippedTest,
@@ -376,6 +384,8 @@ fn extract_js_test<'t>(
 
     TestCase {
         reported_as: Vec::new(),
+        scope: Vec::new(),
+        titles: Vec::new(),
         name: test_name,
         file: file.to_string(),
         line: node.start_position().row + 1,

@@ -576,7 +576,7 @@ pub fn evidence_summary(report: &VerificationReport) -> String {
             Some(obs) => parts.push(format!(
                 "per-test results ({}, {} passed)",
                 obs.formats.join("+"),
-                obs.passed.len()
+                obs.passed_count()
             )),
             None => parts.push("test suite exit code only".to_string()),
         },
