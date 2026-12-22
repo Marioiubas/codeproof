@@ -88,7 +88,15 @@ pub fn js_declaration<'a>(
             return None;
         }
         let each = match parts.last().map(String::as_str) {
-            Some("each" | "for") => true,
+            Some("each" | "for") => {
+                // Without a row there is no test.
+                never = callee
+                    .child_by_field_name("arguments")
+                    .filter(|a| a.kind() == "arguments")
+                    .and_then(|a| a.named_children(&mut a.walk()).find(|c| c.kind() != "comment"))
+                    .is_some_and(|t| super::idle::holds_nothing(t, source, &file.empty_tables));
+                true
+            }
             Some(m @ ("skipIf" | "runIf")) => {
                 // A literal condition is no condition.
                 never = callee
@@ -314,6 +322,8 @@ pub struct JsFile {
     /// Other names for a root: `const it2 = test.extend(…)`, and
     /// `import { test as it2 }` from any module.
     aliases: std::collections::BTreeMap<String, String>,
+    /// Tables with nothing in them (see [`super::idle::empty_tables`]).
+    empty_tables: std::collections::BTreeSet<String>,
     /// Root name → the byte ranges of the scopes binding it locally,
     /// outermost only, in order.
     local: std::collections::HashMap<String, Vec<(usize, usize)>>,
@@ -393,6 +403,7 @@ impl JsFile {
             shadowed,
             imported,
             aliases,
+            empty_tables: super::idle::empty_tables(root, source),
             local,
         }
     }
@@ -1205,7 +1216,19 @@ fn note_go_suites(
                     h.go_suites_run.insert(t);
                 }
             }
+            // `_ = &CartSuite{}` runs nothing.
+            "assignment_statement"
+                if n.child_by_field_name("left").map(compact).as_deref() == Some("_") =>
+            {
+                return None;
+            }
             "composite_literal" => built = n.child_by_field_name("type").map(compact),
+            // `var s CartSuite`, run as `&s`.
+            "var_spec" => {
+                built = n
+                    .child_by_field_name("type")
+                    .map(|t| compact(t).trim_start_matches('*').to_string());
+            }
             "call_expression" => {
                 let f = n
                     .child_by_field_name("function")
@@ -1222,7 +1245,8 @@ fn note_go_suites(
                 } else if run == Some(f.as_str()) {
                     let given = arg(1);
                     // The type itself is read where it is built.
-                    if !given.starts_with("new(") && !given.starts_with('&') {
+                    let field = given.contains('.') && !given.contains('{');
+                    if !given.starts_with("new(") && (!given.starts_with('&') || field) {
                         built = Some("*".to_string());
                     }
                 }

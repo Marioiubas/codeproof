@@ -308,6 +308,23 @@ fn walk<'t>(
 
             // Visit the function body for macro placeholders / swallowed errors
             if let Some(body) = node.child_by_field_name("body") {
+                if !in_test_context
+                    && super::only_says_unwritten(
+                        body,
+                        source,
+                        &["Err(", "bail!(", "anyhow!(", "eyre!("],
+                    )
+                {
+                    out.findings.push(make_finding(
+                        FindingKind::PlaceholderImpl,
+                        Severity::Critical,
+                        file,
+                        node,
+                        &fn_name,
+                        format!("Function `{fn_name}` only returns \"not implemented\""),
+                        source,
+                    ));
+                }
                 stack.push(Frame::Body {
                     node: body,
                     in_test_context,

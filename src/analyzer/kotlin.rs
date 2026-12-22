@@ -606,6 +606,17 @@ fn production_fun<'t>(
         ));
         return;
     }
+    if super::only_says_unwritten(block.or(body.named_child(0)).unwrap_or(body), source, &["error("]) {
+        out.findings.push(make_finding(
+            FindingKind::PlaceholderImpl,
+            Severity::Critical,
+            file,
+            fun,
+            name,
+            format!("Kotlin function `{name}` only says \"not implemented\""),
+            source,
+        ));
+    }
     let all;
     let nodes = match hits.get(&body.id()) {
         Some(h) => h,

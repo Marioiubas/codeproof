@@ -167,6 +167,107 @@ pub struct FileHelpers {
     /// functions (`helpers.check(x)`). Per file, like `foreign`.
     #[serde(default)]
     pub modules: BTreeSet<String>,
+    /// Tables this file declares outside any function with nothing in them,
+    /// and only loops over. Per file, like `foreign`.
+    #[serde(default)]
+    pub empty_tables: BTreeSet<String>,
+    /// Python: `async def`s of this file whose name nothing else in it has.
+    /// Calling one runs nothing until it is awaited. Per file.
+    #[serde(default)]
+    pub coroutines: BTreeSet<String>,
+    /// Python: classes that are `unittest.TestCase`s and no more, whose
+    /// `async` tests nobody awaits.
+    #[serde(default)]
+    pub plain_cases: BTreeSet<String>,
+}
+
+/// A class a Python file defines.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct PyClass {
+    pub name: String,
+    /// Base-class names, by their last segment; `unittest.TestCase` in full
+    /// when the file imports it from there.
+    pub bases: Vec<String>,
+    pub methods: Vec<String>,
+    /// Decorated, given a metaclass, or derived from an expression: what it
+    /// does with its methods is unknown.
+    pub opaque: bool,
+}
+
+/// The standard library's `TestCase`, in [`PyClass::bases`].
+const PLAIN_CASE: &str = "unittest.TestCase";
+
+/// The classes among `classes` that run their tests the way
+/// `unittest.TestCase` does: a coroutine a test returns is dropped, never
+/// awaited. Any base that is not known to leave that alone (Django's,
+/// `IsolatedAsyncioTestCase`, a mixin with its own `run`) rules it out.
+pub fn python_plain_cases(classes: &[PyClass]) -> BTreeSet<String> {
+    let mut by_name: BTreeMap<&str, Vec<&PyClass>> = BTreeMap::new();
+    for c in classes {
+        by_name.entry(&c.name).or_default().push(c);
+    }
+    let own_runner = |c: &PyClass| {
+        c.opaque
+            || c.methods.iter().any(|m| {
+                matches!(
+                    m.as_str(),
+                    "run" | "__call__" | "__getattribute__" | "__init_subclass__"
+                ) || m.starts_with("_call")
+            })
+    };
+    // Classes that change nothing about how tests run, then those of them
+    // that come from `TestCase`: both grow until nothing is added.
+    let mut inert: BTreeSet<&str> = ["object", "ABC", PLAIN_CASE].into();
+    let mut plain: BTreeSet<&str> = [PLAIN_CASE].into();
+    loop {
+        let before = (inert.len(), plain.len());
+        for (name, defs) in &by_name {
+            if defs
+                .iter()
+                .all(|c| !own_runner(c) && c.bases.iter().all(|b| inert.contains(b.as_str())))
+            {
+                inert.insert(name);
+                if defs
+                    .iter()
+                    .all(|c| c.bases.iter().any(|b| plain.contains(b.as_str())))
+                {
+                    plain.insert(name);
+                }
+            }
+        }
+        if (inert.len(), plain.len()) == before {
+            break;
+        }
+    }
+    plain.remove(PLAIN_CASE);
+    plain.into_iter().map(str::to_string).collect()
+}
+
+/// How a Python file writes `unittest.TestCase`.
+fn python_testcase_names(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        let text = node_text(item, source).trim();
+        let local = |n: &str, of: &str| {
+            let (name, local) = n.split_once(" as ").unwrap_or((n, n));
+            (name.trim() == of).then(|| local.trim().to_string())
+        };
+        if let Some(names) = text.strip_prefix("import ") {
+            for n in names.split(',') {
+                out.extend(local(n, "unittest").map(|l| format!("{l}.TestCase")));
+            }
+        } else if let Some((module, names)) = text
+            .strip_prefix("from ")
+            .and_then(|r| r.split_once(" import "))
+            && matches!(module.trim(), "unittest" | "unittest.case")
+        {
+            for n in import_list(names).split(',') {
+                out.extend(local(n, "TestCase"));
+            }
+        }
+    }
+    out
 }
 
 /// `require("./helpers")`, `await import("./helpers")`.
@@ -179,6 +280,7 @@ fn loads_module(value: &str) -> bool {
 /// Records which helpers are functions and which are methods, and what the
 /// file imports, for [`FileHelpers::reaches`].
 pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) {
+    h.empty_tables = crate::analyzer::idle::empty_tables(root, source);
     let text = |n: Node<'_>| node_text(n, source).trim();
     // `module.exports = { … }`: its object.
     let mut exported = None;
@@ -435,6 +537,8 @@ impl FileHelpers {
         self.moves_receiver
             .extend(other.moves_receiver.iter().cloned());
         self.throws.extend(other.throws.iter().cloned());
+        self.plain_cases.extend(other.plain_cases.iter().cloned());
+        self.coroutines.extend(other.coroutines.iter().cloned());
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
         for (name, callees) in &other.uncond_calls {
@@ -510,6 +614,8 @@ impl FileHelpers {
             && self.returns_value.is_empty()
             && self.calls.is_empty()
             && self.overridden.is_empty()
+            && self.plain_cases.is_empty()
+            && self.coroutines.is_empty()
             && self.imported_asserting.is_empty()
             && self.shadowed.is_empty()
             && self.go_suites.is_empty()
@@ -1580,22 +1686,29 @@ pub fn python_is_test_function<'t>(
     underscore || in_test_file
 }
 
-/// The classes a Python file defines: name, base-class names (last dotted
-/// segment) and method names.
-pub fn python_classes(root: Node<'_>, source: &str) -> Vec<(String, Vec<String>, Vec<String>)> {
+/// The classes a Python file defines.
+pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
     let mut out = Vec::new();
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
+    let testcase = python_testcase_names(root, source);
+    let mut stack = vec![(root, false)];
+    while let Some((n, decorated)) = stack.pop() {
         if n.kind() == "class_definition"
             && let Some(name) = n.child_by_field_name("name")
         {
             let mut bases = Vec::new();
+            let mut opaque = decorated;
             if let Some(sup) = n.child_by_field_name("superclasses") {
                 let mut w = sup.walk();
                 for b in sup.named_children(&mut w) {
                     if matches!(b.kind(), "identifier" | "attribute") {
                         let t = node_text(b, source).trim();
-                        bases.push(t.rsplit('.').next().unwrap_or(t).to_string());
+                        bases.push(if testcase.contains(t) {
+                            PLAIN_CASE.to_string()
+                        } else {
+                            t.rsplit('.').next().unwrap_or(t).to_string()
+                        });
+                    } else if b.kind() != "comment" {
+                        opaque = true;
                     }
                 }
             }
@@ -1615,26 +1728,32 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<(String, Vec<String>,
                     }
                 }
             }
-            out.push((node_text(name, source).trim().to_string(), bases, methods));
+            out.push(PyClass {
+                name: node_text(name, source).trim().to_string(),
+                bases,
+                methods,
+                opaque,
+            });
         }
+        let decorated = n.kind() == "decorated_definition";
         let mut w = n.walk();
-        stack.extend(n.children(&mut w));
+        stack.extend(n.children(&mut w).map(|c| (c, decorated)));
     }
     out
 }
 
 /// `Base.method` for every method a class overrides from any ancestor
 /// (by class name, across the repository).
-pub fn python_overridden(classes: &[(String, Vec<String>, Vec<String>)]) -> BTreeSet<String> {
+pub fn python_overridden(classes: &[PyClass]) -> BTreeSet<String> {
     let mut bases_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for (name, bases, _) in classes {
+    for PyClass { name, bases, .. } in classes {
         bases_of
             .entry(name.as_str())
             .or_default()
             .extend(bases.iter().map(String::as_str));
     }
     let mut out = BTreeSet::new();
-    for (name, _, methods) in classes {
+    for PyClass { name, methods, .. } in classes {
         // Every ancestor, once, guarding against cycles.
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut todo: Vec<&str> = bases_of
@@ -1734,6 +1853,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     };
     let imported = python_testing_imports(root, source);
     let fam = crate::walk::Links::new(root);
+    let mut called_plainly = BTreeSet::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "function_definition"
@@ -1741,6 +1861,15 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 (n.child_by_field_name("name"), n.child_by_field_name("body"))
         {
             let name = node_text(name, source).trim().to_string();
+            if n.child(0).is_some_and(|c| c.kind() == "async")
+                && fam
+                    .parent(n)
+                    .is_none_or(|p| p.kind() != "decorated_definition")
+            {
+                h.coroutines.insert(name.clone());
+            } else {
+                called_plainly.insert(name.clone());
+            }
             if !python_is_test_function(n, &fam, source, "") {
                 let mut asserts = false;
                 let mut callees = BTreeSet::new();
@@ -1809,6 +1938,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
+    h.coroutines.retain(|c| !called_plainly.contains(c));
     note_receivers(&mut h, root, source);
     h
 }
@@ -1886,6 +2016,38 @@ pub fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> 
             };
             if name.starts_with("assert_") {
                 out.insert(local.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// What the lines `from a.b import c as d` of a Python file import: the last
+/// segment of the module, the name there and the name here.
+pub fn python_from_imports(source: &str) -> Vec<(&str, &str, &str)> {
+    let mut out = Vec::new();
+    for (at, _) in source.match_indices("from ") {
+        if at > 0 && !source[..at].ends_with('\n') {
+            continue;
+        }
+        let rest = &source[at + "from ".len()..];
+        let line = rest.split('\n').next().unwrap_or(rest);
+        let Some((module, _)) = line.split_once(" import ") else {
+            continue;
+        };
+        let names = &rest[module.len() + " import ".len()..];
+        let names = match names.trim_start().strip_prefix('(') {
+            Some(list) => list.split(')').next().unwrap_or(""),
+            None => names.split('\n').next().unwrap_or(""),
+        };
+        let module = module.trim().rsplit('.').next().unwrap_or("");
+        for n in names
+            .lines()
+            .flat_map(|l| l.split('#').next().unwrap_or("").split(','))
+        {
+            let (name, local) = n.split_once(" as ").unwrap_or((n, n));
+            if !name.trim().is_empty() {
+                out.push((module, name.trim(), local.trim()));
             }
         }
     }

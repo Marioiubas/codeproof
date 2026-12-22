@@ -225,7 +225,9 @@ fn prod_issues_at(
             // a deliberate refusal.
             let compact: String = txt.chars().filter(|c| !c.is_whitespace()).collect();
             let bare_unsupported = compact.contains("UnsupportedOperationException()");
-            if contains_placeholder_phrase(txt) || (bare_unsupported && !is_override) {
+            // NetBeans writes `"Not supported yet."` into the methods it generates.
+            let netbeans = compact.contains("UnsupportedOperationException(\"Notsupportedyet");
+            if contains_placeholder_phrase(txt) || netbeans || (bare_unsupported && !is_override) {
                 out.findings.push(make_finding(
                     FindingKind::PlaceholderImpl,
                     Severity::Critical,

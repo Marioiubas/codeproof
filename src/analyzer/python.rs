@@ -18,8 +18,9 @@ pub fn analyze(
     h.imported_asserting
         .extend(hp::python_testing_imports(root, source));
     // Overrides within this file (the package index has the rest).
-    h.overridden
-        .extend(hp::python_overridden(&hp::python_classes(root, source)));
+    let classes = hp::python_classes(root, source);
+    h.overridden.extend(hp::python_overridden(&classes));
+    h.plain_cases.extend(hp::python_plain_cases(&classes));
     analyze_with(root, source, file, is_test_file, &h, out);
 }
 
@@ -59,7 +60,9 @@ fn walk<'t>(
             let is_test_fn =
                 crate::dataflow::helpers::python_is_test_function(node, fam, source, file);
             let skip_reason = if is_test_fn {
-                crate::dataflow::helpers::python_unconditional_skip(node, fam, source)
+                crate::dataflow::helpers::python_unconditional_skip(node, fam, source).or_else(|| {
+                    has_no_cases(node, fam, source, h).then_some("an empty list of parameters")
+                })
             } else {
                 None
             };
@@ -70,6 +73,12 @@ fn walk<'t>(
                 let mut tagged_text: Vec<String> = collect_preceding_comments(node, fam, source);
                 if let Some(body) = node.child_by_field_name("body") {
                     tagged_text.push(node_text(body, source).to_string());
+                    // One on the first line of the body stands before it.
+                    let mut before = fam.prev_sibling(body);
+                    while let Some(c) = before.filter(|c| c.kind() == "comment") {
+                        tagged_text.push(node_text(c, source).to_string());
+                        before = fam.prev_sibling(c);
+                    }
                 }
                 for text in &tagged_text {
                     for id in extract_requirement_ids(text) {
@@ -91,7 +100,11 @@ fn walk<'t>(
                     ));
                 }
 
-                let assertions = if let Some(body) = node.child_by_field_name("body") {
+                // Nothing in it runs, whatever it asserts.
+                let unawaited = !is_skipped && is_never_awaited(node, fam, &decorators, source, h);
+                let assertions = if unawaited {
+                    0
+                } else if let Some(body) = node.child_by_field_name("body") {
                     let count = count_python_assertions(body, source, file, &fn_name, h, out);
                     let decorator_mocks = decorators.iter().filter(|d| d.contains("patch")).count();
                     let body_mocks = count_python_mocks(body, source);
@@ -121,7 +134,13 @@ fn walk<'t>(
                         file,
                         node,
                         &fn_name,
-                        format!("Test `{fn_name}` has no non-tautological assertions"),
+                        if unawaited {
+                            format!(
+                                "Test `{fn_name}` never runs its body: `unittest.TestCase` calls it and drops the coroutine or generator it returns (use `unittest.IsolatedAsyncioTestCase`)"
+                            )
+                        } else {
+                            format!("Test `{fn_name}` has no non-tautological assertions")
+                        },
                         source,
                     ));
                 }
@@ -205,6 +224,100 @@ fn walk<'t>(
         _ => {}
     }
     Visit::Descend
+}
+
+/// `@pytest.mark.parametrize("a, b", [])`: pytest skips the test.
+fn has_no_cases<'t>(
+    test: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &str,
+    h: &FileHelpers,
+) -> bool {
+    let Some(whole) = fam
+        .parent(test)
+        .filter(|p| p.kind() == "decorated_definition")
+    else {
+        return false;
+    };
+    let mut w = whole.walk();
+    whole
+        .named_children(&mut w)
+        .filter(|d| d.kind() == "decorator")
+        .filter_map(|d| d.named_child(0).filter(|c| c.kind() == "call"))
+        .filter(|c| {
+            c.child_by_field_name("function")
+                .is_some_and(|f| node_text(f, source).ends_with("mark.parametrize"))
+        })
+        .filter_map(|c| c.child_by_field_name("arguments"))
+        .any(|args| {
+            let mut w = args.walk();
+            let given: Vec<Node<'_>> = args
+                .named_children(&mut w)
+                .filter(|a| a.kind() != "comment")
+                .collect();
+            let values = given
+                .iter()
+                .filter(|a| a.kind() == "keyword_argument")
+                .find(|a| {
+                    a.child_by_field_name("name")
+                        .is_some_and(|n| node_text(n, source) == "argvalues")
+                })
+                .and_then(|a| a.child_by_field_name("value"))
+                .or_else(|| {
+                    given
+                        .get(1)
+                        .copied()
+                        .filter(|a| a.kind() != "keyword_argument")
+                });
+            values.is_some_and(|v| super::idle::holds_nothing(v, source, &h.empty_tables))
+        })
+}
+
+/// An `async def` test, or one that yields, in a class that is a
+/// `unittest.TestCase` and no more: calling it only makes a coroutine or a
+/// generator, which nobody runs. A decorator of the project's own may.
+fn is_never_awaited<'t>(
+    test: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    decorators: &[String],
+    source: &str,
+    h: &FileHelpers,
+) -> bool {
+    let plain = !h.plain_cases.is_empty()
+        && crate::dataflow::helpers::python_enclosing_class(test, fam, source)
+            .is_some_and(|c| h.plain_cases.contains(&c));
+    if !plain
+        || !decorators.iter().all(|d| {
+            let d = d.trim_start_matches('@').trim_start();
+            [
+                "pytest.mark.",
+                "unittest.",
+                "mock.",
+                "patch",
+                "skip",
+                "expectedFailure",
+            ]
+            .iter()
+            .any(|own| d.starts_with(own))
+        })
+    {
+        return false;
+    }
+    if test.child(0).is_some_and(|c| c.kind() == "async") {
+        return true;
+    }
+    let mut yields = false;
+    if let Some(body) = test.child_by_field_name("body") {
+        preorder(body, |n, _| {
+            yields |= n.kind() == "yield" && n.is_named();
+            if yields || matches!(n.kind(), "function_definition" | "lambda") {
+                Visit::Skip
+            } else {
+                Visit::Descend
+            }
+        });
+    }
+    yields
 }
 
 fn count_python_assertions(
@@ -306,7 +419,11 @@ fn collect_preceding_comments<'t>(
     let mut comments = Vec::new();
     // Only a contiguous comment block ending on the line just above counts.
     let mut next_row = anchor.start_position().row;
-    let mut cur = fam.prev_sibling(anchor);
+    // The comment above the first statement of a class belongs to the class,
+    // not to its body, and comes after the class's `:`.
+    let mut cur = fam
+        .prev_sibling(anchor)
+        .or_else(|| fam.parent(anchor).and_then(|b| fam.prev_sibling(b)));
     while let Some(prev) = cur {
         if prev.kind() != "comment" || prev.end_position().row + 1 != next_row {
             break;

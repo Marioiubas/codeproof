@@ -51,7 +51,10 @@ pub(crate) fn analyze_with(
         aliases,
     };
     let first = out.tests.len();
-    let mut state = Focus::default();
+    let mut state = Focus {
+        lines: source.lines().collect(),
+        ..Focus::default()
+    };
     preorder_with(root, Scope::default(), |node, scope| {
         walk(
             node,
@@ -85,7 +88,8 @@ struct Scope {
 
 /// Focus seen so far in the file, and whether each extracted test is in it.
 #[derive(Default)]
-struct Focus {
+struct Focus<'s> {
+    lines: Vec<&'s str>,
     any: bool,
     per_test: Vec<bool>,
     /// The suites of the file, in document order.
@@ -102,7 +106,7 @@ fn walk<'t>(
     is_test_file: bool,
     ctx: &Ctx<'t>,
     scope: Scope,
-    focus: &mut Focus,
+    focus: &mut Focus<'_>,
     out: &mut FileAnalysis,
 ) -> Option<Scope> {
     match node.kind() {
@@ -199,7 +203,7 @@ fn suite_scope(
     node: Node<'_>,
     decl: &JsDeclaration<'_>,
     scope: Scope,
-    focus: &mut Focus,
+    focus: &mut Focus<'_>,
     source: &str,
     file: &str,
     out: &mut FileAnalysis,
@@ -209,6 +213,7 @@ fn suite_scope(
         start: node.start_position().row + 1,
         end: node.end_position().row + 1,
         names: vec![decl.name.clone()],
+        tags: super::scope::tags_above(&focus.lines, node.start_position().row),
     });
     match decl.kind {
         TestKind::Skipped => out.findings.push(make_finding(
@@ -439,7 +444,13 @@ fn count_completion_handoffs<'t>(
                 callee,
                 "setTimeout" | "setImmediate" | "process.nextTick" | "queueMicrotask"
             );
-            if callee != param && !timer {
+            // A promise's `finally` gives it no error, and what a `catch`
+            // returned is none: `done` then only says the promise settled.
+            let settled = callee.ends_with(".finally")
+                || (callee.ends_with(".then")
+                    && callee.contains(".catch(")
+                    && n.named_child_count() == 1);
+            if callee != param && !timer && !settled {
                 let mut w = n.walk();
                 for arg in n.named_children(&mut w) {
                     let hands_off = match arg.kind() {

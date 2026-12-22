@@ -64,6 +64,19 @@ fn walk<'t>(
                         .child_by_field_name("parameters")
                         .is_some_and(|p| node_text(p, source).contains("testing.T")));
 
+            if in_test_file && fn_name == "TestMain" && drops_test_result(node, source) {
+                out.findings.push(make_finding(
+                    FindingKind::AssertionlessTest,
+                    Severity::High,
+                    file,
+                    node,
+                    &fn_name,
+                    "`TestMain` exits 0 whatever `m.Run` returns: no test of the package can fail"
+                        .to_string(),
+                    source,
+                ));
+            }
+
             if is_go_test {
                 let mut req_ids = extract_requirement_ids(&fn_name);
                 for comment in collect_preceding_comments(node, links, source) {
@@ -190,6 +203,18 @@ fn walk<'t>(
                             source,
                         ));
                     } else {
+                        if super::only_says_unwritten(body, source, &["errors.New(", "fmt.Errorf("])
+                        {
+                            out.findings.push(make_finding(
+                                FindingKind::PlaceholderImpl,
+                                Severity::Critical,
+                                file,
+                                node,
+                                &fn_name,
+                                format!("Go function `{fn_name}` only returns \"not implemented\""),
+                                source,
+                            ));
+                        }
                         preorder(body, |n, _| {
                             prod_issues_at(n, source, file, &fn_name, out);
                             Visit::Descend
@@ -590,4 +615,29 @@ fn collect_preceding_comments<'t>(
         }
     }
     comments
+}
+
+/// `func TestMain(m *testing.M) { m.Run(); os.Exit(0) }`: the process ends
+/// as passed, whatever the tests did.
+fn drops_test_result(main: Node<'_>, source: &str) -> bool {
+    let Some(body) = main.child_by_field_name("body") else {
+        return false;
+    };
+    let said: String = node_text(body, source)
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(l).trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if said.matches("os.Exit(").count() != 1 || !said.contains("os.Exit(0)") {
+        return false;
+    }
+    // Its result read, `if code := m.Run(); code != 0 { panic(…) }`, may
+    // fail the run another way.
+    said.match_indices(".Run()").all(|(i, _)| {
+        let line = said[..i].rsplit(['\n', ';', '{']).next().unwrap_or("");
+        let before = line.trim().trim_start_matches("_ = ");
+        let after = said[i + ".Run()".len()..].trim_start_matches([' ', '\t']);
+        before.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && (after.is_empty() || after.starts_with(['\n', ';', '}']))
+    })
 }

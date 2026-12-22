@@ -15,6 +15,42 @@ pub(crate) struct Span {
     pub start: usize,
     pub end: usize,
     pub names: Vec<String>,
+    /// Requirements named in the comment above it: every test inside is
+    /// about them.
+    pub tags: Vec<String>,
+}
+
+/// The requirement ids in the comment directly above line `row` (from 0),
+/// past the decorators, annotations and attributes between the two.
+pub(super) fn tags_above(lines: &[&str], row: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in lines[..row.min(lines.len())].iter().rev() {
+        let line = line.trim_start();
+        if is_comment_line(line) {
+            for id in super::extract_requirement_ids(line) {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        } else if !line.starts_with(['@', '[']) && !line.starts_with("#[") {
+            break;
+        }
+    }
+    out
+}
+
+fn is_comment_line(line: &str) -> bool {
+    ["//", "/*", "*"].iter().any(|m| line.starts_with(m))
+        || (line.starts_with('#') && !line.starts_with("#["))
+}
+
+/// Adds `ids` to what the test is about.
+pub(super) fn tag(test: &mut TestCase, ids: impl IntoIterator<Item = String>) {
+    for id in ids {
+        if !test.requirement_ids.contains(&id) {
+            test.requirement_ids.push(id);
+        }
+    }
 }
 
 /// Fills in [`TestCase::scope`] and [`TestCase::titles`]. JavaScript suites
@@ -23,6 +59,7 @@ pub(super) fn attach(language: Language, root: Node<'_>, source: &str, tests: &m
     if tests.is_empty() || matches!(language, Language::Go) {
         return;
     }
+    let lines: Vec<&str> = source.lines().collect();
     let mut spans = Vec::new();
     preorder(root, |n, _| {
         let names = names_of(language, n, source);
@@ -36,6 +73,11 @@ pub(super) fn attach(language: Language, root: Node<'_>, source: &str, tests: &m
                 start: around.start_position().row + 1,
                 end: around.end_position().row + 1,
                 names,
+                tags: if whole {
+                    Vec::new()
+                } else {
+                    tags_above(&lines, n.start_position().row)
+                },
             });
         }
         Visit::Descend
@@ -45,9 +87,17 @@ pub(super) fn attach(language: Language, root: Node<'_>, source: &str, tests: &m
         language,
         Language::Java | Language::Kotlin | Language::CSharp
     ) {
-        let lines: Vec<&str> = source.lines().collect();
         for t in tests {
             t.titles = display_names(&lines, t);
+            // A comment between the annotations and the method.
+            let from = t.line.saturating_sub(1).min(lines.len());
+            let to = t.end_line.clamp(from, lines.len());
+            let ids: Vec<String> = lines[from..to]
+                .iter()
+                .filter(|l| is_comment_line(l.trim_start()))
+                .flat_map(|l| super::extract_requirement_ids(l))
+                .collect();
+            tag(t, ids);
         }
     }
 }
@@ -67,6 +117,8 @@ pub(super) fn attach_spans(spans: Vec<Span>, tests: &mut [TestCase]) {
         }
         open.retain(|s| s.end >= line);
         tests[i].scope = open.iter().flat_map(|s| s.names.iter().cloned()).collect();
+        let tags: Vec<String> = open.iter().flat_map(|s| s.tags.iter().cloned()).collect();
+        tag(&mut tests[i], tags);
     }
 }
 

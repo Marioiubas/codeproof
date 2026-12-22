@@ -34,6 +34,18 @@ pub(crate) fn analyze_with<'t>(
     let mut tests = Vec::new();
     let links = &crate::walk::Links::new(root);
     for n in common::descendants(root) {
+        if matches!(
+            n.kind(),
+            "property_declaration" | "indexer_declaration" | "constructor_declaration"
+        ) {
+            if !is_test_file && !in_interface(n, links) {
+                let name = n
+                    .child_by_field_name("name")
+                    .map_or("this", |x| node_text(x, source).trim());
+                body_issues(n, name, source, file, out);
+            }
+            continue;
+        }
         if n.kind() != "method_declaration" {
             continue;
         }
@@ -487,6 +499,11 @@ fn production_method<'t>(
         ));
         return;
     }
+    body_issues(body, name, source, file, out);
+}
+
+/// Reports the placeholder throws and the swallowed exceptions in a member.
+fn body_issues(body: Node<'_>, name: &str, source: &str, file: &str, out: &mut FileAnalysis) {
     for n in common::descendants(body) {
         match n.kind() {
             "throw_statement" | "throw_expression" => {
