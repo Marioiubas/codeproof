@@ -539,3 +539,53 @@ fn o6_the_action_updates_only_its_own_comment() {
         "every page is searched"
     );
 }
+
+// ---------------------------------------------------------------------
+// CI. On Windows an INCONCLUSIVE self-verification is accepted for one
+// reason only.
+// ---------------------------------------------------------------------
+
+// @req(CP-70)
+#[cfg(unix)]
+#[test]
+fn ci_accepts_an_inconclusive_windows_run_only_for_unix_only_tests() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = tempfile::tempdir().unwrap();
+    let accepted = |report: &str| {
+        fs::write(dir.path().join("report.txt"), report).unwrap();
+        std::process::Command::new("bash")
+            .arg(root.join("scripts/windows-inconclusive.sh"))
+            .arg("report.txt")
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let passed = "  Test Suite       : PASS (595709 ms)\n";
+    let not_run = "  ? Requirement CP-38 (Breadth adapters) is NotTested\n";
+    assert!(accepted(&format!("{passed}{not_run}")));
+    assert!(accepted(
+        &format!("{passed}{not_run}").replace('\n', "\r\n")
+    ));
+    // What the job took for a pass: the suite ran out of time.
+    let timed_out = "  Test Suite       : TIMEOUT after 900041 ms (inconclusive)\n";
+    assert!(!accepted(&format!(
+        "{timed_out}  ? Baseline test command timed out\n{not_run}"
+    )));
+    assert!(!accepted(&format!("{timed_out}{not_run}")));
+    // The suite passed, but something else is missing as well.
+    for other in [
+        "  ? Requirement CP-01 (Polyglot AST integrity) is Inconclusive\n",
+        "  ? 1 file(s) could not be analysed\n",
+    ] {
+        assert!(!accepted(&format!("{passed}{not_run}{other}")), "{other}");
+    }
+    // An empty or cut-off report explains nothing.
+    assert!(!accepted(""));
+    assert!(!accepted(passed));
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(
+        ci.contains(r#"if ! scripts/windows-inconclusive.sh "$RUNNER_TEMP/self-verify.txt"; then"#)
+    );
+}

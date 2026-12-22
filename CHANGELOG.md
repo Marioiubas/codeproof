@@ -45,7 +45,8 @@ Two independent reviewers attacked the fixes above before release and found 24 m
 - **High:** an approval covered a submodule with uncommitted edits; a failing report could still be left out of a remediation by giving a passing one twice; assertions whose failure is stored or handed to a callback, Playwright `setup` projects, and Rust tests with `#[cfg(..)] return;` were reported as CP003.
 - **Medium and low:** other spellings of a PEM key; submodules of another owner, with build output, removed, replaced or not checked out; honest remediations; a layer standing in for its base's correction; noise in `compare`, `fleet report`, `doctor` and `--diff`; `t.skip()` under node:test, tape, tap and AVA; `@Test` in comments; routes named `test`; mock expectations that allow no call.
 
-Test suite growth: 731 to 854 tests (+16.8%) in 64 binaries, almost all of it regression tests for the two audits and their reviews.
+Test suite growth: 731 to 855 tests (+17.0%) in 64 binaries, almost all of it regression tests for the two audits and their reviews.
+- **Our own CI accepted a Windows self-verification that timed out.** The job took every INCONCLUSIVE verdict on Windows for the expected one (Unix-only tests are not compiled there). It is now accepted only when the suite passed and that is the only gap (`scripts/windows-inconclusive.sh`), and the time limit is 1,800 s. One of the two Windows runs of 0.39.0 and of 1.0.0-rc.1 had timed out unnoticed; the other passed.
 
 ### Known limitations (documented, not fixed)
 - An approval does not cover a protected file's executable bit (A14). A decision does not record which run a report describes, so `remediation` cannot tell a passing report of another run from a repeated one. The limits of the static checks are listed in [docs/AUDIT_1.0_RC2.md](docs/AUDIT_1.0_RC2.md#known-limitations).

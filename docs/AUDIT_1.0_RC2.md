@@ -152,6 +152,10 @@ The corpus check then found one more, which rc.1 had too: CP009 reported
 after one of its properties was set. Both are fixed, and CP009 false positives
 in the accuracy suite fell from 28 to 16.
 
+CI then showed a fault of its own: a Windows self-verification that ran out of
+time was accepted as if only Unix-only tests were missing. It no longer is
+(`scripts/windows-inconclusive.sh`), and the time limit is doubled.
+
 ## Known limitations
 
 - **A6.** A decision does not record which run a report describes. A passing
