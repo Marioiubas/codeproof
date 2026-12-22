@@ -440,7 +440,14 @@ fn production_method<'t>(
 /// Helpers this file defines: non-test methods whose body asserts, and
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
-    let mut h = FileHelpers::default();
+    let mut h = FileHelpers {
+        // The `using` may be global, in another file; `[Test]` and
+        // `[TestCase]` without one are NUnit's or TUnit's.
+        records_failures: source.contains("NUnit.Framework")
+            || (["[Test]", "[TestCase("].iter().any(|a| source.contains(a))
+                && !source.contains("TUnit")),
+        ..FileHelpers::default()
+    };
     let memo = ChainMemo::default();
     for n in common::descendants(root) {
         if n.kind() != "method_declaration" || test_attribute(n, source).is_some() {

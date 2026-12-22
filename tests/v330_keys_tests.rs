@@ -1406,7 +1406,7 @@ fn one_witness_key_in_two_encodings_counts_once() {
             .replace('\n', "\r\n"),
     )
     .unwrap();
-    assert_ne!(id(&wpub), id(&crlf), "the id hashes the PEM text");
+    assert_eq!(id(&wpub), id(&crlf), "one key has one id (CP-70)");
     let log = dir.path().join("log.jsonl");
     translog::append(&log, "policy", br#"{"n":0}"#).unwrap();
     let cp = translog::checkpoint(&log, &lk).unwrap();

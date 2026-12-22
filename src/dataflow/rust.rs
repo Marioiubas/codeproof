@@ -164,7 +164,7 @@ pub(super) fn analyze_rust_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if !has_prod_context || is_tautological_rust_text(rec.text) {
+                if !has_prod_context || is_constant_rust_text(rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -335,6 +335,22 @@ pub(super) fn handle_rust_expr_stmt<'a>(
             text: node_text(expr, source),
         });
         return;
+    }
+    // `cmd.assert().success().stdout("hi")`, `m.expect_save().times(1)`: a
+    // library's own check, whatever is chained on it.
+    let mut link = Some(expr);
+    while let Some(c) = link {
+        if c.kind() == "call_expression" && crate::analyzer::rust::is_library_check(c, source) {
+            state.assertions.push(AssertionRecord {
+                node: stmt,
+                origin: ValueOrigin::Unknown,
+                text: node_text(expr, source),
+            });
+            return;
+        }
+        link = c
+            .child_by_field_name("function")
+            .or_else(|| c.child_by_field_name("value"));
     }
     if let Some(sym) = rust_ignored_call_symbol(expr, source, state.helpers) {
         let mut captures = Vec::new();
@@ -771,8 +787,8 @@ pub(super) fn split_rust_args_top_level(s: &str) -> Vec<&str> {
     out
 }
 
-pub(super) fn is_tautological_rust_text(text: &str) -> bool {
-    super::assertion::is_tautological(super::assertion::Family::Rust, text)
+pub(super) fn is_constant_rust_text(text: &str) -> bool {
+    super::assertion::is_constant(super::assertion::Family::Rust, text)
 }
 
 /// Collects the locals of a Rust test that something other than the

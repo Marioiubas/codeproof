@@ -92,6 +92,27 @@ impl Language {
         {
             return true;
         }
+        // Mocha's and node:test's default directory, `test/`, beside a
+        // package's code; below a directory of shipped code it may be shipped
+        // too (`src/test/utils` is matched above, `src/django/test` is a
+        // product's own module, `pages/test/` is a route).
+        let script = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]
+            .iter()
+            .any(|e| file_name.ends_with(e));
+        let test_dir = if normalized.starts_with("test/") {
+            Some(0)
+        } else {
+            normalized.find("/test/")
+        };
+        let shipped = |dir: &str| {
+            matches!(
+                dir,
+                "src" | "app" | "pages" | "lib" | "components" | "routes" | "views"
+            )
+        };
+        if script && test_dir.is_some_and(|i| !normalized[..i].split('/').any(shipped)) {
+            return true;
+        }
 
         file_name.ends_with("_test.rs")
             || file_name.ends_with("_test.py")

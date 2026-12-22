@@ -121,14 +121,20 @@ jobs:
         # On Windows, requirements whose mapped tests are Unix-only (process
         # groups, symlinks, file modes, containers) are correctly reported as
         # never observed running, so the verdict there is INCONCLUSIVE (exit
-        # 3). That is accepted on Windows only, and shown as a notice; any
-        # other exit, and any non-zero exit on Linux or macOS, fails the job.
+        # 3). That is accepted on Windows only, only when the suite passed
+        # and only for that reason (a suite that timed out is inconclusive
+        # too), and shown as a notice; any other exit, and any non-zero exit
+        # on Linux or macOS, fails the job.
         run: |
           set +e
           cargo run --locked -- --color never verify . | tee "$RUNNER_TEMP/self-verify.txt"
           code=${PIPESTATUS[0]}
           set -e
           if [ "$code" -eq 3 ] && [ "$RUNNER_OS" = Windows ]; then
+            if ! scripts/windows-inconclusive.sh "$RUNNER_TEMP/self-verify.txt"; then
+              echo "::error title=Self-verify (Windows)::INCONCLUSIVE for another reason than Unix-only tests"
+              exit "$code"
+            fi
             echo "::notice title=Self-verify (Windows)::INCONCLUSIVE: Unix-only tests are not compiled on Windows"
           elif [ "$code" -ne 0 ]; then
             exit "$code"
@@ -143,7 +149,7 @@ jobs:
         run: cargo run --locked -- check-proof .
 
       - name: Generate SARIF report
-        # Exit 3 accepted on Windows only, as in the self-verify step.
+        # Exit 3 accepted on Windows only; the self-verify step checks why.
         run: |
           set +e
           cargo run --locked -- verify . --no-artifact --format sarif --output codeproof.sarif
@@ -152,6 +158,12 @@ jobs:
           if [ "$code" -ne 0 ] && ! { [ "$code" -eq 3 ] && [ "$RUNNER_OS" = Windows ]; }; then
             exit "$code"
           fi
+
+      - name: Show the failing tests of the self-verify run
+        # The report on the terminal gives only the exit code of `cargo test`.
+        if: failure()
+        run: |
+          $(command -v python3 || command -v python) -c 'import json; t=json.load(open(".codeproof/report.json", encoding="utf-8")).get("test_run") or {}; print(ascii(t.get("stdout_tail", "")).replace("\\n", "\n"))' || true
 
       - name: Show SARIF results on failure
         if: failure()

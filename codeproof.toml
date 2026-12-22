@@ -1,9 +1,9 @@
 [project]
 name = "codeproof"
 test_command = "cargo test"
-# The suite builds and runs in a debug profile inside `verify`; on a slow
-# CI runner that took about 165 s of the default 180 s budget.
-test_timeout_secs = 900
+# The suite builds and runs in a debug profile inside `verify`; on the
+# Windows CI runners that takes 600 s to more than 900 s.
+test_timeout_secs = 1800
 exclude = [
     "fixtures/**",
     "target/**",
@@ -568,4 +568,12 @@ title = "Audit closure (1.0.0-rc.1): every confirmed finding of the rc.1 audit s
 criticality = "critical"
 files = ["src/git.rs", "src/runtime.rs", "src/report.rs", "src/sarif.rs", "src/compare.rs", "src/accept/gate.rs", "src/accept/pack.rs", "src/accept/remediation.rs", "src/analyzer/mod.rs"]
 tests = ["CP-69"]
+min_assertions = 5
+
+[[requirements]]
+id = "CP-70"
+title = "Follow-up audit closure (1.0.0-rc.2): every confirmed finding of the follow-up audit of rc.1 is fixed with a regression test or listed as a documented limitation"
+criticality = "critical"
+files = ["src/git.rs", "src/git_diff.rs", "src/artifact.rs", "src/compare.rs", "src/workspace.rs", "src/accept/gate.rs", "src/accept/fleet.rs", "src/accept/remediation.rs", "src/accept/policy_layers.rs", "src/accept/import/aegisq.rs", "src/analyzer/inert.rs", "src/analyzer/mod.rs"]
+tests = ["CP-70"]
 min_assertions = 5

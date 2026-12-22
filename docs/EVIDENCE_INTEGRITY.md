@@ -10,7 +10,7 @@ A digest shows that bytes did not change after it was taken. A signature shows *
 |---|---|---|
 | `proof_hash` | The whole report with `proof_hash` and `signature` cleared. | Anything outside the report. It is unkeyed: anyone who edits the report can recompute it. |
 | `signature` (`verify --sign-key`) | `proof_hash`, signed with Ed25519. | The key's owner: a key id identifies a key, not a person. |
-| `source_tree_hash` | Every *scanned* source file (the seven supported languages, minus excludes). | Test data, fixtures, shell drivers, build configuration, files in other languages. |
+| `source_tree_hash` | Every *scanned* source file (every supported language: Python, JavaScript, TypeScript, TSX, Rust, Go, Java, Kotlin, C# and Ruby, minus excludes). | Test data, fixtures, shell drivers, build configuration, files in other languages. |
 | `manifest.config_digest` | The active `codeproof.toml`. | |
 | `manifest.dependency_digest` | Fourteen manifest and lock file names at the root. | Nested workspaces, `.cargo/config.toml`, tool configs. |
 | `manifest.input_tree_digest` | Every non-ignored file under the root, taken before the tests run. `.gitignore` applies inside a git work tree; `.git/` and the default excludes are skipped. | Ignored files, files outside the root, the network, the environment. |
@@ -58,10 +58,14 @@ Not bound: a report about another repository (its root is elsewhere and its comm
 ["codeproof-approval:v2", <policy digest>, <changes digest>, <approved_by>, <expires_at>]
 ```
 
-The changes digest has one line per protected path the change touches: `path<TAB>sha256:<content>`, `path<TAB>deleted`, or `path<TAB>symlink:sha256:<target>`. The gate recomputes it from the work tree, so an approval:
+The changes digest has one line per protected path the change touches: `path<TAB>sha256:<content>`, `path<TAB>deleted`, `path<TAB>symlink:sha256:<target>`, or for a submodule `path<TAB>gitlink:<commit>`. The gate recomputes it from the work tree, so an approval:
 
 - covers the approved bytes only: changing a protected file again after approval blocks;
 - names its approver under the signature: editing `approved_by` breaks it;
+- covers content, not permissions: a changed executable bit is not seen;
+- is refused for a submodule with uncommitted edits, which its commit does not describe (1.0.0-rc.2);
+- is refused for a protected path whose name is not valid UTF-8, because it could not name the file (1.0.0-rc.2);
+- comes from someone other than the gate: `gate` refuses an `--approver-key` that is its own `--sign-key` (1.0.0-rc.2);
 - expires (`--valid-for`, default 168 hours): extending `expires_at` breaks the signature, and an expired approval blocks.
 
 Commits are deliberately not signed: a rebase that leaves the protected content unchanged stays approved, and one that changes it does not.
@@ -74,7 +78,10 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 
 - was made under the same policy bytes and the same organisation and team layers: every entry of `policy.layers` (name, digest, serial, signing key) must match the original's. A fresh decision that drops, adds or changes a base layer fails `same_policy`;
 - checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it;
-- judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix.
+- judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix;
+- left no evidence out (1.0.0-rc.2): it judged at least as many different reports as the original, and every check that did not pass there was judged again, as often as before. A finding or resource that is simply gone counts as fixed only when the same kind of check ran again.
+
+*Limit:* a decision records the bytes of a report, not which run it describes. A passing report of another run with the same check ids can stand in for the failing one.
 
 ## Packs
 

@@ -1041,6 +1041,50 @@ impl Read for Paced {
     }
 }
 
+/// The client's last save, sent once the server has published a scan: a
+/// fixed pause would race with it on a loaded machine.
+struct AfterFirstScan {
+    first_scan: std::sync::mpsc::Receiver<()>,
+    then: std::io::Cursor<Vec<u8>>,
+    waited: bool,
+}
+
+impl Read for AfterFirstScan {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if !self.waited {
+            self.waited = true;
+            // Past the limit the test fails on what was published.
+            let _ = self.first_scan.recv_timeout(Duration::from_secs(60));
+        }
+        self.then.read(buf)
+    }
+}
+
+/// The server's output. The first published scan makes it fix `file`, so
+/// that the next scan differs.
+struct FixesTheFile {
+    written: Vec<u8>,
+    file: PathBuf,
+    scanned: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl Write for FixesTheFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if String::from_utf8_lossy(&self.written).contains("publishDiagnostics")
+            && let Some(scanned) = self.scanned.take()
+        {
+            std::fs::write(&self.file, "def helper():\n    return 1\n")?;
+            let _ = scanned.send(());
+        }
+        Ok(())
+    }
+}
+
 fn lsp_project() -> (tempfile::TempDir, PathBuf, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1165,20 +1209,23 @@ fn saves_in_a_burst_are_scanned_once() {
     }
     // The client goes quiet (the default debounce is 200 ms), edits once
     // more and leaves without shutting down.
-    let fixed = root.join("test_x.py");
-    chunks.push_back((Duration::from_millis(1500), save.clone()));
-    let mut out = Vec::new();
+    let (scanned, first_scan) = std::sync::mpsc::channel();
     let input = Paced {
         chunks,
         cur: std::io::Cursor::new(vec![]),
-    };
-    // Fix the file while the server waits, so the second scan differs.
-    let fixer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(900));
-        std::fs::write(&fixed, "def helper():\n    return 1\n").unwrap();
+    }
+    .chain(AfterFirstScan {
+        first_scan,
+        then: std::io::Cursor::new(save.clone()),
+        waited: false,
     });
+    let mut out = FixesTheFile {
+        written: Vec::new(),
+        file: root.join("test_x.py"),
+        scanned: Some(scanned),
+    };
     let code = codeproof::lsp::serve(input, &mut out).unwrap();
-    fixer.join().unwrap();
+    let out = out.written;
     assert_eq!(code, 1, "no shutdown before the end of input");
     let msgs = messages(&out);
     let pubs: Vec<&Value> = msgs

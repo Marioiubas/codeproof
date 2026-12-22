@@ -206,11 +206,7 @@ fn build_bundle(root: &Path, staging: &Path, command: &str) -> Result<bool> {
     }
     std::fs::write(bundle.join("cp-task.sh"), WRAPPER)?;
     std::fs::write(bundle.join("cp-command.sh"), format!("{command}\n"))?;
-    let dirty = crate::git::hardened_git(root)
-        .args(["status", "--porcelain"])
-        .output()
-        .map(|o| !o.stdout.is_empty())
-        .unwrap_or(true);
+    let dirty = crate::git::is_dirty(root).unwrap_or(true);
     Ok(dirty)
 }
 

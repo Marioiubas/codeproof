@@ -326,7 +326,7 @@ codeproof fleet report --repos repos.txt --format markdown
 
 | Where | How |
 |---|---|
-| GitHub Actions | `uses: Marioiubas/codeproof@v0.32.0`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
+| GitHub Actions | `uses: Marioiubas/codeproof@v0.39.0`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
 | Any GitHub job | `codeproof scan . --format github` prints workflow commands. |
 | GitLab CI | `include` `integrations/gitlab/codeproof.gitlab-ci.yml`. It writes a Code Quality report (`--format gitlab`). |
 | Buildkite | the plugin in `integrations/buildkite` |

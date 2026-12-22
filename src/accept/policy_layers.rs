@@ -21,7 +21,8 @@
 //! repository cannot swap the organisation's base. The merged policy's
 //! digest is what a decision records.
 
-use super::policy::{Multiplicity, OnInconclusive, Policy, Rule};
+use super::evidence::EvidenceKind;
+use super::policy::{DEFAULT_MIN_CALIBRATION, Multiplicity, OnInconclusive, Policy, Rule};
 use anyhow::{Result, bail};
 
 pub const PURPOSE: &str = "policy-layer";
@@ -58,6 +59,25 @@ pub fn loosenings(base: &Policy, over: &Policy) -> Vec<String> {
 
 fn rule_loosenings(b: &Rule, o: &Rule, out: &mut Vec<String>) {
     let id = &b.id;
+    // For a judgment by a model, leaving a field out is the strictest
+    // setting, not the loosest: without `min_agreement` no such judgment
+    // counts, and without `min_n` its calibration needs 30 items. Stating
+    // either can therefore loosen (1.0.0-rc.2 audit).
+    let judges = o.kinds.is_empty() || o.kinds.contains(&EvidenceKind::Judgment);
+    if judges && b.min_agreement.is_none() && o.min_agreement.is_some() {
+        out.push(format!(
+            "rule {id}: min_agreement added, which admits model judgments the base refuses (leave `judgment` out of `kinds`, or add a rule of your own)"
+        ));
+    }
+    if judges
+        && o.min_agreement.is_some()
+        && b.min_n.is_none()
+        && let Some(n) = o.min_n.filter(|n| *n < DEFAULT_MIN_CALIBRATION)
+    {
+        out.push(format!(
+            "rule {id}: min_n {DEFAULT_MIN_CALIBRATION} (the calibration floor for model judgments when unset) → {n}"
+        ));
+    }
     if b.checks != o.checks {
         out.push(format!("rule {id}: checks {:?} → {:?}", b.checks, o.checks));
     }
@@ -166,6 +186,10 @@ pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
     if m.policy.multiplicity == Multiplicity::None {
         m.policy.family_alpha = None;
     }
+    m.policy.correcting_rules = b.correcting_rules.clone().or_else(|| {
+        (b.require_all_checks_pass && b.multiplicity != Multiplicity::None)
+            .then(|| base.rules.iter().map(|r| r.id.clone()).collect())
+    });
     if o.subjects.is_empty() {
         m.policy.subjects = b.subjects.clone();
     }

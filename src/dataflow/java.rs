@@ -97,6 +97,7 @@ pub(super) fn is_java_assertion_call(
                 || ((name.starts_with("verify") || name.starts_with("expect"))
                     && receiver_is_library)
                 || helpers.contains(name)
+                || is_java_library_check(name, c, source)
             {
                 return true;
             }
@@ -104,6 +105,34 @@ pub(super) fn is_java_assertion_call(
         cur = c.child_by_field_name("object");
     }
     false
+}
+
+/// The checks of libraries whose assertions are not named `assert*`:
+/// MockMvc's `andExpect`, REST Assured's `then().statusCode(200)`,
+/// Awaitility's `await().until(…)` and ArchUnit's `should()….check(classes)`.
+/// Each needs the library's own call earlier in the chain.
+fn is_java_library_check(name: &str, call: Node<'_>, source: &str) -> bool {
+    let after = |starts: &[&str]| {
+        let mut cur = call.child_by_field_name("object");
+        while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
+            if c.child_by_field_name("name")
+                .is_some_and(|n| starts.contains(&node_text(n, source).trim()))
+            {
+                return true;
+            }
+            cur = c.child_by_field_name("object");
+        }
+        false
+    };
+    match name {
+        "andExpect" | "andExpectAll" => after(&["perform"]),
+        "statusCode" | "body" | "header" | "contentType" | "time" => after(&["then"]),
+        "until" | "untilAsserted" | "untilTrue" | "untilFalse" => {
+            after(&["await", "given", "with"])
+        }
+        "check" => after(&["should"]),
+        _ => false,
+    }
 }
 
 /// True if a lambda passed to this call (or to any call of its chain)
@@ -391,7 +420,7 @@ pub(super) fn analyze_java_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if is_tautological_java_text(rec.text) {
+                if is_constant_java_text(rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -582,8 +611,8 @@ pub(super) fn is_java_assertion_name(name: &str) -> bool {
     )
 }
 
-pub(super) fn is_tautological_java_text(text: &str) -> bool {
-    super::assertion::is_tautological(super::assertion::Family::Java, text)
+pub(super) fn is_constant_java_text(text: &str) -> bool {
+    super::assertion::is_constant(super::assertion::Family::Java, text)
 }
 
 /// The origin of a Java expression. Iterative over operators, brackets,

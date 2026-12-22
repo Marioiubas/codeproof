@@ -12,15 +12,24 @@ pub struct DiffScope {
 impl DiffScope {
     /// Returns true if `rel_path` has any changed lines in this diff.
     pub fn touches_file(&self, rel_path: &str) -> bool {
-        self.changed_lines
-            .get(rel_path)
-            .is_some_and(|ranges| !ranges.is_empty())
+        self.ranges(rel_path).is_some_and(|r| !r.is_empty())
+    }
+
+    /// The changed lines of `rel_path`: its own, or those of the changed
+    /// submodule it lies in (whose files git does not list).
+    fn ranges(&self, rel_path: &str) -> Option<&Vec<(usize, usize)>> {
+        let mut path = rel_path;
+        loop {
+            if let Some(r) = self.changed_lines.get(path) {
+                return Some(r);
+            }
+            path = path.rsplit_once('/')?.0;
+        }
     }
 
     /// Returns true if 1-based `line` in `rel_path` falls inside any changed hunk.
     pub fn touches_line(&self, rel_path: &str, line: usize) -> bool {
-        self.changed_lines
-            .get(rel_path)
+        self.ranges(rel_path)
             .is_some_and(|ranges| ranges.iter().any(|&(s, e)| line >= s && line <= e))
     }
 
@@ -46,6 +55,9 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-renames",
+            "--submodule=short",
+            crate::git::IGNORE_SUBMODULE_TREES,
             &base_commit,
             "--",
         ])
@@ -63,7 +75,55 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
     }
 
     let diff_text = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_unified_diff(base_ref, &diff_text))
+    let mut scope = parse_unified_diff(base_ref, &diff_text);
+    // A changed path the hunks say nothing about is changed as a whole: it
+    // must not drop out of scope because git printed no `@@` line for it.
+    // That is a new and untracked file, a submodule, and any file git calls
+    // binary: `-diff` in the change's own `.gitattributes`, or one NUL byte,
+    // is enough for "Binary files differ". Only a changed mode is no change.
+    let same_content = mode_only_changes(root, &base_commit)?;
+    for file in changed_files(root, base_ref)? {
+        if !same_content.contains(&file) && std::fs::symlink_metadata(root.join(&file)).is_ok() {
+            scope
+                .changed_lines
+                .entry(file)
+                .or_insert_with(|| vec![(1, usize::MAX)]);
+        }
+    }
+    Ok(scope)
+}
+
+/// The changed files (relative to `root`) whose content is the same: git
+/// counts no added and no deleted line, and not `-` as for a binary file.
+fn mode_only_changes(root: &Path, base_commit: &str) -> Result<std::collections::BTreeSet<String>> {
+    let output = crate::git::hardened_git(root)
+        .args([
+            "diff",
+            "--relative",
+            "--numstat",
+            "--no-renames",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            crate::git::IGNORE_SUBMODULE_TREES,
+            base_commit,
+            "--",
+        ])
+        .output()
+        .context("Failed to invoke `git diff --numstat`")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "`git diff --numstat` failed (exit {:?}): {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|l| l.strip_prefix(b"0\t0\t"))
+        .map(|p| String::from_utf8_lossy(p).replace('\\', "/"))
+        .collect())
 }
 
 /// Undoes git's C-style quoting (`"b/caf\\303\\251.py"`). Unquoted paths are returned as-is.
@@ -110,7 +170,23 @@ pub fn parse_unified_diff(base_ref: &str, diff_text: &str) -> DiffScope {
     let mut changed_lines: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     let mut current_file: Option<String> = None;
 
-    for line in diff_text.lines() {
+    // Lines left in the current hunk (old side, new side). Hunk bodies are
+    // skipped by their stated length: an added source line `++ b/x.py`
+    // prints as `+++ b/x.py` and would otherwise read as a file header.
+    let (mut old_left, mut new_left) = (0usize, 0usize);
+    for line in diff_text.split('\n') {
+        if old_left > 0 || new_left > 0 {
+            match line.as_bytes().first() {
+                Some(b'+') => new_left = new_left.saturating_sub(1),
+                Some(b'-') => old_left = old_left.saturating_sub(1),
+                Some(b'\\') => {}
+                _ => {
+                    old_left = old_left.saturating_sub(1);
+                    new_left = new_left.saturating_sub(1);
+                }
+            }
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("+++ ") {
             let trimmed = rest.trim();
             if trimmed == "/dev/null" {
@@ -127,11 +203,13 @@ pub fn parse_unified_diff(base_ref: &str, diff_text: &str) -> DiffScope {
             continue;
         }
 
-        if line.starts_with("@@ ")
-            && let Some(ref file) = current_file
-            && let Some(range) = parse_hunk_new_range(line)
-        {
-            changed_lines.entry(file.clone()).or_default().push(range);
+        if line.starts_with("@@ ") {
+            (old_left, new_left) = hunk_lengths(line);
+            if let Some(ref file) = current_file
+                && let Some(range) = parse_hunk_new_range(line)
+            {
+                changed_lines.entry(file.clone()).or_default().push(range);
+            }
         }
     }
 
@@ -139,6 +217,20 @@ pub fn parse_unified_diff(base_ref: &str, diff_text: &str) -> DiffScope {
         base_ref: base_ref.to_string(),
         changed_lines,
     }
+}
+
+/// The line counts a hunk header states for its old and new side.
+fn hunk_lengths(header: &str) -> (usize, usize) {
+    let mut counts =
+        header
+            .split_whitespace()
+            .skip(1)
+            .take(2)
+            .map(|part| match part.split_once(',') {
+                Some((_, c)) => c.parse().unwrap_or(0),
+                None => 1,
+            });
+    (counts.next().unwrap_or(0), counts.next().unwrap_or(0))
 }
 
 fn parse_hunk_new_range(header: &str) -> Option<(usize, usize)> {
@@ -185,6 +277,7 @@ pub fn changed_files(root: &Path, base_ref: &str) -> Result<Vec<String>> {
             "-z",
             "--no-ext-diff",
             "--no-textconv",
+            crate::git::IGNORE_SUBMODULE_TREES,
             base_commit.as_str(),
             "--",
         ],
@@ -209,5 +302,6 @@ pub fn changed_files(root: &Path, base_ref: &str) -> Result<Vec<String>> {
             }
         }
     }
+    files.extend(crate::git::dirty_submodules(root)?);
     Ok(files.into_iter().collect())
 }

@@ -398,8 +398,8 @@ pub(super) fn analyze_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                // Avoid double-reporting tautological assertions already owned by CP004.
-                if is_already_tautological_for_cp004(rec.text) {
+                // CP004 reports the tautologies; `assert(false)` marks a line not to reach.
+                if is_constant_js_text(rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -606,9 +606,10 @@ pub(super) fn handle_expression_statement<'a>(
         // `obj.k = v` changes one part of `obj`: the rest keeps its origin.
         let partial = matches!(left.kind(), "member_expression" | "subscript_expression");
         for id in lhs_ids {
-            let origin = match (partial, state.env.get(&id)) {
-                (true, Some(prev)) => prev.join(rhs_origin),
-                _ => rhs_origin,
+            let origin = if partial {
+                resolve_identifier(&id, symbols, state).join(rhs_origin)
+            } else {
+                rhs_origin
             };
             state.env.insert(id, origin);
         }
@@ -1386,8 +1387,8 @@ pub(super) fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-pub(super) fn is_already_tautological_for_cp004(expr: &str) -> bool {
-    super::assertion::is_tautological(super::assertion::Family::JavaScript, expr)
+pub(super) fn is_constant_js_text(expr: &str) -> bool {
+    super::assertion::is_constant(super::assertion::Family::JavaScript, expr)
 }
 
 pub(super) fn is_ts_test_helper_path(rel_path: &str) -> bool {

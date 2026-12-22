@@ -2,6 +2,7 @@ pub mod common;
 pub mod csharp;
 pub mod decl;
 pub mod go;
+pub(crate) mod inert;
 pub mod java;
 pub mod js_ts;
 pub mod kotlin;
@@ -398,15 +399,164 @@ pub struct UnreadableFile {
     pub reason: String,
 }
 
-/// Reads a source file for analysis. Bytes that are not valid UTF-8 (a
-/// Latin-1 comment, say) are decoded lossily, so the file is still
-/// analysed rather than skipped.
+/// Why a file's tests are not all known: a stretch of it that the grammar
+/// could not parse holds a test declaration, which no rule then sees.
+///
+/// Read only for the languages that mark a test by annotation or attribute,
+/// where the marker's text says so. A syntax error elsewhere (the grammars
+/// trail the languages) loses no test and is not reported.
+fn tests_lost_to_syntax_errors(
+    language: Language,
+    root: tree_sitter::Node<'_>,
+    source: &str,
+    found: &[crate::model::TestCase],
+) -> Option<String> {
+    let markers: &[&str] = match language {
+        Language::Java | Language::Kotlin => &[
+            "@Test",
+            "@ParameterizedTest",
+            "@RepeatedTest",
+            "@TestFactory",
+        ],
+        Language::CSharp => &[
+            "[Test",
+            "[TestMethod",
+            "[TestCase",
+            "[TestCaseSource",
+            "[DataTestMethod",
+            "[Fact",
+            "[Theory",
+        ],
+        _ => return None,
+    };
+    if !root.has_error() {
+        return None;
+    }
+    // `@Test`, not `@TestInstance`: the whole name.
+    let mut at: Vec<usize> = markers
+        .iter()
+        .flat_map(|m| source.match_indices(m).map(|(at, m)| (at, at + m.len())))
+        .filter(|&(_, end)| !source[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        .map(|(at, _)| at)
+        .collect();
+    at.sort_unstable();
+    if at.is_empty() {
+        return None;
+    }
+    // A comment or a string may talk about `@Test`.
+    let mut text = Vec::new();
+    crate::walk::preorder(root, |n, _| {
+        if n.kind().contains("comment") || n.kind().contains("string") {
+            text.push((n.start_byte(), n.end_byte()));
+            return crate::walk::Visit::Skip;
+        }
+        crate::walk::Visit::Descend
+    });
+    let mut marked: Vec<usize> = Vec::new();
+    let (mut line, mut read) = (1, 0);
+    for at in at {
+        line += source[read..at].matches('\n').count();
+        read = at;
+        let i = text.partition_point(|&(_, end)| end <= at);
+        // In code the parser gave up on, a comment may not be a node.
+        let before = source[..at].rsplit('\n').next().unwrap_or("");
+        let commented =
+            before.contains("//") || before.contains("/*") || before.trim_start().starts_with('*');
+        let quoted = commented || text.get(i).is_some_and(|&(start, _)| start <= at);
+        if !quoted && marked.last() != Some(&line) {
+            marked.push(line);
+        }
+    }
+    // Where each test that was read is declared: from its first annotation
+    // to its name.
+    let lines: Vec<&str> = source.lines().collect();
+    let declared: Vec<(usize, usize)> = found
+        .iter()
+        .map(|t| {
+            let name = t.name.rsplit('.').next().unwrap_or(&t.name);
+            let named = lines
+                .iter()
+                .skip(t.line.saturating_sub(1))
+                .take(50)
+                .position(|l| l.contains(name));
+            (t.line, t.line + named.unwrap_or(0))
+        })
+        .collect();
+    // A marker whose test was read all the same: it is one of its
+    // annotations, or the test starts below it, before the next marker.
+    let lost = |line: usize| {
+        if declared
+            .iter()
+            .any(|&(first, last)| first <= line && line <= last)
+        {
+            return false;
+        }
+        let next = marked.iter().find(|&&m| m > line).copied();
+        !found
+            .iter()
+            .any(|t| t.line >= line && next.is_none_or(|m| t.line < m))
+    };
+    let mut line = None;
+    crate::walk::preorder(root, |n, _| {
+        if n.is_error() {
+            let (first, last) = (n.start_position().row + 1, n.end_position().row + 1);
+            let from = marked.partition_point(|&m| m < first);
+            line = marked[from..]
+                .iter()
+                .take_while(|&&m| m <= last)
+                .copied()
+                .find(|&m| lost(m));
+            return if line.is_some() {
+                crate::walk::Visit::Stop
+            } else {
+                crate::walk::Visit::Skip
+            };
+        }
+        if n.has_error() {
+            crate::walk::Visit::Descend
+        } else {
+            crate::walk::Visit::Skip
+        }
+    });
+    line.map(|l| {
+        format!(
+            "the {} grammar could not parse the code around the test declared at line {l}, so that test was not checked",
+            language.display_name()
+        )
+    })
+}
+
+/// Reads a source file for analysis. UTF-16 is decoded by its byte-order
+/// mark, as compilers do; other bytes that are not valid UTF-8 (a Latin-1
+/// comment, say) are decoded lossily, so the file is still analysed rather
+/// than skipped.
+///
+/// A file still holding NUL characters is an error: it is not the text a
+/// parser would be reading (UTF-16 with no mark, a binary file), and an
+/// empty analysis of it would look like a clean one.
 pub fn read_source_lossy(path: &Path) -> std::io::Result<String> {
     let bytes = crate::paths::read(path)?;
-    Ok(match String::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    })
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks().0.iter().map(|&c| unit(c)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        utf16(rest, u16::from_le_bytes)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        utf16(rest, u16::from_be_bytes)
+    } else {
+        match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        }
+    };
+    if text.contains('\0') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "it holds NUL characters, so it is not source text in UTF-8, or in UTF-16 with a byte-order mark",
+        ));
+    }
+    Ok(text)
 }
 
 /// [`collect_source_files`], also returning the supported files that could
@@ -420,41 +570,41 @@ pub fn collect_source_files_reporting(
     let mut files = Vec::new();
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
+    // `.gitignore` keeps build output out of a scan, but only git's own
+    // patterns count (an `.ignore` file is a search tool's setting), and a
+    // tracked file is part of the project whatever pattern matches it.
     let walker = WalkBuilder::new(root)
         .hidden(false)
+        .ignore(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
         .build();
+    let walked = walker.filter_map(|entry| entry.ok().map(|e| e.into_path()));
+    let tracked = crate::git::tracked_but_ignored(root)
+        .into_iter()
+        .map(|rel| root.join(rel));
+    let mut seen = std::collections::HashSet::new();
+    let mut read = std::collections::HashSet::new();
+    let mut links = Vec::new();
 
-    for entry in walker {
+    for path in walked.chain(tracked) {
         crate::deadline::check()?;
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = entry.path();
-        // Symlinks are never followed: a link could point outside the
-        // repository (its target would be read and reported) or loop.
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
-        }
-        // A file reached through a linked directory is outside the tree too.
-        match fs::canonicalize(path) {
-            Ok(c) if c.starts_with(&canonical_root) => {}
-            _ => continue,
+        };
+        if meta.is_dir() || !seen.insert(path.clone()) {
+            continue;
         }
         let rel = path
             .strip_prefix(root)
-            .unwrap_or(path)
+            .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-
         if excludes.is_match(&rel) {
             continue;
         }
-
-        let Some(language) = Language::from_path(path) else {
+        let Some(language) = Language::from_path(&path) else {
             continue;
         };
         // The go tool ignores `testdata/` directories: Go files there are
@@ -462,8 +612,41 @@ pub fn collect_source_files_reporting(
         if language == Language::Go && rel.split('/').any(|seg| seg == "testdata") {
             continue;
         }
+        let target = fs::canonicalize(&path).ok();
+        // A file reached through a linked directory is outside the tree.
+        let inside = target
+            .as_ref()
+            .is_some_and(|c| c.starts_with(&canonical_root));
+        // Symlinks are never followed: a link could point outside the
+        // repository (its target would be read and reported) or loop. One
+        // to another source file of the tree loses nothing, since that file
+        // is scanned itself; any other is source this scan did not read.
+        if meta.file_type().is_symlink() {
+            let is_source = target
+                .as_ref()
+                .is_some_and(|c| c.is_dir() || Language::from_path(c).is_some());
+            // Emacs marks a file being edited with a dangling `.#name` link.
+            let editor_lock = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".#"));
+            let unread = UnreadableFile {
+                rel_path: rel,
+                language,
+                reason: "it is a symbolic link to something that is not a source file of this tree, and links are not followed".to_string(),
+            };
+            match target {
+                _ if editor_lock => {}
+                // Whether that file is scanned is known once the walk ends.
+                Some(target) if inside && is_source => links.push((target, unread)),
+                _ => unreadable.push(unread),
+            }
+            continue;
+        }
+        if !meta.is_file() || !inside {
+            continue;
+        }
 
-        let source = match read_source_lossy(path) {
+        let source = match read_source_lossy(&path) {
             Ok(s) => s,
             Err(e) => {
                 unreadable.push(UnreadableFile {
@@ -475,14 +658,22 @@ pub fn collect_source_files_reporting(
             }
         };
 
+        read.extend(target);
         files.push(ScannedFile {
-            abs_path: path.to_path_buf(),
+            abs_path: path,
             rel_path: rel,
             language,
             source,
         });
     }
 
+    // The target of a link may be left out itself, ignored and untracked.
+    for (target, mut link) in links {
+        if !target.is_dir() && !read.contains(&target) {
+            link.reason = "it is a symbolic link to a file that this scan leaves out, and links are not followed".to_string();
+            unreadable.push(link);
+        }
+    }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     unreadable.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     Ok((files, unreadable))
@@ -1452,6 +1643,8 @@ fn analyze_source_with_helpers(
             );
         }
     }
+    // What was read is still reported; what was lost makes the file partial.
+    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests);
 
     if !is_test_file {
         detect_hardcoded_secrets(source, rel_path, &mut analysis);

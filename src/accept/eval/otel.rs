@@ -255,16 +255,22 @@ pub fn convert(text: &str) -> Result<Converted> {
                 roots[0].name
             ));
         }
-        let Some(root) = roots.first().copied() else {
-            out.notes.push(format!(
-                "trace {trace_id}: no root span (cyclic parents); skipped"
-            ));
+        // A trace without a root is malformed. Dropping it would hide its
+        // tool calls from the contract, so it becomes a run that errored.
+        let cyclic = roots.is_empty();
+        let Some(root) = roots.first().copied().or(group.first()) else {
             continue;
         };
+        if cyclic {
+            out.notes.push(format!(
+                "trace {trace_id}: no root span (cyclic parents); imported as a run that errored"
+            ));
+        }
         let ra = &root.attrs;
         let tool_calls: Vec<Value> = group
             .iter()
-            .filter(|s| !std::ptr::eq(*s, root))
+            // The root too: with its parent missing from the export, a tool
+            // call can be the earliest span left.
             .filter_map(tool_call)
             .map(|(name, args)| json!({"name": name, "args": args}))
             .collect();
@@ -315,6 +321,13 @@ pub fn convert(text: &str) -> Result<Converted> {
                     run.insert("completed".into(), (*b).into());
                 }
             }
+        }
+        if cyclic {
+            run.remove("completed");
+            run.insert(
+                "error".into(),
+                "the trace has no root span (cyclic parents)".into(),
+            );
         }
         ordered.push((root.start, trace_id, Value::Object(run)));
     }

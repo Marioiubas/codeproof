@@ -416,6 +416,7 @@ fn count_test_assertions_and_tautologies(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Rust, h);
     // Whether the node is in the body of a branch (a `match` arm, the block
     // of an `if` or its `else`, the `else` block of a `let ... else`): a
     // `panic!` there fails the test when its check does not hold, and is
@@ -446,10 +447,9 @@ fn count_test_assertions_and_tautologies(
             && (node.kind() == "match_arm"
                 || ctx.branched
                 || ctx.bodies.contains(&Some(node.id())));
-        count += assertions_at(node, source, file, fn_name, h, out);
-        if here && is_failing_macro(node, source) {
-            count += 1;
-        }
+        let own = assertions_at(node, source, file, fn_name, h, out)
+            + usize::from(here && (is_failing_macro(node, source) || returns_err(node, source)));
+        count += inert.credit(node, own);
         let field = |f: &str| node.child_by_field_name(f).map(|c| c.id());
         let bodies = match node.kind() {
             "if_expression" => [field("consequence"), field("alternative")],
@@ -465,6 +465,49 @@ fn count_test_assertions_and_tautologies(
         })
     });
     count
+}
+
+/// `return Err(...)`: a test returning `Result` fails by it.
+fn returns_err(node: Node<'_>, source: &str) -> bool {
+    node.kind() == "return_expression"
+        && node
+            .named_child(0)
+            .and_then(|c| c.child_by_field_name("function"))
+            .is_some_and(|f| node_text(f, source).trim() == "Err")
+}
+
+/// Checks a library makes without an assertion's name: assert_cmd's
+/// `cmd.assert().success()`, mockall's `m.expect_save().times(1)` (checked
+/// when the mock drops) and trybuild's `t.compile_fail(…)`.
+pub(crate) fn is_library_check(call: Node<'_>, source: &str) -> bool {
+    fn method<'t>(c: Node<'t>, source: &str) -> Option<(String, Node<'t>)> {
+        let f = c
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "field_expression")?;
+        let name = node_text(f.child_by_field_name("field")?, source);
+        Some((name.to_string(), f.child_by_field_name("value")?))
+    }
+    let Some((name, receiver)) = method(call, source) else {
+        return false;
+    };
+    let on = method(receiver, source).map(|(n, _)| n).unwrap_or_default();
+    let args = call
+        .child_by_field_name("arguments")
+        .map(|a| node_text(a, source).trim());
+    match name.as_str() {
+        "success" | "failure" | "code" | "interrupted" | "stdout" | "stderr" => on == "assert",
+        // `times(0..)` holds whatever happens.
+        "times" => {
+            on.starts_with("expect_")
+                && args.is_some_and(|a| {
+                    let a: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+                    !matches!(a.as_str(), "(0..)" | "(..)")
+                })
+        }
+        // trybuild names the files to compile.
+        "compile_fail" => args.is_some_and(|a| a.ends_with(".rs\")")),
+        _ => false,
+    }
 }
 
 /// `panic!(...)`, `unreachable!(...)`.
@@ -527,7 +570,7 @@ fn assertions_at(
 
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && h.is_asserting_call(node_text(func, source).trim())
+        && (h.is_asserting_call(node_text(func, source).trim()) || is_library_check(node, source))
     {
         count += 1;
     }

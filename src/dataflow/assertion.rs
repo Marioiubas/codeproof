@@ -58,6 +58,26 @@ pub fn is_tautological(family: Family, text: &str) -> bool {
     parse(family, text).is_some_and(|c| check_always_passes(family, &c))
 }
 
+/// True when the assertion in `text` is a tautology, or a literal that
+/// fails (`assert(false)`): that marks a line which must not be reached,
+/// and checks it well. `assert 2 == 3` is no such idiom.
+pub fn is_constant(family: Family, text: &str) -> bool {
+    if is_tautological(family, text) {
+        return true;
+    }
+    if text.len() > MAX_ASSERTION_LEN {
+        return false;
+    }
+    match parse(family, text) {
+        Some(Check::Truthy(a)) => literal_truth(family, strip_parens(&a)) == Some(false),
+        Some(Check::Falsy(a)) => literal_truth(family, strip_parens(&a)) == Some(true),
+        Some(Check::Equal(a, b)) => {
+            matches!((literal_bool(&a), literal_bool(&b)), (Some(a), Some(b)) if a != b)
+        }
+        _ => false,
+    }
+}
+
 /// Longest assertion text the model reads.
 const MAX_ASSERTION_LEN: usize = 4096;
 
@@ -454,6 +474,9 @@ fn parse_js_chain(actual: &str, rest: &str) -> Option<Check> {
         "toBeFalse" | "false" => Check::Equal(actual, "false".into()),
         "toBeTruthy" | "ok" => Check::Truthy(actual),
         "toBeFalsy" => Check::Falsy(actual),
+        "toBeGreaterThanOrEqual" | "least" | "gte" => {
+            Check::Truthy(format!("{} >= {}", actual.trim(), arg?))
+        }
         _ => return None,
     };
     Some(if negated { check.negated() } else { check })
@@ -689,6 +712,9 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         }?;
         return Some(if op { equal } else { !equal });
     }
+    if let Some(holds) = length_against_zero(e) {
+        return Some(holds);
+    }
     if family != Family::Python
         && let Some(rest) = e.strip_prefix('!')
         && !rest.starts_with('=')
@@ -696,6 +722,43 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         return truth(family, rest).map(|t| !t);
     }
     literal_truth(family, e)
+}
+
+/// `len(x) >= 0` and `x.length >= 0` always hold, and `len(x) < 0` never
+/// does: a length is not negative. `None` for any other expression.
+fn length_against_zero(e: &str) -> Option<bool> {
+    let (l, op, r) = [" >= ", " < ", " <= ", " > "]
+        .iter()
+        .find_map(|op| split_top(e, &[op]).map(|(l, r)| (l.trim(), op.trim(), r.trim())))?;
+    match (op, is_length(l), r, l, is_length(r)) {
+        (">=", true, "0", _, _) | ("<=", _, _, "0", true) => Some(true),
+        ("<", true, "0", _, _) | (">", _, _, "0", true) => Some(false),
+        _ => None,
+    }
+}
+
+/// `len(x)`, `x.len()`, `x.length`, `x.size()`, `x.Count`: a length, by the
+/// spelling every one of these languages gives it.
+fn is_length(e: &str) -> bool {
+    if e.contains([' ', '+', '-', '*', '/', '&', '|']) {
+        return false;
+    }
+    if let Some((callee, _, after)) = split_call(e)
+        && after.trim().is_empty()
+        && callee == "len"
+    {
+        return true;
+    }
+    [
+        ".len()",
+        ".length",
+        ".length()",
+        ".size()",
+        ".Length",
+        ".Count",
+    ]
+    .iter()
+    .any(|s| e.ends_with(s))
 }
 
 /// A boolean literal in any family.

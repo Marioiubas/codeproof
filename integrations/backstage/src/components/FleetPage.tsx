@@ -13,12 +13,18 @@ import { useApi } from '@backstage/core-plugin-api';
 import { codeProofFleetApiRef } from '../api';
 import { FleetRepository } from '../types';
 
-const latestLabel = (r: FleetRepository) =>
+const latestVerdict = (r: FleetRepository) =>
   r.latest
     ? r.latest.verdict.toUpperCase()
     : r.history.length > 0
       ? 'NO ANCHORED REPORT'
       : 'NO REPORT';
+
+// A file that could not be read may hold a newer result than the latest.
+const latestLabel = (r: FleetRepository) =>
+  r.skipped.length > 0
+    ? `${latestVerdict(r)} (${r.skipped.length} file(s) not read)`
+    : latestVerdict(r);
 
 const columns: TableColumn<FleetRepository>[] = [
   { title: 'Repository', field: 'name' },

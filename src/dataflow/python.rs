@@ -22,7 +22,10 @@ pub fn analyze_python_dataflow_with_package(
     out: &mut FileAnalysis,
 ) {
     let mut imports = collect_python_imports(root, source);
-    imports.helpers = Some(helpers::python_file_helpers(root, source).with_package(package));
+    let mut h = helpers::python_file_helpers(root, source).with_package(package);
+    h.imported_asserting
+        .extend(helpers::python_testing_imports(root, source));
+    imports.helpers = Some(h);
     visit_python_tests(root, source, file, &imports, out);
 }
 
@@ -222,7 +225,7 @@ pub(super) fn analyze_python_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if super::assertion::is_tautological(super::assertion::Family::Python, rec.text) {
+                if super::assertion::is_constant(super::assertion::Family::Python, rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -376,9 +379,9 @@ fn python_block<'a>(
                                 .as_ref()
                                 .is_some_and(|h| h.is_asserting_call(node_text(f, source).trim()))
                         });
-                        if via_helper {
-                            // An asserting helper: an assertion whose
-                            // subject is not known here.
+                        if via_helper || python_library_assertion(txt) {
+                            // An asserting helper, or a library's own
+                            // assertion: one whose subject is not known here.
                             state.assertions.push(AssertionRecord {
                                 node: stmt,
                                 origin: ValueOrigin::Unknown,
@@ -439,7 +442,15 @@ fn python_block<'a>(
             }
             "with_statement" => {
                 let txt = node_text(stmt, source);
-                if txt.contains("pytest.raises") || txt.contains("assertRaises") {
+                if [
+                    "pytest.raises",
+                    "pytest.warns",
+                    "assertRaises",
+                    "assertWarns",
+                ]
+                .iter()
+                .any(|m| txt.contains(m))
+                {
                     // A body that only calls test helpers that always
                     // raise expects an exception production code never
                     // gets to raise.
@@ -663,6 +674,13 @@ pub(super) fn py_ignored_prod_call(
         return Some(fn_txt.to_string());
     }
     None
+}
+
+/// A library assertion written as a call (`np.testing.assert_allclose(a, b)`,
+/// `m.assert_called_once()`, `pytest.fail("…")`); `self.assert*` is read
+/// with its operands.
+fn python_library_assertion(call_text: &str) -> bool {
+    !call_text.starts_with("self.") && helpers::python_call_asserts(call_text)
 }
 
 /// True when every statement of a `with pytest.raises(...)` body calls a

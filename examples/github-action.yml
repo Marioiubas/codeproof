@@ -20,7 +20,7 @@ jobs:
       # Static gate on the files this PR changes. Never runs repository code,
       # so it is safe on pull requests from forks.
       - id: codeproof
-        uses: Marioiubas/codeproof@v0.8.0
+        uses: Marioiubas/codeproof@v0.39.0
         with:
           mode: scan
           fail-on: fail
@@ -39,7 +39,7 @@ jobs:
   #   permissions: { contents: read, pull-requests: write }
   #   steps:
   #     - uses: actions/checkout@v4
-  #     - uses: Marioiubas/codeproof@v0.8.0
+  #     - uses: Marioiubas/codeproof@v0.39.0
   #       with:
   #         mode: verify
   #         fail-on: inconclusive

@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -31,6 +31,7 @@ hex = "0.4"
 ignore = "0.4"
 owo-colors = "4"
 regex = "1"
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "hybrid"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"

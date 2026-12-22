@@ -200,6 +200,18 @@ pub struct ApproveArgs {
     pub valid_for: u32,
     #[arg(long)]
     pub output: PathBuf,
+    /// Base policy layers the gate will use, outermost first; repeatable.
+    /// Their protected paths are approved too
+    #[arg(long = "base-policy")]
+    pub base_policies: Vec<PathBuf>,
+    /// Public key every base policy must be signed with, unless
+    /// --layer-key-for names one for that layer
+    #[arg(long)]
+    pub layer_key: Option<PathBuf>,
+    /// Key for one policy layer, by the name in its [policy]: NAME=PATH;
+    /// repeatable
+    #[arg(long = "layer-key-for", value_parser = parse_named_path)]
+    pub layer_keys: Vec<(String, PathBuf)>,
 }
 
 #[derive(Debug, Args)]
@@ -311,12 +323,53 @@ pub fn run_evidence(a: EvidenceArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn repo_relative(repo: &Path, file: &Path) -> Option<String> {
-    let repo = repo.canonical().ok()?;
-    let file = file.canonical().ok()?;
-    file.strip_prefix(&repo)
+/// The policy file's path inside `repo` (`None` when it lies outside), so
+/// that changing it counts as a protected change.
+///
+/// A symbolic link inside the repository is refused: the gate would read
+/// and protect the link's target while the change only replaces the link
+/// (1.0.0-rc.2 audit).
+fn policy_repo_path(repo: &Path, policy: &Path) -> Result<Option<String>> {
+    let (Ok(repo), Ok(file)) = (repo.canonical(), policy.canonical()) else {
+        return Ok(None);
+    };
+    let absolute = std::path::absolute(policy)?;
+    let mut walked = PathBuf::new();
+    for part in absolute.components() {
+        walked.push(part);
+        let is_link = fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link
+            && walked
+                .parent()
+                .and_then(|p| p.canonical().ok())
+                .is_some_and(|p| p.starts_with(&repo))
+        {
+            anyhow::bail!(
+                "the policy {} is reached through the symbolic link {} inside the repository, which a change could redirect; pass the real file",
+                policy.display(),
+                walked.display()
+            );
+        }
+    }
+    Ok(file
+        .strip_prefix(&repo)
         .ok()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map(|p| p.to_string_lossy().replace('\\', "/")))
+}
+
+/// Refuses an approver key that is also the gate's signing key: the gate
+/// would be approving its own protected changes.
+fn refuse_self_approval(approver: Option<&Path>, sign: Option<&Path>) -> Result<()> {
+    let (Some(a), Some(s)) = (approver, sign) else {
+        return Ok(());
+    };
+    let signer = codeproof::signer::SignerRef::parse(s)?.public_key_pem()?;
+    if codeproof::artifact::compute_public_key_id(&signer) == keys::key_id(a)? {
+        anyhow::bail!(
+            "--approver-key and --sign-key are the same key: the gate must not approve its own protected changes"
+        );
+    }
+    Ok(())
 }
 
 /// Refuses a configured key that the revocation list names.
@@ -422,6 +475,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             }
         }
     }
+    refuse_self_approval(a.approver_key.as_deref(), a.sign_key.as_deref())?;
     let mut policy = Policy::load(&a.policy)?;
     let mut layer_refs = Vec::new();
     if !a.base_policies.is_empty() {
@@ -467,6 +521,10 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         ),
         (None, None) => None,
     };
+    let changed_submodules = match &a.diff {
+        Some(base) => gate::changed_submodules_since(&a.repo, base)?,
+        None => Vec::new(),
+    };
     let approval = match &a.approval {
         Some(p) => Some(api::read_approval(p)?),
         None => None,
@@ -477,7 +535,8 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         &GateOptions {
             expected_policy_digest: a.policy_digest.clone(),
             changed_paths,
-            policy_repo_path: repo_relative(&repo_top, &a.policy),
+            changed_submodules,
+            policy_repo_path: policy_repo_path(&repo_top, &a.policy)?,
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             approval,
             approver_key: a.approver_key.clone(),
@@ -513,22 +572,35 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
 }
 
 pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
-    let policy = Policy::load(&a.policy)?;
-    let changed = changed_paths_since(&a.repo, &a.diff)?;
-    let mut set = globset::GlobSetBuilder::new();
-    for p in &policy.policy.protect.paths {
-        set.add(globset::Glob::new(p)?);
+    let mut policy = Policy::load(&a.policy)?;
+    // The gate protects what the organisation's layers protect too, and an
+    // approval must cover exactly the same paths.
+    if !a.base_policies.is_empty() {
+        if a.layer_key.is_none() && a.layer_keys.is_empty() {
+            anyhow::bail!("--base-policy needs --layer-key or --layer-key-for NAME=PATH");
+        }
+        policy.policy = policy_layers::resolve_with(
+            &a.base_policies,
+            &policy_layers::LayerTrust {
+                default_key: a.layer_key.as_deref(),
+                named: &a.layer_keys,
+                ..Default::default()
+            },
+            &policy.policy,
+        )?
+        .0;
+    } else if a.layer_key.is_some() || !a.layer_keys.is_empty() {
+        anyhow::bail!("--layer-key and --layer-key-for apply to --base-policy layers");
     }
-    let set = set.build()?;
+    let changed = changed_paths_since(&a.repo, &a.diff)?;
     let root = gate::repo_toplevel(&a.repo)?;
-    let policy_rel = repo_relative(&root, &a.policy);
-    let hits: Vec<String> = changed
-        .into_iter()
-        .filter(|c| {
-            let slash = c.replace('\\', "/");
-            set.is_match(c) || set.is_match(&slash) || policy_rel.as_deref() == Some(slash.as_str())
-        })
-        .collect();
+    let hits = gate::protected_hits(
+        &policy.policy.protect.paths,
+        policy_repo_path(&root, &a.policy)?.as_deref(),
+        Some(&root),
+        &changed,
+        &gate::changed_submodules_since(&a.repo, &a.diff)?,
+    )?;
     if hits.is_empty() {
         anyhow::bail!("the change does not modify any protected path; nothing to approve");
     }

@@ -927,6 +927,28 @@ pub fn verify(
                 .reason(format!("{licence:?} is not on the allow-list")),
         });
     }
+    // The lock is unsigned, so an entry deleted from it must not take the
+    // pack's failing check along (1.0.0-rc.2 audit).
+    for (name, version) in installed_packs(root)? {
+        if lock
+            .packs
+            .iter()
+            .any(|p| p.name == name && p.version == version)
+        {
+            continue;
+        }
+        checks.push(
+            Check::new(
+                format!("pack.{name}@{version}.integrity"),
+                format!("Pack {name} {version}: installed files match the bundle"),
+                EvidenceKind::Static,
+            )
+            .verdict(CheckVerdict::Fail)
+            .reason(format!(
+                "{INSTALL_DIR}/{name}/{version} is installed but {LOCK_FILE} does not list it; reinstall the pack or delete the directory"
+            )),
+        );
+    }
     let mut report = AcceptanceReport::new(
         Subject {
             kind: SubjectKind::Dataset,
@@ -951,6 +973,38 @@ pub fn verify(
     ];
     report.refresh_verdict();
     Ok(report)
+}
+
+/// The (name, version) of everything installed under [`INSTALL_DIR`],
+/// whatever the lock says. A stray file there is listed as well.
+fn installed_packs(root: &Path) -> Result<Vec<(String, String)>> {
+    let entries = |dir: &Path| -> Result<Vec<(String, PathBuf)>> {
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e).with_context(|| format!("Failed to list {}", dir.display())),
+        };
+        rd.map(|e| {
+            let e = e.with_context(|| format!("Failed to list {}", dir.display()))?;
+            Ok((e.file_name().to_string_lossy().into_owned(), e.path()))
+        })
+        .collect()
+    };
+    let mut out = Vec::new();
+    for (name, dir) in entries(&root.join(INSTALL_DIR))? {
+        for (version, _) in entries(&dir)? {
+            out.push((name.clone(), version));
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// Every regular file installed under `dir` (other than the stored bundle

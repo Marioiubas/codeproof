@@ -28,7 +28,7 @@ use std::path::{Component, Path};
 pub const WORKSPACE_REPORT_SCHEMA: &str = "1.0";
 
 /// One member's outcome.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct MemberOutcome {
     pub member: String,
     /// Why this member was verified or skipped.
@@ -38,10 +38,14 @@ pub struct MemberOutcome {
     pub tests: usize,
     pub findings: usize,
     pub requirements: usize,
+    /// Source files of the member that could not be analysed (1.0.0-rc.2):
+    /// their findings are unknown, whatever the counts above say.
+    #[serde(default)]
+    pub unanalysed: usize,
 }
 
 /// The aggregate report of a workspace verification.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct WorkspaceReport {
     pub schema_version: String,
     pub verdict: Verdict,
@@ -189,9 +193,13 @@ pub fn verify_workspace(
         None => {
             let (config, _) =
                 crate::config::CodeProofConfig::load(root, template.config_path.as_deref())?;
-            let unowned = crate::analyzer::collect_source_files(root, &config)?
+            // An unreadable file no member owns is unverified too.
+            let (files, unreadable) =
+                crate::analyzer::collect_source_files_reporting(root, &config)?;
+            let unowned = files
                 .into_iter()
                 .map(|f| f.rel_path)
+                .chain(unreadable.into_iter().map(|f| f.rel_path))
                 .filter(|p| !owned_by_member(ws, p))
                 .collect();
             (None, 0, unowned)
@@ -212,6 +220,7 @@ pub fn verify_workspace(
                         tests: 0,
                         findings: 0,
                         requirements: 0,
+                        unanalysed: 0,
                     });
                     continue;
                 }
@@ -229,6 +238,11 @@ pub fn verify_workspace(
             tests: report.test_cases_found,
             findings: report.findings.len(),
             requirements: report.requirements.len(),
+            unanalysed: report
+                .inconclusive_gates
+                .iter()
+                .filter(|g| g.contains(": not analysed: "))
+                .count(),
         });
     }
     let verdicts: Vec<Verdict> = members.iter().filter_map(|m| m.verdict).collect();
@@ -261,21 +275,23 @@ pub fn render_workspace(report: &WorkspaceReport) -> String {
     let mut out = format!("Workspace verdict: {}\n", report.verdict.label());
     if let Some(base) = &report.affected_base {
         out.push_str(&format!(
-            "Affected members against {base} ({} changed file(s))\n",
+            "Affected members against {} ({} changed file(s))\n",
+            crate::term::md_text(base),
             report.changed_files
         ));
     }
-    out.push_str("\n| Member | Verdict | Tests | Findings | Requirements | Why |\n");
-    out.push_str("|---|---|---:|---:|---:|---|\n");
+    out.push_str("\n| Member | Verdict | Tests | Findings | Requirements | Not analysed | Why |\n");
+    out.push_str("|---|---|---:|---:|---:|---:|---|\n");
     for m in &report.members {
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} |\n",
-            crate::term::sanitize(&m.member),
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            crate::term::md_text(&m.member),
             m.verdict.map_or("skipped", |v| v.label()),
             m.tests,
             m.findings,
             m.requirements,
-            m.reason
+            m.unanalysed,
+            crate::term::md_text(&m.reason)
         ));
     }
     if report.unowned_files > 0 {
@@ -284,7 +300,7 @@ pub fn render_workspace(report: &WorkspaceReport) -> String {
             report.unowned_files
         ));
         for p in &report.unowned {
-            out.push_str(&format!("- {p}\n"));
+            out.push_str(&format!("- `{}`\n", crate::term::md_inline(p)));
         }
         if report.unowned_files > report.unowned.len() {
             out.push_str(&format!(

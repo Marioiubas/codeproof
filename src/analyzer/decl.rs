@@ -12,6 +12,9 @@ use tree_sitter::Node;
 /// What a JS/TS call such as `test.only.each(table)("name", fn)` declares.
 #[derive(Debug, Clone)]
 pub struct JsDeclaration<'a> {
+    /// The name of the project's own test function it was declared with
+    /// (`import { test } from './utils'`), which may do the asserting.
+    pub wrapper: Option<String>,
     /// The call, as written, with whitespace removed (`test.only.each`).
     pub callee: String,
     /// A `describe` block rather than a single test.
@@ -77,6 +80,7 @@ pub fn js_declaration<'a>(
     // callee is itself a call whose callee ends in `.each`.
     // `test.skipIf(cond)(name, fn)` and `test.runIf(cond)(...)` run
     // conditionally, so they declare a test that may run.
+    let mut never = false;
     let (parts, each) = if callee.kind() == "call_expression" {
         let inner = callee.child_by_field_name("function")?;
         let mut parts = member_parts(inner, source)?;
@@ -85,7 +89,14 @@ pub fn js_declaration<'a>(
         }
         let each = match parts.last().map(String::as_str) {
             Some("each" | "for") => true,
-            Some("skipIf" | "runIf") => false,
+            Some(m @ ("skipIf" | "runIf")) => {
+                // A literal condition is no condition.
+                never = callee
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0))
+                    .is_some_and(|c| c.kind() == if m == "skipIf" { "true" } else { "false" });
+                false
+            }
             _ => return None,
         };
         parts.pop();
@@ -93,16 +104,24 @@ pub fn js_declaration<'a>(
     } else {
         (member_parts(callee, source)?, false)
     };
-    let (root, modifiers) = parts.split_first()?;
-    if file.shadows(root) {
+    let (written, modifiers) = parts.split_first()?;
+    if file.shadows(written) {
         return None;
     }
+    // `const it2 = test.extend({ … })`, `import { test as it2 }`.
+    let root = file.aliases.get(written).unwrap_or(written);
+    // The project's own `test` (Playwright's and Vitest's extended ones are
+    // imported from a fixtures file) declares a test when called like one.
+    let own_import = file.imported.contains(written);
     // Skipping and focusing roots (`xit`, `fdescribe`) come from the
     // framework packs (see [`crate::packs`]).
     let root_skips = crate::packs::is_skip("javascript", root);
     let root_focus = !root_skips && crate::packs::is_focus("javascript", root);
     let base = DECLARATION_ROOTS.contains(&root.as_str());
-    if !(base || root_skips || root_focus) || file.bound_locally(call, root) {
+    if !(base || root_skips || root_focus)
+        || file.bound_locally(call, written)
+        || (own_import && !base)
+    {
         return None;
     }
     // Prefixed roots (`fit`, `xit`) are also common function names
@@ -121,6 +140,7 @@ pub fn js_declaration<'a>(
             .any(|s| lower.ends_with(s));
         (suite, root_skips, root_focus, true)
     };
+    skip |= never;
     let mut todo = false;
     for (i, m) in modifiers.iter().enumerate() {
         let dotted = format!(".{m}");
@@ -137,6 +157,16 @@ pub fn js_declaration<'a>(
             _ => return None,
         }
     }
+    let args = call.child_by_field_name("arguments")?;
+    let mut w = args.walk();
+    let named: Vec<Node<'a>> = args.named_children(&mut w).collect();
+    // `test("x", { skip: true }, () => { … })` (node:test, Vitest).
+    skip |= base
+        && named
+            .iter()
+            .skip(1)
+            .filter(|n| n.kind() == "object")
+            .any(|o| js_option_skips(*o, source));
     let kind = if todo {
         TestKind::Todo
     } else if skip {
@@ -149,9 +179,6 @@ pub fn js_declaration<'a>(
         TestKind::Normal
     };
 
-    let args = call.child_by_field_name("arguments")?;
-    let mut w = args.walk();
-    let named: Vec<Node<'a>> = args.named_children(&mut w).collect();
     // A name is text, never a table or a number: `fit([1, 2, 3])` is a
     // call to some `fit`, not a test.
     if named.first().is_some_and(|n| {
@@ -175,7 +202,7 @@ pub fn js_declaration<'a>(
     let function = named.iter().skip(1).find(|n| is_fn(n)).copied();
     // Prefixed roots, and suites (`context`, `suite` are common names
     // too), declare something only with a function to run.
-    if (prefixed || suite) && function.is_none() {
+    if (prefixed || suite || own_import) && function.is_none() {
         return None;
     }
     // `it("x", checkAdd)` and `it("x", { timeout }, checkAdd)`: a function
@@ -202,12 +229,26 @@ pub fn js_declaration<'a>(
         callee_text
     };
     Some(JsDeclaration {
+        wrapper: own_import.then(|| written.to_string()),
         callee: callee_text,
         suite,
         kind,
         table: each,
         name,
         body,
+    })
+}
+
+/// `skip: true`, or `skip: "why"`, among a test's options.
+fn js_option_skips(options: Node<'_>, source: &str) -> bool {
+    let mut w = options.walk();
+    options.named_children(&mut w).any(|p| {
+        p.kind() == "pair"
+            && p.child_by_field_name("key")
+                .is_some_and(|k| node_text(k, source).trim_matches(['"', '\'']) == "skip")
+            && p.child_by_field_name("value").is_some_and(|v| {
+                v.kind() == "true" || (v.kind() == "string" && node_text(v, source).len() > 2)
+            })
     })
 }
 
@@ -268,6 +309,11 @@ fn is_declaration_root(name: &str) -> bool {
 /// (`const test = (x) => re.test(x); return test(s);`).
 pub struct JsFile {
     shadowed: std::collections::BTreeSet<String>,
+    /// Roots imported from a module of the project itself.
+    imported: std::collections::BTreeSet<String>,
+    /// Other names for a root: `const it2 = test.extend(…)`, and
+    /// `import { test as it2 }` from any module.
+    aliases: std::collections::BTreeMap<String, String>,
     /// Root name → the byte ranges of the scopes binding it locally,
     /// outermost only, in order.
     local: std::collections::HashMap<String, Vec<(usize, usize)>>,
@@ -277,9 +323,10 @@ impl JsFile {
     pub fn new(root: Node<'_>, source: &str) -> Self {
         let mut local: std::collections::HashMap<String, Vec<(usize, usize)>> =
             std::collections::HashMap::new();
+        let aliases = js_root_aliases(root, source);
         let mut bind = |name: &str, scope: Node<'_>| {
             let name = name.trim();
-            if is_declaration_root(name) {
+            if is_declaration_root(name) || aliases.contains_key(name) {
                 local
                     .entry(name.to_string())
                     .or_default()
@@ -341,8 +388,11 @@ impl JsFile {
         for ranges in local.values_mut() {
             *ranges = outermost(std::mem::take(ranges));
         }
+        let (shadowed, imported) = js_shadowed_roots(root, source);
         JsFile {
-            shadowed: js_shadowed_roots(root, source),
+            shadowed,
+            imported,
+            aliases,
             local,
         }
     }
@@ -362,7 +412,7 @@ impl JsFile {
 
 /// The ranges not inside another, in order. Syntax-tree ranges either
 /// nest or are apart, so what remains is sorted and disjoint.
-fn outermost(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+pub(crate) fn outermost(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     // Outer first among those starting together.
     ranges.sort_by_key(|&(s, e)| (s, std::cmp::Reverse(e)));
     let mut out: Vec<(usize, usize)> = Vec::new();
@@ -376,7 +426,7 @@ fn outermost(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 
 /// True when one of `ranges` (as [`outermost`] leaves them) holds `n`;
 /// with `strict`, not counting a range that is exactly `n`'s own.
-fn encloses(ranges: &[(usize, usize)], n: Node<'_>, strict: bool) -> bool {
+pub(crate) fn encloses(ranges: &[(usize, usize)], n: Node<'_>, strict: bool) -> bool {
     let (s, e) = (n.start_byte(), n.end_byte());
     let i = ranges.partition_point(|r| r.0 <= s);
     i > 0 && {
@@ -385,20 +435,95 @@ fn encloses(ranges: &[(usize, usize)], n: Node<'_>, strict: bool) -> bool {
     }
 }
 
-/// Declaration roots (`test`, `fit`, ...) that a file binds itself, at the
-/// top level: a function of its own, or a name imported from a relative
-/// module (`import { fit } from './model'`). Calls to those are ordinary
-/// calls. A binding inside a function body shadows nothing outside it.
-fn js_shadowed_roots(root: Node<'_>, source: &str) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
-    let mut add = |n: Node<'_>| {
-        let name = node_text(n, source).trim();
-        if DECLARATION_ROOTS.contains(&name)
-            || crate::packs::is_skip("javascript", name)
-            || crate::packs::is_focus("javascript", name)
-        {
-            out.insert(name.to_string());
+/// The names a file's top level gives to a base declaration root:
+/// `const it2 = test.extend({ … })` (and what extends that in turn), and
+/// `import { test as it2 } from …`.
+fn js_root_aliases(root: Node<'_>, source: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        let item = if item.kind() == "export_statement" {
+            item.child_by_field_name("declaration").unwrap_or(item)
+        } else {
+            item
+        };
+        match item.kind() {
+            "lexical_declaration" | "variable_declaration" => {
+                let mut w2 = item.walk();
+                for d in item.named_children(&mut w2) {
+                    let Some(name) = d
+                        .child_by_field_name("name")
+                        .filter(|n| n.kind() == "identifier")
+                    else {
+                        continue;
+                    };
+                    let extended = d
+                        .child_by_field_name("value")
+                        .filter(|v| v.kind() == "call_expression")
+                        .and_then(|v| v.child_by_field_name("function"))
+                        .and_then(|f| member_parts(f, source))
+                        .filter(|p| p.len() == 2 && p[1] == "extend")
+                        .and_then(|p| {
+                            out.get(&p[0]).cloned().or_else(|| {
+                                DECLARATION_ROOTS
+                                    .contains(&p[0].as_str())
+                                    .then(|| p[0].clone())
+                            })
+                        });
+                    if let Some(of) = extended {
+                        out.insert(node_text(name, source).trim().to_string(), of);
+                    }
+                }
+            }
+            "import_statement" => {
+                let mut stack = vec![item];
+                while let Some(n) = stack.pop() {
+                    if n.kind() == "import_specifier"
+                        && let (Some(name), Some(alias)) = (
+                            n.child_by_field_name("name"),
+                            n.child_by_field_name("alias"),
+                        )
+                    {
+                        let name = node_text(name, source).trim();
+                        let alias = node_text(alias, source).trim();
+                        // Playwright's setup and teardown projects (`import
+                        // { test as setup }`) prepare a run; they are not
+                        // tests and need no assertion.
+                        let lower = alias.to_ascii_lowercase();
+                        let prepares = lower.contains("setup") || lower.contains("teardown");
+                        if DECLARATION_ROOTS.contains(&name) && !prepares {
+                            out.insert(alias.to_string(), name.to_string());
+                        }
+                        continue;
+                    }
+                    let mut w3 = n.walk();
+                    stack.extend(n.named_children(&mut w3));
+                }
+            }
+            _ => {}
         }
+    }
+    out
+}
+
+/// Declaration roots (`test`, `fit`, ...) that a file binds itself, at the
+/// top level: first its own functions, whose calls are ordinary calls;
+/// second the names it imports from a relative module, whose calls declare
+/// a test only when written like one (`import { fit } from './model'`
+/// against `import { test } from './fixtures'`). A binding inside a function
+/// body shadows nothing outside it.
+fn js_shadowed_roots(
+    root: Node<'_>,
+    source: &str,
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
+    let mut own = std::collections::BTreeSet::new();
+    let mut imported = std::collections::BTreeSet::new();
+    let known = |n: Node<'_>| {
+        let name = node_text(n, source).trim();
+        is_declaration_root(name).then(|| name.to_string())
     };
     let mut w = root.walk();
     for item in root.named_children(&mut w) {
@@ -410,7 +535,7 @@ fn js_shadowed_roots(root: Node<'_>, source: &str) -> std::collections::BTreeSet
         match item.kind() {
             "function_declaration" | "generator_function_declaration" => {
                 if let Some(n) = item.child_by_field_name("name") {
-                    add(n);
+                    own.extend(known(n));
                 }
             }
             "lexical_declaration" | "variable_declaration" => {
@@ -425,7 +550,7 @@ fn js_shadowed_roots(root: Node<'_>, source: &str) -> std::collections::BTreeSet
                             )
                         })
                     {
-                        add(n);
+                        own.extend(known(n));
                     }
                 }
             }
@@ -442,7 +567,7 @@ fn js_shadowed_roots(root: Node<'_>, source: &str) -> std::collections::BTreeSet
                                 .child_by_field_name("alias")
                                 .or_else(|| n.child_by_field_name("name"))
                             {
-                                add(local);
+                                imported.extend(known(local));
                             }
                             continue;
                         }
@@ -454,7 +579,7 @@ fn js_shadowed_roots(root: Node<'_>, source: &str) -> std::collections::BTreeSet
             _ => {}
         }
     }
-    out
+    (own, imported)
 }
 
 /// True when `call` sits inside a skipped or placeholder suite
@@ -1086,7 +1211,17 @@ impl GoTestNames {
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect();
-                if value.starts_with("assert.New(") || value.starts_with("require.New(") {
+                // testify, matryer/is and quicktest.
+                if [
+                    "assert.New(",
+                    "require.New(",
+                    "is.New(",
+                    "qt.New(",
+                    "quicktest.New(",
+                ]
+                .iter()
+                .any(|p| value.starts_with(p))
+                {
                     let name = node_text(left, source).trim().to_string();
                     if !name.contains(',') && !asserters.contains(&name) {
                         asserters.push(name);

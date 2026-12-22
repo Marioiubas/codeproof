@@ -309,13 +309,20 @@ fn is_go_test_handle(receiver: &str, params: &[String]) -> bool {
 fn has_go_skip_call(body: Node<'_>, source: &str, receivers: &[String]) -> bool {
     let mut found = false;
     preorder(body, |node, _| {
-        if matches!(
-            node.kind(),
-            "if_statement"
-                | "expression_switch_statement"
-                | "type_switch_statement"
-                | "select_statement"
-        ) {
+        // `if true { t.Skip() }` is no condition.
+        let always = node.kind() == "if_statement"
+            && node
+                .child_by_field_name("condition")
+                .is_some_and(|c| c.kind() == "true");
+        if !always
+            && matches!(
+                node.kind(),
+                "if_statement"
+                    | "expression_switch_statement"
+                    | "type_switch_statement"
+                    | "select_statement"
+            )
+        {
             return Visit::Skip;
         }
         if node.kind() == "call_expression"
@@ -345,14 +352,77 @@ fn count_go_assertions(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Go, h);
+    let unverified = unverified_mocks(body, source);
     preorder(body, |node, _| {
-        count += go_assertions_at(node, source, file, fn_name, h, names, out);
+        let here = go_assertions_at(node, source, file, fn_name, h, names, &unverified, out);
+        count += inert.credit(node, here);
         Visit::Descend
     });
     count
 }
 
+/// Whether `.AnyTimes()`, `.Maybe()` or `.MinTimes(0)` is chained on `expectation`.
+fn allows_no_call(expectation: Node<'_>, source: &str) -> bool {
+    let called = |call: Node<'_>| {
+        call.child_by_field_name("function")
+            .and_then(|f| f.child_by_field_name("field"))
+            .map(|f| node_text(f, source))
+    };
+    let mut cur = expectation.parent();
+    while let Some(n) = cur {
+        match n.kind() {
+            "selector_expression" => {
+                if n.child_by_field_name("field")
+                    .is_some_and(|f| matches!(node_text(f, source), "AnyTimes" | "Maybe"))
+                {
+                    return true;
+                }
+            }
+            "call_expression" => {
+                if node_text(n, source).ends_with("(0)") && called(n) == Some("MinTimes") {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+        cur = n.parent();
+    }
+    false
+}
+
+/// The mocks a test makes itself as plain values (`m := &MockStore{}`) and
+/// never asks about: without a constructor that takes the test handle or a
+/// controller, only `AssertExpectations` would check them.
+fn unverified_mocks<'s>(body: Node<'_>, source: &'s str) -> std::collections::BTreeSet<&'s str> {
+    let mut made = std::collections::BTreeSet::new();
+    if node_text(body, source).contains("AssertExpectations") {
+        return made;
+    }
+    preorder(body, |n, _| {
+        if n.kind() == "short_var_declaration"
+            && let (Some(l), Some(r)) = (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            )
+            && l.named_child_count() == 1
+            && let Some(value) = r.named_child(0)
+        {
+            let text = node_text(value, source);
+            if value.kind() == "composite_literal"
+                || (value.kind() == "unary_expression" && text.starts_with('&'))
+                || text.starts_with("new(")
+            {
+                made.insert(node_text(l, source).trim());
+            }
+        }
+        Visit::Descend
+    });
+    made
+}
+
 /// The assertions `node` itself makes, reporting a tautological one.
+#[allow(clippy::too_many_arguments)]
 fn go_assertions_at(
     node: Node<'_>,
     source: &str,
@@ -360,6 +430,7 @@ fn go_assertions_at(
     fn_name: &str,
     h: &FileHelpers,
     names: &super::decl::GoTestNames,
+    unverified: &std::collections::BTreeSet<&str>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -375,7 +446,21 @@ fn go_assertions_at(
             .and_then(|a| a.named_child(0))
             .map(|a| node_text(a, source));
 
+        // gomock: the controller fails the test when the expectation is not
+        // met (`m.EXPECT().Save(x).Times(1)`).
+        // `AnyTimes()` allows none, so it expects nothing.
+        let expects = func.kind() == "selector_expression"
+            && func
+                .child_by_field_name("operand")
+                .and_then(|o| o.child_by_field_name("function"))
+                .and_then(|f| f.child_by_field_name("field"))
+                .is_some_and(|f| node_text(f, source) == "EXPECT")
+            && !fn_txt
+                .split_once('.')
+                .is_some_and(|(mock, _)| unverified.contains(mock.trim()))
+            && !allows_no_call(node, source);
         if is_testing_failure
+            || expects
             || h.is_asserting_call(fn_txt)
             || names.is_suite_run(fn_txt, first_arg)
         {

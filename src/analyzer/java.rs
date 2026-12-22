@@ -283,11 +283,13 @@ fn count_java_assertions(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Java, h);
     // Each node is handed its parent by the traversal: `Node::parent`
     // searches down from the root, which would make a deep body quadratic.
     // The body's own parent is the method, never a call.
     preorder_with(body, None, |node, parent: &Option<Node<'_>>| {
-        count += java_assertions_at(node, *parent, source, file, method_name, h, out);
+        let here = java_assertions_at(node, *parent, source, file, method_name, h, out);
+        count += inert.credit(node, here);
         Some(Some(node))
     });
     count

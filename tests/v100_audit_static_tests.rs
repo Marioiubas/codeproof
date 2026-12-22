@@ -140,7 +140,7 @@ fn python_module_pytestmark_skip_skips_every_test() {
     let a = analyze("tests/test_list.py", Language::Python, list);
     assert!(test_named(&a, "test_a").skipped);
 
-    let cond = "import pytest\n\npytestmark = pytest.mark.skipif(True, reason=\"x\")\n\ndef test_a():\n    assert f() == 1\n";
+    let cond = "import pytest\n\npytestmark = pytest.mark.skipif(ON_CI, reason=\"x\")\n\ndef test_a():\n    assert f() == 1\n";
     let a = analyze("tests/test_cond.py", Language::Python, cond);
     assert!(!test_named(&a, "test_a").skipped);
 }

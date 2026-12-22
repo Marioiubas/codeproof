@@ -119,14 +119,7 @@ pub fn current_git_commit(root: &Path) -> Option<String> {
 
 /// Best-effort check for uncommitted working tree changes.
 pub fn is_git_dirty(root: &Path) -> Option<bool> {
-    let output = crate::git::hardened_git(root)
-        .args(["status", "--porcelain"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(!output.stdout.is_empty())
+    crate::git::is_dirty(root)
 }
 
 /// Captures host toolchain and execution mode metadata into a deterministic fingerprint.
@@ -143,12 +136,7 @@ pub fn build_environment_manifest_with_isolation(
     let os = std::env::consts::OS.to_string();
     let arch = std::env::consts::ARCH.to_string();
     let tool_version = env!("CARGO_PKG_VERSION").to_string();
-    let rustc_version = Command::new("rustc")
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let rustc_version = host_rustc_version(execution_mode);
 
     let mut hasher = Sha256::new();
     for part in [
@@ -175,6 +163,39 @@ pub fn build_environment_manifest_with_isolation(
         container_image: container_image.map(str::to_string),
         fingerprint,
     }
+}
+
+/// The host's `rustc --version`, or `None` in static-only mode, which runs
+/// no toolchain.
+///
+/// `rustc` is usually rustup's proxy, and a `rust-toolchain.toml` in the
+/// working directory or above it can name a toolchain by path: run from an
+/// untrusted repository, that file would choose the program (1.0.0-rc.2
+/// audit). So it runs from the filesystem root, with only the variables
+/// that say where the toolchain is.
+fn host_rustc_version(mode: ExecutionMode) -> Option<String> {
+    if mode == ExecutionMode::StaticOnly {
+        return None;
+    }
+    let here = std::env::current_dir().ok()?;
+    let mut cmd = Command::new("rustc");
+    cmd.arg("--version")
+        .current_dir(here.ancestors().last()?)
+        .env_clear();
+    for var in [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "SYSTEMROOT",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+    ] {
+        if let Some(v) = std::env::var_os(var) {
+            cmd.env(var, v);
+        }
+    }
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Builds the full reproducible `ArtifactManifest` for `root`.
@@ -333,12 +354,75 @@ pub fn compute_canonical_proof_hash(report: &VerificationReport) -> Result<Strin
 }
 
 /// Computes a deterministic 16-hex-char identifier from a PEM-encoded public key.
+///
+/// The identifier is a digest of the key's canonical PEM text, so another
+/// spelling of the same key (CRLF line ends, other line lengths, text around
+/// the block, another DER encoding) has the same id: ids are compared to
+/// revoke keys and to keep a proposer from approving its own change
+/// (1.0.0-rc.2 audit). OpenSSL, which checks the signatures, says which key
+/// a file holds whenever it is not spelled the usual way.
 pub fn compute_public_key_id(pem_bytes: &[u8]) -> String {
-    let norm = String::from_utf8_lossy(pem_bytes).trim().to_string();
+    let text = String::from_utf8_lossy(pem_bytes);
+    let norm = if is_usual_ed25519_pem(&text) {
+        text.trim().replace("\r\n", "\n")
+    } else {
+        openssl_pipe(&["pkey", "-pubin", "-pubout"], pem_bytes)
+            .ok()
+            .and_then(|out| canonical_public_pem(&String::from_utf8_lossy(&out)))
+            .or_else(|| canonical_public_pem(&text))
+            .unwrap_or_else(|| text.trim().to_string())
+    };
     let mut hasher = Sha256::new();
     hasher.update(norm.as_bytes());
     let full = hex::encode(hasher.finalize());
     full[..16].to_string()
+}
+
+/// Whether `text` is one Ed25519 `PUBLIC KEY` block exactly as OpenSSL
+/// writes it, give or take the line ends: the fixed DER header, 32 bytes of
+/// key, and no stray bits in the last base64 character.
+fn is_usual_ed25519_pem(text: &str) -> bool {
+    let mut lines = text.trim().lines();
+    lines.next() == Some("-----BEGIN PUBLIC KEY-----")
+        && lines.next().is_some_and(|b| {
+            b.len() == 60
+                && b.strip_prefix("MCowBQYDK2VwAyEA")
+                    .and_then(|k| k.strip_suffix('='))
+                    .is_some_and(|k| {
+                        k.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"+/".contains(&c))
+                            && k.ends_with([
+                                'A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w',
+                                '0', '4', '8',
+                            ])
+                    })
+        })
+        && lines.next() == Some("-----END PUBLIC KEY-----")
+        && lines.next().is_none()
+}
+
+/// The first `PUBLIC KEY` block as OpenSSL writes it: 64 base64 characters
+/// a line, LF line ends.
+fn canonical_public_pem(text: &str) -> Option<String> {
+    const BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
+    const END: &str = "-----END PUBLIC KEY-----";
+    let body = text.split_once(BEGIN)?.1.split_once(END)?.0;
+    let b64: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    if b64.is_empty()
+        || !b64
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
+    {
+        return None;
+    }
+    let mut out = String::from(BEGIN);
+    for line in b64.as_bytes().chunks(64) {
+        out.push('\n');
+        out.push_str(std::str::from_utf8(line).ok()?);
+    }
+    out.push('\n');
+    out.push_str(END);
+    Some(out)
 }
 
 /// Generates an Ed25519 private/public PEM keypair using OpenSSL inside `out_dir`.

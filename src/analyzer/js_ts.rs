@@ -329,6 +329,15 @@ fn extract_js_test<'t>(
         assertions = count_js_assertions(
             *callback, *callback, source, file, &test_name, ctx, &builders, out,
         );
+        // The project's own `test(name, f)` may check what `f` returns.
+        if assertions == 0
+            && decl
+                .wrapper
+                .as_deref()
+                .is_some_and(|w| ctx.helpers.is_asserting_call(w))
+        {
+            assertions = 1;
+        }
         if !decl.table {
             assertions += count_completion_handoffs(*callback, links, source);
         }
@@ -482,10 +491,11 @@ fn count_js_assertions<'t>(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(callback, source, Family::JavaScript, &ctx.helpers);
     preorder(node, |n, _| {
         let (here, inside) =
             js_assertions_at(n, callback, source, file, test_name, ctx, builders, out);
-        count += here;
+        count += inert.credit(n, here);
         if inside { Visit::Descend } else { Visit::Skip }
     });
     count
@@ -514,9 +524,18 @@ fn js_assertions_at<'t>(
         // `equal(a, b)` destructured from `node:assert` reads as
         // `assert.equal(a, b)`.
         let fn_text_owned = crate::dataflow::helpers::js_dealias(&ctx.aliases, raw_fn_text);
-        let fn_text: &str = &fn_text_owned;
         let full_owned =
             crate::dataflow::helpers::js_dealias(&ctx.aliases, node_text(node, source));
+        // `expect.soft(x).toBe(y)` checks what `expect(x).toBe(y)` does.
+        let plain = |t: String| match t.strip_prefix("expect.soft(") {
+            Some(rest) => format!("expect({rest}"),
+            None => t,
+        };
+        let (fn_text_owned, full_owned) = (
+            plain(fn_text_owned.to_string()),
+            plain(full_owned.to_string()),
+        );
+        let fn_text: &str = &fn_text_owned;
         let is_expect_chain = fn_text.starts_with("expect(");
         let is_builder_expect = fn_text
             .strip_suffix(".expect")
@@ -638,6 +657,8 @@ fn js_assertions_at<'t>(
             && matches!(
                 last,
                 "true" | "false" | "ok" | "null" | "undefined" | "exist" | "empty" | "NaN"
+                    // sinon-chai.
+                    | "called" | "calledOnce" | "calledTwice" | "calledThrice"
             )
         {
             if assertion::is_tautological(Family::JavaScript, text) {

@@ -234,6 +234,7 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
             expected_policy_digest: p.policy_digest,
             changed_paths: p.changed_paths,
             changed_paths_from: None,
+            changed_submodules: Vec::new(),
             policy_repo_path: p.policy_repo_path,
             approval,
             approver_key: p.approver_key,

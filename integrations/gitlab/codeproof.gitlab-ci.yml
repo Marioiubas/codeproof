@@ -9,7 +9,7 @@
 # runs the test suite; enable it with CODEPROOF_VERIFY: "true".
 
 variables:
-  CODEPROOF_VERSION: "v0.32.0"
+  CODEPROOF_VERSION: "v0.39.0"
   CODEPROOF_FAIL_ON: "high"
   CODEPROOF_VERIFY: "false"
 

@@ -548,6 +548,13 @@ pub fn check_dataset(
                 opts.max_overlap * 100.0
             ))
             .verdict(CheckVerdict::Inconclusive)
+        } else if (contaminated + too_short) as f64 > opts.max_overlap * items.len() as f64 {
+            // The unchecked items alone could carry the share over it.
+            c.reason(format!(
+                "with those the share could be above the {:.1}% limit: check them with a shorter --ngram, or allow for them with --max-overlap",
+                opts.max_overlap * 100.0
+            ))
+            .verdict(CheckVerdict::Inconclusive)
         } else {
             c.verdict(CheckVerdict::Pass)
         };

@@ -355,6 +355,9 @@ fn signed_approval_unblocks_a_protected_change_end_to_end() {
         eprintln!("skipping: no Ed25519-capable openssl on this platform");
         return;
     };
+    // The approver holds a key of their own: the gate's key cannot approve.
+    let approver = tempfile::tempdir().unwrap();
+    let (approver_key, approver_pub) = openssl_ed25519(approver.path()).unwrap();
     // The change under review edits a protected test file.
     std::fs::write(dir.path().join("tests/a_test.txt"), "assert 2").unwrap();
     let report = dir.path().join("evidence.json");
@@ -401,7 +404,7 @@ fn signed_approval_unblocks_a_protected_change_end_to_end() {
             "release-owner",
             "--sign-key",
         ])
-        .arg(&key)
+        .arg(&approver_key)
         .arg("--output")
         .arg(&approval)
         .status()
@@ -409,7 +412,7 @@ fn signed_approval_unblocks_a_protected_change_end_to_end() {
     assert!(ok.success());
 
     let a = approval.to_string_lossy().into_owned();
-    let p = pubkey.to_string_lossy().into_owned();
+    let p = approver_pub.to_string_lossy().into_owned();
     let accepted = gate(&["--approval", &a, "--approver-key", &p], "d2.json");
     assert_eq!(
         accepted.status.code(),
