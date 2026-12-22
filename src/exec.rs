@@ -1032,17 +1032,72 @@ fn is_sensitive_env_name(upper: &str) -> bool {
         || upper.starts_with("GITHUB_")
 }
 
-/// Redacts high-confidence credential/key patterns from command output, logs, and responses.
-pub fn redact_secrets(input: &str) -> String {
-    let mut out = redact_pem_private_keys(input);
+/// Token shapes that providers document: the prefix, the least number of
+/// characters after it, and which ones besides letters and digits.
+const TOKENS: &[(&str, usize, &str)] = &[
+    (concat!("sk", "-"), 20, "_-"),
+    (concat!("sk", "_live_"), 16, ""),
+    (concat!("sk", "_test_"), 16, ""),
+    (concat!("rk", "_live_"), 16, ""),
+    (concat!("ghp", "_"), 20, ""),
+    (concat!("gho", "_"), 20, ""),
+    (concat!("ghu", "_"), 20, ""),
+    (concat!("ghs", "_"), 20, "_-."),
+    (concat!("ghr", "_"), 20, ""),
+    (concat!("github", "_pat_"), 20, "_"),
+    (concat!("glpat", "-"), 16, "_-."),
+    (concat!("xox", "b-"), 10, "-"),
+    (concat!("xox", "p-"), 10, "-"),
+    (concat!("xox", "a-"), 10, "-"),
+    (concat!("xox", "r-"), 10, "-"),
+    (concat!("xox", "s-"), 10, "-"),
+    (concat!("xapp", "-"), 10, "-"),
+    (concat!("AK", "IA"), 16, ""),
+    (concat!("AS", "IA"), 16, ""),
+    (concat!("AI", "za"), 30, "_-"),
+    (concat!("npm", "_"), 30, ""),
+    (concat!("pypi", "-"), 40, "_-"),
+    (concat!("hf", "_"), 30, ""),
+    (concat!("dop", "_v1_"), 40, ""),
+    // A JSON web token.
+    (concat!("ey", "J"), 30, "_-."),
+];
 
-    out = redact_prefixed(&out, concat!("sk", "-"), 20, |c| {
-        c.is_ascii_alphanumeric() || c == '_' || c == '-'
-    });
-    out = redact_prefixed(&out, concat!("ghp", "_"), 20, |c| c.is_ascii_alphanumeric());
-    out = redact_prefixed(&out, concat!("AK", "IA"), 16, |c| {
-        c.is_ascii_uppercase() || c.is_ascii_digit()
-    });
+/// Redacts credentials of well-known shapes from command output, logs and
+/// responses: private keys, provider tokens, bearer tokens and passwords in
+/// URLs. A secret of no known shape is not recognised.
+pub fn redact_secrets(input: &str) -> String {
+    let mut out = redact_url_passwords(&redact_pem_private_keys(input));
+    for scheme in ["Bearer ", "bearer "] {
+        out = redact_prefixed(&out, scheme, scheme, 16, "._~+/=-");
+    }
+    for (prefix, min, extra) in TOKENS {
+        out = redact_prefixed(&out, prefix, "", *min, extra);
+    }
+    out
+}
+
+/// `scheme://user:password@host`: the password.
+fn redact_url_passwords(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(i) = rest.find("://") {
+        let (before, after) = rest.split_at(i + 3);
+        out.push_str(before);
+        rest = after;
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '<' | '>'))
+            .unwrap_or(after.len());
+        if let Some(at) = after[..end].rfind('@')
+            && let Some(colon) = after[..at].find(':')
+            && colon + 1 < at
+        {
+            out.push_str(&after[..=colon]);
+            out.push_str("[REDACTED_SECRET]");
+            rest = &after[at..];
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -1076,38 +1131,31 @@ fn redact_pem_private_keys(input: &str) -> String {
     out
 }
 
-fn redact_prefixed(
-    input: &str,
-    prefix: &str,
-    min_tail_len: usize,
-    valid_char: fn(char) -> bool,
-) -> String {
-    let mut result = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-
-    while let Some(rel) = input[cursor..].find(prefix) {
-        let abs = cursor + rel;
-        let tail = &input[abs + prefix.len()..];
-        let tail_len = tail.chars().take_while(|&c| valid_char(c)).count();
-
-        let before_ok = abs == 0
-            || !input[..abs]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-
-        if before_ok && tail_len >= min_tail_len {
-            let tail_bytes: usize = tail.chars().take(tail_len).map(|c| c.len_utf8()).sum();
-            result.push_str(&input[cursor..abs]);
-            result.push_str("[REDACTED_SECRET]");
-            cursor = abs + prefix.len() + tail_bytes;
+/// Replaces each `prefix` followed by at least `min_tail` characters that are
+/// letters, digits or in `extra`, and those characters, by `keep` and a
+/// marker. A prefix in the middle of a word is not one.
+fn redact_prefixed(input: &str, prefix: &str, keep: &str, min_tail: usize, extra: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    let mut inside_word = false;
+    while let Some(i) = rest.find(prefix) {
+        let before = rest[..i].chars().next_back();
+        inside_word = before.map_or(inside_word, |c| c.is_ascii_alphanumeric());
+        let tail = &rest[i + prefix.len()..];
+        let len = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || extra.contains(c)))
+            .unwrap_or(tail.len());
+        out.push_str(&rest[..i]);
+        if !inside_word && len >= min_tail {
+            out.push_str(keep);
+            out.push_str("[REDACTED_SECRET]");
+            rest = &tail[len..];
         } else {
-            let end = abs + prefix.len();
-            result.push_str(&input[cursor..end]);
-            cursor = end;
+            out.push_str(prefix);
+            rest = tail;
         }
+        inside_word = prefix.ends_with(|c: char| c.is_ascii_alphanumeric());
     }
-
-    result.push_str(&input[cursor..]);
-    result
+    out.push_str(rest);
+    out
 }

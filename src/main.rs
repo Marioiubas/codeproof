@@ -30,6 +30,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+/// Prints one message on one line of standard output. Names in it come from
+/// the change under review: their line breaks and control characters are
+/// shown, not obeyed.
+macro_rules! say {
+    ($($arg:tt)*) => {
+        println!("{}", codeproof::term::sanitize(&format!($($arg)*)))
+    };
+}
+
+/// [`say`] for standard error.
+macro_rules! note {
+    ($($arg:tt)*) => {
+        eprintln!("{}", codeproof::term::sanitize(&format!($($arg)*)))
+    };
+}
+
 mod accept_cli;
 
 #[derive(Debug, Parser)]
@@ -683,10 +699,19 @@ fn main() -> ExitCode {
             eprintln!(
                 "codeproof error: {}",
                 term::neutralize(&term::strip_ansi(&format!("{err:#}")))
+                    // A name with a line break cannot begin a line.
+                    .replace('\n', "\n  ")
             );
             ExitCode::from(2)
         }
     }
+}
+
+/// Prints a value as JSON that no text in it can make invalid.
+fn print_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<()> {
+    let json = serde_json::to_string_pretty(value)?;
+    println!("{}", term::json_visible(&json));
+    Ok(())
 }
 
 fn emit_output(content: String, output_path: Option<&Path>) -> Result<()> {
@@ -700,7 +725,7 @@ fn emit_output(content: String, output_path: Option<&Path>) -> Result<()> {
             };
             codeproof::output::write_file(path, content)?;
         }
-        None => print!("{}", term::paint(&content)),
+        None => print!("{}", term::for_stdout(&content)),
     }
     Ok(())
 }
@@ -756,7 +781,7 @@ fn run() -> Result<ExitCode> {
         outcome
     };
     if let Err(e) = codeproof::telemetry::flush() {
-        eprintln!("codeproof: warning: spans not written: {e:#}");
+        note!("codeproof: warning: spans not written: {e:#}");
     }
     outcome
 }
@@ -951,10 +976,10 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             emit_output(rendered, output.as_deref())?;
             let root = codeproof::verifier::resolve_project_root(&path)?;
             if let Some(note) = codeproof::analyzer::excluded_sources_note(&root, &scan.config)? {
-                eprintln!("note: {}", term::sanitize(&note));
+                note!("note: {}", term::sanitize(&note));
             }
             if scan.files.is_empty() && scan.unanalyzed.is_empty() {
-                eprintln!(
+                note!(
                     "note: no source file in a supported language was found, so this scan checked nothing"
                 );
             }
@@ -1072,7 +1097,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 &items,
             );
             codeproof::output::write_file(&target, starter)?;
-            println!(
+            say!(
                 "Created {} ({} requirement(s), test command: {})",
                 target.display(),
                 items.len(),
@@ -1081,13 +1106,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     .as_deref()
                     .unwrap_or("none detected")
             );
-            println!("Next: tag tests with `@req(ID)`, then run `codeproof verify`.");
+            say!("Next: tag tests with `@req(ID)`, then run `codeproof verify`.");
             Ok(ExitCode::SUCCESS)
         }
         Commands::Keygen { out_dir } => {
             let (priv_path, pub_path) = generate_ed25519_keypair(&out_dir)?;
-            println!("Private key : {}", priv_path.display());
-            println!("Public key  : {}", pub_path.display());
+            say!("Private key : {}", priv_path.display());
+            say!("Public key  : {}", pub_path.display());
             Ok(ExitCode::SUCCESS)
         }
         Commands::CheckProof {
@@ -1108,33 +1133,33 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             )?;
             match format {
                 BasicFormat::Json => {
-                    println!("{}", serde_json::to_string_pretty(&check)?);
+                    print_json(&check)?;
                 }
                 _ => {
-                    println!(
+                    say!(
                         "Project: {}  |  Recorded Verdict: {}",
                         term::sanitize(&check.project_name),
                         check.report_verdict.label()
                     );
-                    println!(
+                    say!(
                         "Artifact Digest Valid : {} ({})",
                         if check.proof_hash_valid { "YES" } else { "NO" },
-                        &check.actual_proof_hash[..check.actual_proof_hash.len().min(16)]
+                        term::short(&check.actual_proof_hash, 16)
                     );
-                    println!(
+                    say!(
                         "Source Tree Fresh     : {} ({}; scanned source files only)",
                         if check.source_tree_fresh {
                             "YES"
                         } else {
                             "NO (modified since report)"
                         },
-                        &check.live_source_hash[..check.live_source_hash.len().min(16)]
+                        term::short(&check.live_source_hash, 16)
                     );
-                    println!(
+                    say!(
                         "Config Fresh          : {}",
                         if check.config_fresh { "YES" } else { "NO" }
                     );
-                    println!(
+                    say!(
                         "Dependencies Fresh    : {}",
                         if check.dependencies_fresh {
                             "YES"
@@ -1142,7 +1167,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                             "NO"
                         }
                     );
-                    println!(
+                    say!(
                         "Input Tree Fresh      : {}",
                         match check.inputs_fresh {
                             Some(true) => "YES (every non-ignored file, test data included)",
@@ -1156,9 +1181,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                             Some(false) => "NO (INVALID)",
                             None => "PRESENT (pass --verify-key to verify)",
                         };
-                        println!("Ed25519 Signature     : {sig_label}");
+                        say!("Ed25519 Signature     : {sig_label}");
                     }
-                    println!("Note                  : {}", check.authenticity_note);
+                    say!("Note                  : {}", check.authenticity_note);
                 }
             }
             let sig_ok = if require_signature {
@@ -1172,13 +1197,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 Some(RequiredVerdict::NotFail) => check.report_verdict != Verdict::Fail,
             };
             if !verdict_ok && !matches!(format, BasicFormat::Json) {
-                eprintln!(
+                note!(
                     "codeproof: recorded verdict {} does not meet --require-verdict",
                     check.report_verdict.label()
                 );
             }
             if require_signature && !sig_ok && !matches!(format, BasicFormat::Json) {
-                eprintln!("codeproof: --require-signature: no valid signature for the given key");
+                note!("codeproof: --require-signature: no valid signature for the given key");
             }
             Ok(
                 if check.proof_hash_valid
@@ -1260,7 +1285,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     );
                 }
                 codeproof::output::write_file(&target, &toml_out)?;
-                println!(
+                say!(
                     "Wrote {} ({} requirement(s))",
                     target.display(),
                     items.len()
@@ -1270,9 +1295,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     DiscoverFormat::Terminal => {
                         print!("{}", term::paint(&render_discovered_terminal(&items)))
                     }
-                    DiscoverFormat::Toml => print!("{toml_out}"),
+                    DiscoverFormat::Toml => print!("{}", term::paint(&toml_out)),
                     DiscoverFormat::Json => {
-                        println!("{}", serde_json::to_string_pretty(&items)?);
+                        print_json(&items)?;
                     }
                 }
             }
@@ -1300,7 +1325,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 if current_hash != last_hash {
                     cycle += 1;
                     last_hash = current_hash;
-                    println!(
+                    say!(
                         "=== CodeProof Watch Cycle #{cycle} ({}) ===",
                         cfg.project.name
                     );
@@ -1404,8 +1429,10 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let (config, _) = codeproof::config::CodeProofConfig::load(&root, None)?;
             let report = codeproof::index::index_report(&root, &config, jobs)?;
             match format {
-                BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-                BasicFormat::Terminal => print!("{}", codeproof::index::render_index(&report)),
+                BasicFormat::Json => print_json(&report)?,
+                BasicFormat::Terminal => {
+                    print!("{}", term::paint(&codeproof::index::render_index(&report)))
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1419,8 +1446,10 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let (config, _) = codeproof::config::CodeProofConfig::load(&root, None)?;
             let report = codeproof::index::impact_report(&root, &config, &base, jobs)?;
             match format {
-                BasicFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-                BasicFormat::Terminal => print!("{}", codeproof::index::render_impact(&report)),
+                BasicFormat::Json => print_json(&report)?,
+                BasicFormat::Terminal => {
+                    print!("{}", term::paint(&codeproof::index::render_impact(&report)))
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1429,7 +1458,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let report = run_doctor(&root);
             match format {
                 BasicFormat::Json => {
-                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    print_json(&report)?;
                 }
                 BasicFormat::Terminal => {
                     print!("{}", term::paint(&render_doctor_terminal(&report)))
@@ -1455,7 +1484,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     anyhow::bail!("{} already exists", dir.display());
                 }
                 codeproof::perf::generate_repo(&dir, files)?;
-                println!("Wrote {files} files to {}", dir.display());
+                say!("Wrote {files} files to {}", dir.display());
                 return Ok(ExitCode::SUCCESS);
             }
             let report = codeproof::perf::run_perf(files, jobs)?;
@@ -1467,7 +1496,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             };
             emit_output(rendered, output.as_deref())?;
             if !report.identical {
-                eprintln!("error: the analyses differed between worker counts or with the cache");
+                note!("error: the analyses differed between worker counts or with the cache");
                 return Ok(ExitCode::from(1));
             }
             Ok(ExitCode::SUCCESS)
@@ -1490,7 +1519,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 || (suite == BenchSuite::Heldout && heldout_dir))
                 && matches!(format, TextFormat::Markdown);
             if check && !documented {
-                eprintln!(
+                note!(
                     "error: --check compares a generated document; use it with --suite accuracy, or heldout over a corpus directory, and --format markdown"
                 );
                 return Ok(ExitCode::from(2));
@@ -1514,12 +1543,12 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     let committed = match std::fs::read_to_string(path) {
                         Ok(text) => text,
                         Err(e) => {
-                            eprintln!("error: cannot read {}: {e}", path.display());
+                            note!("error: cannot read {}: {e}", path.display());
                             return Ok(ExitCode::from(1));
                         }
                     };
                     if committed.replace("\r\n", "\n") != rendered {
-                        eprintln!(
+                        note!(
                             "error: {} is out of date; regenerate it without --check",
                             path.display()
                         );
@@ -1531,7 +1560,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             }
             if let Some(h) = &report.heldout {
                 if let Some(why) = &h.reason {
-                    eprintln!("INCONCLUSIVE: the held-out suite does not measure: {why}");
+                    note!("INCONCLUSIVE: the held-out suite does not measure: {why}");
                     if !stale {
                         return Ok(ExitCode::from(3));
                     }
@@ -1539,16 +1568,16 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 return Ok(code);
             }
             if let Some(why) = report.unusable() {
-                eprintln!("error: the bench run is not a measurement: {why}");
+                note!("error: the bench run is not a measurement: {why}");
                 return Ok(ExitCode::from(1));
             }
             if !report.coverage_gaps.is_empty() {
-                eprintln!(
+                note!(
                     "error: {} rule(s) or (rule, language) pair(s) are below the minimum case counts:",
                     report.coverage_gaps.len()
                 );
                 for g in &report.coverage_gaps {
-                    eprintln!("  {g}");
+                    note!("  {g}");
                 }
                 return Ok(ExitCode::from(1));
             }
@@ -1599,27 +1628,27 @@ fn run_rules(format: RulesFormat, sync_docs: Option<&Path>, check: bool) -> Resu
     if let Some(root) = sync_docs {
         let stale = rules::sync_docs(root, check)?;
         if stale.is_empty() {
-            println!("Rule documentation matches the registry.");
+            say!("Rule documentation matches the registry.");
             return Ok(ExitCode::SUCCESS);
         }
         let names: Vec<String> = stale.iter().map(|p| p.display().to_string()).collect();
         if check {
-            eprintln!(
+            note!(
                 "Generated from the rule registry but edited or out of date: {}. Run `codeproof rules --sync-docs {}` and edit src/rules.rs, not the generated text.",
                 names.join(", "),
                 root.display()
             );
             return Ok(ExitCode::from(1));
         }
-        println!("Regenerated: {}", names.join(", "));
+        say!("Regenerated: {}", names.join(", "));
         return Ok(ExitCode::SUCCESS);
     }
     match format {
-        RulesFormat::Json => println!("{}", serde_json::to_string_pretty(rules::RULES)?),
+        RulesFormat::Json => print_json(&rules::RULES)?,
         RulesFormat::Markdown => print!("{}", rules::render_readme_table()),
         RulesFormat::Terminal => {
             for r in rules::RULES {
-                println!(
+                say!(
                     "{:<6} {:<38} {:<9} {:<16} {}",
                     r.id,
                     r.slug,
@@ -1643,11 +1672,11 @@ fn run_schema(
     if let Some(dir) = write {
         let stale = schemas::write_all(dir, check)?;
         if stale.is_empty() {
-            println!("Schemas in {} match the artifact types.", dir.display());
+            say!("Schemas in {} match the artifact types.", dir.display());
             return Ok(ExitCode::SUCCESS);
         }
         if check {
-            eprintln!(
+            note!(
                 "Schemas in {} differ from the artifact types: {}. Run `codeproof schema --write {}` after a deliberate format change, and record it in CHANGELOG.md.",
                 dir.display(),
                 stale.join(", "),
@@ -1655,7 +1684,7 @@ fn run_schema(
             );
             return Ok(ExitCode::from(1));
         }
-        println!("Wrote: {}", stale.join(", "));
+        say!("Wrote: {}", stale.join(", "));
         return Ok(ExitCode::SUCCESS);
     }
     match name {
@@ -1664,14 +1693,17 @@ fn run_schema(
                 let names: Vec<&str> = schemas::artifacts().iter().map(|a| a.name).collect();
                 anyhow::bail!("Unknown artifact `{n}`. Known: {}", names.join(", "));
             };
-            println!("{}", serde_json::to_string_pretty(&a.schema())?);
+            print_json(&a.schema())?;
         }
         None => {
             let _ = list;
             for a in schemas::artifacts() {
-                println!(
+                say!(
                     "{:<20} {:<26} {:<36} {}",
-                    a.name, a.version_field, a.current_version, a.title
+                    a.name,
+                    a.version_field,
+                    a.current_version,
+                    a.title
                 );
             }
         }

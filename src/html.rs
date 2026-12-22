@@ -281,7 +281,7 @@ pub fn render_html(report: &VerificationReport) -> String {
 
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
+    for ch in crate::term::neutralize(&input.replace('\u{1b}', "\\u{1b}")).chars() {
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),

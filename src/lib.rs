@@ -110,6 +110,7 @@ pub mod paths;
 pub mod perf;
 #[doc(hidden)]
 pub mod results_import;
+mod results_xml;
 #[doc(hidden)]
 pub mod runner;
 #[doc(hidden)]

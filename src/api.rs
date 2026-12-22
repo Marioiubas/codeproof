@@ -289,9 +289,10 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
 }
 
 pub fn read_approval(path: &std::path::Path) -> Result<Approval> {
-    let raw = std::fs::read_to_string(path)
+    let raw = std::fs::read(path)
         .with_context(|| format!("Failed to read approval {}", path.display()))?;
-    serde_json::from_str(&raw).with_context(|| format!("Invalid approval {}", path.display()))
+    crate::schemas::read_signed("approval", &raw)
+        .with_context(|| format!("Invalid approval {}", path.display()))
 }
 
 /// Serves JSON Lines requests until end of input.

@@ -38,8 +38,8 @@ impl CommandExecution {
             timed_out: self.timed_out,
             zero_tests_detected: self.zero_tests_detected,
             output_truncated: self.output_truncated,
-            stdout_tail: redact_secrets(&tail_lines(&self.stdout, 40)),
-            stderr_tail: redact_secrets(&tail_lines(&self.stderr, 40)),
+            stdout_tail: tail_lines(&redact_secrets(&self.stdout), 40),
+            stderr_tail: tail_lines(&redact_secrets(&self.stderr), 40),
             observed_tests: crate::observed::parse_observed_tests(
                 &self.stdout,
                 &self.stderr,
@@ -309,7 +309,7 @@ pub fn run_command_keeping_workspace(
     if isolated_workspace.is_some() && !timed_out && exit_code == 125 {
         anyhow::bail!(
             "The container runtime could not run the command (exit 125): {}",
-            redact_secrets(&tail_lines(&stderr, 12))
+            tail_lines(&redact_secrets(&stderr), 12)
         );
     }
     let duration_ms = spawned_at.elapsed().as_millis() as u64;

@@ -1097,7 +1097,7 @@ fn evaluate_single_requirement(
                     force_not_tested = true;
                 } else if !missing.is_empty() {
                     reasons.push(format!(
-                        "Runner output was truncated; could not confirm that these mapped test(s) ran: {}",
+                        "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}",
                         missing.join(", ")
                     ));
                     force_inconclusive = true;

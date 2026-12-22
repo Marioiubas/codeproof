@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.0.0-rc.4] - 2026-12-22
+
+Third audit closure. The follow-up audit of rc.3, over the same four areas and with every finding re-checked by an independent verifier, confirmed 52 findings, 19 of them high. **rc.3 did not meet the first 1.0 criterion.** All 19 are fixed with regression tests, as are 32 of the 33 others; the last is a documented limitation ([docs/AUDIT_1.0_RC3.md](docs/AUDIT_1.0_RC3.md)). rc.4 needs an audit of its own. The soak and the external review have not started.
+
+### Changed
+These are stricter than rc.3 and can change a verdict:
+- **Files git tracks are scanned wherever they are**, also in `build/`, `dist/`, `target/` and `node_modules/`. The built-in excludes now apply only to untracked files. **Upgrade note:** if you commit generated or third-party code, list it in `[project].exclude`; the scan then says how many files that leaves out. `init` no longer writes an `exclude` list, and one it wrote before (`target/**`, `node_modules/**`, …) hides tracked files as it says.
+- **A scan is inconclusive (exit 3) when git refuses the repository** and an ignore rule left source files out. In a container that does not own the checkout, set `safe.directory`.
+- **Tests that check nothing in more ways are reported.** An assertion that runs only after something was thrown (in a `catch`, `except`, `rescue` or `.catch()`) earns no credit, so a test with no other is CP003, unless it also fails when nothing is thrown. An assertion in a helper counts only where that helper is really called.
+- **Tests that never run are CP002**: a Python or Ruby test that a later one of the same name replaces, a testify suite nobody runs, Kotest `enabled = false` and `@Ignored`, a skipped only data row, `test.fixme()` in a body, and Kotlin's `@Disabled("…")` however the class is laid out. An `Assert.ThrowsAsync` that is not awaited earns no credit.
+- **`codeproof:ignore` counts only in a comment**, not in a string.
+- **Results files must be whole and agree with themselves.** From a JUnit, TRX, CTRF or RSpec file that is cut short, or that counts failures it does not list, only failures are read.
+- **`compare` reports weaker evidence**: a requirement's evidence level dropped or fewer tests map to it, mutation testing gives no score or covers only a diff, tests are no longer found. Findings outside a `--diff` report's scope are no longer called resolved.
+- **A field the format does not define is refused** in sealed and signed reports, decisions and approvals: no digest covers it.
+- **Formal logs**: any Dafny warning not known to be harmless, and any run that did not finish, makes the import inconclusive.
+- **`eval model`** refuses a dataset whose expected value cannot be compared (`json` with text that is not JSON, an empty `contains`), and with `--endpoint` is inconclusive when another model, or an unnamed one, answered.
+- **`eval agent`**: a trace that does not record `tool_calls` (an empty list will do) leaves contracts about calls inconclusive. **`eval trials`** refuses the same file twice. **`eval dataset`** is inconclusive about a corpus it could not read. **`monitor`** fails a check that passed and now fails, whatever the margin.
+- **Terraform**: a port open to the internet in several pieces fails. Azure network security groups, Google firewall policies, the AWS default security group and DigitalOcean firewalls are judged too.
+- **`gate --strict` blocks on an empty `--changed-files` list.** A base policy layer kept in the repository is a protected path.
+- **The API** takes `params` only as an object, and refuses a `policy_repo_path` that contradicts where the policy lies.
+- **An output path that leads through a linked directory in the repository is refused** (exit 2).
+- **The Buildkite plugin stops on a setting it does not know.**
+
+### Added
+- `gate --changed-files` reads NUL-separated lists (`git diff --name-only -z`).
+- `changed_submodules` in the API's `gate` params.
+- Assertions recognised: node:test `t.assert` with a plan, NUnit `ExpectedResult`, JUnit 4 `ExpectedException`, Mockito `InOrder.verify`, BDDMockito `then`, Vitest type tests, pytest `RaisesGroup`, googletest `expect_that!`; Rust `#[gtest]`.
+- Kotlin `when` guards and `context(…)` clauses are parsed.
+- Results of testify suite methods are matched to their requirements.
+- Requirement CP-72 and its tests: `tests/v100_rc4_{execution,acceptance,outputs,static}_tests.rs`.
+
+### Fixed (follow-up audit)
+- **High, execution:** tracked files hidden by ignore patterns git reads differently (E1), by git's refusal (E2) or by their directory's name (E6); the HTTP API read and ran outside `--root` when `params` was a list (E3); the GitLab and Buildkite integrations ran a `git` the repository had committed (E4); `remote` left out files marked `export-ignore` (E5); `--output` wrote through committed links (E7); brokered runs left out directories named `target` (E8); the API's gate did not protect the policy (E9); the Buildkite plugin ignored its settings (E10).
+- **High, acceptance:** protected names outside ASCII in `--changed-files` (A1); the JSON scorer (A2); Dafny warnings read as proofs (A3); contamination through JSON escapes (A4); the internet in pieces (A5); answers of another model (A7).
+- **High, outputs and static analysis:** changed files with names that are not UTF-8 (O1); Kotlin classes that are disabled (S1); assertions only in a handler (S2).
+- **Medium and low:** the record lists all 33. Among them: file names that forged output lines (O4), invalid JSON on standard output (O5), tokens not redacted (O6), `pack install` through links (A11), a crash in `render` (O9).
+
 ## [1.0.0-rc.3] - 2026-12-22
 
 Strict acceptance (#46). By default `gate` only warns when nobody pinned the policy, supplied the changed paths or signed the evidence. A pipeline or a policy can now make those mandatory. This changes two frozen formats, so it comes before the soak.

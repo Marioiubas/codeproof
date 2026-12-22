@@ -1304,26 +1304,31 @@ pub fn changed_submodules_since(root: &Path, base_ref: &str) -> Result<Vec<Strin
 /// Human-readable decision summary.
 pub fn render_decision(d: &Decision) -> String {
     let mut s = String::new();
-    s.push_str(&format!(
-        "Gate decision: {}  (policy {} v{}, {})\n",
+    // Each piece is one line: names and reasons in it come from the change.
+    let mut line = |text: String| {
+        s.push_str(&crate::term::sanitize(&text));
+        s.push('\n');
+    };
+    line(format!(
+        "Gate decision: {}  (policy {} v{}, {})",
         d.outcome.label(),
-        crate::term::sanitize(&d.policy.name),
-        crate::term::sanitize(&d.policy.version.to_string()),
+        d.policy.name,
+        d.policy.version,
         d.policy.digest
     ));
     for subj in &d.subjects {
-        s.push_str(&format!(
-            "  subject: {} {}{}\n",
+        line(format!(
+            "  subject: {} {}{}",
             subj.kind.label(),
-            crate::term::sanitize(&subj.name),
+            subj.name,
             subj.digest
                 .as_deref()
-                .map(|x| format!(" ({})", crate::term::sanitize(x)))
+                .map(|x| format!(" ({})", x))
                 .unwrap_or_default()
         ));
     }
-    s.push_str(&format!(
-        "  protection: {:?}{}{}\n",
+    line(format!(
+        "  protection: {:?}{}{}",
         d.protection.outcome,
         if d.protection.strict { " (strict)" } else { "" },
         d.protection
@@ -1333,8 +1338,8 @@ pub fn render_decision(d: &Decision) -> String {
             .unwrap_or_default()
     ));
     for e in &d.evidence {
-        s.push_str(&format!(
-            "  evidence: {} [{}]{}\n",
+        line(format!(
+            "  evidence: {} [{}]{}",
             e.path,
             e.integrity.label(),
             e.key_id
@@ -1349,17 +1354,17 @@ pub fn render_decision(d: &Decision) -> String {
             RuleOutcome::Violated => "FAIL",
             RuleOutcome::Unresolved => "??  ",
         };
-        s.push_str(&format!(
-            "  [{mark}] {}  ({} check(s))\n",
+        line(format!(
+            "  [{mark}] {}  ({} check(s))",
             r.rule,
             r.matched_checks.len()
         ));
         for why in &r.reasons {
-            s.push_str(&format!("         {why}\n"));
+            line(format!("         {why}"));
         }
     }
     for why in &d.protection.reasons {
-        s.push_str(&format!("  protection: {why}\n"));
+        line(format!("  protection: {why}"));
     }
     // The rest: whatever is not a rule's reason or protection's, above.
     for why in &d.reasons {
@@ -1369,12 +1374,12 @@ pub fn render_decision(d: &Decision) -> String {
                     .is_some_and(|w| r.reasons.iter().any(|x| x == w))
             });
         if !shown {
-            s.push_str(&format!("  reason: {}\n", crate::term::sanitize(why)));
+            line(format!("  reason: {}", why));
         }
     }
     for w in &d.warnings {
-        s.push_str(&format!("  warning: {w}\n"));
+        line(format!("  warning: {w}"));
     }
-    s.push_str(&format!("  decision digest: {}\n", d.decision_digest));
+    line(format!("  decision digest: {}", d.decision_digest));
     s
 }

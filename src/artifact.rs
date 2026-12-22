@@ -602,7 +602,9 @@ pub fn verify_proof_artifact_with_key(
         .with_context(|| format!("Invalid proof JSON in {}", artifact_path.display()))?;
 
     let actual_proof_hash = compute_canonical_proof_hash(&report)?;
-    let proof_hash_valid = actual_proof_hash == report.proof_hash;
+    let unknown =
+        crate::schemas::unknown_field("verification-report", &serde_json::from_str(&raw)?);
+    let proof_hash_valid = actual_proof_hash == report.proof_hash && unknown.is_none();
 
     let root = repo_root
         .canonical()
@@ -633,7 +635,7 @@ pub fn verify_proof_artifact_with_key(
         )?),
     };
 
-    let authenticity_note = match (signature_present, signature_valid) {
+    let mut authenticity_note = match (signature_present, signature_valid) {
         (_, Some(true)) => format!(
             "Ed25519 signature verified against {} (key_id: {}).",
             verify_key.map(|p| p.display().to_string()).unwrap_or_default(),
@@ -648,6 +650,12 @@ pub fn verify_proof_artifact_with_key(
         (true, None) => "Artifact contains an Ed25519 signature (pass --verify-key <PUB.pem> to verify cryptographically).".to_string(),
         (false, None) => "Unsigned SHA-256 digest verifies content integrity only, not cryptographic authenticity.".to_string(),
     };
+    if let Some(field) = unknown {
+        authenticity_note = format!(
+            "The report is not intact: {}. {authenticity_note}",
+            crate::schemas::uncovered(&field)
+        );
+    }
 
     Ok(ProofCheckResult {
         project_name: report.project_name,

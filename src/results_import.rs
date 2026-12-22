@@ -15,6 +15,7 @@
 //! ```
 
 use crate::model::{LocatedResult, ObservedTests};
+use crate::results_xml::{self, Event, attr};
 use globset::{Glob, GlobSetBuilder};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -135,9 +136,22 @@ pub fn import(root: &Path, patterns: &[String], since: SystemTime) -> Imported {
         };
         read += 1;
         match parse(&text) {
-            Some((format, results)) => {
-                formats.insert(format);
-                for (name, outcome, file) in results {
+            Some(parsed) => {
+                formats.insert(parsed.format);
+                if let Some(why) = &parsed.contradiction {
+                    out.refused
+                        .push(format!("{rel_s}: only its failures were read: {why}"));
+                    complete = false;
+                } else if let Some((listed, total)) = parsed.short {
+                    out.refused.push(format!(
+                        "{rel_s}: it lists {listed} of the {total} tests it counts"
+                    ));
+                    complete = false;
+                }
+                for (name, outcome, file) in parsed.results {
+                    if parsed.contradiction.is_some() && outcome != Outcome::Failed {
+                        continue;
+                    }
                     if let Some(file) = file.filter(|f| !f.trim().is_empty()) {
                         located.insert(LocatedResult {
                             name,
@@ -242,190 +256,287 @@ enum Outcome {
 /// Name, outcome and, when the format reports it, the test's source file.
 type Results = Vec<(String, Outcome, Option<String>)>;
 
+/// What one results file says.
+struct Parsed {
+    format: &'static str,
+    results: Results,
+    /// Why the file's passes are not believed: it is damaged, or it says
+    /// elsewhere that something failed. Only its failures then count.
+    contradiction: Option<String>,
+    /// How many tests it lists and how many it counts, when it counts more.
+    short: Option<(u64, u64)>,
+}
+
+impl Parsed {
+    /// `failed` and `total` are the file's own counts; `listed_failed` is
+    /// how many failures its list holds.
+    fn new(
+        format: &'static str,
+        results: Results,
+        listed: u64,
+        listed_failed: u64,
+        failed: u64,
+        total: u64,
+    ) -> Self {
+        Parsed {
+            format,
+            results,
+            contradiction: (failed > listed_failed)
+                .then(|| format!("it counts {failed} failure(s) and lists {listed_failed}")),
+            short: (total > listed).then_some((listed, total)),
+        }
+    }
+}
+
 /// Recognises the format by content and reads it.
-fn parse(text: &str) -> Option<(&'static str, Results)> {
+fn parse(text: &str) -> Option<Parsed> {
     let t = text.trim_start_matches('\u{feff}').trim_start();
     if t.starts_with('{') {
         let v: serde_json::Value = serde_json::from_str(t).ok()?;
         if let Some(tests) = v.pointer("/results/tests").and_then(|x| x.as_array()) {
-            return Some(("ctrf", parse_ctrf(tests)));
+            let count = |k: &str| v.pointer("/results/summary").map_or(0, |s| number(s, k));
+            return Some(json_results(
+                "ctrf",
+                tests,
+                ("name", "filePath"),
+                count("failed"),
+                count("tests"),
+            ));
         }
         if let Some(ex) = v.get("examples").and_then(|x| x.as_array()) {
-            return Some(("rspec-json", parse_rspec(ex)));
+            let count = |k: &str| v.get("summary").map_or(0, |s| number(s, k));
+            let mut p = json_results(
+                "rspec-json",
+                ex,
+                ("description", "file_path"),
+                count("failure_count"),
+                count("example_count"),
+            );
+            // A file that could not be loaded: its examples are missing.
+            let outside = count("errors_outside_of_examples_count");
+            if outside > 0 {
+                p.contradiction = Some(format!("{outside} error(s) occurred outside its examples"));
+            }
+            return Some(p);
         }
         return None;
     }
     if t.contains("<UnitTestResult") || t.contains("<TestRun") {
-        return Some(("trx", parse_trx(t)));
+        return Some(parse_trx(t));
     }
     if t.contains("<testcase") || t.contains("<testsuite") {
-        return Some(("junit-xml", parse_junit(t)));
+        return Some(parse_junit(t));
     }
     None
 }
 
-fn parse_ctrf(tests: &[serde_json::Value]) -> Results {
-    tests
-        .iter()
-        .filter_map(|t| {
-            let name = t.get("name")?.as_str()?.trim().to_string();
-            let outcome = match t.get("status")?.as_str()? {
-                "passed" => Outcome::Passed,
-                "failed" => Outcome::Failed,
-                _ => Outcome::Ignored,
-            };
-            let file = t
-                .get("filePath")
-                .and_then(|f| f.as_str())
-                .map(str::to_string);
-            (!name.is_empty()).then_some((name, outcome, file))
-        })
-        .collect()
+fn number(v: &serde_json::Value, key: &str) -> u64 {
+    v.get(key).and_then(|n| n.as_u64()).unwrap_or(0)
 }
 
-fn parse_rspec(examples: &[serde_json::Value]) -> Results {
-    examples
-        .iter()
-        .filter_map(|e| {
-            let name = e.get("description")?.as_str()?.trim().to_string();
-            let outcome = match e.get("status")?.as_str()? {
-                "passed" => Outcome::Passed,
-                "failed" => Outcome::Failed,
-                _ => Outcome::Ignored,
-            };
-            let file = e
-                .get("file_path")
-                .and_then(|f| f.as_str())
-                .map(str::to_string);
-            (!name.is_empty()).then_some((name, outcome, file))
-        })
-        .collect()
+/// CTRF and RSpec: a list of objects with a name, a status and a file.
+fn json_results(
+    format: &'static str,
+    list: &[serde_json::Value],
+    (name_key, file_key): (&str, &str),
+    failed: u64,
+    total: u64,
+) -> Parsed {
+    let text =
+        |t: &serde_json::Value, k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let mut results = Vec::new();
+    let mut listed_failed = 0;
+    for t in list {
+        let outcome = match t.get("status").and_then(|s| s.as_str()) {
+            Some("passed") => Outcome::Passed,
+            Some("failed") => {
+                listed_failed += 1;
+                Outcome::Failed
+            }
+            Some(_) => Outcome::Ignored,
+            None => continue,
+        };
+        let name = text(t, name_key).unwrap_or_default().trim().to_string();
+        if !name.is_empty() {
+            results.push((name, outcome, text(t, file_key)));
+        }
+    }
+    let listed = list.len() as u64;
+    Parsed::new(format, results, listed, listed_failed, failed, total)
+}
+
+fn count_attr(tag: &str, name: &str) -> u64 {
+    attr(tag, name)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// `<UnitTestResult testName="Ns.Class.Method(1)" outcome="Passed">`.
-fn parse_trx(text: &str) -> Results {
-    let mut out = Vec::new();
-    for (tag, _) in elements(text, "UnitTestResult") {
-        let Some(full) = attr(tag, "testName") else {
-            continue;
-        };
-        let outcome = match attr(tag, "outcome").as_deref() {
-            Some("Passed") | Some("PassedButRunAborted") | Some("Warning") => Outcome::Passed,
-            Some("Failed") | Some("Error") | Some("Timeout") | Some("Aborted") => Outcome::Failed,
-            _ => Outcome::Ignored,
-        };
-        let no_args = full.split('(').next().unwrap_or(&full).trim();
-        let leaf = no_args.rsplit('.').next().unwrap_or(no_args).trim();
-        if !leaf.is_empty() {
-            out.push((leaf.to_string(), outcome, None));
+fn parse_trx(text: &str) -> Parsed {
+    let mut results = Vec::new();
+    let (mut listed, mut listed_failed, mut failed, mut total) = (0, 0, 0, 0);
+    let mut summary = None;
+    let read = results_xml::read(text, &mut |e| match e {
+        Event::Open("UnitTestResult", tag) => {
+            listed += 1;
+            let outcome = match attr(tag, "outcome").as_deref() {
+                Some("Passed") | Some("Warning") => Outcome::Passed,
+                Some("Failed") | Some("Error") | Some("Timeout") | Some("Aborted") => {
+                    listed_failed += 1;
+                    Outcome::Failed
+                }
+                // `PassedButRunAborted` among them: that run has no result.
+                _ => Outcome::Ignored,
+            };
+            let full = attr(tag, "testName").unwrap_or_default();
+            let no_args = full.split('(').next().unwrap_or(&full).trim();
+            let leaf = no_args.rsplit('.').next().unwrap_or(no_args).trim();
+            if !leaf.is_empty() {
+                results.push((leaf.to_string(), outcome, None));
+            }
         }
+        Event::Open("Counters", tag) => {
+            total = count_attr(tag, "total");
+            failed = ["failed", "error", "timeout", "aborted"]
+                .iter()
+                .map(|k| count_attr(tag, k))
+                .fold(0, u64::saturating_add);
+        }
+        Event::Open("ResultSummary", tag) => summary = attr(tag, "outcome"),
+        _ => {}
+    });
+    let mut p = Parsed::new("trx", results, listed, listed_failed, failed, total);
+    if let Some(s) = summary
+        && matches!(s.as_str(), "Failed" | "Error" | "Timeout" | "Aborted")
+        && listed_failed == 0
+    {
+        p.contradiction = Some(format!("the run ended as `{s}` and no test failed"));
     }
-    out
+    if let Err(e) = read {
+        p.contradiction = Some(e);
+    }
+    p
 }
 
 /// `<testcase name="adds()" classname="CalcTest">` with a `<failure>`,
-/// `<error>` or `<skipped>` child, or none (passed).
-fn parse_junit(text: &str) -> Results {
-    let mut out = Vec::new();
-    for (tag, body) in elements(text, "testcase") {
-        let Some(name) = attr(tag, "name") else {
-            continue;
-        };
-        let outcome = if body.contains("<failure") || body.contains("<error") {
-            Outcome::Failed
-        } else if body.contains("<skipped") {
-            Outcome::Ignored
-        } else {
-            Outcome::Passed
-        };
-        // JUnit Platform names methods `adds()`, repetitions `adds()[1]`
-        // and parameterised ones `param(int)[1]`; a `(` inside pytest's
-        // `test_x[a(1)]` parameters is not a signature.
-        let mut n = name.trim();
-        if let Some(i) = n.find('(')
-            && n.find('[').is_none_or(|b| i < b)
-        {
-            n = n[..i].trim_end();
-        }
-        let file = attr(tag, "file");
-        if !n.is_empty() {
-            out.push((n.to_string(), outcome, file));
-        }
+/// `<error>` or `<skipped>` child, or none (passed). A suite's own counts
+/// and errors must agree with the cases below it.
+fn parse_junit(text: &str) -> Parsed {
+    struct Suite {
+        failed: u64,
+        total: u64,
+        cases_before: u64,
+        failures_before: u64,
     }
-    out
-}
-
-/// Each `<name …>` element: its start tag and its content (empty for a
-/// self-closing tag).
-fn elements<'a>(text: &'a str, name: &str) -> Vec<(&'a str, &'a str)> {
-    let open = format!("<{name}");
-    let close = format!("</{name}>");
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(i) = rest.find(&open) {
-        let after = &rest[i + open.len()..];
-        // `<testcase` must not match `<testcases`.
-        if !after.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
-            rest = after;
-            continue;
-        }
-        let Some(end) = tag_end(after) else { break };
-        let tag = &after[..end];
-        let after_tag = &after[end + 1..];
-        if tag.trim_end().ends_with('/') {
-            out.push((tag, ""));
-            rest = after_tag;
-        } else {
-            let body_end = after_tag.find(&close).unwrap_or(after_tag.len());
-            out.push((tag, &after_tag[..body_end]));
-            rest = &after_tag[body_end..];
-        }
+    struct Case {
+        name: String,
+        file: Option<String>,
+        outcome: Outcome,
+        failures: u64,
     }
-    out
-}
-
-/// The `>` that ends a start tag, skipping quoted attribute values.
-fn tag_end(s: &str) -> Option<usize> {
-    let mut quote: Option<char> = None;
-    for (i, c) in s.char_indices() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c == '>' => return Some(i),
-            None => {}
-        }
-    }
-    None
-}
-
-/// An attribute's value, with XML entities decoded.
-fn attr(tag: &str, name: &str) -> Option<String> {
-    let mut rest = tag;
-    loop {
-        let i = rest.find(name)?;
-        let before_ok = i == 0 || rest[..i].ends_with(|c: char| c.is_whitespace());
-        let after = rest[i + name.len()..].trim_start();
-        if before_ok && let Some(v) = after.strip_prefix('=') {
-            let v = v.trim_start();
-            let q = v.chars().next()?;
-            if q != '"' && q != '\'' {
-                return None;
+    let mut results = Vec::new();
+    let mut suites: Vec<Suite> = Vec::new();
+    let mut case: Option<Case> = None;
+    let mut path: Vec<&str> = Vec::new();
+    let (mut cases, mut failures) = (0u64, 0u64);
+    let mut contradiction = None;
+    let mut short = None;
+    let read = results_xml::read(text, &mut |e| match e {
+        Event::Open(name, tag) => {
+            let parent = path.last().copied();
+            path.push(name);
+            match name {
+                "testsuite" | "testsuites" => suites.push(Suite {
+                    failed: count_attr(tag, "failures").saturating_add(count_attr(tag, "errors")),
+                    total: count_attr(tag, "tests"),
+                    cases_before: cases,
+                    failures_before: failures,
+                }),
+                "testcase" if case.is_none() => {
+                    cases += 1;
+                    let said = attr(tag, "status").or_else(|| attr(tag, "result"));
+                    let outcome = match said.unwrap_or_default().to_ascii_lowercase().as_str() {
+                        "failed" | "failure" | "fail" | "error" | "errored" | "broken" => {
+                            Outcome::Failed
+                        }
+                        // GoogleTest: a disabled test is `notrun`.
+                        "skipped" | "notrun" | "disabled" | "ignored" | "pending" => {
+                            Outcome::Ignored
+                        }
+                        _ => Outcome::Passed,
+                    };
+                    case = Some(Case {
+                        name: junit_name(&attr(tag, "name").unwrap_or_default()),
+                        file: attr(tag, "file"),
+                        outcome,
+                        failures: 0,
+                    });
+                }
+                "failure" | "error" if parent == Some("testcase") => {
+                    if let Some(c) = &mut case {
+                        c.outcome = Outcome::Failed;
+                        c.failures += 1;
+                    }
+                }
+                "failure" | "error" if matches!(parent, Some("testsuite" | "testsuites")) => {
+                    contradiction = Some("a suite reports an error outside its tests".to_string());
+                }
+                "skipped" if parent == Some("testcase") => {
+                    if let Some(c) = &mut case
+                        && c.outcome == Outcome::Passed
+                    {
+                        c.outcome = Outcome::Ignored;
+                    }
+                }
+                _ => {}
             }
-            let end = v[1..].find(q)?;
-            return Some(unescape(&v[1..1 + end]));
         }
-        rest = &rest[i + name.len()..];
+        Event::Close(name) => {
+            path.pop();
+            match name {
+                "testcase" if !path.contains(&"testcase") => {
+                    let Some(c) = case.take() else { return };
+                    if c.outcome == Outcome::Failed {
+                        failures += c.failures.max(1);
+                    }
+                    if !c.name.is_empty() {
+                        results.push((c.name, c.outcome, c.file));
+                    }
+                }
+                "testsuite" | "testsuites" => {
+                    let Some(s) = suites.pop() else { return };
+                    let (listed, failed) = (cases - s.cases_before, failures - s.failures_before);
+                    if s.failed > failed {
+                        contradiction = Some(format!(
+                            "it counts {} failure(s) and lists {failed}",
+                            s.failed
+                        ));
+                    }
+                    if s.total > listed {
+                        short = Some((listed, s.total));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    Parsed {
+        format: "junit-xml",
+        results,
+        contradiction: read.err().or(contradiction),
+        short,
     }
 }
 
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
+/// JUnit Platform names methods `adds()`, repetitions `adds()[1]` and
+/// parameterised ones `param(int)[1]`; a `(` inside pytest's
+/// `test_x[a(1)]` parameters is not a signature.
+fn junit_name(name: &str) -> String {
+    let n = name.trim();
+    match n.find('(') {
+        Some(i) if n.find('[').is_none_or(|b| i < b) => n[..i].trim_end().to_string(),
+        _ => n.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -434,7 +545,9 @@ mod tests {
     use crate::observed::Observation;
 
     fn observed(text: &str) -> (&'static str, ObservedTests) {
-        let (f, r) = parse(text).expect("recognised");
+        let p = parse(text).expect("recognised");
+        assert_eq!((&p.contradiction, p.short), (&None, None));
+        let (f, r) = (p.format, p.results);
         let mut o = ObservedTests {
             formats: vec![f.into()],
             complete: true,

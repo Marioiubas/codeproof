@@ -93,6 +93,50 @@ fn evidence_regressions(
             out.push(format!("{what} evidence is gone"));
         }
     }
+    if let (Some(b), Some(c)) = (&baseline.mutation, &current.mutation) {
+        if b.conclusive_score_pct.is_some() && c.conclusive_score_pct.is_none() {
+            out.push("mutation testing no longer gives a score".to_string());
+        }
+        if baseline.diff_base.is_none()
+            && let Some(base) = &current.diff_base
+        {
+            out.push(format!(
+                "mutation testing covered the whole project and now only the changes since {base}"
+            ));
+        }
+    }
+    if baseline.test_cases_found > 0 && current.test_cases_found == 0 {
+        out.push(format!(
+            "{} tests were found and now none",
+            baseline.test_cases_found
+        ));
+    }
+    let before: HashMap<&str, _> = baseline
+        .requirements
+        .iter()
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    for c in &current.requirements {
+        let Some(b) = before.get(c.id.as_str()) else {
+            continue;
+        };
+        if c.evidence_level < b.evidence_level {
+            out.push(format!(
+                "{}: evidence was `{}` and is now `{}`",
+                c.id,
+                b.evidence_level.label(),
+                c.evidence_level.label()
+            ));
+        }
+        // A renamed test still counts; one that is gone does not.
+        let (was, is) = (b.matched_tests.len(), c.matched_tests.len());
+        if is < was {
+            out.push(format!(
+                "{}: {was} tests were mapped to it and now {is}",
+                c.id
+            ));
+        }
+    }
     for b in &baseline.contract_results {
         let now = current
             .contract_results
@@ -170,10 +214,13 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         .filter(|f| !base_keys.contains(&finding_key(f)))
         .cloned()
         .collect();
+    // A report limited to a diff does not show that a finding outside it is
+    // resolved.
+    let narrower = current.diff_base.is_some() && baseline.diff_base != current.diff_base;
     let resolved_findings: Vec<Finding> = baseline
         .findings
         .iter()
-        .filter(|f| !curr_keys.contains(&finding_key(f)))
+        .filter(|f| !narrower && !curr_keys.contains(&finding_key(f)))
         .cloned()
         .collect();
 

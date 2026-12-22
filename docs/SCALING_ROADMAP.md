@@ -936,11 +936,28 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **Not included from #46:** verifying AegisQ's own report signatures. Its signing is still under review; the issue stays open for it.
 - **Follow-up audit, soak and external review:** not started. The audit runs against this release, not rc.2.
 
+### v1.0.0-rc.4: Third audit closure
+
+**Theme.** Close the follow-up audit of rc.3 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.3, with severities defined beforehand and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+
+**Acceptance criteria.** Requirement CP-72 and [AUDIT_1.0_RC3.md](AUDIT_1.0_RC3.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.3 did not meet criterion 1.** 52 findings were confirmed: 19 high, 22 medium and 11 low. 51 are fixed; S4 (a test that returns early under a real condition) is a documented limitation.
+- **The number of highs rose** from audit to audit: 7, 11, 19. Most of the 19 are older than rc.1, so each audit has found what the ones before it missed. That says as much about the audits as about the code, and is a reason to expect more, not fewer, from the next.
+- **Behaviour that is stricter than in rc.3** is listed under "Changed" in the changelog. The one most likely to need action: committed files in `build/`, `dist/` or `node_modules/` are now scanned.
+- **No frozen format changed.** Unknown fields in sealed files are refused by checking them against the published schemas, which stay as they are. The API's `gate` params gained `changed_submodules`.
+- **Follow-up audit of rc.4, soak and external review:** not started.
+
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; swarms in 1.0.0-rc.1 and rc.2; open until a follow-up swarm finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11) and rc.4 (19); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |

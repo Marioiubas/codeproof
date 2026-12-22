@@ -30,7 +30,8 @@ codeproof api --listen 0.0.0.0:8787 --allow-remote --root /srv/repos \
 Secure defaults (re-audited in 0.39):
 - **Listening.** The server listens on loopback unless `--allow-remote` is given. A non-loopback listener also needs a token (or tenants) and `--root`.
 - **`--allow-exec`.** It lets requests run the repository's test, mutation and contract commands. It needs a token (or tenants) on every listener, loopback included, because any local user can reach a loopback port.
-- **Refused paths.** A request naming a path outside `--root`, or one that does not exist, gets the same 403 answer either way. The answer never names the root, so a client cannot map the server's filesystem with it. The server's log records the detail.
+- **Refused paths.** A request naming a path outside `--root`, or one that does not exist, gets the same 403 answer either way. The answer never names the root, so a client cannot map the server's filesystem with it. The server's log records the detail. `params` must be an object (1.0.0-rc.4).
+- **`gate`.** `policy_repo_path` is not needed: the server finds the policy's place in `repo_root` itself, protects it, and refuses a value that differs. `changed_submodules` lists the submodules a change adds, moves, removes or replaces; with `repo_root` and `changed_paths` alone the server cannot know them, so pass them, or use the `gate` command with `--diff`.
 - **Keys.** `codeproof keygen` creates private keys owner-only and never overwrites one. A signing key file that other users can write is refused.
 
 ### Capacity
@@ -277,7 +278,7 @@ Ids are the 16 hex characters CodeProof prints; any other length is refused. Fro
 
 A layer states its release number as `serial = N` under `[policy]`. The decision records it with the layer. `gate --log` refuses a layer whose serial is lower than the highest the log has recorded for that layer name and layer key, and refuses a layer with no serial once a floor exists. When the gate signs its decisions (`--sign-key`), only logged decisions signed by that key set floors; without a signing key every logged decision counts. `--min-layer-version org=7` sets a floor without a log. A new layer key starts without a logged floor, so pin one when you rotate.
 
-`--layer-key-for org=org.pub.pem --layer-key-for team=team.pub.pem` binds a key to each layer by the name in its `[policy]`. A file that claims the org's name must then carry the org key's attestation; `--layer-key` remains the key for layers without their own. Every name given to `--layer-key-for` or `--min-layer-version` must match a layer, and two layers may not share a name, so a named layer cannot be dropped or replaced by a copy of another.
+`--layer-key-for org=org.pub.pem --layer-key-for team=team.pub.pem` binds a key to each layer by the name in its `[policy]`. A file that claims the org's name must then carry the org key's attestation; `--layer-key` remains the key for layers without their own. Every name given to `--layer-key-for` or `--min-layer-version` must match a layer, and two layers may not share a name, so a named layer cannot be dropped or replaced by a copy of another. **Name your layers this way.** With `--layer-key` and `--log` alone, another layer signed by the same key passes under its own name; the gate only warns that a layer the log has recorded is missing (1.0.0-rc.4).
 
 ### Anchoring the log
 
@@ -329,7 +330,7 @@ codeproof fleet report --repos repos.txt --format markdown
 | GitHub Actions | `uses: Marioiubas/codeproof@v0.39.0`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
 | Any GitHub job | `codeproof scan . --format github` prints workflow commands. |
 | GitLab CI | `include` `integrations/gitlab/codeproof.gitlab-ci.yml`. It writes a Code Quality report (`--format gitlab`). |
-| Buildkite | the plugin in `integrations/buildkite` |
+| Buildkite | the plugin in `integrations/buildkite`. Its settings are read under whatever name the agent derives from the plugin's reference, and an unknown setting stops the step (1.0.0-rc.4) |
 | pre-commit | `.pre-commit-hooks.yaml`, hook `codeproof-scan` |
 | Editors | `codeproof lsp`: a language server over stdio that publishes scan findings as diagnostics on open, save and change. Edits in a burst are scanned once the editor is quiet for 200 ms (`CODEPROOF_LSP_DEBOUNCE_MS`, at most 5000); a malformed frame is answered with a JSON-RPC parse error (-32700) and the session continues |
 
