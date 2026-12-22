@@ -309,13 +309,20 @@ fn is_go_test_handle(receiver: &str, params: &[String]) -> bool {
 fn has_go_skip_call(body: Node<'_>, source: &str, receivers: &[String]) -> bool {
     let mut found = false;
     preorder(body, |node, _| {
-        if matches!(
-            node.kind(),
-            "if_statement"
-                | "expression_switch_statement"
-                | "type_switch_statement"
-                | "select_statement"
-        ) {
+        // `if true { t.Skip() }` is no condition.
+        let always = node.kind() == "if_statement"
+            && node
+                .child_by_field_name("condition")
+                .is_some_and(|c| c.kind() == "true");
+        if !always
+            && matches!(
+                node.kind(),
+                "if_statement"
+                    | "expression_switch_statement"
+                    | "type_switch_statement"
+                    | "select_statement"
+            )
+        {
             return Visit::Skip;
         }
         if node.kind() == "call_expression"
@@ -354,6 +361,31 @@ fn count_go_assertions(
     count
 }
 
+/// Whether `.AnyTimes()` or `.MinTimes(0)` is chained on `expectation`.
+fn allows_no_call(expectation: Node<'_>, source: &str) -> bool {
+    let mut cur = expectation.parent();
+    while let Some(n) = cur {
+        match n.kind() {
+            "selector_expression" => {
+                if n.child_by_field_name("field")
+                    .is_some_and(|f| node_text(f, source) == "AnyTimes")
+                {
+                    return true;
+                }
+            }
+            "call_expression" => {
+                let text = node_text(n, source);
+                if text.ends_with(".MinTimes(0)") {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+        cur = n.parent();
+    }
+    false
+}
+
 /// The assertions `node` itself makes, reporting a tautological one.
 fn go_assertions_at(
     node: Node<'_>,
@@ -377,7 +409,18 @@ fn go_assertions_at(
             .and_then(|a| a.named_child(0))
             .map(|a| node_text(a, source));
 
+        // gomock: the controller fails the test when the expectation is not
+        // met (`m.EXPECT().Save(x).Times(1)`).
+        // `AnyTimes()` allows none, so it expects nothing.
+        let expects = func.kind() == "selector_expression"
+            && func
+                .child_by_field_name("operand")
+                .and_then(|o| o.child_by_field_name("function"))
+                .and_then(|f| f.child_by_field_name("field"))
+                .is_some_and(|f| node_text(f, source) == "EXPECT")
+            && !allows_no_call(node, source);
         if is_testing_failure
+            || expects
             || h.is_asserting_call(fn_txt)
             || names.is_suite_run(fn_txt, first_arg)
         {

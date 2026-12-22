@@ -448,7 +448,7 @@ fn count_test_assertions_and_tautologies(
                 || ctx.branched
                 || ctx.bodies.contains(&Some(node.id())));
         let own = assertions_at(node, source, file, fn_name, h, out)
-            + usize::from(here && is_failing_macro(node, source));
+            + usize::from(here && (is_failing_macro(node, source) || returns_err(node, source)));
         count += inert.credit(node, own);
         let field = |f: &str| node.child_by_field_name(f).map(|c| c.id());
         let bodies = match node.kind() {
@@ -465,6 +465,38 @@ fn count_test_assertions_and_tautologies(
         })
     });
     count
+}
+
+/// `return Err(...)`: a test returning `Result` fails by it.
+fn returns_err(node: Node<'_>, source: &str) -> bool {
+    node.kind() == "return_expression"
+        && node
+            .named_child(0)
+            .and_then(|c| c.child_by_field_name("function"))
+            .is_some_and(|f| node_text(f, source).trim() == "Err")
+}
+
+/// Checks a library makes without an assertion's name: assert_cmd's
+/// `cmd.assert().success()`, mockall's `m.expect_save().times(1)` (checked
+/// when the mock drops) and trybuild's `t.compile_fail(…)`.
+pub(crate) fn is_library_check(call: Node<'_>, source: &str) -> bool {
+    fn method<'t>(c: Node<'t>, source: &str) -> Option<(String, Node<'t>)> {
+        let f = c
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "field_expression")?;
+        let name = node_text(f.child_by_field_name("field")?, source);
+        Some((name.to_string(), f.child_by_field_name("value")?))
+    }
+    let Some((name, receiver)) = method(call, source) else {
+        return false;
+    };
+    let on = method(receiver, source).map(|(n, _)| n).unwrap_or_default();
+    match name.as_str() {
+        "success" | "failure" | "code" | "interrupted" | "stdout" | "stderr" => on == "assert",
+        "times" => on.starts_with("expect_"),
+        "compile_fail" => true,
+        _ => false,
+    }
 }
 
 /// `panic!(...)`, `unreachable!(...)`.
@@ -527,7 +559,7 @@ fn assertions_at(
 
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && h.is_asserting_call(node_text(func, source).trim())
+        && (h.is_asserting_call(node_text(func, source).trim()) || is_library_check(node, source))
     {
         count += 1;
     }

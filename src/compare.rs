@@ -30,7 +30,87 @@ pub struct ReportDiff {
     /// reports, so the current one was judged by a different bar.
     #[serde(default)]
     pub config_changed: bool,
+    /// What the current report fails or no longer shows although the
+    /// baseline did not (1.0.0-rc.2): a test suite that now fails, a gate
+    /// that now fails or is now undecided, evidence that is gone. The
+    /// overall verdict hides these when the baseline was not a PASS.
+    #[serde(default)]
+    pub evidence_regressions: Vec<String>,
     pub has_regressions: bool,
+}
+
+/// A gate's message with its measured values left out, so `score 71.0% is
+/// below 80%` and `score 70.0% is below 80%` are one gate, not a new one.
+/// Digits inside a name (`REQ-2`, `a1.py`) are part of the name.
+fn gate_key(message: &str) -> String {
+    message
+        .split_whitespace()
+        .map(|w| {
+            let bare = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if bare.parse::<f64>().is_ok() { "#" } else { w }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// See [`ReportDiff::evidence_regressions`].
+fn evidence_regressions(
+    baseline: &VerificationReport,
+    current: &VerificationReport,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    match (&baseline.test_run, &current.test_run) {
+        (Some(b), Some(c)) if b.passed && !c.passed => {
+            out.push("the test suite passed and now fails".to_string());
+        }
+        (Some(_), None) => out.push("the test suite is no longer run".to_string()),
+        _ => {}
+    }
+    for (what, before, after) in [
+        (
+            "mutation testing",
+            baseline.mutation.is_some(),
+            current.mutation.is_some(),
+        ),
+        (
+            "coverage",
+            baseline.runtime_evidence.is_some(),
+            current.runtime_evidence.is_some(),
+        ),
+    ] {
+        if before && !after {
+            out.push(format!("{what} evidence is gone"));
+        }
+    }
+    for b in &baseline.contract_results {
+        let now = current
+            .contract_results
+            .iter()
+            .find(|c| c.name == b.name && c.requirement_id == b.requirement_id);
+        let held = b.outcome == crate::model::ContractOutcome::Passed;
+        match now {
+            None => out.push(format!("contract `{}` is no longer checked", b.name)),
+            Some(c) if held && c.outcome != crate::model::ContractOutcome::Passed => {
+                out.push(format!("contract `{}` held and no longer does", b.name));
+            }
+            Some(_) => {}
+        }
+    }
+    let keys = |gates: &[String]| gates.iter().map(|g| gate_key(g)).collect::<HashSet<_>>();
+    let failed = keys(&baseline.threshold_failures);
+    for g in &current.threshold_failures {
+        if !failed.contains(&gate_key(g)) {
+            out.push(format!("a gate now fails: {g}"));
+        }
+    }
+    // A gate that was failing and is now undecided has not got worse.
+    let undecided = keys(&baseline.inconclusive_gates);
+    for g in &current.inconclusive_gates {
+        if !undecided.contains(&gate_key(g)) && !failed.contains(&gate_key(g)) {
+            out.push(format!("a gate is now undecided: {g}"));
+        }
+    }
+    out
 }
 
 fn verdict_rank(v: crate::model::Verdict) -> u8 {
@@ -157,7 +237,10 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         .any(|f| matches!(f.severity, Severity::Critical | Severity::High));
     let mut_regressed = mutation_score_delta.is_some_and(|d| d < -0.5);
 
+    let evidence_regressions = evidence_regressions(baseline, current);
+
     let has_regressions = !regressed_requirements.is_empty()
+        || !evidence_regressions.is_empty()
         || !invalidated_requirements.is_empty()
         || !removed_requirements.is_empty()
         || verdict_downgrade.is_some()
@@ -179,6 +262,7 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         removed_requirements,
         verdict_downgrade,
         config_changed,
+        evidence_regressions,
         has_regressions,
     }
 }
@@ -214,7 +298,7 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
     if !diff.regressed_requirements.is_empty() {
         out.push_str(&format!("{}\n", "Regressed Requirements".red().bold()));
         for r in &diff.regressed_requirements {
-            out.push_str(&format!("  ✗ {r}\n"));
+            out.push_str(&format!("  ✗ {}\n", crate::term::sanitize(r)));
         }
         out.push('\n');
     }
@@ -228,10 +312,17 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
             "Configuration Changed:".yellow().bold()
         ));
     }
+    if !diff.evidence_regressions.is_empty() {
+        out.push_str(&format!("{}\n", "Evidence Regressions".red().bold()));
+        for r in &diff.evidence_regressions {
+            out.push_str(&format!("  ✗ {}\n", crate::term::sanitize(r)));
+        }
+        out.push('\n');
+    }
     if !diff.removed_requirements.is_empty() {
         out.push_str(&format!("{}\n", "Removed Requirements".red().bold()));
         for r in &diff.removed_requirements {
-            out.push_str(&format!("  ✗ {r}\n"));
+            out.push_str(&format!("  ✗ {}\n", crate::term::sanitize(r)));
         }
         out.push('\n');
     }
@@ -239,7 +330,7 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
     if !diff.invalidated_requirements.is_empty() {
         out.push_str(&format!("{}\n", "Invalidated Requirements".yellow().bold()));
         for r in &diff.invalidated_requirements {
-            out.push_str(&format!("  ! {r}\n"));
+            out.push_str(&format!("  ! {}\n", crate::term::sanitize(r)));
         }
         out.push('\n');
     }
@@ -247,7 +338,7 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
     if !diff.improved_requirements.is_empty() {
         out.push_str(&format!("{}\n", "Improved Requirements".green().bold()));
         for r in &diff.improved_requirements {
-            out.push_str(&format!("  ✓ {r}\n"));
+            out.push_str(&format!("  ✓ {}\n", crate::term::sanitize(r)));
         }
         out.push('\n');
     }
@@ -258,9 +349,9 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
             out.push_str(&format!(
                 "  [{}] {}:{} — {}\n",
                 f.severity.label(),
-                f.file,
+                crate::term::sanitize(&f.file),
                 f.line,
-                f.message
+                crate::term::sanitize(&f.message)
             ));
         }
         out.push('\n');
@@ -274,8 +365,8 @@ pub fn render_diff_markdown(diff: &ReportDiff) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "## CodeProof Comparison (`{}` → `{}`) — {}\n\n",
-        diff.baseline_project,
-        diff.current_project,
+        crate::term::md_inline(&diff.baseline_project),
+        crate::term::md_inline(&diff.current_project),
         if diff.has_regressions {
             "REGRESSION"
         } else {
@@ -310,6 +401,13 @@ pub fn render_diff_markdown(diff: &ReportDiff) -> String {
     if diff.config_changed {
         out.push_str("**Configuration changed:** the current report was judged under a different `codeproof.toml`.\n\n");
     }
+    if !diff.evidence_regressions.is_empty() {
+        out.push_str("### Evidence Regressions\n");
+        for r in &diff.evidence_regressions {
+            out.push_str(&format!("- {}\n", crate::term::md_text(r)));
+        }
+        out.push('\n');
+    }
     if !diff.removed_requirements.is_empty() {
         out.push_str("### Removed Requirements\n");
         for r in &diff.removed_requirements {
@@ -328,6 +426,26 @@ pub fn render_diff_markdown(diff: &ReportDiff) -> String {
         out.push_str("### Improved Requirements\n");
         for r in &diff.improved_requirements {
             out.push_str(&format!("- {}\n", crate::term::md_text(r)));
+        }
+        out.push('\n');
+    }
+    if !diff.new_findings.is_empty() {
+        const SHOWN: usize = 50;
+        out.push_str("### New Findings\n");
+        for f in diff.new_findings.iter().take(SHOWN) {
+            out.push_str(&format!(
+                "- **{}** `{}:{}` — {}\n",
+                f.severity.label(),
+                crate::term::md_inline(&f.file),
+                f.line,
+                crate::term::md_text(&f.message)
+            ));
+        }
+        if diff.new_findings.len() > SHOWN {
+            out.push_str(&format!(
+                "- … and {} more\n",
+                diff.new_findings.len() - SHOWN
+            ));
         }
         out.push('\n');
     }

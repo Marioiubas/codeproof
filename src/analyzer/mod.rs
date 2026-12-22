@@ -399,6 +399,54 @@ pub struct UnreadableFile {
     pub reason: String,
 }
 
+/// Why a file's tests are not all known: a stretch of it that the grammar
+/// could not parse holds a test declaration, which no rule then sees.
+///
+/// Read only for the languages that mark a test by annotation or attribute,
+/// where the marker's text says so. A syntax error elsewhere (the grammars
+/// trail the languages) loses no test and is not reported.
+fn tests_lost_to_syntax_errors(
+    language: Language,
+    root: tree_sitter::Node<'_>,
+    source: &str,
+) -> Option<String> {
+    let markers: &[&str] = match language {
+        Language::Java | Language::Kotlin => &[
+            "@Test",
+            "@ParameterizedTest",
+            "@RepeatedTest",
+            "@TestFactory",
+        ],
+        Language::CSharp => &["[Test", "[Fact", "[Theory", "[DataTestMethod"],
+        _ => return None,
+    };
+    if !root.has_error() {
+        return None;
+    }
+    let mut line = None;
+    crate::walk::preorder(root, |n, _| {
+        if n.is_error() {
+            let text = node_text(n, source);
+            if let Some(at) = markers.iter().filter_map(|m| text.find(m)).min() {
+                line = Some(n.start_position().row + 1 + text[..at].matches('\n').count());
+                return crate::walk::Visit::Stop;
+            }
+            return crate::walk::Visit::Skip;
+        }
+        if n.has_error() {
+            crate::walk::Visit::Descend
+        } else {
+            crate::walk::Visit::Skip
+        }
+    });
+    line.map(|l| {
+        format!(
+            "the {} grammar could not parse the code around the test declared at line {l}, so that test was not checked",
+            language.display_name()
+        )
+    })
+}
+
 /// Reads a source file for analysis. UTF-16 is decoded by its byte-order
 /// mark, as compilers do; other bytes that are not valid UTF-8 (a Latin-1
 /// comment, say) are decoded lossily, so the file is still analysed rather
@@ -1432,6 +1480,8 @@ fn analyze_source_with_helpers(
     };
 
     let root = tree.root_node();
+    // What was read is still reported; what was lost makes the file partial.
+    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source);
     match language {
         Language::Rust => {
             rust::analyze(root, source, rel_path, is_test_file, package, &mut analysis);

@@ -77,6 +77,7 @@ pub fn js_declaration<'a>(
     // callee is itself a call whose callee ends in `.each`.
     // `test.skipIf(cond)(name, fn)` and `test.runIf(cond)(...)` run
     // conditionally, so they declare a test that may run.
+    let mut never = false;
     let (parts, each) = if callee.kind() == "call_expression" {
         let inner = callee.child_by_field_name("function")?;
         let mut parts = member_parts(inner, source)?;
@@ -85,7 +86,14 @@ pub fn js_declaration<'a>(
         }
         let each = match parts.last().map(String::as_str) {
             Some("each" | "for") => true,
-            Some("skipIf" | "runIf") => false,
+            Some(m @ ("skipIf" | "runIf")) => {
+                // A literal condition is no condition.
+                never = callee
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0))
+                    .is_some_and(|c| c.kind() == if m == "skipIf" { "true" } else { "false" });
+                false
+            }
             _ => return None,
         };
         parts.pop();
@@ -129,6 +137,7 @@ pub fn js_declaration<'a>(
             .any(|s| lower.ends_with(s));
         (suite, root_skips, root_focus, true)
     };
+    skip |= never;
     let mut todo = false;
     for (i, m) in modifiers.iter().enumerate() {
         let dotted = format!(".{m}");
@@ -145,6 +154,16 @@ pub fn js_declaration<'a>(
             _ => return None,
         }
     }
+    let args = call.child_by_field_name("arguments")?;
+    let mut w = args.walk();
+    let named: Vec<Node<'a>> = args.named_children(&mut w).collect();
+    // `test("x", { skip: true }, () => { … })` (node:test, Vitest).
+    skip |= base
+        && named
+            .iter()
+            .skip(1)
+            .filter(|n| n.kind() == "object")
+            .any(|o| js_option_skips(*o, source));
     let kind = if todo {
         TestKind::Todo
     } else if skip {
@@ -157,9 +176,6 @@ pub fn js_declaration<'a>(
         TestKind::Normal
     };
 
-    let args = call.child_by_field_name("arguments")?;
-    let mut w = args.walk();
-    let named: Vec<Node<'a>> = args.named_children(&mut w).collect();
     // A name is text, never a table or a number: `fit([1, 2, 3])` is a
     // call to some `fit`, not a test.
     if named.first().is_some_and(|n| {
@@ -216,6 +232,19 @@ pub fn js_declaration<'a>(
         table: each,
         name,
         body,
+    })
+}
+
+/// `skip: true`, or `skip: "why"`, among a test's options.
+fn js_option_skips(options: Node<'_>, source: &str) -> bool {
+    let mut w = options.walk();
+    options.named_children(&mut w).any(|p| {
+        p.kind() == "pair"
+            && p.child_by_field_name("key")
+                .is_some_and(|k| node_text(k, source).trim_matches(['"', '\'']) == "skip")
+            && p.child_by_field_name("value").is_some_and(|v| {
+                v.kind() == "true" || (v.kind() == "string" && node_text(v, source).len() > 2)
+            })
     })
 }
 
@@ -1175,7 +1204,17 @@ impl GoTestNames {
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect();
-                if value.starts_with("assert.New(") || value.starts_with("require.New(") {
+                // testify, matryer/is and quicktest.
+                if [
+                    "assert.New(",
+                    "require.New(",
+                    "is.New(",
+                    "qt.New(",
+                    "quicktest.New(",
+                ]
+                .iter()
+                .any(|p| value.starts_with(p))
+                {
                     let name = node_text(left, source).trim().to_string();
                     if !name.contains(',') && !asserters.contains(&name) {
                         asserters.push(name);

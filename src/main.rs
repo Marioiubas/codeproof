@@ -1349,8 +1349,30 @@ fn run_command(command: Commands) -> Result<ExitCode> {
         } => {
             let raw = fs::read_to_string(&from)
                 .with_context(|| format!("Failed to read report {}", from.display()))?;
+            // A workspace report has its own shape and only a Markdown view.
+            if let Ok(ws) = serde_json::from_str::<codeproof::workspace::WorkspaceReport>(&raw) {
+                let rendered = match format {
+                    OutputFormat::Terminal | OutputFormat::Markdown => {
+                        codeproof::workspace::render_workspace(&ws)
+                    }
+                    OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&ws)?),
+                    OutputFormat::Sarif | OutputFormat::Html => anyhow::bail!(
+                        "a workspace report renders as terminal, markdown or json only; render each member's own report for SARIF or HTML"
+                    ),
+                };
+                emit_output(rendered, output.as_deref())?;
+                return Ok(verdict_exit_code(ws.verdict));
+            }
             let report: VerificationReport = serde_json::from_str(&raw)
                 .with_context(|| format!("{} is not a CodeProof report", from.display()))?;
+            if codeproof::artifact::compute_canonical_proof_hash(&report)? != report.proof_hash {
+                anyhow::bail!(
+                    "{} does not match its own digest: it was edited after it was written, or CodeProof {} wrote it in another form (this is {}); verify again rather than show it",
+                    from.display(),
+                    codeproof::term::sanitize(&report.tool_version),
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
             let rendered = match format {
                 OutputFormat::Terminal => render_terminal(&report),
                 OutputFormat::Json => format!("{}\n", serde_json::to_string_pretty(&report)?),

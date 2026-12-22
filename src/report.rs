@@ -24,7 +24,11 @@ pub fn render_terminal(report: &VerificationReport) -> String {
     ));
     out.push_str(&format!("║ Evidence: {}\n", evidence_summary(report)));
     let digest_label = match &report.signature {
-        Some(sig) => format!("Signed ({} {})", sig.algorithm, sig.key_id),
+        Some(sig) => format!(
+            "Signature by {} {} (check it with `check-proof --verify-key`)",
+            crate::term::sanitize(&sig.algorithm),
+            crate::term::sanitize(&sig.key_id)
+        ),
         None => format!("Digest (unsigned): {}", short_hash.dimmed()),
     };
     out.push_str(&format!(
@@ -337,7 +341,8 @@ pub fn render_mutation_terminal(summary: &MutationSummary) -> String {
         };
         out.push_str(&format!(
             "  [{tag}] {} ({} ms)\n",
-            r.mutant.description, r.duration_ms
+            crate::term::sanitize(&r.mutant.description),
+            r.duration_ms
         ));
     }
     if !summary.out_of_scope.is_empty() {
@@ -350,8 +355,8 @@ pub fn render_mutation_terminal(summary: &MutationSummary) -> String {
                 "    {}:{}  {}  ({})\n",
                 crate::term::sanitize(&s.file),
                 s.line,
-                s.operator,
-                s.reason
+                crate::term::sanitize(&s.operator),
+                crate::term::sanitize(&s.reason)
             ));
         }
     }
@@ -374,9 +379,9 @@ pub fn render_markdown(report: &VerificationReport) -> String {
     ));
     let digest_md = match &report.signature {
         Some(sig) => format!(
-            "**Artifact Digest ({} `key_id={}`):** `{}`",
-            sig.algorithm,
-            sig.key_id,
+            "**Artifact Digest (signature by {} `key_id={}`, not verified here):** `{}`",
+            crate::term::md_text(&sig.algorithm),
+            crate::term::md_inline(&sig.key_id),
             &report.proof_hash[..report.proof_hash.len().min(16)]
         ),
         None => format!(

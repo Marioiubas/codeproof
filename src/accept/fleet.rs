@@ -106,7 +106,9 @@ pub struct FleetReport {
     pub schema: String,
     pub generated_at: String,
     pub repositories: Vec<RepoSummary>,
-    /// Repositories by latest verdict (`pass`, `fail`, `inconclusive`, `info`).
+    /// Repositories by latest verdict (`pass`, `fail`, `inconclusive`,
+    /// `info`). A latest pass beside files that could not be read counts as
+    /// `inconclusive`: one of them may be newer.
     pub summary: BTreeMap<String, usize>,
 }
 
@@ -318,6 +320,13 @@ pub fn fleet_report_with(list: &Path, opts: &FleetOptions) -> Result<FleetReport
             .latest
             .as_ref()
             .map_or(CheckVerdict::Inconclusive, |p| p.verdict);
+        // A file that could not be read may be the newest report, so a
+        // PASS before it is not known to be the latest.
+        let v = if v == CheckVerdict::Pass && !s.skipped.is_empty() {
+            CheckVerdict::Inconclusive
+        } else {
+            v
+        };
         *summary.entry(verdict_label(v).into()).or_default() += 1;
         repositories.push(s);
     }
@@ -351,6 +360,10 @@ pub fn render_markdown(f: &FleetReport) -> String {
             None if !r.history.is_empty() => ("NO ANCHORED REPORT".into(), "-".into(), "-".into()),
             None => ("NO REPORT".into(), "-".into(), "-".into()),
         };
+        let latest = match r.skipped.len() {
+            0 => latest,
+            n => format!("{latest} ({n} file(s) not read)"),
+        };
         let change = r
             .pass_rate_change
             .map_or("-".into(), |d| format!("{:+.1} pp", d * 100.0));
@@ -369,6 +382,18 @@ pub fn render_markdown(f: &FleetReport) -> String {
                 _ => "each report's self-reported time (pass --log or --evidence-key to anchor it)",
             }
         ));
+    }
+    if f.repositories.iter().any(|r| !r.skipped.is_empty()) {
+        s.push_str("\nNot read, so a newer result may be missing (counted as inconclusive, never as a pass):\n\n");
+        for r in &f.repositories {
+            for why in &r.skipped {
+                s.push_str(&format!(
+                    "- {}: {}\n",
+                    crate::term::md_text(&r.name),
+                    crate::term::md_text(why)
+                ));
+            }
+        }
     }
     s.push_str(&format!(
         "\n{} repositories: {}\n",

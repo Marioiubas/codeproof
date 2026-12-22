@@ -1295,7 +1295,8 @@ pub fn python_call_asserts(call_text: &str) -> bool {
         "assert_awaited_once_with",
         "assert_not_awaited",
     ];
-    const LIBRARY_PREFIXES: [&str; 6] = [
+    const LIBRARY_PREFIXES: [&str; 7] = [
+        "npt.assert_",
         "np.testing.assert",
         "numpy.testing.assert",
         "pd.testing.assert",
@@ -1308,6 +1309,8 @@ pub fn python_call_asserts(call_text: &str) -> bool {
     call_text.starts_with("self.assert")
         || call_text.starts_with("self.fail(")
         || call_text.starts_with("pytest.raises")
+        || call_text.starts_with("pytest.warns(")
+        || call_text.starts_with("pytest.deprecated_call(")
         || call_text.starts_with("pytest.fail(")
         || (callee.contains('.') && MOCK_ASSERTS.contains(&method))
         || LIBRARY_PREFIXES.iter().any(|p| callee.starts_with(p))
@@ -1319,6 +1322,7 @@ pub fn python_call_asserts(call_text: &str) -> bool {
 pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers {
         foreign: python_stdlib_bindings(root, source),
+        imported_asserting: python_testing_imports(root, source),
         ..FileHelpers::default()
     };
     let fam = crate::walk::Links::new(root);
@@ -1437,6 +1441,47 @@ fn python_returns(body: Node<'_>, source: &str) -> PyReturns {
     }
 }
 
+/// Assertions a file imports by name from a library's `testing` module
+/// (`from numpy.testing import assert_allclose`): theirs by the import, not
+/// by a name any helper could have.
+fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        if item.kind() != "import_from_statement" {
+            continue;
+        }
+        let text = node_text(item, source).trim();
+        let Some((module, names)) = text
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(" import "))
+        else {
+            continue;
+        };
+        let library = matches!(
+            module.trim(),
+            "numpy.testing"
+                | "pandas.testing"
+                | "polars.testing"
+                | "xarray.testing"
+                | "torch.testing"
+        );
+        if !library {
+            continue;
+        }
+        for n in names.trim_matches(|c| c == '(' || c == ')').split(',') {
+            let (name, local) = match n.trim().split_once(" as ") {
+                Some((name, local)) => (name.trim(), local.trim()),
+                None => (n.trim(), n.trim()),
+            };
+            if name.starts_with("assert_") {
+                out.insert(local.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Names a Python file binds to standard-library modules or their members
 /// at the top level: `import subprocess`, `import subprocess as sp`,
 /// `from subprocess import run`.
@@ -1487,6 +1532,12 @@ fn python_stdlib_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
 /// `request(app)...expect(...)` chain, or a should.js chain.
 pub fn js_callee_asserts(fn_text: &str) -> bool {
     fn_text.starts_with("expect(")
+        // Vitest and Playwright.
+        || fn_text.starts_with("expect.soft(")
+        || fn_text.starts_with("expect.poll(")
+        // Cypress: `cy.get("a").should("be.visible")`.
+        || (fn_text.starts_with("cy.")
+            && (fn_text.ends_with(").should") || fn_text.ends_with(").and")))
         || fn_text == "assert"
         || fn_text.starts_with("assert.")
         || fn_text.starts_with("expect.") && fn_text.contains("assertions")
@@ -1882,13 +1933,24 @@ pub fn file_helpers(
 }
 
 /// True for a Python decorator (or marker expression) that always skips a
-/// test (`@pytest.mark.skip`, `@unittest.skip("why")`). A conditional skip
+/// test (`@pytest.mark.skip`, `@unittest.skip("why")`), or skips under a
+/// condition that is a literal (`skipif(True)`). Any other conditional skip
 /// (`@pytest.mark.skipif(...)`, `@unittest.skipIf(...)`,
 /// `@unittest.skipUnless(...)`) guards an environment the test cannot run
 /// in; the test runs everywhere else.
 pub fn python_is_unconditional_skip_marker(decorator: &str) -> bool {
     let d = decorator.trim().trim_start_matches('@');
-    let name = d.split('(').next().unwrap_or(d).trim();
+    let (name, args) = d.split_once('(').unwrap_or((d, ""));
+    let (name, args) = (name.trim(), args.trim_start());
+    let given = |literal: &str| {
+        args.strip_prefix(literal)
+            .is_some_and(|rest| rest.trim_start().starts_with([',', ')']))
+    };
+    if (matches!(name, "pytest.mark.skipif" | "unittest.skipIf" | "skipIf") && given("True"))
+        || (matches!(name, "unittest.skipUnless" | "skipUnless") && given("False"))
+    {
+        return true;
+    }
     // The names come from the framework packs (`pytest.mark.skip`,
     // `unittest.skip`, ...).
     crate::packs::is_skip("python", name)

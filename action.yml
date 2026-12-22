@@ -52,6 +52,9 @@ outputs:
   sarif-file:
     description: Path of the SARIF report.
     value: ${{ inputs.sarif-file }}
+  summary:
+    description: Path of the Markdown summary, as written to the job summary.
+    value: ${{ steps.run.outputs.summary }}
 
 runs:
   using: composite
@@ -127,7 +130,9 @@ runs:
             case "$code" in 0) verdict=PASS;; 1) verdict=FAIL;; 3) verdict=INCONCLUSIVE;; *) verdict=ERROR;; esac
             # A file that could not be analysed hides its findings: a PR must
             # not pass on it by default, in verify mode as in scan mode.
-            if [ "$verdict" = INCONCLUSIVE ] && grep -q ': not analysed: ' "$out/report.json" 2>/dev/null; then
+            # A workspace report counts such files per member.
+            if [ "$verdict" = INCONCLUSIVE ] \
+              && grep -Eq ': not analysed: |"unanalysed": [1-9]' "$out/report.json" 2>/dev/null; then
               echo "unanalysed=true" >> "$GITHUB_OUTPUT"
             fi
             ;;
@@ -152,8 +157,14 @@ runs:
         set -euo pipefail
         marker='<!-- codeproof-report -->'
         body="$marker"$'\n'"**CodeProof: $VERDICT**"$'\n\n'"$(head -c 60000 "$SUMMARY")"
-        existing=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
-          --jq "[.[] | select(.body | startswith(\"$marker\"))][0].id // empty" || true)
+        if [ "$(wc -c < "$SUMMARY")" -gt 60000 ]; then
+          body="$body"$'\n\n'"**Cut off here: the full report is in the job summary.**"
+        fi
+        # Anyone can post a comment starting with the marker; only one a bot
+        # wrote (the workflow's own token) is updated.
+        existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+          --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id" \
+          | head -n 1 || true)
         if [ -n "$existing" ]; then
           gh api -X PATCH "repos/$REPO/issues/comments/$existing" -f body="$body" >/dev/null \
             || echo "::warning::could not update the CodeProof PR comment (needs pull-requests: write)"

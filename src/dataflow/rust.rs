@@ -336,6 +336,22 @@ pub(super) fn handle_rust_expr_stmt<'a>(
         });
         return;
     }
+    // `cmd.assert().success().stdout("hi")`, `m.expect_save().times(1)`: a
+    // library's own check, whatever is chained on it.
+    let mut link = Some(expr);
+    while let Some(c) = link {
+        if c.kind() == "call_expression" && crate::analyzer::rust::is_library_check(c, source) {
+            state.assertions.push(AssertionRecord {
+                node: stmt,
+                origin: ValueOrigin::Unknown,
+                text: node_text(expr, source),
+            });
+            return;
+        }
+        link = c
+            .child_by_field_name("function")
+            .or_else(|| c.child_by_field_name("value"));
+    }
     if let Some(sym) = rust_ignored_call_symbol(expr, source, state.helpers) {
         let mut captures = Vec::new();
         collect_rust_identifiers(expr, source, &mut captures);

@@ -515,9 +515,18 @@ fn js_assertions_at<'t>(
         // `equal(a, b)` destructured from `node:assert` reads as
         // `assert.equal(a, b)`.
         let fn_text_owned = crate::dataflow::helpers::js_dealias(&ctx.aliases, raw_fn_text);
-        let fn_text: &str = &fn_text_owned;
         let full_owned =
             crate::dataflow::helpers::js_dealias(&ctx.aliases, node_text(node, source));
+        // `expect.soft(x).toBe(y)` checks what `expect(x).toBe(y)` does.
+        let plain = |t: String| match t.strip_prefix("expect.soft(") {
+            Some(rest) => format!("expect({rest}"),
+            None => t,
+        };
+        let (fn_text_owned, full_owned) = (
+            plain(fn_text_owned.to_string()),
+            plain(full_owned.to_string()),
+        );
+        let fn_text: &str = &fn_text_owned;
         let is_expect_chain = fn_text.starts_with("expect(");
         let is_builder_expect = fn_text
             .strip_suffix(".expect")
@@ -639,6 +648,8 @@ fn js_assertions_at<'t>(
             && matches!(
                 last,
                 "true" | "false" | "ok" | "null" | "undefined" | "exist" | "empty" | "NaN"
+                    // sinon-chai.
+                    | "called" | "calledOnce" | "calledTwice" | "calledThrice"
             )
         {
             if assertion::is_tautological(Family::JavaScript, text) {
