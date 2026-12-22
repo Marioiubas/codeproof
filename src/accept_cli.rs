@@ -521,6 +521,10 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         ),
         (None, None) => None,
     };
+    let changed_submodules = match &a.diff {
+        Some(base) => gate::changed_submodules_since(&a.repo, base)?,
+        None => Vec::new(),
+    };
     let approval = match &a.approval {
         Some(p) => Some(api::read_approval(p)?),
         None => None,
@@ -531,6 +535,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         &GateOptions {
             expected_policy_digest: a.policy_digest.clone(),
             changed_paths,
+            changed_submodules,
             policy_repo_path: policy_repo_path(&repo_top, &a.policy)?,
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             approval,
@@ -594,6 +599,7 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
         policy_repo_path(&root, &a.policy)?.as_deref(),
         Some(&root),
         &changed,
+        &gate::changed_submodules_since(&a.repo, &a.diff)?,
     )?;
     if hits.is_empty() {
         anyhow::bail!("the change does not modify any protected path; nothing to approve");

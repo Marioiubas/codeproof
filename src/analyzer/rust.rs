@@ -491,10 +491,21 @@ pub(crate) fn is_library_check(call: Node<'_>, source: &str) -> bool {
         return false;
     };
     let on = method(receiver, source).map(|(n, _)| n).unwrap_or_default();
+    let args = call
+        .child_by_field_name("arguments")
+        .map(|a| node_text(a, source).trim());
     match name.as_str() {
         "success" | "failure" | "code" | "interrupted" | "stdout" | "stderr" => on == "assert",
-        "times" => on.starts_with("expect_"),
-        "compile_fail" => true,
+        // `times(0..)` holds whatever happens.
+        "times" => {
+            on.starts_with("expect_")
+                && args.is_some_and(|a| {
+                    let a: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+                    !matches!(a.as_str(), "(0..)" | "(..)")
+                })
+        }
+        // trybuild names the files to compile.
+        "compile_fail" => args.is_some_and(|a| a.ends_with(".rs\")")),
         _ => false,
     }
 }

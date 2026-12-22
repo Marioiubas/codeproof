@@ -252,6 +252,8 @@ pub fn summarize_repo_with(
                 }
                 history.push((r.generated_at, p));
             }
+            // What the gate itself writes next to the reports is no result.
+            Err(_) if is_gate_record(&f) => {}
             Err(e) => skipped.push(format!("{}: {e:#}", f.display())),
         }
     }
@@ -301,6 +303,17 @@ pub fn summarize_repo_with(
         latest_basis: basis.into(),
         unanchored,
     })
+}
+
+/// Whether `file` is a whole gate decision or approval, and so not a report
+/// that could not be read.
+fn is_gate_record(file: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    serde_json::from_str::<super::gate::Decision>(&raw)
+        .is_ok_and(|d| d.verify(None).unwrap_or(false))
+        || serde_json::from_str::<super::gate::Approval>(&raw).is_ok()
 }
 
 pub fn fleet_report(list: &Path) -> Result<FleetReport> {

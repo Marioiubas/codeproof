@@ -357,15 +357,48 @@ pub fn compute_canonical_proof_hash(report: &VerificationReport) -> Result<Strin
 ///
 /// The identifier is a digest of the key's canonical PEM text, so another
 /// spelling of the same key (CRLF line ends, other line lengths, text around
-/// the block) has the same id: ids are compared to revoke keys and to keep a
-/// proposer from approving its own change (1.0.0-rc.2 audit).
+/// the block, another DER encoding) has the same id: ids are compared to
+/// revoke keys and to keep a proposer from approving its own change
+/// (1.0.0-rc.2 audit). OpenSSL, which checks the signatures, says which key
+/// a file holds whenever it is not spelled the usual way.
 pub fn compute_public_key_id(pem_bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(pem_bytes);
-    let norm = canonical_public_pem(&text).unwrap_or_else(|| text.trim().to_string());
+    let norm = if is_usual_ed25519_pem(&text) {
+        text.trim().replace("\r\n", "\n")
+    } else {
+        openssl_pipe(&["pkey", "-pubin", "-pubout"], pem_bytes)
+            .ok()
+            .and_then(|out| canonical_public_pem(&String::from_utf8_lossy(&out)))
+            .or_else(|| canonical_public_pem(&text))
+            .unwrap_or_else(|| text.trim().to_string())
+    };
     let mut hasher = Sha256::new();
     hasher.update(norm.as_bytes());
     let full = hex::encode(hasher.finalize());
     full[..16].to_string()
+}
+
+/// Whether `text` is one Ed25519 `PUBLIC KEY` block exactly as OpenSSL
+/// writes it, give or take the line ends: the fixed DER header, 32 bytes of
+/// key, and no stray bits in the last base64 character.
+fn is_usual_ed25519_pem(text: &str) -> bool {
+    let mut lines = text.trim().lines();
+    lines.next() == Some("-----BEGIN PUBLIC KEY-----")
+        && lines.next().is_some_and(|b| {
+            b.len() == 60
+                && b.strip_prefix("MCowBQYDK2VwAyEA")
+                    .and_then(|k| k.strip_suffix('='))
+                    .is_some_and(|k| {
+                        k.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"+/".contains(&c))
+                            && k.ends_with([
+                                'A', 'E', 'I', 'M', 'Q', 'U', 'Y', 'c', 'g', 'k', 'o', 's', 'w',
+                                '0', '4', '8',
+                            ])
+                    })
+        })
+        && lines.next() == Some("-----END PUBLIC KEY-----")
+        && lines.next().is_none()
 }
 
 /// The first `PUBLIC KEY` block as OpenSSL writes it: 64 base64 characters

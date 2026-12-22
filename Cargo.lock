@@ -221,6 +221,7 @@ dependencies = [
  "libc",
  "owo-colors",
  "regex",
+ "regex-automata",
  "schemars",
  "serde",
  "serde_ignored",

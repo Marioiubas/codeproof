@@ -47,6 +47,63 @@ fn key_id(path: &Path) -> Result<String> {
     Ok(crate::artifact::compute_public_key_id(&pem))
 }
 
+/// The checks an unmet rule of `o` judged that the same rule of `f` judged
+/// less often, by id. An id is counted, not only looked up: every
+/// verification report has a `tests.suite`, so the one of a report that was
+/// left out is missed only by number.
+fn not_judged_again(o: &Decision, f: &Decision) -> BTreeSet<String> {
+    let count = |ids: &[String], id: &str| ids.iter().filter(|c| *c == id).count();
+    let family = |id: &str| id.split('.').next().unwrap_or(id).to_string();
+    let again: BTreeSet<String> = f
+        .rules
+        .iter()
+        .flat_map(|r| r.matched_checks.iter().map(|c| family(c)))
+        .collect();
+    // Distinct inputs per kind: a scan that was not run again leaves fewer.
+    let inputs = |d: &Decision, kind: &str| -> usize {
+        d.sources
+            .iter()
+            .filter(|s| s.kind == kind)
+            .map(|s| s.digest.as_str())
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+    let inputs_kept = o
+        .sources
+        .iter()
+        .all(|s| inputs(f, &s.kind) >= inputs(o, &s.kind));
+    // Checks named after what they found, or after the resource they are
+    // about, are meant to go away with it. Only when the same kind of
+    // evidence was judged again, though: otherwise nobody looked.
+    let named_after_item = |id: &str| {
+        id.contains(".finding.")
+            || ["terraform.ingress.", "k8s."]
+                .iter()
+                .any(|p| id.starts_with(p))
+    };
+    let mut unseen = BTreeSet::new();
+    for r in o
+        .rules
+        .iter()
+        .filter(|r| r.outcome != RuleOutcome::Satisfied)
+    {
+        let fresh: &[String] = f
+            .rules
+            .iter()
+            .find(|x| x.rule == r.rule)
+            .map_or(&[], |x| &x.matched_checks);
+        for id in &r.matched_checks {
+            let now = count(fresh, id);
+            let resolved =
+                now == 0 && named_after_item(id) && inputs_kept && again.contains(&family(id));
+            if now < count(&r.matched_checks, id) && !resolved {
+                unseen.insert(id.clone());
+            }
+        }
+    }
+    unseen
+}
+
 fn check(id: &str, title: &str) -> Check {
     Check::new(format!("remediation.{id}"), title, EvidenceKind::Static)
 }
@@ -263,28 +320,23 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
         |d: &Decision| -> BTreeSet<String> { d.sources.iter().map(|s| s.digest.clone()).collect() };
     let same_subject = versions(o) == versions(f);
     let same_sources = digests(o) == digests(f);
-    // Leaving a report out changes the set of sources without adding any
-    // evidence: that is how a failing check disappears (1.0.0-rc.2 audit).
-    let nothing_new = !f.sources.is_empty() && digests(f).is_subset(&digests(o));
-    let fewer = f.sources.len() < o.sources.len();
-    // Checks the original's unmet rules read and the fresh decision never
-    // saw. Per-finding checks are named after the finding, so a fixed one is
-    // meant to be gone.
-    let matched = |d: &Decision| -> BTreeSet<String> {
-        d.rules
-            .iter()
-            .flat_map(|r| r.matched_checks.clone())
-            .collect()
+    // The reports each decision judged. `sources` also lists what the
+    // reports were made from, so it is read only when an older decision
+    // records nothing better.
+    let both_list_reports = !o.evidence.is_empty() && !f.evidence.is_empty();
+    let judged = |d: &Decision| -> BTreeSet<String> {
+        if both_list_reports {
+            d.evidence.iter().map(|e| e.digest.clone()).collect()
+        } else {
+            digests(d)
+        }
     };
-    let seen = matched(f);
-    let unseen: BTreeSet<String> = o
-        .rules
-        .iter()
-        .filter(|r| r.outcome != RuleOutcome::Satisfied)
-        .flat_map(|r| r.matched_checks.iter())
-        .filter(|c| !c.contains(".finding.") && !seen.contains(*c))
-        .cloned()
-        .collect();
+    let (before, after) = (judged(o), judged(f));
+    // Leaving a report out changes the set without adding any evidence:
+    // that is how a failing check disappears (1.0.0-rc.2 audit). The same
+    // report given twice is one report.
+    let nothing_new = !after.is_empty() && after.is_subset(&before);
+    let fewer = after.len() < before.len();
     let mut why = Vec::new();
     if same_subject && same_sources {
         why.push("the fresh decision judged the same subject version and the same evidence bytes as the original".to_string());
@@ -296,9 +348,9 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     }
     if fewer {
         why.push(format!(
-            "the fresh decision judged {} report(s), the original {}: evidence was left out",
-            f.sources.len(),
-            o.sources.len()
+            "the fresh decision judged {} different report(s), the original {}: evidence was left out",
+            after.len(),
+            before.len()
         ));
     }
     let mut c = pass_or_fail(
@@ -311,12 +363,13 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     )
     .measure("original_sources", digests(o).len() as f64)
     .measure("fresh_sources", digests(f).len() as f64);
+    let unseen = not_judged_again(o, f);
     if !unseen.is_empty() {
         if c.verdict == CheckVerdict::Pass {
             c = c.verdict(CheckVerdict::Inconclusive);
         }
         c = c.reason(format!(
-            "check(s) the original decision did not accept were not judged again: {}",
+            "under a rule the original did not satisfy, the fresh decision judged fewer of these check(s): {}",
             unseen
                 .iter()
                 .take(5)

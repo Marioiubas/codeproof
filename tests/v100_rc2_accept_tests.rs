@@ -726,8 +726,8 @@ fn a12_a_revoked_key_stays_revoked_in_another_spelling() {
     s.write(
         "p.toml",
         "[policy]\nname = \"p\"\nversion = \"1\"\nrequire_signed_evidence = true\n[[rules]]\nid = \"t\"\nchecks = \"tests.*\"\n",
-    )
-    .report("ev.json", &[json!({"id": "tests.unit"})]);
+    );
+    s.save_report("ev.json", &[json!({"id": "tests.unit"})]);
     let (code, out) = s.run(&["seal", "ev.json", "--sign-key", "alice.pem"]);
     assert_eq!(code, 0, "{out}");
     let id = out

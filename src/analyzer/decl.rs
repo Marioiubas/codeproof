@@ -12,6 +12,9 @@ use tree_sitter::Node;
 /// What a JS/TS call such as `test.only.each(table)("name", fn)` declares.
 #[derive(Debug, Clone)]
 pub struct JsDeclaration<'a> {
+    /// The name of the project's own test function it was declared with
+    /// (`import { test } from './utils'`), which may do the asserting.
+    pub wrapper: Option<String>,
     /// The call, as written, with whitespace removed (`test.only.each`).
     pub callee: String,
     /// A `describe` block rather than a single test.
@@ -226,6 +229,7 @@ pub fn js_declaration<'a>(
         callee_text
     };
     Some(JsDeclaration {
+        wrapper: own_import.then(|| written.to_string()),
         callee: callee_text,
         suite,
         kind,
@@ -481,11 +485,14 @@ fn js_root_aliases(root: Node<'_>, source: &str) -> std::collections::BTreeMap<S
                         )
                     {
                         let name = node_text(name, source).trim();
-                        if DECLARATION_ROOTS.contains(&name) {
-                            out.insert(
-                                node_text(alias, source).trim().to_string(),
-                                name.to_string(),
-                            );
+                        let alias = node_text(alias, source).trim();
+                        // Playwright's setup and teardown projects (`import
+                        // { test as setup }`) prepare a run; they are not
+                        // tests and need no assertion.
+                        let lower = alias.to_ascii_lowercase();
+                        let prepares = lower.contains("setup") || lower.contains("teardown");
+                        if DECLARATION_ROOTS.contains(&name) && !prepares {
+                            out.insert(alias.to_string(), name.to_string());
                         }
                         continue;
                     }

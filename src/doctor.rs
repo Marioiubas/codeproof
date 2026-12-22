@@ -237,8 +237,20 @@ pub fn grammar_smoke_test() -> DoctorCheck {
     }
 }
 
+/// Asks a tool for its version from outside the repository: there, a
+/// `rust-toolchain.toml`, a `pytest/` package or a `.mvn/` directory would
+/// choose the program that answers (1.0.0-rc.2 audit).
 fn check_binary(bin: &str, args: &[&str]) -> DoctorCheck {
-    match Command::new(bin).args(args).output() {
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    if let Some(top) = std::env::current_dir()
+        .ok()
+        .as_deref()
+        .and_then(|d| d.ancestors().last())
+    {
+        cmd.current_dir(top);
+    }
+    match cmd.output() {
         Ok(out) if out.status.success() => {
             let line = String::from_utf8_lossy(&out.stdout)
                 .lines()

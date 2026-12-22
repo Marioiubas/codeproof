@@ -52,8 +52,23 @@ const MAX_SUBMODULE_DEPTH: usize = 16;
 /// cannot be listed or a name cannot be passed on (invalid UTF-8 on
 /// Windows), the command is made to fail rather than run unprotected.
 pub fn hardened_git(root: &Path) -> Command {
-    let mut cmd = base_command(root);
-    let Some(names) = configured_filter_drivers(root) else {
+    hardened(root, None)
+}
+
+/// [`hardened_git`] inside the submodule at `dir`. Git asks who owns a
+/// submodule only when it is started there itself, not when the superproject
+/// looks into it, so a CI job lists just the superproject in
+/// `safe.directory`. `dir` is trusted as far as its superproject is: its
+/// configuration is disarmed in the same way.
+pub fn hardened_git_in_submodule(dir: &Path) -> Command {
+    hardened(dir, dir.canonicalize().ok().as_deref())
+}
+
+fn hardened(root: &Path, owned: Option<&Path>) -> Command {
+    let mut cmd = base_command(root, owned);
+    // Listed with the same ownership exception, or the drivers of a
+    // submodule git then reads would be missed.
+    let Some(names) = configured_filter_drivers(root, owned) else {
         // git refuses to start: "bogus count in GIT_CONFIG_COUNT".
         cmd.env("GIT_CONFIG_COUNT", "filter-drivers-unknown");
         return cmd;
@@ -103,7 +118,7 @@ fn exact_os_string(bytes: &[u8]) -> Option<OsString> {
     }
 }
 
-fn base_command(root: &Path) -> Command {
+fn base_command(root: &Path, owned: Option<&Path>) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(root);
     for var in [
@@ -124,11 +139,28 @@ fn base_command(root: &Path) -> Command {
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_NO_LAZY_FETCH", "1");
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Unlike `protocol.allow`, a repository's own `protocol.ext.allow`
+        // cannot override this list; no protocol is called "none".
+        .env("GIT_ALLOW_PROTOCOL", "none");
     for o in BASE_OVERRIDES {
         cmd.arg("-c").arg(o);
     }
+    if let Some(dir) = owned {
+        let mut o = OsString::from("safe.directory=");
+        o.push(git_path(dir));
+        cmd.arg("-c").arg(o);
+    }
     cmd
+}
+
+/// `dir` as git spells it: without Windows' verbatim prefix, with `/`.
+fn git_path(dir: &Path) -> OsString {
+    if cfg!(windows) {
+        let s = dir.to_string_lossy().replace('\\', "/");
+        return s.strip_prefix("//?/").unwrap_or(&s).into();
+    }
+    dir.as_os_str().to_os_string()
 }
 
 /// Lists every filter driver name configured in any scope visible from
@@ -136,10 +168,10 @@ fn base_command(root: &Path) -> Command {
 ///
 /// `git config` only reads configuration; it never runs filters, hooks or
 /// fsmonitor, so it is safe to call before the overrides exist.
-fn configured_filter_drivers(root: &Path) -> Option<Vec<OsString>> {
+fn configured_filter_drivers(root: &Path, owned: Option<&Path>) -> Option<Vec<OsString>> {
     // Every name, matched here: git's own regular expressions follow the
     // locale, and `.` need not match a byte that is not valid UTF-8.
-    let out = base_command(root)
+    let out = base_command(root, owned)
         .args(["config", "-z", "--includes", "--name-only", "--list"])
         .output()
         .ok()?;
@@ -165,13 +197,26 @@ fn configured_filter_drivers(root: &Path) -> Option<Vec<OsString>> {
 /// The submodules under `root` (paths relative to it, as git prints them)
 /// whose work tree has uncommitted changes, including untracked files and
 /// changes in nested submodules. Each is read through its own
-/// [`hardened_git`]. A submodule that cannot be read counts as changed.
+/// [`hardened_git_in_submodule`]. A submodule that cannot be read counts as
+/// changed.
 pub fn dirty_submodules(root: &Path) -> Result<Vec<String>> {
-    dirty_submodules_at(root, 0)
+    dirty_submodules_at(root, hardened_git(root), true, 0)
 }
 
-fn dirty_submodules_at(root: &Path, depth: usize) -> Result<Vec<String>> {
-    let out = hardened_git(root)
+/// [`dirty_submodules`], where only an edit to a file the submodule tracks
+/// counts: build output left in it does not.
+pub fn edited_submodules(root: &Path) -> Result<Vec<String>> {
+    dirty_submodules_at(root, hardened_git(root), false, 0)
+}
+
+/// `git` is a command that runs in `root`.
+fn dirty_submodules_at(
+    root: &Path,
+    mut git: Command,
+    untracked: bool,
+    depth: usize,
+) -> Result<Vec<String>> {
+    let out = git
         .args(["ls-files", "--stage", "-z"])
         .output()
         .context("Failed to invoke `git ls-files --stage`")?;
@@ -196,7 +241,9 @@ fn dirty_submodules_at(root: &Path, depth: usize) -> Result<Vec<String>> {
         let changed = match dir {
             // Not checked out: there is no work tree to differ.
             Some(d) if std::fs::symlink_metadata(d.join(".git")).is_err() => false,
-            Some(d) => depth >= MAX_SUBMODULE_DEPTH || submodule_is_dirty(root, &d, depth),
+            Some(d) => {
+                depth >= MAX_SUBMODULE_DEPTH || submodule_is_dirty(root, &d, untracked, depth)
+            }
             None => true,
         };
         if changed {
@@ -238,10 +285,16 @@ pub fn tracked_but_ignored(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
+/// Whether the submodule at `dir`, a directory in the work tree at `root`,
+/// has uncommitted changes, untracked files included.
+pub fn submodule_has_edits(root: &Path, dir: &Path) -> bool {
+    submodule_is_dirty(root, dir, true, 0)
+}
+
+fn submodule_is_dirty(root: &Path, dir: &Path, untracked: bool, depth: usize) -> bool {
     // A broken `.git` in the submodule must not make git walk up and answer
     // for the superproject instead.
-    let top = hardened_git(dir)
+    let top = hardened_git_in_submodule(dir)
         .args(["rev-parse", "--show-toplevel"])
         .output();
     let own = top.is_ok_and(|o| {
@@ -253,17 +306,21 @@ fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
     if !own || root.canonicalize().ok() == dir.canonicalize().ok() {
         return true;
     }
-    let status = hardened_git(dir)
-        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
-        .output();
+    let mut status = hardened_git_in_submodule(dir);
+    status.args(["status", "--porcelain", IGNORE_SUBMODULE_TREES]);
+    if !untracked {
+        status.arg("--untracked-files=no");
+    }
+    let status = status.output();
     if !status.is_ok_and(|o| o.status.success() && o.stdout.is_empty()) {
         return true;
     }
-    dirty_submodules_at(dir, depth + 1).map_or(true, |d| !d.is_empty())
+    dirty_submodules_at(dir, hardened_git_in_submodule(dir), untracked, depth + 1)
+        .map_or(true, |d| !d.is_empty())
 }
 
-/// Whether the work tree at `root` has uncommitted changes, submodules
-/// included. `None` when git could not say.
+/// Whether the work tree containing `root` has uncommitted changes,
+/// submodules included. `None` when git could not say.
 pub fn is_dirty(root: &Path) -> Option<bool> {
     let output = hardened_git(root)
         .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
@@ -275,7 +332,19 @@ pub fn is_dirty(root: &Path) -> Option<bool> {
     if !output.stdout.is_empty() {
         return Some(true);
     }
-    dirty_submodules(root).ok().map(|d| !d.is_empty())
+    // `git status` answered for the whole work tree; the submodules must be
+    // those of the whole work tree too, not only the ones below `root`.
+    let top = hardened_git(root)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let mut top = top.stdout;
+    while matches!(top.last(), Some(b'\n' | b'\r')) {
+        top.pop();
+    }
+    let top = PathBuf::from(exact_os_string(&top)?);
+    dirty_submodules(&top).ok().map(|d| !d.is_empty())
 }
 
 /// Resolves a user- or agent-supplied ref to a full commit id.

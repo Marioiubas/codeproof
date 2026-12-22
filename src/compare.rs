@@ -42,7 +42,18 @@ pub struct ReportDiff {
 /// A gate's message with its measured values left out, so `score 71.0% is
 /// below 80%` and `score 70.0% is below 80%` are one gate, not a new one.
 /// Digits inside a name (`REQ-2`, `a1.py`) are part of the name.
+/// A contract's gate quotes what the command printed, which may hold a time
+/// or a process id, so it is known by the contract and its outcome alone.
 fn gate_key(message: &str) -> String {
+    let message = match message.strip_prefix("Behavioral contract `") {
+        Some(rest) => {
+            let outcome = rest
+                .find("` (")
+                .and_then(|name| rest[name..].find(": ").map(|end| name + end));
+            &message[..outcome.map_or(message.len(), |end| end + message.len() - rest.len())]
+        }
+        None => message,
+    };
     message
         .split_whitespace()
         .map(|w| {

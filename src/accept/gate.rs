@@ -182,7 +182,7 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
                     sha256_hex(target.to_string_lossy().as_bytes())
                 )
             }
-            Ok(m) if m.is_dir() => format!("gitlink:{}", submodule_head(&full)?),
+            Ok(m) if m.is_dir() => format!("gitlink:{}", submodule_commit(root, p)?),
             Ok(_) => {
                 let bytes = std::fs::read(&full)
                     .with_context(|| format!("Failed to read {}", full.display()))?;
@@ -197,29 +197,91 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
     ))
 }
 
-/// The checked-out commit of the submodule at `dir`. A changed path that is
-/// a directory but not a submodule's work tree cannot be bound to content,
-/// so it is an error rather than a constant.
-fn submodule_head(dir: &Path) -> Result<String> {
-    let top = repo_toplevel(dir)?;
+/// The commit that stands for the content of the submodule at `path`: the
+/// one checked out, or the one the index records when it is not checked out
+/// (`actions/checkout` leaves submodules out by default). A commit says
+/// nothing about uncommitted edits, so a submodule that has any is an error,
+/// and so is a directory that is no submodule.
+fn submodule_commit(root: &Path, path: &str) -> Result<String> {
+    let dir = &root.join(path);
+    if std::fs::symlink_metadata(dir.join(".git")).is_err() {
+        let empty = std::fs::read_dir(dir)
+            .with_context(|| format!("Failed to read {}", dir.display()))?
+            .next()
+            .is_none();
+        let recorded = index_gitlink(root, path)?;
+        return match recorded {
+            Some(commit) if empty => Ok(commit),
+            Some(_) => anyhow::bail!(
+                "submodule {} is not checked out, yet the directory has files in it; an approval cannot cover them",
+                dir.display()
+            ),
+            None => anyhow::bail!(
+                "changed path {} is a directory that is not a submodule; it cannot be bound to content",
+                dir.display()
+            ),
+        };
+    }
+    let git = |args: &[&str]| {
+        crate::git::hardened_git_in_submodule(dir)
+            .args(args)
+            .output()
+    };
+    let top = git(&["rev-parse", "--show-toplevel"])
+        .context("failed to run git rev-parse --show-toplevel in a submodule")?;
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim_end_matches(['\n', '\r']));
     let same = |a: &Path, b: &Path| match (a.canonical(), b.canonical()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
     if !same(&top, dir) {
         anyhow::bail!(
-            "changed path {} is a directory that is not a submodule; it cannot be bound to content",
+            "changed path {} is not the work tree of a submodule git can read; it cannot be bound to content",
             dir.display()
         );
     }
-    let o = crate::git::hardened_git(dir)
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()
+    if crate::git::submodule_has_edits(root, dir) {
+        anyhow::bail!(
+            "submodule {} has uncommitted changes, which an approval cannot cover; commit or remove them",
+            dir.display()
+        );
+    }
+    let o = git(&["rev-parse", "--verify", "HEAD"])
         .context("failed to run git rev-parse HEAD in a submodule")?;
     if !o.status.success() {
         anyhow::bail!("submodule {} has no checked-out commit", dir.display());
     }
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// The commit the index of the repository at `root` records for the
+/// submodule at `path`, if it is one.
+fn index_gitlink(root: &Path, path: &str) -> Result<Option<String>> {
+    let o = crate::git::hardened_git(root)
+        .args([
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            path,
+        ])
+        .output()
+        .context("failed to run git ls-files --stage")?;
+    if !o.status.success() {
+        anyhow::bail!(
+            "git ls-files --stage failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    let out = String::from_utf8_lossy(&o.stdout);
+    Ok(out.split('\0').find_map(|e| {
+        let (meta, name) = e.split_once('\t')?;
+        let mut meta = meta.split(' ');
+        (name == path && meta.next() == Some("160000"))
+            .then(|| meta.next().map(String::from))
+            .flatten()
+    }))
 }
 
 /// The top level of the git work tree containing `dir`.
@@ -248,6 +310,10 @@ pub struct GateOptions {
     /// Where `changed_paths` came from: `diff:<base>` when the gate computed
     /// them from git, `list` when a caller supplied them (the default).
     pub changed_paths_from: Option<String>,
+    /// Those of `changed_paths` that are, or were, submodules
+    /// ([`changed_submodules_since`]). A directory at a changed path is
+    /// taken for one in any case.
+    pub changed_submodules: Vec<String>,
     /// Repository-relative path of the policy file, so editing it counts as
     /// a protected change.
     pub policy_repo_path: Option<String>,
@@ -413,6 +479,7 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
             opts.policy_repo_path.as_deref(),
             opts.repo_root.as_deref(),
             changed,
+            &opts.changed_submodules,
         )?;
         if !hits.is_empty() {
             p.protected_changes = hits.clone();
@@ -438,18 +505,24 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
 /// protects, as the change names them.
 ///
 /// Git reports a submodule as one changed path that stands for everything
-/// below it, so a directory is protected when some path inside it could
-/// match a pattern: `golden/**` protects the submodule `golden`, and
-/// `*.lock` (which matches at any depth) protects every submodule.
+/// below it, so one is protected when some path inside it could match a
+/// pattern: `golden/**` protects the submodule `golden`, and `*.lock` (which
+/// matches at any depth) protects every submodule. `submodules` names the
+/// changed paths that are or were submodules, so that one the change
+/// removed or replaced by a link is still seen as such.
 pub fn protected_hits(
     protect: &[String],
     policy_repo_path: Option<&str>,
     repo_root: Option<&Path>,
     changed: &[String],
+    submodules: &[String],
 ) -> Result<Vec<String>> {
     let mut set = GlobSetBuilder::new();
+    let mut globs = Vec::new();
     for pat in protect {
-        set.add(Glob::new(pat).with_context(|| format!("invalid [protect] glob `{pat}`"))?);
+        let glob = Glob::new(pat).with_context(|| format!("invalid [protect] glob `{pat}`"))?;
+        set.add(glob.clone());
+        globs.push(glob);
     }
     let set = set.build()?;
     // The text every match of a pattern starts with.
@@ -465,20 +538,46 @@ pub fn protected_hits(
         let c = c.trim_start_matches("./").to_string();
         let slash = normalise(&c);
         let below = format!("{slash}/");
-        let is_dir = repo_root
-            .is_some_and(|r| std::fs::symlink_metadata(r.join(&c)).is_ok_and(|m| m.is_dir()));
+        let whole_tree = submodules.iter().any(|s| s.trim_start_matches("./") == c)
+            || repo_root
+                .is_some_and(|r| std::fs::symlink_metadata(r.join(&c)).is_ok_and(|m| m.is_dir()));
         if set.is_match(&c)
             || set.is_match(&slash)
             || policy_path.as_deref() == Some(slash.as_str())
-            // The protected files lie below `c`. No file can be there, so
-            // this holds for a submodule that was removed as well.
+            // The protected files lie below `c`, whatever `c` is.
             || prefixes.iter().any(|p| p.starts_with(&below))
-            || (is_dir && prefixes.iter().any(|p| below.starts_with(p.as_str())))
+            || (whole_tree && globs.iter().any(|g| can_match_below(g, &below)))
         {
             hits.push(c);
         }
     }
     Ok(hits)
+}
+
+/// Whether `glob` matches some path that starts with `prefix`. When that
+/// cannot be worked out the answer is yes: the path counts as protected.
+fn can_match_below(glob: &Glob, prefix: &str) -> bool {
+    use regex_automata::{Anchored, Input, hybrid::dfa::DFA, nfa::thompson, util::syntax};
+    let walk = || -> Option<bool> {
+        let dfa = DFA::builder()
+            // As globset compiles its patterns.
+            .syntax(syntax::Config::new().utf8(false).dot_matches_new_line(true))
+            .thompson(thompson::Config::new().utf8(false))
+            .build(glob.regex())
+            .ok()?;
+        let mut cache = dfa.create_cache();
+        let start = Input::new("").anchored(Anchored::Yes);
+        let mut state = dfa.start_state_forward(&mut cache, &start).ok()?;
+        for b in prefix.bytes() {
+            state = dfa.next_state(&mut cache, state, b).ok()?;
+            // A dead state has no match ahead of it, whatever follows.
+            if state.is_dead() {
+                return Some(false);
+            }
+        }
+        Some(true)
+    };
+    walk().unwrap_or(true)
 }
 
 fn approval_status(
@@ -878,7 +977,7 @@ fn tracked_edits(root: &Path, report: &Path) -> Vec<String> {
         }
         out.push(path);
     }
-    match crate::git::dirty_submodules(root) {
+    match crate::git::edited_submodules(root) {
         Ok(subs) => out.extend(subs),
         Err(_) => out.push("(submodules could not be read)".into()),
     }
@@ -938,6 +1037,45 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
         }
     }
     out.extend(crate::git::dirty_submodules(root)?);
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// The paths changed since `base_ref` that are a submodule now or were one
+/// in `base_ref`, relative to the repository's top level.
+pub fn changed_submodules_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
+    let top = repo_toplevel(root)?;
+    let base = crate::git::resolve_commit(&top, base_ref)?;
+    let o = crate::git::hardened_git(&top)
+        .args([
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            crate::git::IGNORE_SUBMODULE_TREES,
+            base.as_str(),
+            "--",
+        ])
+        .output()
+        .context("failed to run git diff --raw")?;
+    if !o.status.success() {
+        anyhow::bail!(
+            "git diff --raw failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    let raw = String::from_utf8_lossy(&o.stdout);
+    let mut out = Vec::new();
+    // `:<old mode> <new mode> <old id> <new id> <status>` NUL `<path>` NUL
+    let mut fields = raw.split('\0');
+    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+        let mut modes = meta.trim_start_matches(':').split(' ');
+        if modes.next() == Some("160000") || modes.next() == Some("160000") {
+            out.push(path.to_string());
+        }
+    }
+    out.extend(crate::git::dirty_submodules(&top)?);
     out.sort();
     out.dedup();
     Ok(out)

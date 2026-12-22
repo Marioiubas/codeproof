@@ -124,6 +124,10 @@ pub struct FileHelpers {
     /// throws, so catching the exception does not save the test. Per file.
     #[serde(default)]
     pub records_failures: bool,
+    /// JavaScript: the file's runner goes on after `t.skip()` (node:test,
+    /// tape, tap, AVA), where Vitest's throws. Per file.
+    #[serde(default)]
+    pub skip_returns: bool,
 }
 
 impl FileHelpers {
@@ -1474,7 +1478,7 @@ pub fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> 
         if !library {
             continue;
         }
-        for n in names.trim_matches(|c| c == '(' || c == ')').split(',') {
+        for n in import_list(names).split(',') {
             let (name, local) = match n.trim().split_once(" as ") {
                 Some((name, local)) => (name.trim(), local.trim()),
                 None => (n.trim(), n.trim()),
@@ -1485,6 +1489,20 @@ pub fn python_testing_imports(root: Node<'_>, source: &str) -> BTreeSet<String> 
         }
     }
     out
+}
+
+/// The names of a Python import, without parentheses and the comments that
+/// may follow each line.
+fn import_list(names: &str) -> String {
+    let names: String = names
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join(" ");
+    names
+        .trim()
+        .trim_matches(|c| c == '(' || c == ')')
+        .to_string()
 }
 
 /// Names a Python file binds to standard-library modules or their members
@@ -1518,7 +1536,7 @@ fn python_stdlib_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
                 if !is_python_stdlib(module.trim().split('.').next().unwrap_or("")) {
                     continue;
                 }
-                for n in names.trim_matches(|c| c == '(' || c == ')').split(',') {
+                for n in import_list(names).split(',') {
                     let n = n.trim();
                     let local = n.split_once(" as ").map_or(n, |(_, l)| l).trim();
                     if !local.is_empty() && local != "*" {
@@ -1592,7 +1610,12 @@ fn js_function_body(v: Node<'_>) -> Option<Node<'_>> {
 /// and function or arrow expressions bound to a variable) whose body
 /// asserts, and what each calls.
 pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
-    let mut h = FileHelpers::default();
+    let mut h = FileHelpers {
+        skip_returns: ["node:test", "tape", "blue-tape", "tap", "libtap", "ava"]
+            .iter()
+            .any(|m| source.contains(&format!("'{m}'")) || source.contains(&format!("\"{m}\""))),
+        ..FileHelpers::default()
+    };
     // The named functions, in the order they are recorded.
     let mut found: Vec<(String, Node<'_>)> = Vec::new();
     let mut stack = vec![root];

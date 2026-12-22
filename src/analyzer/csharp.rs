@@ -441,7 +441,11 @@ fn production_method<'t>(
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers {
-        records_failures: source.contains("NUnit.Framework"),
+        // The `using` may be global, in another file; `[Test]` and
+        // `[TestCase]` without one are NUnit's or TUnit's.
+        records_failures: source.contains("NUnit.Framework")
+            || (["[Test]", "[TestCase("].iter().any(|a| source.contains(a))
+                && !source.contains("TUnit")),
         ..FileHelpers::default()
     };
     let memo = ChainMemo::default();

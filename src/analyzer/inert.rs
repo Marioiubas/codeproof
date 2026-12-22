@@ -11,20 +11,23 @@
 //!   call that ends the test as skipped or passed, in the same block;
 //! - under a condition written as the literal `false`, or in a loop over an
 //!   empty literal;
-//! - in a `try` whose handler catches assertion failures and neither
-//!   rethrows, fails, asserts nor skips (`contextlib.suppress`, a dropped
-//!   `catch_unwind` or `runCatching`, and `.catch(() => {})` likewise);
+//! - in a `try` whose handler catches assertion failures and drops them:
+//!   it does not rethrow, fail, assert or skip, does nothing with the error
+//!   but log it, and leaves no result behind (`contextlib.suppress`, a
+//!   dropped `catch_unwind` or `runCatching`, and `.catch(() => {})`
+//!   likewise);
 //! - in a function or closure declared in the test and never named again.
 //!
-//! Anything undecided keeps its credit: a handler that hands the error on,
-//! a closure passed somewhere, a condition that is not a literal.
+//! Anything undecided keeps its credit: a handler that stores the error,
+//! passes it on or returns a value to a caller, a closure passed somewhere, a
+//! condition that is not a literal, a statement the build may leave out.
 
 use super::decl::{encloses, outermost};
 use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
 use crate::walk::preorder_with;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 type Span = (usize, usize);
@@ -239,7 +242,9 @@ impl Reader<'_, '_> {
     /// error handed to a callback.
     fn reports_failure(&self, n: Node<'_>) -> bool {
         match n.kind() {
-            "throw_statement" | "throw_expression" | "raise_statement" | "assert_statement" => {
+            "throw_statement" | "throw_expression" | "raise_statement" | "assert_statement"
+            // Ruby: the test cannot end before the assertion holds.
+            | "retry" => {
                 return true;
             }
             // Ruby's bare `raise`, `skip` and `flunk`.
@@ -285,6 +290,65 @@ impl Reader<'_, '_> {
             .contains(&last.as_str())
             || lower == "t.error"
             || self.helpers.is_asserting_call(text)
+    }
+
+    /// A call that only writes its arguments out (`console.log(e)`,
+    /// `e.printStackTrace()`): an error given to it is still dropped.
+    fn is_log_call(&self, n: Node<'_>) -> bool {
+        let Some(f) = callee(n) else {
+            return false;
+        };
+        let text = tail(f, self.source).to_ascii_lowercase();
+        let (receiver, last) = text.rsplit_once(['.', ':']).unwrap_or(("", &text));
+        matches!(
+            last.trim_end_matches('!'),
+            "log"
+                | "print"
+                | "println"
+                | "printf"
+                | "print_exc"
+                | "printstacktrace"
+                | "puts"
+                | "pp"
+                | "write"
+                | "writeline"
+                | "debug"
+                | "info"
+                | "warn"
+                | "warning"
+                | "trace"
+                | "exception"
+        ) || (last == "error" && (receiver.contains("log") || receiver.ends_with("console")))
+    }
+
+    /// The name a handler gives the error it caught.
+    fn caught<'t>(&self, handler: Node<'t>) -> Option<Node<'t>> {
+        let named_kind = |n: Node<'t>, kind: &str| named(n).into_iter().find(|c| c.kind() == kind);
+        let name = match self.family {
+            Family::JavaScript => handler.child_by_field_name("parameter").or_else(|| {
+                let params = handler.child_by_field_name("parameters")?;
+                let first = params.named_child(0)?;
+                first.child_by_field_name("pattern").or(Some(first))
+            }),
+            Family::Python => named_kind(handler, "as_pattern")
+                .or_else(|| handler.child_by_field_name("value"))
+                .filter(|p| p.kind() == "as_pattern")
+                .and_then(|p| p.child_by_field_name("alias"))
+                .and_then(|a| a.named_child(0).or(Some(a))),
+            Family::Java => named_kind(handler, "catch_formal_parameter")
+                .and_then(|p| p.child_by_field_name("name")),
+            Family::Kotlin => named(handler)
+                .into_iter()
+                .find(|c| c.kind().ends_with("identifier")),
+            Family::CSharp => {
+                named_kind(handler, "catch_declaration").and_then(|d| d.child_by_field_name("name"))
+            }
+            Family::Ruby => handler
+                .child_by_field_name("variable")
+                .and_then(|v| v.named_child(0)),
+            _ => None,
+        };
+        name.filter(|n| n.child_count() == 0)
     }
 
     /// Whether a handler for these exception types receives a failed
@@ -359,15 +423,68 @@ struct Found<'t> {
     inert: Vec<Span>,
     /// Starts of the nodes that report a failure, in document order.
     reports: Vec<usize>,
-    /// Guarded code, and the handler that drops its failure if nothing in
-    /// the handler reports it.
-    guarded: Vec<(Span, Span)>,
+    guarded: Vec<Guarded<'t>>,
+    /// Uses of a name other than to log it, by the name.
+    uses: HashMap<&'t str, Vec<usize>>,
+    /// Where a handler names the error it caught, which is no use of it.
+    caught: HashSet<usize>,
+    /// Variables assigned, in document order.
+    assigned: Vec<(usize, &'t str)>,
+    /// Starts of `return`s in a function of the body's own that give their
+    /// caller a value.
+    results: Vec<usize>,
+    /// Starts of all `return`s.
+    returns: Vec<usize>,
     /// Functions and closures declared here: name, and their whole span.
     declared: Vec<(&'t str, Span)>,
     /// Leaves by text, so a name's uses are found.
     leaves: HashMap<&'t str, Vec<usize>>,
     /// Leaves that only discard a value (`_ = check`).
     discards: Vec<usize>,
+}
+
+/// Code whose failure a handler receives, and drops if nothing it does says
+/// otherwise.
+struct Guarded<'t> {
+    code: Span,
+    handler: Span,
+    /// The handler's name for the error.
+    error: Option<&'t str>,
+}
+
+impl Guarded<'_> {
+    /// True when the handler may let the failure count: undecided is yes.
+    fn may_report(&self, f: &Found<'_>) -> bool {
+        let (start, end) = self.handler;
+        // The first of `at` (in document order) inside the handler.
+        let inside = |at: &[usize]| {
+            let i = at.partition_point(|&p| p < start);
+            at.get(i).is_some_and(|&p| p < end)
+        };
+        let after = |at: &[usize]| at.last().is_some_and(|&p| p >= end);
+        if inside(&f.reports) || inside(&f.results) {
+            return true;
+        }
+        if self
+            .error
+            .and_then(|e| f.uses.get(e))
+            .is_some_and(|at| inside(at))
+        {
+            return true;
+        }
+        // Reaching the end is what fails this test, so an assertion that
+        // fails, and returns early, is what it expects.
+        if inside(&f.returns) && after(&f.reports) {
+            return true;
+        }
+        // `failed = true`, read once the `try` is over.
+        let i = f.assigned.partition_point(|&(p, _)| p < start);
+        f.assigned[i..]
+            .iter()
+            .take_while(|&&(p, _)| p < end)
+            .take(64)
+            .any(|(_, name)| f.uses.get(name).is_some_and(|at| after(at)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -379,12 +496,18 @@ struct At {
     decorated: bool,
     /// A statement of a block: its value is dropped.
     statement: bool,
+    /// In a call that only logs.
+    logged: bool,
+    /// In a function or closure declared in the body.
+    nested: bool,
 }
 
 impl Inert {
     /// Reads a test body (or, for JavaScript, the test's callback).
     pub(crate) fn of(body: Node<'_>, source: &str, family: Family, helpers: &FileHelpers) -> Self {
-        let context = (family == Family::JavaScript)
+        // `t.skip()` ends only the subtest, or nothing, under node:test,
+        // tape, tap and AVA.
+        let context = (family == Family::JavaScript && !helpers.skip_returns)
             .then(|| {
                 body.child_by_field_name("parameter").or_else(|| {
                     let params = body.child_by_field_name("parameters")?;
@@ -409,14 +532,17 @@ impl Inert {
             // nothing in it names it.
             decorated: true,
             statement: true,
+            logged: false,
+            nested: false,
         };
         preorder_with(body, top, |n, at: &At| {
             if n.child_count() == 0 {
                 if n.is_named() {
-                    f.leaves
-                        .entry(node_text(n, source))
-                        .or_default()
-                        .push(n.start_byte());
+                    let name = node_text(n, source);
+                    f.leaves.entry(name).or_default().push(n.start_byte());
+                    if !at.logged && !f.caught.contains(&n.start_byte()) {
+                        f.uses.entry(name).or_default().push(n.start_byte());
+                    }
                 }
                 if r.reports_failure(n) {
                     f.reports.push(n.start_byte());
@@ -440,23 +566,28 @@ impl Inert {
                 ) || (at.in_class && kind == "block"),
                 decorated: kind == "decorated_definition",
                 statement: is_block(kind) || (at.statement && kind == "expression_statement"),
+                logged: at.logged || r.is_log_call(n),
+                nested: at.nested
+                    || (n.id() != body.id() && (is_closure(n, source) || is_function(kind))),
             })
         });
+        let dropped: Vec<Span> = f
+            .guarded
+            .iter()
+            .filter(|g| !g.may_report(&f))
+            .map(|g| g.code)
+            .collect();
         let Found {
             mut inert,
-            reports,
-            guarded,
             declared,
             leaves,
             discards,
+            ..
         } = f;
-        for (code, (start, end)) in guarded {
-            let i = reports.partition_point(|&p| p < start);
-            if reports.get(i).is_none_or(|&p| p >= end) {
-                inert.push(code);
-            }
-        }
-        for (name, whole) in declared {
+        inert.extend(dropped);
+        // `for name, case in locals().items()`: Python finds them by name.
+        let reflected = family == Family::Python && leaves.contains_key("locals");
+        for (name, whole) in declared.into_iter().filter(|_| !reflected) {
             // Its own declaration, and a call to itself, are not uses.
             let used = leaves.get(name).is_some_and(|at| {
                 at.iter()
@@ -489,7 +620,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     let source = r.source;
     let kind = n.kind();
     if is_block(kind) {
-        let mut ended = false;
+        let (mut ended, mut attributed) = (false, false);
         for c in named(n) {
             if ended && !is_declaration(c.kind()) {
                 f.inert.push(span(c));
@@ -497,7 +628,9 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                 // A `goto` may enter here.
                 ended = false;
             }
-            ended = ended || r.ends_block(c);
+            // `#[cfg(miri)] return;`: the build decides whether it is there.
+            ended = ended || (!attributed && r.ends_block(c));
+            attributed = c.kind() == "attribute_item";
         }
     }
     if IFS.contains(&kind) && n.is_named() {
@@ -511,6 +644,12 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
         }
     }
     match kind {
+        "return_statement" | "return" | "jump_expression" | "return_expression" => {
+            f.returns.push(n.start_byte());
+            if at.nested && n.named_child_count() > 0 {
+                f.results.push(n.start_byte());
+            }
+        }
         "while_statement" | "while_expression" => {
             if let (Some(c), Some(b)) = (
                 n.child_by_field_name("condition"),
@@ -580,7 +719,13 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             }
         }
         "call_expression" => {
-            if at.statement && r.family == Family::Rust && is_catch_unwind(n, source) {
+            // Without a `;` it is the block's value, which someone may use.
+            if at.statement
+                && r.family == Family::Rust
+                && is_catch_unwind(n, source)
+                && n.parent()
+                    .is_some_and(|p| p.kind() == "expression_statement")
+            {
                 f.inert.push(span(n));
             }
             if at.statement
@@ -605,7 +750,7 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
                         if let Some(handler) = args.named_child(0)
                             && matches!(handler.kind(), "arrow_function" | "function_expression")
                         {
-                            f.guarded.push((span(object), span(handler)));
+                            guard(span(object), handler, r, f);
                         }
                     }
                     "forEach" | "map" if short(object, source) == "[]" => {
@@ -632,14 +777,48 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
         }
         _ => {}
     }
+    if kind.starts_with("assignment")
+        && let Some(l) = n
+            .child_by_field_name("left")
+            .or_else(|| n.named_child(0))
+            .map(unwrap_list)
+            .filter(|l| l.child_count() == 0)
+    {
+        f.assigned.push((n.start_byte(), node_text(l, source)));
+    }
     if let Some(name) = declares_function(n, at, r) {
         f.declared.push((name, span(n)));
     }
 }
 
+/// Notes that a failure in `code` ends up in `handler`.
+fn guard<'t>(code: Span, handler: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t>) {
+    let error = r.caught(handler);
+    f.caught.extend(error.map(|e| e.start_byte()));
+    // Kotlin's `try` is an expression: `false` at the end of the handler is
+    // what the reader of its value sees.
+    if r.family == Family::Kotlin
+        && let Some(last) = named(handler).last().map(|l| {
+            named(*l)
+                .last()
+                .copied()
+                .filter(|_| l.child_count() > 0)
+                .unwrap_or(*l)
+        })
+        && matches!(short(last, r.source), "true" | "false" | "null")
+    {
+        f.results.push(last.start_byte());
+    }
+    f.guarded.push(Guarded {
+        code,
+        handler: span(handler),
+        error: error.map(|e| node_text(e, r.source)),
+    });
+}
+
 /// The parts of a `try`: its code, and the first handler that receives a
 /// failed assertion.
-fn guarded_try(n: Node<'_>, r: &Reader<'_, '_>, f: &mut Found<'_>) {
+fn guarded_try<'t>(n: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t>) {
     let parts = named(n);
     let handler = parts.iter().find(|c| {
         matches!(
@@ -652,9 +831,8 @@ fn guarded_try(n: Node<'_>, r: &Reader<'_, '_>, f: &mut Found<'_>) {
     let Some(handler) = handler else {
         return;
     };
-    let handled = span(*handler);
     match n.child_by_field_name("body") {
-        Some(body) => f.guarded.push((span(body), handled)),
+        Some(body) => guard(span(body), *handler, r, f),
         // Ruby and Kotlin: whatever comes before the first handler.
         None => {
             for c in parts.iter().take_while(|c| {
@@ -663,10 +841,25 @@ fn guarded_try(n: Node<'_>, r: &Reader<'_, '_>, f: &mut Found<'_>) {
                     "rescue" | "ensure" | "else" | "catch_block" | "finally_block"
                 )
             }) {
-                f.guarded.push((span(*c), handled));
+                guard(span(*c), *handler, r, f);
             }
         }
     }
+}
+
+/// A named function's declaration, in any grammar.
+fn is_function(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_definition"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "function_item"
+            | "local_function_statement"
+            | "method_declaration"
+            | "method_definition"
+            | "method"
+    )
 }
 
 fn is_catch_unwind(n: Node<'_>, source: &str) -> bool {

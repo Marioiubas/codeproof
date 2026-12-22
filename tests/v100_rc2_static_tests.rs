@@ -602,3 +602,245 @@ fn s11_a_length_compared_with_zero_is_a_tautology() {
         );
     }
 }
+
+// ---------------------------------------------------------------------
+// The review of these fixes: undecided is not proof that nothing is checked.
+// ---------------------------------------------------------------------
+
+// @req(CP-70)
+#[test]
+fn review_a_handler_that_hands_the_error_on_does_not_drop_it() {
+    oracles(
+        "tests/a.test.ts",
+        Language::TypeScript,
+        "import { add, on } from '../src/calc';\nit('a', async () => { BODY });\n",
+        &[
+            "try { expect(add(1, 2)).toBe(3); } catch (e) { console.error('x', e); }",
+            "try { expect(add(1, 2)).toBe(3); } catch (e) { return; }",
+            "let n = 0; try { expect(add(1, 2)).toBe(3); } catch (e) { n = 1; }",
+            "await run().then(() => { expect(add(1, 2)).toBe(3); }).catch((e) => { logger.warn(e); });",
+        ],
+        &[
+            "let err; try { expect(add(1, 2)).toBe(3); } catch (e) { err = e; } if (err) throw err;",
+            "let bad = false; try { expect(add(1, 2)).toBe(3); } catch (e) { bad = true; } if (bad) throw new Error('x');",
+            "await new Promise((res, rej) => on(() => { try { expect(add(1, 2)).toBe(3); res(); } catch (err) { rej(err); } }));",
+            "await new Promise((res, finish) => run().then(() => { expect(add(1, 2)).toBe(3); }).catch((e) => finish(e)));",
+            "await poll(() => { try { expect(add(1, 2)).toBe(3); return true; } catch (e) { return false; } });",
+        ],
+    );
+    oracles(
+        "tests/test_a.py",
+        Language::Python,
+        "from src.calc import add\n\ndef test_a():\n    BODY\n",
+        &["try:\n        assert add(1, 2) == 3\n    except Exception as e:\n        print(e)"],
+        &[
+            "errors = []\n    try:\n        assert add(1, 2) == 3\n    except Exception as e:\n        errors.append(e)\n    if errors:\n        raise errors[0]",
+            "failed = False\n    try:\n        assert add(1, 2) == 3\n    except AssertionError:\n        failed = True\n    if failed:\n        raise RuntimeError('x')",
+            "try:\n        assert add(1, 2) == 3\n    except Exception as e:\n        future.set_exception(e)",
+            // The test expects `add` to fail, and fails by itself if not.
+            "try:\n        assert add(1, 2) == 4\n    except AssertionError:\n        return\n    raise RuntimeError('did not fail')",
+            // Called through `locals()`.
+            "def case_a():\n        assert add(1, 2) == 3\n    for name, case in list(locals().items()):\n        case()",
+        ],
+    );
+    oracles(
+        "src/test/java/ATest.java",
+        Language::Java,
+        "class ATest {\n  @Test void a() { BODY }\n}\n",
+        &["try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { t.printStackTrace(); }"],
+        &[
+            "Throwable[] err = new Throwable[1]; try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { err[0] = t; }",
+            "pool.submit(() -> { try { assertEquals(3, Calc.add(1, 2)); } catch (Throwable t) { done.completeExceptionally(t); } });",
+            "waitFor(() -> { try { assertEquals(3, Calc.add(1, 2)); return true; } catch (Throwable t) { return false; } });",
+        ],
+    );
+    oracles(
+        "src/test/kotlin/ATest.kt",
+        Language::Kotlin,
+        "class ATest {\n  @Test fun a() { BODY }\n}\n",
+        &["try { assertEquals(3, add(1, 2)) } catch (t: Throwable) { println(t) }"],
+        &[
+            "try { assertEquals(3, add(1, 2)) } catch (t: Throwable) { deferred.finish(t) }",
+            "waitFor { try { assertEquals(3, add(1, 2)); true } catch (t: Throwable) { false } }",
+        ],
+    );
+    oracles(
+        "tests/ATests.cs",
+        Language::CSharp,
+        "using Xunit;\npublic class ATests {\n  [Fact] public void A() { BODY }\n}\n",
+        &["try { Assert.Equal(3, Calc.Add(1, 2)); } catch (Exception e) { Console.WriteLine(e); }"],
+        &["try { Assert.Equal(3, Calc.Add(1, 2)); } catch (Exception e) { tcs.SetException(e); }"],
+    );
+    oracles(
+        "spec/a_spec.rb",
+        Language::Ruby,
+        "RSpec.describe Calc do\n  it 'a' do\n    BODY\n  end\nend\n",
+        &[],
+        &[
+            "begin\n      expect(add(1, 2)).to eq 3\n    rescue Exception => e\n      queue << e\n    end",
+            "begin\n      expect(add(1, 2)).to eq 3\n    rescue Exception\n      sleep 1\n      retry\n    end",
+        ],
+    );
+}
+
+// @req(CP-70)
+#[test]
+fn review_a_statement_the_build_may_drop_does_not_end_the_test() {
+    oracles(
+        "tests/a.rs",
+        Language::Rust,
+        "use calc::add;\n#[test]\nfn a() { BODY }\n",
+        &[
+            "return; assert_eq!(add(1, 2), 3);",
+            "std::panic::catch_unwind(|| { assert_eq!(add(1, 2), 3); });",
+            "let mut m = MockStore::new(); m.expect_save().times(0..).returning(|| 1); run(&m);",
+            "e.compile_fail(\"x\");",
+        ],
+        &[
+            "#[cfg(miri)] return; assert_eq!(add(1, 2), 3);",
+            "let r = retry(|| { std::panic::catch_unwind(|| { assert_eq!(add(1, 2), 3); }) }); r.unwrap();",
+            "let mut m = MockStore::new(); m.expect_save().times(1..).returning(|| 1); run(&m);",
+            "let t = trybuild::TestCases::new(); t.compile_fail(\"tests/ui/*.rs\");",
+        ],
+    );
+    // `t.skip()` ends a Vitest test, and nothing in these runners.
+    for (import, want) in [
+        ("import { test } from 'vitest';", 1),
+        ("import test from 'node:test';", 0),
+        ("const test = require('tape');", 0),
+        ("import test from \"ava\";", 0),
+    ] {
+        let src = format!(
+            "{import}\ntest('a', (t) => {{ t.skip('later'); expect(add(1, 2)).toBe(3); }});\n"
+        );
+        let a = one_test("tests/a.test.ts", Language::TypeScript, &src);
+        assert_eq!(count(&a, FindingKind::AssertionlessTest), want, "{src}");
+    }
+}
+
+// @req(CP-70)
+#[test]
+fn review_only_an_expectation_that_can_fail_is_an_oracle() {
+    oracles(
+        "calc_test.go",
+        Language::Go,
+        "package calc\nimport \"testing\"\nfunc TestA(t *testing.T) {\n\tBODY\n}\n",
+        &[
+            "m := NewMockStore(ctrl)\n\tm.EXPECT().Get(\"a\").\n\t\tMinTimes(0).MaxTimes(5)\n\tRun(m)",
+            "m := NewMockStore(t)\n\tm.EXPECT().Get(\"a\").Return(1).Maybe()\n\tRun(m)",
+            "m := &MockStore{}\n\tm.EXPECT().Get(\"a\").Return(1)\n\tRun(m)",
+        ],
+        &[
+            "m := NewMockStore(ctrl)\n\tm.EXPECT().Get(\"a\").\n\t\tMinTimes(1)\n\tRun(m)",
+            "m := NewMockStore(t)\n\tm.EXPECT().Get(\"a\").Return(1)\n\tRun(m)",
+            "m := &MockStore{}\n\tm.EXPECT().Get(\"a\").Return(1)\n\tRun(m)\n\tm.AssertExpectations(t)",
+        ],
+    );
+    // NUnit records a failed assertion although the exception is caught; its
+    // `using` may be a global one.
+    for (attribute, want) in [("Test", 0), ("Fact", 1)] {
+        let src = format!(
+            "public class ATests {{\n  [{attribute}] public void A() {{ try {{ Assert.That(Calc.Add(1, 2), Is.EqualTo(3)); }} catch (Exception) {{ Dump(); }} }}\n}}\n"
+        );
+        let a = one_test("tests/ATests.cs", Language::CSharp, &src);
+        assert_eq!(count(&a, FindingKind::AssertionlessTest), want, "{src}");
+    }
+    // Comments between imported names.
+    let src = "from numpy.testing import (\n    assert_equal,  # exact\n    assert_allclose,  # close\n)\n\ndef test_a():\n    assert_allclose(add(1, 2), 3)\n";
+    let a = one_test("tests/test_a.py", Language::Python, src);
+    assert_eq!(count(&a, FindingKind::AssertionlessTest), 0, "{a:#?}");
+}
+
+// @req(CP-70)
+#[test]
+fn review_setup_projects_and_own_test_functions() {
+    // Playwright: `setup(...)` prepares the run, it is no test.
+    let src = "import { test as setup } from '@playwright/test';\nsetup('log in', async ({ page }) => { await page.goto('/'); });\n";
+    let a = analyze_source("tests/auth.setup.ts", Language::TypeScript, src).unwrap();
+    assert!(a.tests.is_empty(), "{a:#?}");
+    // The project's own `test`, which does the comparing.
+    for (helper, want) in [("expect(f()).toMatchSnapshot();", 0), ("f();", 1)] {
+        let helper = format!(
+            "import {{ test as base, expect }} from 'vitest';\nexport function test(name, f) {{ base(name, () => {{ {helper} }}); }}\n"
+        );
+        let dir = repo(&[
+            ("src/parse.js", b"export function parse(x) { return [x]; }\n"),
+            ("tests/utils.js", helper.as_bytes()),
+            (
+                "tests/parse.test.js",
+                b"import { test } from './utils';\nimport { parse } from '../src/parse';\ntest('parses', () => parse('x'));\n",
+            ),
+        ]);
+        let found: usize = analyze_repo(dir.path())
+            .iter()
+            .filter(|a| a.path.ends_with("parse.test.js"))
+            .map(|a| count(a, FindingKind::AssertionlessTest))
+            .sum();
+        assert_eq!(found, want, "{helper}");
+    }
+}
+
+// @req(CP-70)
+#[test]
+fn review_a_marker_in_a_comment_is_no_lost_test() {
+    let kotlin = |middle: &str| {
+        format!(
+            "class ATest {{\n  @Test fun a() {{ assertEquals(3, add(1, 2)) }}\n{middle}\n  fun interface F<in T : @A Any> {{ fun x() }}\n}}\n"
+        )
+    };
+    for (middle, lost) in [
+        ("  // see @Test", None),
+        ("  /* not a @Test */", None),
+        ("  val s = \"@Test\"", None),
+        ("  @Test fun b() { val x = @@@ 3 }", Some("line 3")),
+    ] {
+        let src = kotlin(middle);
+        let a = analyze_source("src/test/kotlin/ATest.kt", Language::Kotlin, &src).unwrap();
+        let why = a.unanalyzed.clone().unwrap_or_default();
+        match lost {
+            None => assert_eq!(why, "", "{src}"),
+            Some(line) => assert!(why.contains(line), "{src}\n{why}"),
+        }
+    }
+    // One test, several annotations: read once, reported once.
+    let src = "class ATest {\n  @DisplayName(\"b\")\n  @Test\n  fun b() { assertEquals(3, add(1, 2)) }\n  fun interface F<in T : @A Any> { fun x() }\n}\n";
+    let a = analyze_source("src/test/kotlin/ATest.kt", Language::Kotlin, src).unwrap();
+    assert_eq!(a.unanalyzed, None, "{a:#?}");
+}
+
+// @req(CP-70)
+#[test]
+fn review_a_route_named_test_is_shipped_code() {
+    for (path, want) in [
+        ("test/helper.js", true),
+        ("packages/x/test/helper.js", true),
+        ("pages/test/index.tsx", false),
+        ("app/test/config.js", false),
+        ("src/routes/test/a.ts", false),
+        ("pages/test/index.test.tsx", true),
+    ] {
+        assert_eq!(Language::is_test_file(Path::new(path)), want, "{path}");
+    }
+}
+
+// @req(CP-70)
+#[cfg(unix)]
+#[test]
+fn review_a_link_to_a_file_the_scan_leaves_out_is_reported() {
+    let dir = repo(&[
+        ("tests/test_a.py", VACUOUS_PY),
+        ("local/test_b.py", VACUOUS_PY),
+        (".gitignore", b"local/\n"),
+    ]);
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    std::os::unix::fs::symlink("test_a.py", root.join("tests/test_read.py")).unwrap();
+    std::os::unix::fs::symlink("../local/test_b.py", root.join("tests/test_unread.py")).unwrap();
+    let incomplete: Vec<_> = analyze_repo(root)
+        .into_iter()
+        .filter(|a| a.unanalyzed.is_some())
+        .map(|a| a.path)
+        .collect();
+    assert_eq!(incomplete.len(), 1, "{incomplete:?}");
+    assert!(incomplete[0].ends_with("test_unread.py"), "{incomplete:?}");
+}

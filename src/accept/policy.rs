@@ -96,6 +96,13 @@ pub struct PolicyMeta {
     /// Family error rate for `multiplicity` (default 0.05).
     #[serde(default)]
     pub family_alpha: Option<f64>,
+    /// In a merged policy where a base layer set both `multiplicity` and
+    /// `require_all_checks_pass`: that layer's rules, the only ones that can
+    /// stand in for the correction of a check judged by its own verdict. A
+    /// lower layer's rule with a bound that always holds would otherwise
+    /// switch the base's correction off. `None`: every rule counts.
+    #[serde(skip)]
+    pub correcting_rules: Option<std::collections::BTreeSet<String>>,
 }
 
 fn default_version() -> String {
@@ -432,14 +439,24 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
     if policy.policy.require_all_checks_pass {
         // As for a rule without a metric: a statistical check passing at its
         // own level is uncorrected, unless a rule with a metric judged it
-        // (and so corrected it) above.
-        let corrected: std::collections::BTreeSet<String> = policy
+        // (and so corrected it) above. A rule limited to one kind of subject
+        // judged only the reports about that kind.
+        let correcting: Vec<(&Rule, &RuleResult)> = policy
             .rules
             .iter()
             .filter(|r| r.metric.is_some())
-            .filter_map(|r| results.iter().find(|x| x.rule == r.id))
-            .flat_map(|x| x.matched_checks.iter().cloned())
+            .filter(|r| {
+                let only = policy.policy.correcting_rules.as_ref();
+                only.is_none_or(|ids| ids.contains(&r.id))
+            })
+            .filter_map(|r| Some((r, results.iter().find(|x| x.rule == r.id)?)))
             .collect();
+        let corrected = |rep: &AcceptanceReport, id: &String| {
+            correcting.iter().any(|(rule, res)| {
+                rule.subject.is_none_or(|k| k == rep.subject.kind)
+                    && res.matched_checks.contains(id)
+            })
+        };
         let mut r = RuleResult {
             rule: "policy.require_all_checks_pass".into(),
             outcome: RuleOutcome::Satisfied,
@@ -462,13 +479,13 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
                     CheckVerdict::Pass
                         if policy.policy.multiplicity != Multiplicity::None
                             && c.kind == EvidenceKind::Statistical
-                            && !corrected.contains(&c.id) =>
+                            && !corrected(rep, &c.id) =>
                     {
                         if r.outcome != RuleOutcome::Violated {
                             r.outcome = RuleOutcome::Unresolved;
                         }
                         r.reasons.push(format!(
-                            "multiplicity = \"{}\" cannot correct {}, a statistical check judged by its own verdict; add a rule with a `metric` and a bound for it",
+                            "multiplicity = \"{}\" cannot correct {}, a statistical check judged by its own verdict; add a rule with a `metric` and a bound for it, in the layer that asks for the correction",
                             policy.policy.multiplicity.label(),
                             c.id
                         ));

@@ -186,6 +186,10 @@ pub fn merge(base: &Policy, over: &Policy) -> Result<Policy> {
     if m.policy.multiplicity == Multiplicity::None {
         m.policy.family_alpha = None;
     }
+    m.policy.correcting_rules = b.correcting_rules.clone().or_else(|| {
+        (b.require_all_checks_pass && b.multiplicity != Multiplicity::None)
+            .then(|| base.rules.iter().map(|r| r.id.clone()).collect())
+    });
     if o.subjects.is_empty() {
         m.policy.subjects = b.subjects.clone();
     }

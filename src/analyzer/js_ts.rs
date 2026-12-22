@@ -329,6 +329,15 @@ fn extract_js_test<'t>(
         assertions = count_js_assertions(
             *callback, *callback, source, file, &test_name, ctx, &builders, out,
         );
+        // The project's own `test(name, f)` may check what `f` returns.
+        if assertions == 0
+            && decl
+                .wrapper
+                .as_deref()
+                .is_some_and(|w| ctx.helpers.is_asserting_call(w))
+        {
+            assertions = 1;
+        }
         if !decl.table {
             assertions += count_completion_handoffs(*callback, links, source);
         }

@@ -433,22 +433,64 @@ fn tests_lost_to_syntax_errors(
         return None;
     }
     // `@Test`, not `@TestInstance`: the whole name.
-    let marks = |line: &str| {
-        markers.iter().any(|m| {
-            line.match_indices(m).any(|(at, _)| {
-                !line[at + m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-            })
-        })
-    };
-    let marked: Vec<usize> = source
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| marks(l))
-        .map(|(i, _)| i + 1)
+    let mut at: Vec<usize> = markers
+        .iter()
+        .flat_map(|m| source.match_indices(m).map(|(at, m)| (at, at + m.len())))
+        .filter(|&(_, end)| !source[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        .map(|(at, _)| at)
         .collect();
-    // A marker whose test was read all the same: the test starts on its
-    // line, or below it and before the next marker.
+    at.sort_unstable();
+    if at.is_empty() {
+        return None;
+    }
+    // A comment or a string may talk about `@Test`.
+    let mut text = Vec::new();
+    crate::walk::preorder(root, |n, _| {
+        if n.kind().contains("comment") || n.kind().contains("string") {
+            text.push((n.start_byte(), n.end_byte()));
+            return crate::walk::Visit::Skip;
+        }
+        crate::walk::Visit::Descend
+    });
+    let mut marked: Vec<usize> = Vec::new();
+    let (mut line, mut read) = (1, 0);
+    for at in at {
+        line += source[read..at].matches('\n').count();
+        read = at;
+        let i = text.partition_point(|&(_, end)| end <= at);
+        // In code the parser gave up on, a comment may not be a node.
+        let before = source[..at].rsplit('\n').next().unwrap_or("");
+        let commented =
+            before.contains("//") || before.contains("/*") || before.trim_start().starts_with('*');
+        let quoted = commented || text.get(i).is_some_and(|&(start, _)| start <= at);
+        if !quoted && marked.last() != Some(&line) {
+            marked.push(line);
+        }
+    }
+    // Where each test that was read is declared: from its first annotation
+    // to its name.
+    let lines: Vec<&str> = source.lines().collect();
+    let declared: Vec<(usize, usize)> = found
+        .iter()
+        .map(|t| {
+            let name = t.name.rsplit('.').next().unwrap_or(&t.name);
+            let named = lines
+                .iter()
+                .skip(t.line.saturating_sub(1))
+                .take(50)
+                .position(|l| l.contains(name));
+            (t.line, t.line + named.unwrap_or(0))
+        })
+        .collect();
+    // A marker whose test was read all the same: it is one of its
+    // annotations, or the test starts below it, before the next marker.
     let lost = |line: usize| {
+        if declared
+            .iter()
+            .any(|&(first, last)| first <= line && line <= last)
+        {
+            return false;
+        }
         let next = marked.iter().find(|&&m| m > line).copied();
         !found
             .iter()
@@ -543,6 +585,8 @@ pub fn collect_source_files_reporting(
         .into_iter()
         .map(|rel| root.join(rel));
     let mut seen = std::collections::HashSet::new();
+    let mut read = std::collections::HashSet::new();
+    let mut links = Vec::new();
 
     for path in walked.chain(tracked) {
         crate::deadline::check()?;
@@ -578,20 +622,23 @@ pub fn collect_source_files_reporting(
         // to another source file of the tree loses nothing, since that file
         // is scanned itself; any other is source this scan did not read.
         if meta.file_type().is_symlink() {
-            let scanned_itself = inside
-                && target
-                    .as_ref()
-                    .is_some_and(|c| c.is_dir() || Language::from_path(c).is_some());
+            let is_source = target
+                .as_ref()
+                .is_some_and(|c| c.is_dir() || Language::from_path(c).is_some());
             // Emacs marks a file being edited with a dangling `.#name` link.
             let editor_lock = path
                 .file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with(".#"));
-            if !scanned_itself && !editor_lock {
-                unreadable.push(UnreadableFile {
-                    rel_path: rel,
-                    language,
-                    reason: "it is a symbolic link to something that is not a source file of this tree, and links are not followed".to_string(),
-                });
+            let unread = UnreadableFile {
+                rel_path: rel,
+                language,
+                reason: "it is a symbolic link to something that is not a source file of this tree, and links are not followed".to_string(),
+            };
+            match target {
+                _ if editor_lock => {}
+                // Whether that file is scanned is known once the walk ends.
+                Some(target) if inside && is_source => links.push((target, unread)),
+                _ => unreadable.push(unread),
             }
             continue;
         }
@@ -611,6 +658,7 @@ pub fn collect_source_files_reporting(
             }
         };
 
+        read.extend(target);
         files.push(ScannedFile {
             abs_path: path,
             rel_path: rel,
@@ -619,6 +667,13 @@ pub fn collect_source_files_reporting(
         });
     }
 
+    // The target of a link may be left out itself, ignored and untracked.
+    for (target, mut link) in links {
+        if !target.is_dir() && !read.contains(&target) {
+            link.reason = "it is a symbolic link to a file that this scan leaves out, and links are not followed".to_string();
+            unreadable.push(link);
+        }
+    }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     unreadable.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     Ok((files, unreadable))

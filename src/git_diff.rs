@@ -55,9 +55,6 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            // `-diff` in the change's own `.gitattributes`, or one NUL byte,
-            // makes git print "Binary files differ" and no hunk.
-            "--text",
             "--no-renames",
             "--submodule=short",
             crate::git::IGNORE_SUBMODULE_TREES,
@@ -79,11 +76,14 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
 
     let diff_text = String::from_utf8_lossy(&output.stdout);
     let mut scope = parse_unified_diff(base_ref, &diff_text);
-    // A changed path the hunks say nothing about (new and untracked, a mode
-    // change, a submodule) is changed as a whole: it must not drop out of
-    // scope because git printed no `@@` line for it.
+    // A changed path the hunks say nothing about is changed as a whole: it
+    // must not drop out of scope because git printed no `@@` line for it.
+    // That is a new and untracked file, a submodule, and any file git calls
+    // binary: `-diff` in the change's own `.gitattributes`, or one NUL byte,
+    // is enough for "Binary files differ". Only a changed mode is no change.
+    let same_content = mode_only_changes(root, &base_commit)?;
     for file in changed_files(root, base_ref)? {
-        if std::fs::symlink_metadata(root.join(&file)).is_ok() {
+        if !same_content.contains(&file) && std::fs::symlink_metadata(root.join(&file)).is_ok() {
             scope
                 .changed_lines
                 .entry(file)
@@ -91,6 +91,39 @@ pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
         }
     }
     Ok(scope)
+}
+
+/// The changed files (relative to `root`) whose content is the same: git
+/// counts no added and no deleted line, and not `-` as for a binary file.
+fn mode_only_changes(root: &Path, base_commit: &str) -> Result<std::collections::BTreeSet<String>> {
+    let output = crate::git::hardened_git(root)
+        .args([
+            "diff",
+            "--relative",
+            "--numstat",
+            "--no-renames",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            crate::git::IGNORE_SUBMODULE_TREES,
+            base_commit,
+            "--",
+        ])
+        .output()
+        .context("Failed to invoke `git diff --numstat`")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "`git diff --numstat` failed (exit {:?}): {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|l| l.strip_prefix(b"0\t0\t"))
+        .map(|p| String::from_utf8_lossy(p).replace('\\', "/"))
+        .collect())
 }
 
 /// Undoes git's C-style quoting (`"b/caf\\303\\251.py"`). Unquoted paths are returned as-is.
