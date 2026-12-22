@@ -1252,7 +1252,7 @@ pub fn parse_changed_files(list: &[u8]) -> Result<Vec<String>> {
 /// line: read as paths, its lines name no protected file. A name that does
 /// not exist is not wrong by itself (the change may delete it), but one is
 /// when a file is named within it, or it has the marks of another format,
-/// and when the list names nothing this repository has or had.
+/// or the history of the repository does not know it.
 pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
     const HOW: &str = "write one path per line, relative to the top of the repository, as `git diff --name-only --no-relative` does, or use --diff";
     let there = |p: &str| std::fs::symlink_metadata(root.join(p)).is_ok();
@@ -1261,11 +1261,25 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
             && !Path::new(p).is_absolute()
             && std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| !m.is_dir())
     };
+    // A path git has seen, such as a deleted `M1 chip.md`, is one, however
+    // much it looks like something else.
+    let seen = |p: &str| {
+        crate::git::hardened_git(root)
+            .args(["--literal-pathspecs", "log", "-1", "--format=%H", "--all"])
+            .args(["--", p])
+            .output()
+            .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
+    };
     let mut missing = Vec::new();
     for p in listed {
         let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
         if p.starts_with('/') || p.starts_with("\\\\") || drive || p.contains("://") {
             anyhow::bail!("the list of changed files holds an absolute path or URL, {p:?}; {HOW}");
+        }
+        if p.split(['/', '\\']).any(|c| c == "..") {
+            anyhow::bail!(
+                "the list of changed files holds {p:?}, which goes up a directory (`..`); {HOW}"
+            );
         }
         if there(p) {
             continue;
@@ -1299,6 +1313,9 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
             .iter()
             .find_map(|m| p.strip_prefix(m))
             .filter(|w| file(w));
+        if (marked || within.is_some() || prefixed.is_some()) && seen(p) {
+            continue;
+        }
         if let Some(w) = within.as_deref().or(prefixed) {
             anyhow::bail!(
                 "the list of changed files has the line {p:?}, which is no file here but names {w:?}; {HOW}"
@@ -1310,33 +1327,28 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
             );
         }
     }
-    if missing.is_empty() || missing.len() < listed.len() {
+    if missing.is_empty() {
         return Ok(());
     }
-    // All deleted, or none a path from the top of this repository.
-    let git = |args: &[&str]| {
-        let out = crate::git::hardened_git(root).args(args).output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    // Without a repository, or its history, there is nothing to tell by.
-    if git(&["rev-parse", "--is-shallow-repository"]).as_deref() != Some("false") {
+    // Deleted, or no path from the top of this repository. Without its
+    // history there is nothing to tell by.
+    let full = crate::git::hardened_git(root)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"false");
+    if !full {
         return Ok(());
     }
-    let mut args = vec![
-        "--literal-pathspecs",
-        "log",
-        "-1",
-        "--format=%H",
-        "--all",
-        "--",
-    ];
-    args.extend(missing.iter().take(100).copied());
-    if missing.len() <= 100 && git(&args).is_some_and(|o| o.is_empty()) {
+    // One is enough to show another form (`--relative`, a summary line), so
+    // a long list of deleted files is not looked up to its end.
+    let unknown = missing.iter().take(100).find(|p| {
+        // Listed twice, for a name that ends with a space.
+        let bare = p.trim();
+        !(bare.len() < p.len() && listed.iter().any(|l| l == bare)) && !seen(p)
+    });
+    if let Some(p) = unknown {
         anyhow::bail!(
-            "the list of changed files names nothing this repository has or had (first: {:?}); {HOW}",
-            missing[0]
+            "the list of changed files names {p:?}, which this repository neither has nor had; {HOW}"
         );
     }
     Ok(())

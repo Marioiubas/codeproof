@@ -15,7 +15,8 @@
 //! - `opa eval`: one check per query expression, `policy.opa.<query>`. A
 //!   set or array of deny messages passes when empty; a boolean passes when
 //!   true, but a rule named after what is wrong (`deny`, `violation`,
-//!   `not_allowed`, …) when false. A list under a name for what is right
+//!   `not_allowed`, …) when false, and one whose name only touches on it
+//!   (`block_public_access`, `deny == true or …`) is inconclusive. A list under a name for what is right
 //!   (`allow`, `passed`), and any other value, is inconclusive.
 //! - Kyverno: one check per policy rule, `policy.kyverno.<policy>.<rule>`,
 //!   over every resource it reported on: any `fail` fails it, any `error`
@@ -139,8 +140,12 @@ enum Sense {
     Wrong,
     /// True, or an entry, is good news: `data.authz.allow`.
     Right,
-    /// The name does not say, or the query is an expression of its own.
+    /// The name does not say: `data.main.encrypted`.
     Unnamed,
+    /// It names something wrong or right together with something else
+    /// (`block_public_access`, `count(data.main.deny) > 0`), so whether true
+    /// is good news cannot be told.
+    Unclear,
 }
 
 fn sense(query: &str) -> Sense {
@@ -184,6 +189,16 @@ fn sense(query: &str) -> Sense {
         "warning",
         "warnings",
         "bad",
+        "prohibit",
+        "prohibited",
+        "breach",
+        "breaches",
+        "breached",
+        "illegal",
+        "infraction",
+        "infractions",
+        "problem",
+        "problems",
     ];
     const RIGHT: &[&str] = &[
         "allow",
@@ -207,54 +222,96 @@ fn sense(query: &str) -> Sense {
         "success",
         "successes",
     ];
-    // A reference: `data.main.deny`, `data.main["deny"]`, `data.main.deny[x]`.
+    const NOT: &[&str] = &["no", "not", "non", "without", "un", "never"];
+    // Words that change nothing about the ones beside them.
+    const FILLER: &[&str] = &[
+        "is", "has", "have", "any", "all", "the", "are", "list", "set",
+    ];
+    let words_of = |name: &str| {
+        let mut words = vec![String::new()];
+        let mut before = ' ';
+        for c in name.chars() {
+            // camelCase too, but not each letter of `DENY`.
+            if !c.is_alphanumeric() || (c.is_uppercase() && before.is_lowercase()) {
+                words.push(String::new());
+            }
+            if c.is_alphanumeric() {
+                words
+                    .last_mut()
+                    .expect("one is always there")
+                    .extend(c.to_lowercase());
+            }
+            before = c;
+        }
+        words.retain(|w| !w.is_empty() && !FILLER.contains(&w.as_str()));
+        words
+    };
+    let of_name = |name: &str| {
+        let words = words_of(name);
+        let count = |of: &[&str]| words.iter().filter(|w| of.contains(&w.as_str())).count();
+        let (wrong, right, not) = (count(WRONG), count(RIGHT), count(NOT));
+        match (wrong, right) {
+            (0, 0) => Sense::Unnamed,
+            _ if wrong + right + not < words.len() || (wrong > 0 && right > 0) || not > 1 => {
+                Sense::Unclear
+            }
+            (0, _) if not == 0 => Sense::Right,
+            (_, 0) if not == 0 => Sense::Wrong,
+            (0, _) => Sense::Wrong,
+            _ => Sense::Right,
+        }
+    };
+    let opposite = |s: Sense| match s {
+        Sense::Wrong => Sense::Right,
+        Sense::Right => Sense::Wrong,
+        other => other,
+    };
     let query = query.trim();
-    let reference = !query.is_empty()
-        && query
-            .chars()
-            .all(|c| c.is_alphanumeric() || "._-[]\"'$/".contains(c));
-    let negated = query.strip_prefix("not ").map(str::trim);
-    if let Some(q) = negated {
-        return match sense(q) {
-            Sense::Wrong => Sense::Right,
-            Sense::Right => Sense::Wrong,
-            Sense::Unnamed => Sense::Unnamed,
-        };
+    if let Some(q) = query.strip_prefix("not ") {
+        return opposite(sense(q));
     }
-    if !reference {
-        return Sense::Unnamed;
+    // A reference: `data.main.deny`, `data.main["deny"]`, `data.main.deny[x]`.
+    let reference = |q: &str| {
+        !q.is_empty()
+            && q.chars()
+                .all(|c| c.is_alphanumeric() || "._-[]\"'$/".contains(c))
+    };
+    if !reference(query) {
+        // The two comparisons that say what a reference would.
+        if let Some(q) = query.strip_suffix("== true").map(str::trim)
+            && reference(q)
+        {
+            return sense(q);
+        }
+        if let Some(q) = query
+            .strip_prefix("count(")
+            .and_then(|q| q.strip_suffix("== 0"))
+            .and_then(|q| q.trim().strip_suffix(')'))
+            && sense(q) == Sense::Wrong
+        {
+            return Sense::Right;
+        }
+        let says = query
+            .split(|c: char| !(c.is_alphanumeric() || "_-".contains(c)))
+            .any(|name| of_name(name) != Sense::Unnamed);
+        return if says { Sense::Unclear } else { Sense::Unnamed };
     }
-    // The last segment whose name says anything: what follows it is an index.
-    let segments: Vec<&str> = query
+    let quoted = query.ends_with("\"]") || query.ends_with("']");
+    let indexed = query.ends_with(']') && !quoted;
+    let mut segments = query
         .split(['.', '[', ']', '"', '\''])
         .filter(|s| !s.is_empty())
-        .collect();
-    for seg in segments.iter().rev().take(2) {
-        let mut words = Vec::new();
-        for part in seg.split(['_', '-', '/']) {
-            // camelCase too.
-            let mut word = String::new();
-            for c in part.chars() {
-                if c.is_uppercase() && word.chars().last().is_some_and(char::is_lowercase) {
-                    words.push(std::mem::take(&mut word));
-                }
-                word.push(c.to_ascii_lowercase());
-            }
-            words.push(word.to_ascii_lowercase());
-        }
-        let has = |of: &[&str]| words.iter().any(|w| of.contains(&w.as_str()));
-        let inverted = words
-            .iter()
-            .any(|w| ["no", "not", "non", "is_not", "without", "un"].contains(&w.as_str()));
-        match (has(WRONG), has(RIGHT)) {
-            (true, false) | (true, true) => {
-                return if inverted { Sense::Right } else { Sense::Wrong };
-            }
-            (false, true) => return if inverted { Sense::Wrong } else { Sense::Right },
-            (false, false) => {}
-        }
+        .rev();
+    let last = of_name(segments.next().unwrap_or_default());
+    if last != Sense::Unnamed {
+        return last;
     }
-    Sense::Unnamed
+    // `deny[x]` is an entry of `deny`; `deny.enabled` is something else.
+    match of_name(segments.next().unwrap_or_default()) {
+        above if indexed => above,
+        Sense::Wrong => Sense::Unclear,
+        _ => Sense::Unnamed,
+    }
 }
 
 fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
@@ -303,6 +360,12 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
                     } else {
                         CheckVerdict::Fail
                     }
+                }
+                Some(Value::Bool(b)) if sense == Sense::Unclear => {
+                    c = c.reason(format!(
+                        "`{text}` is {b}, and its name does not say whether that is good; query a rule named `deny` or `allow`"
+                    ));
+                    CheckVerdict::Inconclusive
                 }
                 Some(Value::Bool(true)) if sense == Sense::Wrong => {
                     c = c.reason(format!("`{text}` is true"));

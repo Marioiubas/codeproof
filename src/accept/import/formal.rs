@@ -707,8 +707,16 @@ fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
 /// The warnings in a TLC log: `Warning: …`, or a message of severity 3
 /// between the markers that `-tool` writes.
 fn tlc_warnings(text: &str) -> impl Iterator<Item = &str> {
+    // What a terminal or a CI log puts before a line: colours, and the time.
+    static BEFORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:\s|\x1b\[[0-9;?]*[A-Za-z]|\[?\d{4}-\d\d-\d\d[T ][\d:.,]+(?:Z|[+-]\d\d:?\d\d)?\]?|\[?\d\d:\d\d:\d\d[\d.,]*\]?)+",
+        )
+        .expect("a valid pattern")
+    });
     let mut marked = false;
     text.lines().map(str::trim).filter_map(move |l| {
+        let l = BEFORE.find(l).map_or(l, |m| &l[m.end()..]);
         if let Some(head) = l.strip_prefix("@!@!@STARTMSG ") {
             marked = head
                 .split_whitespace()
@@ -946,6 +954,8 @@ fn smt_script(text: &str) -> (usize, bool) {
     }
     let commands = code
         .split('(')
+        // Nothing after `(exit)` runs.
+        .take_while(|rest| !rest.trim_start().starts_with("exit"))
         .filter(|rest| rest.trim_start().starts_with("check-sat"))
         .count();
     (commands, answers)
@@ -1016,10 +1026,12 @@ pub fn import(output: &Path, opts: &FormalOptions) -> Result<AcceptanceReport> {
         let b = std::fs::read(s).with_context(|| format!("Failed to read {}", s.display()))?;
         let d = format!("sha256:{}", sha256_hex(&b));
         spec_digests.push(d.clone());
+        let text = String::from_utf8_lossy(&b);
         if s.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("smt2"))
+            || text.contains("(check-sat")
         {
-            scripts.push(String::from_utf8_lossy(&b).into_owned());
+            scripts.push(text.into_owned());
         }
         report_sources.push(SourceRef {
             kind: "specification".into(),

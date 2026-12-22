@@ -555,12 +555,21 @@ fn arguments_elsewhere(run: &Trace, tools: Option<&GlobSet>) -> Option<String> {
         .iter()
         .filter(|c| tools.is_none_or(|s| s.is_match(&c.name)))
         .find(|c| {
-            c.args.is_null()
-                && c.unread.keys().any(|k| {
+            let none = |v: &Value| match v {
+                Value::Null => true,
+                Value::Object(m) => m.is_empty(),
+                Value::Array(a) => a.is_empty(),
+                Value::String(s) => s.is_empty(),
+                // A count (`input_tokens`) or a flag is no argument.
+                Value::Number(_) | Value::Bool(_) => true,
+            };
+            none(&c.args)
+                && c.unread.iter().any(|(k, v)| {
                     let k = k.to_ascii_lowercase();
-                    ["arg", "input", "param", "function", "payload"]
-                        .iter()
-                        .any(|w| k.contains(w))
+                    !none(v)
+                        && ["arg", "input", "param", "function", "payload"]
+                            .iter()
+                            .any(|w| k.contains(w))
                 })
         })
         .map(|c| {

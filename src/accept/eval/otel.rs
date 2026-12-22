@@ -282,6 +282,12 @@ impl Said {
     }
 
     fn read(&mut self, a: &Map<String, Value>) {
+        // The body of a `gen_ai.choice` event.
+        for k in ["message", "gen_ai.event.content"] {
+            if let Some(v @ (Value::Object(_) | Value::Array(_))) = a.get(k).map(parsed).as_ref() {
+                self.message(v);
+            }
+        }
         for k in ["gen_ai.output.messages", "ai.response.toolCalls"] {
             let Some(v) = a.get(k) else { continue };
             match parsed(v) {
@@ -345,6 +351,31 @@ impl Said {
                 .map(text_of)
                 .unwrap_or_default()
         };
+        // What the model was given is not what it said.
+        if matches!(
+            text(m, &["role"]).as_str(),
+            "user" | "system" | "developer" | "tool"
+        ) {
+            return;
+        }
+        // Gemini, Bedrock and the first OpenAI format wrap a call in a key.
+        for k in ["functionCall", "function_call", "toolUse", "toolCall"] {
+            let Some(call) = m.get(k).and_then(Value::as_object) else {
+                continue;
+            };
+            let name = text(call, &["name"]);
+            if name.is_empty() {
+                self.unreadable = Some(format!("a `{k}` names no tool"));
+                continue;
+            }
+            let args = ["args", "arguments", "input"]
+                .iter()
+                .find_map(|k| call.get(*k))
+                .map(parsed)
+                .unwrap_or(Value::Null);
+            let id = text(call, &["id", "toolUseId"]);
+            self.calls.push(Asked { id, name, args });
+        }
         let f = m.get("function").and_then(Value::as_object).unwrap_or(m);
         let name = text(f, &["name", "toolName"]);
         let kind = text(m, &["type"]);
@@ -468,9 +499,24 @@ fn all_calls(group: &[Span], said: &[Said]) -> Vec<Value> {
 
 /// Whether a span that follows no convention for tool calls looks like one.
 fn hints_at_tool(sp: &Span) -> bool {
+    // As a word: `call_tool`, `toolCall`, `Tool: search`, not `/toolbox`.
+    let word = |s: &str| {
+        let mut before = ' ';
+        let mut words = String::new();
+        for c in s.chars() {
+            if c.is_uppercase() && before.is_lowercase() {
+                words.push(' ');
+            }
+            words.extend(c.to_lowercase());
+            before = c;
+        }
+        words
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| ["tool", "tools", "toolcall", "toolcalls", "tooluse"].contains(&w))
+    };
     std::iter::once(&sp.name)
         .chain(sp.attrs.keys())
-        .any(|s| s.to_ascii_lowercase().contains("tool"))
+        .any(|s| word(s))
 }
 
 /// Whether the model stopped to have a tool called.

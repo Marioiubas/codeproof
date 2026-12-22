@@ -530,11 +530,11 @@ fn joined_rules(rules: &[OpenRule]) -> Vec<OpenRule> {
         .collect()
 }
 
-/// The AWS prefix lists a plan describes: named sets of ranges, which a rule
-/// refers to by id.
 /// The address of a planned change, and its ranges when they are known.
 type PlannedEntries = (String, Option<Vec<String>>);
 
+/// The AWS prefix lists a plan describes: named sets of ranges, which a rule
+/// refers to by id.
 #[derive(Default)]
 struct PrefixLists {
     /// By id; `None` when the entries are not known before apply.
@@ -620,15 +620,36 @@ impl PrefixLists {
             .push((address.to_string(), ranges));
     }
 
-    /// Whether a rule kept as it is refers to a list the plan changes, and
-    /// so admits something else after apply.
-    fn changes_under(&self, rtype: &str, after: &Value) -> bool {
-        blocks(rtype, after).iter().any(|b| {
+    /// The part of a resource kept as it is that refers to a list the plan
+    /// changes, and so admits something else after apply. What it admitted
+    /// before is not this plan's.
+    fn changed_part(&self, rtype: &str, after: &Value) -> Option<Value> {
+        let refers = |b: &Value| {
             ["prefix_list_ids", "prefix_list_id"]
                 .iter()
                 .flat_map(|k| strings(b.get(*k)))
                 .any(|id| self.changed.contains_key(&id))
-        })
+        };
+        if !blocks(rtype, after).into_iter().any(refers) {
+            return None;
+        }
+        let mut part = after.clone();
+        let own = ["cidr_blocks", "ipv6_cidr_blocks", "cidr_ipv4", "cidr_ipv6"];
+        let strip = |b: &mut Value| {
+            if let Some(b) = b.as_object_mut() {
+                b.retain(|k, _| !own.contains(&k.as_str()));
+            }
+        };
+        match block_key(rtype) {
+            Some(k) => {
+                if let Some(all) = part.get_mut(k).and_then(Value::as_array_mut) {
+                    all.retain(refers);
+                    all.iter_mut().for_each(strip);
+                }
+            }
+            None => strip(&mut part),
+        }
+        Some(part)
     }
 
     /// A list this plan opens to the internet that no resource of the plan
@@ -659,7 +680,7 @@ impl PrefixLists {
             let address = &changes[0].0;
             out.push(
                 Check::new(
-                    format!("terraform.prefix_list.{address}"),
+                    format!("terraform.ingress.{address}"),
                     format!("{address}: no list of addresses opened to the internet"),
                     EvidenceKind::Static,
                 )
@@ -870,7 +891,7 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
                     let mut sources = many(m, source_keys(rtype));
                     let given = |v: &Value| match v {
                         Value::Array(a) => !a.is_empty(),
-                        Value::String(s) => !s.is_empty(),
+                        Value::String(s) => !s.is_empty() && !s.eq_ignore_ascii_case("UNSPECIFIED"),
                         _ => false,
                     };
                     let named: Vec<&String> = m
@@ -888,7 +909,11 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
                         "src_network_scope",
                     ]
                     .iter()
-                    .find_map(|k| m.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()));
+                    .find_map(|k| {
+                        m.get(*k)
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("UNSPECIFIED"))
+                    });
                     match context.map(str::to_ascii_uppercase).as_deref() {
                         Some("NON_INTERNET" | "INTRA_VPC" | "VPC_NETWORKS") => continue,
                         Some("INTERNET")
@@ -896,7 +921,7 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
                         {
                             sources.push("internet".into());
                         }
-                        Some("INTERNET" | "UNSPECIFIED") | None => {}
+                        Some("INTERNET") | None => {}
                         Some(other) => {
                             undecided.push(format!("this check does not know the network {other}"));
                         }
@@ -1007,10 +1032,10 @@ fn unknown_source(rtype: &str, unknown: &Value) -> bool {
                 .iter()
                 .any(|k| b.get(*k).is_some_and(any_true))
             || (block_key(rtype) == Some("match")
-                && b.as_object()
-                    .into_iter()
-                    .flatten()
-                    .any(|(k, v)| k.starts_with("src_") && !placed_source(k) && any_true(v)))
+                && b.as_object().into_iter().flatten().any(|(k, v)| {
+                    (k.starts_with("src_network_") || k.starts_with("src_") && !placed_source(k))
+                        && any_true(v)
+                }))
     })
 }
 
@@ -1138,9 +1163,13 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         if !changed && has("delete") {
             continue;
         }
-        let Some(after) = rc.pointer("/change/after") else {
+        let Some(planned) = rc.pointer("/change/after") else {
             continue;
         };
+        let part = (!changed)
+            .then(|| lists.changed_part(rtype, planned))
+            .flatten();
+        let after = part.as_ref().unwrap_or(planned);
         let Some(Ingress {
             rules,
             mut undecided,
@@ -1151,7 +1180,7 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             }
             continue;
         };
-        if !changed && !lists.changes_under(rtype, after) {
+        if !changed && part.is_none() {
             // Unchanged, but a new rule beside it may complete the internet.
             if let Some(group) = rule_group(rtype, after) {
                 let narrow = rules.into_iter().filter(|r| !is_anywhere(&r.source));
@@ -1298,8 +1327,25 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
     if let Some(v) = plan.get("terraform_version").and_then(Value::as_str) {
         summary = summary.attr("terraform_version", v);
     }
+    if let Some(whole) = unfinished_plan(plan) {
+        // What the plan leaves out may destroy something or open a port, and
+        // a policy may ask for one of these alone.
+        for why in &whole.reasons {
+            summary = summary.reason(format!("the counts are not final: {why}"));
+        }
+        summary = summary.verdict(CheckVerdict::Inconclusive);
+        let mut ports = Check::new(
+            "terraform.ingress.unplanned",
+            "No port opened by what this plan leaves out",
+            EvidenceKind::Static,
+        )
+        .verdict(CheckVerdict::Inconclusive);
+        for why in &whole.reasons {
+            ports = ports.reason(why.clone());
+        }
+        checks.extend([ports, whole]);
+    }
     checks.push(summary);
-    checks.extend(unfinished_plan(plan));
     checks.extend(terraform_drift(plan));
     checks
 }

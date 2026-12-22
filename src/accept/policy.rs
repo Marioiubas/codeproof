@@ -748,18 +748,20 @@ fn combine(checks: &[CheckOutcome], too_few: Option<String>) -> (RuleOutcome, Ve
     (outcome, violated)
 }
 
-/// Which reports say the same as an earlier one, their seals aside: given
-/// twice, a report is still one piece of evidence. Two runs of a tool are
+/// Which reports say the same as an earlier one, their seals and the files
+/// they were read from aside: given twice, or as a copy, a report is still
+/// one piece of evidence. Two runs of a tool are
 /// told apart by the time they state.
 fn repeated_reports(reports: &[AcceptanceReport]) -> Vec<bool> {
     let mut seen = std::collections::HashSet::new();
     reports
         .iter()
         .map(|r| {
-            let bare = AcceptanceReport {
+            let mut bare = AcceptanceReport {
                 seal: None,
                 ..r.clone()
             };
+            bare.sources.retain(|s| s.kind != "report");
             serde_json::to_vec(&bare).is_ok_and(|b| !seen.insert(super::evidence::sha256_hex(&b)))
         })
         .collect()
@@ -848,7 +850,7 @@ fn below_minimum(rule: &Rule, check: &Check) -> Option<String> {
     // For a judge, `min_n` is the size of its calibration set, tested above.
     let judge = check.kind == EvidenceKind::Judgment
         && check.attributes.get("rater").map(String::as_str) != Some("human");
-    if let Some(n) = rule.min_n {
+    if let Some(n) = rule.min_n.filter(|_| !judge || rule.metric.is_some()) {
         match est.map(|e| e.n as f64).or_else(|| measured("n")) {
             None if judge => {}
             None => return Some(missing("min_n", "a sample size (`n`)")),
