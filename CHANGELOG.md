@@ -1,5 +1,46 @@
 # Changelog
 
+## [1.0.0-rc.2] - 2026-12-22
+
+Follow-up audit closure. The 1.0 criteria ask for a second audit that finds no high-severity issue. The second audit, of rc.1, found 11, so **rc.1 did not meet the criterion**. All 11 are fixed with regression tests, as are 23 of the 24 medium and low findings; the last is a documented limitation ([docs/AUDIT_1.0_RC2.md](docs/AUDIT_1.0_RC2.md)). rc.2 needs a follow-up audit of its own. The soak and the external review have not started.
+
+### Changed
+These are stricter than rc.1 and can change a verdict:
+- **`gate` refuses its own signing key as an approver's key** (exit 2). `approve` always said they must differ; now the gate checks. **Upgrade note:** give the gate a key of its own.
+- **An assertion that cannot fail its test earns no credit**, in every language: one whose failure a `try`/`catch`, `contextlib.suppress`, a dropped `catch_unwind` or `.catch(() => {})` swallows; one after an unconditional `return` or skip; one under `if false`; one in a function never called. A test with no other assertion is CP003. A constant is no condition either: `skipif(True)`, `it.skipIf(true)`, `{ skip: true }` and `if true { t.Skip() }` are CP002.
+- **`scan` reads every file git tracks**, whatever `.ignore` or `.gitignore` say, and decodes UTF-16. Only `[project].exclude` hides a tracked file. A source file with NUL characters, a link with a source file's name that leads outside the tree, and (Java, Kotlin, C#) a file in which a syntax error swallowed a test are reported as not analysed.
+- **`--diff` covers changes git would not print**: files marked `-diff` or binary, files not yet added to git, and submodules.
+- **`remediation` needs a new report**, and the fresh decision may not leave out one the original judged.
+- **A policy reached through a symbolic link is refused.** A protected file whose name is not valid UTF-8 cannot be approved.
+- **`compare` reports lost evidence** as a regression: a test suite that now fails or no longer runs, a gate that now fails or is undecided, missing mutation or coverage evidence.
+- **`render` refuses a verification report that does not match its own digest** (exit 2). It also renders workspace reports.
+- **`fleet report` counts a repository as inconclusive** when a PASS sits beside a report that could not be read, and names the file.
+- **An AegisQ run with incomplete coverage is inconclusive** (#48): when its `coverage` record says anything but complete, or lists coverage failures. Paths excluded on purpose are listed as not analysed. A document without the record passes as before, with a limitation saying so.
+- **`eval dataset`:** items too short for the overlap check make contamination inconclusive when they could carry the share above `--max-overlap`.
+- **JavaScript and TypeScript files in a `test/` directory** outside `src` are test code.
+
+### Added
+- `codeproof approve --base-policy`, `--layer-key` and `--layer-key-for`, as `gate` has them, so that a path only the organisation protects can be approved.
+- **More assertion libraries recognised:** `pytest.warns`, `pytest.deprecated_call`, `numpy.testing`, pandas, polars, xarray and torch testing helpers; MockMvc, REST Assured and Awaitility; Vitest `expect.soft` and `expect.poll`, Cypress `.should`; `is`, quicktest and gomock (Go); `assert_cmd`, mockall `times` and trybuild (Rust).
+- Test functions that are imported, renamed or extended (`import { test } from "./fixtures"`) declare tests.
+- CP004 for a length compared with zero in a way that always holds.
+- Workspace reports count the files of each member that were not analysed (`unanalysed`), and the GitHub Action fails on them.
+- Requirement CP-70 and its tests: `tests/v100_rc2_{audit,accept,static}_tests.rs`.
+
+### Fixed (follow-up audit)
+- **E1 (high):** a git filter driver with a name that is not valid UTF-8, or one configured inside a submodule, ran during `verify` and `scan --diff`.
+- **O1/S2 (high):** a pull request could hide its findings from `scan --diff` and the default Action.
+- **A1–A4 (high):** an approval did not cover the content of a file whose name is not valid UTF-8; the policy could be replaced by a link to a laxer one; a repository layer could weaken a judge rule by adding a setting; a pack deleted from the lock escaped `pack verify`.
+- **S1, S3–S5 (high):** ignore files hid tracked sources; UTF-16 files were read as empty; Playwright-style extended `test` functions hid whole files; assertions that cannot fail were credited.
+- **Medium:** a repository's `rust-toolchain.toml` could choose the `rustc` that ran (E2); moved submodules under protected paths (A5); remediation by leaving a report out (A6); Kani `should_panic` and multi-run Dafny logs read as proven (A7, A8); tool calls dropped from OpenTelemetry traces (A9); multiplicity skipped under `require_all_checks_pass` (A10); unanalysed files in workspaces (O2); `fleet` (O3); raw names in `compare`, `mutate` and workspace output (O4); `compare` (O5); constant skips (S6); tests lost to syntax errors (S7); linked tests (S8); unrecognised assertion libraries (S9); `test/` helpers (S10); always-true comparisons (S11).
+- **Low:** key ids depended on the PEM file's line endings, so a copy escaped revocation (A12); an added source line that looks like a diff header (S12); edited reports in `render`, and a sticky comment that anyone could have written (O6); documentation (O7).
+
+Accuracy suite: TP 689 → 690, FN 358 → 357, FP 154 (unchanged), TN 869 → 871. Two CP003 false positives on Python became true negatives. Two always-skipped tests that rc.1 missed are now reported, as CP003 rather than the expected CP002, so they count as wrong-rule detections. The regression and dev suites are unchanged.
+
+@@REVIEW@@
+### Known limitations (documented, not fixed)
+- An approval does not cover a protected file's executable bit (A14). The limits of the static checks are listed in [docs/AUDIT_1.0_RC2.md](docs/AUDIT_1.0_RC2.md#known-limitations).
+
 ## [1.0.0-rc.1] - 2026-12-21
 
 Audit closure and freeze. A four-area adversarial audit of 0.39.0, each finding re-verified independently, is closed: every confirmed high and every confirmed medium is fixed with a regression test, or listed as a documented limitation ([docs/AUDIT_1.0_RC1.md](docs/AUDIT_1.0_RC1.md)). The deprecated envelope details are removed, and the command line, schemas and exit codes are frozen by snapshot tests. The soak and the external review have not started.

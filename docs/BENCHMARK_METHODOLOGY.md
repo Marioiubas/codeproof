@@ -38,9 +38,9 @@ Before 0.24.0 a defective case counted as one TP as long as its expected rule fi
 | regression | 30 | 5 | 30 | 0 | 85.7% | 100% |
 | regression (0.26.0, 108 cases) | 55 | 5 | 53 | 0 | 91.7% | 100% |
 | regression (0.27.0, 144 cases) | 77 | 5 | 67 | 0 | 93.9% | 100% |
-| regression (1.0.0-rc.1, 210 cases) | 114 | 0 | 96 | 0 | 100% | 100% |
+| regression (1.0.0-rc.2, 210 cases) | 114 | 0 | 96 | 0 | 100% | 100% |
 | dev | 41 | 16 | 39 | 0 | 71.9% | 100% |
-| dev (1.0.0-rc.1, 80 cases) | 41 | 0 | 39 | 0 | 100% | 100% |
+| dev (1.0.0-rc.2, 80 cases) | 41 | 0 | 39 | 0 | 100% | 100% |
 
 The wrong-rule detections are rules that co-occur on the same fixture: CP003 (no assertion) next to an expected CP004 (tautological assertion), and CP009 or CP003/CP004 next to an expected CP012. Whether a co-occurring finding is a defect in its own right is a labelling question the fixtures do not answer, so until they do, the detection counts against precision.
 

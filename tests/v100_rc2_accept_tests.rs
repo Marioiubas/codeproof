@@ -98,14 +98,13 @@ impl Sandbox {
         self
     }
 
-    fn commit(&self, repo: &str) -> &Self {
+    fn commit(&self, repo: &str) {
         self.git(repo, &["add", "-A"]);
         self.git(repo, &["commit", "-qm", "c"]);
-        self
     }
 
     /// An acceptance report about `app` with these checks.
-    fn report(&self, rel: &str, checks: &[Value]) -> &Self {
+    fn save_report(&self, rel: &str, checks: &[Value]) {
         let checks: Vec<Value> = checks
             .iter()
             .map(|c| {
@@ -128,7 +127,7 @@ impl Sandbox {
                 "subject": {"kind": "software", "name": "app"}, "verdict": verdict, "checks": checks,
                 "sources": [], "limitations": []})
             .to_string(),
-        )
+        );
     }
 }
 
@@ -146,20 +145,20 @@ const JUDGE_RULE: &str =
     "[[rules]]\nid = \"judge\"\nchecks = \"judge.*\"\nmetric = \"pass_rate\"\nmin = 0.8\n";
 
 // ---------------------------------------------------------------------
-// A1. A lower layer cannot weaken how model judgments are calibrated.
+// A3. A lower layer cannot weaken how model judgments are calibrated.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[test]
-fn a1_a_layer_cannot_admit_model_judgments_its_base_refuses() {
+fn a3_a_layer_cannot_admit_model_judgments_its_base_refuses() {
     let s = Sandbox::new();
     s.key("org");
     let judge = |kappa: f64| {
         json!({"id": "judge.quality", "kind": "judgment", "attributes": {"rater": "llm"},
             "measurements": {"agreement_kappa": kappa, "n_calibration": 2, "pass_rate": 0.99}})
     };
-    s.report("bad.json", &[judge(-0.4)])
-        .report("two.json", &[judge(1.0)]);
+    s.save_report("bad.json", &[judge(-0.4)]);
+    s.save_report("two.json", &[judge(1.0)]);
     let gate = |org: &str, repo: &str, report: &str| {
         s.write("org.toml", &policy("org", "", org))
             .write("repo.toml", &policy("repo", "", repo));
@@ -221,7 +220,7 @@ fn a2_a_policy_replaced_by_a_symlink_is_refused() {
             &policy("lax", "", "[[rules]]\nid = \"any\"\nchecks = \"lint.*\"\n"),
         )
         .commit("r");
-    s.report(
+    s.save_report(
         "ev.json",
         &[
             json!({"id": "tests.unit", "verdict": "fail"}),
@@ -253,12 +252,12 @@ fn a2_a_policy_replaced_by_a_symlink_is_refused() {
 }
 
 // ---------------------------------------------------------------------
-// A3. A moved submodule below a protected path needs an approval.
+// A5. A moved submodule below a protected path needs an approval.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[test]
-fn a3_a_moved_submodule_is_a_protected_change() {
+fn a5_a_moved_submodule_is_a_protected_change() {
     for (pattern, ignore) in [
         ("golden", false),
         ("golden/**", false),
@@ -270,8 +269,8 @@ fn a3_a_moved_submodule_is_a_protected_change() {
         let first = s.git("sub", &["rev-parse", "HEAD"]);
         s.write("sub/g", "2\n").commit("sub");
         let second = s.git("sub", &["rev-parse", "HEAD"]);
-        s.report("ev.json", &[json!({"id": "tests.unit"})])
-            .write("p.toml", &policy("release", pattern, TESTS_RULE));
+        s.save_report("ev.json", &[json!({"id": "tests.unit"})]);
+        s.write("p.toml", &policy("release", pattern, TESTS_RULE));
         s.init("r");
         s.git("r", &["submodule", "--quiet", "add", "../sub", "golden"]);
         s.git("r/golden", &["checkout", "-q", &first]);
@@ -314,23 +313,20 @@ fn a3_a_moved_submodule_is_a_protected_change() {
 }
 
 // ---------------------------------------------------------------------
-// A4. Leaving a failing report out is not a remediation.
+// A6. Leaving a failing report out is not a remediation.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[test]
-fn a4_dropping_a_failing_report_is_not_a_remediation() {
+fn a6_dropping_a_failing_report_is_not_a_remediation() {
     let s = Sandbox::new();
     s.key("gate").key("proposer");
     s.write("p.toml", &policy("release", "", TESTS_RULE));
-    s.init("r")
-        .write("r/a", "1\n")
-        .commit("r")
-        .write("r/a", "2\n")
-        .commit("r");
-    s.report("good.json", &[json!({"id": "tests.unit"})])
-        .report("bad.json", &[json!({"id": "tests.it", "verdict": "fail"})])
-        .report("fixed.json", &[json!({"id": "tests.it"})]);
+    s.init("r").write("r/a", "1\n").commit("r");
+    s.write("r/a", "2\n").commit("r");
+    s.save_report("good.json", &[json!({"id": "tests.unit"})]);
+    s.save_report("bad.json", &[json!({"id": "tests.it", "verdict": "fail"})]);
+    s.save_report("fixed.json", &[json!({"id": "tests.it"})]);
     let digest = codeproof::accept::evidence::sha256_file(&s.path("p.toml")).unwrap();
     let gate = |reports: &[&str], out: &str| {
         let mut args = vec![
@@ -381,12 +377,12 @@ fn a4_dropping_a_failing_report_is_not_a_remediation() {
 }
 
 // ---------------------------------------------------------------------
-// A5. A pack deleted from the lock is still verified.
+// A4. A pack deleted from the lock is still verified.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[test]
-fn a5_a_pack_missing_from_the_lock_fails_verification() {
+fn a4_a_pack_missing_from_the_lock_fails_verification() {
     let s = Sandbox::new();
     s.key("org");
     std::fs::create_dir_all(s.path("market")).unwrap();
@@ -456,12 +452,12 @@ fn a5_a_pack_missing_from_the_lock_fails_verification() {
 }
 
 // ---------------------------------------------------------------------
-// A6, A8, A12. Prover logs with a failure in them never import as proven.
+// A7, A8. Prover logs with a failure in them never import as proven.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[test]
-fn a6_a8_a_failure_anywhere_in_a_prover_log_is_kept() {
+fn a7_a8_a_failure_anywhere_in_a_prover_log_is_kept() {
     let s = Sandbox::new();
     let kani = "Checking harness proofs::p...\n\nRESULTS:\nCheck 1: w.assertion.1\n\t - Status: FAILURE\n\t - Description: \"overflow\"\n\nSUMMARY:\n ** 1 of 1 failed\nFailed Checks: overflow\n\nVERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)\n";
     let dafny_ok = "Dafny program verifier finished with 4 verified, 0 errors\n";
@@ -488,12 +484,12 @@ fn a6_a8_a_failure_anywhere_in_a_prover_log_is_kept() {
 }
 
 // ---------------------------------------------------------------------
-// A7. A multiplicity correction is never silently skipped.
+// A10. A multiplicity correction is never silently skipped.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[test]
-fn a7_multiplicity_is_undecided_for_checks_judged_by_their_own_verdict() {
+fn a10_multiplicity_is_undecided_for_checks_judged_by_their_own_verdict() {
     let s = Sandbox::new();
     let checks: Vec<Value> = (0..10)
         .map(|i| {
@@ -503,7 +499,7 @@ fn a7_multiplicity_is_undecided_for_checks_judged_by_their_own_verdict() {
                 "dataset_digest": format!("sha256:{}", "ab".repeat(32))}})
         })
         .collect();
-    s.report("ev.json", &checks);
+    s.save_report("ev.json", &checks);
     for (rules, correction, want) in [
         ("[[rules]]\nid = \"m\"\nchecks = \"model.*\"\n", "none", 0),
         ("[[rules]]\nid = \"m\"\nchecks = \"model.*\"\n", "holm", 3),
@@ -582,21 +578,21 @@ fn a9_a_forbidden_call_outside_the_root_span_is_not_lost() {
 }
 
 // ---------------------------------------------------------------------
-// A10. A protected path that is not UTF-8 cannot be approved by a lossy name.
+// A1. A protected path that is not UTF-8 cannot be approved by a lossy name.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[cfg(target_os = "linux")]
 #[test]
-fn a10_a_protected_path_that_is_not_utf8_is_refused() {
+fn a1_a_protected_path_that_is_not_utf8_is_refused() {
     use std::os::unix::ffi::OsStrExt;
     let s = Sandbox::new();
     s.key("bob");
-    s.init("r")
-        .write("r/policy.toml", &policy("repo", "golden/**", TESTS_RULE))
+    s.init("r");
+    s.write("r/policy.toml", &policy("repo", "golden/**", TESTS_RULE))
         .write("r/golden/a", "1\n")
         .commit("r");
-    s.report("ev.json", &[json!({"id": "tests.unit"})]);
+    s.save_report("ev.json", &[json!({"id": "tests.unit"})]);
     let name = std::ffi::OsStr::from_bytes(b"golden/caf\xe9.json");
     std::fs::write(s.path("r").join(name), "{}\n").unwrap();
     s.commit("r");
@@ -633,7 +629,7 @@ fn a10_a_protected_path_that_is_not_utf8_is_refused() {
 }
 
 // ---------------------------------------------------------------------
-// A11. An approval can cover what a base layer protects.
+// A11, A13. An approval can cover what a base layer protects.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
@@ -652,13 +648,13 @@ fn a11_approve_covers_paths_protected_by_a_base_layer() {
         "org.toml",
     ]);
     assert_eq!(code, 0, "{out}");
-    s.report("ev.json", &[json!({"id": "tests.unit"})]);
-    s.init("r")
-        .write("r/policy.toml", &policy("repo", "golden/**", TESTS_RULE))
+    s.save_report("ev.json", &[json!({"id": "tests.unit"})]);
+    s.init("r");
+    s.write("r/policy.toml", &policy("repo", "golden/**", TESTS_RULE))
         .write("r/infra/a", "1\n")
         .write("r/golden/a", "1\n")
-        .commit("r")
-        .write("r/infra/a", "2\n")
+        .commit("r");
+    s.write("r/infra/a", "2\n")
         .write("r/golden/a", "2\n")
         .commit("r");
     let layers = ["--base-policy", "../org.toml", "--layer-key", "../org.pub"];
@@ -712,6 +708,7 @@ fn a11_approve_covers_paths_protected_by_a_base_layer() {
     // The gate may not sign off its own protected changes.
     let (code, out) = gate(&["--sign-key", "../bob.pem", "--decision-out", "../d.json"]);
     assert_eq!(code, 2, "{out}");
+    assert!(out.contains("are the same key"), "{out}");
     // Layer options that apply to nothing are refused, as the gate does.
     let (code, out) = approve(&["--layer-key", "../org.pub"]);
     assert_eq!(code, 2, "{out}");
@@ -773,12 +770,12 @@ fn a12_a_revoked_key_stays_revoked_in_another_spelling() {
 }
 
 // ---------------------------------------------------------------------
-// A13. Items too short for the overlap check are not called clean.
+// Found while closing the audit. Items too short for the overlap check are not called clean.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
 #[test]
-fn a13_short_items_leave_contamination_undecided() {
+fn short_items_leave_contamination_undecided() {
     let s = Sandbox::new();
     let long = "Explain in two sentences why the harbour closes every winter";
     s.write("train.txt", "What is the capital of France? Paris\n");

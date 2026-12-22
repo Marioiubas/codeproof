@@ -899,11 +899,30 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **Upgrade note:** `gate` treats evidence about the gated repository that is not about `HEAD`, or whose tree changed since, as stale (INCONCLUSIVE). That includes uncommitted edits to tracked files since `verify`, and, for a verification report, a commit the repository does not contain (a shallow clone).
 - **Suite growth:** the baseline moves to 0.39.0 (731 tests, 56 binaries). This release has 790 tests in 60 binaries (+8.1%).
 
+### v1.0.0-rc.2: Follow-up audit closure
+
+**Theme.** Run the follow-up audit that criterion 1 asks for, and fix what it finds.
+
+**Deliverables**
+- A second audit over the same four areas, run against rc.1.
+- Every high-severity finding fixed with a regression test. Each medium finding fixed, or listed as a documented limitation.
+- Issue #48: an AegisQ run with incomplete coverage must not pass.
+
+**Acceptance criteria.** Every finding is recorded in [AUDIT_1.0_RC2.md](AUDIT_1.0_RC2.md) with its test (requirement CP-70).
+
+**Status: shipped.** Deviations:
+- **rc.1 did not meet criterion 1.** The audit found 35 distinct defects: 11 high, 18 medium and 6 low. 34 are fixed; A14 (an approval does not cover the executable bit) is a documented limitation. The criterion stays open until a follow-up audit of rc.2 finds no high-severity issue.
+- **No separate verifiers.** Unlike the rc.1 audit, findings were confirmed by re-running each reproduction while fixing it, not by an independent agent.
+- **The frozen contracts changed.** `approve` gained `--base-policy`, `--layer-key` and `--layer-key-for` (A11), and a description in the fleet-report schema was reworded. Both are additions and are recorded in `fixtures/contracts/`. A contract change restarts the soak, which had not started: rc.1 was never tagged.
+- **Behaviour that is stricter than in rc.1** is listed under "Changed" in the changelog. The one most likely to need action: a gate whose `--approver-key` is its own `--sign-key` is refused.
+- **#48:** the optional policy setting that would let an owner accept a declared, narrower scope is not included. Incomplete coverage is inconclusive, and the policy's `on_inconclusive` decides.
+- **Soak and external review:** not started.
+
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; final swarm in 1.0.0-rc.1 |
+| 1. Audit closure | every version's debug pass; swarms in 1.0.0-rc.1 and rc.2; open until a follow-up swarm finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |

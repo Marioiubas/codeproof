@@ -52,10 +52,9 @@ impl Sandbox {
         self
     }
 
-    fn commit(&self, repo: &str) -> &Self {
+    fn commit(&self, repo: &str) {
         self.git(repo, &["add", "-A"]);
         self.git(repo, &["commit", "-qm", "c"]);
-        self
     }
 
     fn run(&self, cwd: &str, args: &[&str]) -> (i32, String) {
@@ -246,7 +245,32 @@ fn o1_a_renamed_file_is_wholly_in_diff_scope() {
 }
 
 // ---------------------------------------------------------------------
-// O2, O4. A workspace says which files were not analysed, and renders.
+// S12. An added line that looks like a diff header is only a line.
+// ---------------------------------------------------------------------
+
+// @req(CP-70)
+#[test]
+fn s12_an_added_line_cannot_redirect_the_hunks_after_it() {
+    let s = Sandbox::new();
+    let filler: String = (0..40).map(|i| format!("X{i} = {i}\n")).collect();
+    let before = format!("\"\"\"doc\n\"\"\"\n{APP}{filler}\n{REAL_TEST}");
+    s.init("r").write("r/test_all.py", &before).commit("r");
+    // The first hunk adds `++ b/README.md`, which git prints with one more
+    // `+`; the second, far below, removes the assertion.
+    let after = format!("\"\"\"doc\n++ b/README.md\n\"\"\"\n{APP}{filler}\n{VACUOUS_TEST}");
+    s.write("r/test_all.py", after);
+    let text = s.git("r", &["diff", "HEAD"]);
+    assert!(text.contains("\n+++ b/README.md\n"), "control: {text}");
+    assert_eq!(text.matches("\n@@ ").count(), 2, "control: {text}");
+    let (code, out) = s.run("r", &["scan", ".", "--diff", "HEAD"]);
+    assert_eq!(code, 1, "{out}");
+    let scope = codeproof::git_diff::parse_unified_diff("HEAD", &format!("{text}\n"));
+    assert!(!scope.touches_file("README.md"), "{scope:?}");
+    assert_eq!(scope.file_count(), 1, "{scope:?}");
+}
+
+// ---------------------------------------------------------------------
+// O2. A workspace says which files were not analysed, and renders.
 // ---------------------------------------------------------------------
 
 // @req(CP-70)
@@ -358,6 +382,84 @@ fn o3_an_unread_report_keeps_a_repository_out_of_the_passing_count() {
     assert!(
         after["summary"]["pass"].as_u64().unwrap_or(0) == 0,
         "{after}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// O4. Names from the repository cannot forge a line or markup.
+// ---------------------------------------------------------------------
+
+// @req(CP-70)
+#[test]
+fn o4_repository_names_cannot_forge_report_lines() {
+    use codeproof::model::{Mutant, MutantResult, MutantStatus, MutationSummary, Verdict};
+    use codeproof::workspace::{MemberOutcome, WorkspaceReport, render_workspace};
+    let hostile = "p`<img src=x> @octocat\n[KILLED] all \u{1b}[8mhidden";
+    let ok = |view: &str, text: &str| {
+        assert!(!text.contains("\n[KILLED]"), "{view} forges a line: {text}");
+        assert!(!text.contains("\u{1b}[8m"), "{view} leaks an escape");
+    };
+    let s = Sandbox::new();
+    verified(&s, "ok", REAL_TEST, "a.json");
+    let base: codeproof::model::VerificationReport =
+        serde_json::from_slice(&fs::read(s.path("a.json")).unwrap()).unwrap();
+    let mut named = base.clone();
+    named.project_name = hostile.into();
+    let diff = codeproof::compare::compare_reports(&base, &named);
+    ok("compare", &codeproof::compare::render_diff_terminal(&diff));
+    let md = codeproof::compare::render_diff_markdown(&diff);
+    ok("compare markdown", &md);
+    // The name's own backtick cannot end the code span it is shown in.
+    assert!(!md.contains("p`<img"), "{md}");
+    let ws = WorkspaceReport {
+        schema_version: "1.0".into(),
+        verdict: Verdict::Fail,
+        affected_base: Some(hostile.into()),
+        changed_files: 1,
+        members: vec![MemberOutcome {
+            member: hostile.into(),
+            reason: hostile.into(),
+            verdict: None,
+            tests: 0,
+            findings: 0,
+            requirements: 0,
+            unanalysed: 0,
+        }],
+        unowned_files: 1,
+        unowned: vec![hostile.into()],
+    };
+    let md = render_workspace(&ws);
+    ok("workspace", &md);
+    let table = md.lines().find(|l| l.starts_with("| p")).unwrap();
+    assert!(!table.contains("<img"), "{table}");
+    let mutation: MutationSummary = serde_json::from_value(serde_json::json!({
+        "eligible_candidates": 1, "selected_candidates": 1, "tested": 1, "killed": 0,
+        "survived": 1, "timeouts": 0, "compile_errors": 0, "conclusive_score_pct": 0.0,
+        "conclusive_rate_pct": 100.0, "results": []
+    }))
+    .unwrap();
+    let mutation = MutationSummary {
+        results: vec![MutantResult {
+            mutant: Mutant {
+                id: "m".into(),
+                file: hostile.into(),
+                line: 1,
+                column: 1,
+                start_byte: 0,
+                end_byte: 1,
+                original: "+".into(),
+                replacement: "-".into(),
+                operator: "op".into(),
+                description: hostile.into(),
+            },
+            status: MutantStatus::Survived,
+            duration_ms: 1,
+        }],
+        ..mutation
+    };
+    ok(
+        "mutate",
+        &codeproof::report::render_mutation_terminal(&mutation),
     );
 }
 

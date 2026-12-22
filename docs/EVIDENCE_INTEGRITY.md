@@ -10,7 +10,7 @@ A digest shows that bytes did not change after it was taken. A signature shows *
 |---|---|---|
 | `proof_hash` | The whole report with `proof_hash` and `signature` cleared. | Anything outside the report. It is unkeyed: anyone who edits the report can recompute it. |
 | `signature` (`verify --sign-key`) | `proof_hash`, signed with Ed25519. | The key's owner: a key id identifies a key, not a person. |
-| `source_tree_hash` | Every *scanned* source file (the seven supported languages, minus excludes). | Test data, fixtures, shell drivers, build configuration, files in other languages. |
+| `source_tree_hash` | Every *scanned* source file (every supported language: Python, JavaScript, TypeScript, TSX, Rust, Go, Java, Kotlin, C# and Ruby, minus excludes). | Test data, fixtures, shell drivers, build configuration, files in other languages. |
 | `manifest.config_digest` | The active `codeproof.toml`. | |
 | `manifest.dependency_digest` | Fourteen manifest and lock file names at the root. | Nested workspaces, `.cargo/config.toml`, tool configs. |
 | `manifest.input_tree_digest` | Every non-ignored file under the root, taken before the tests run. `.gitignore` applies inside a git work tree; `.git/` and the default excludes are skipped. | Ignored files, files outside the root, the network, the environment. |
@@ -62,6 +62,9 @@ The changes digest has one line per protected path the change touches: `path<TAB
 
 - covers the approved bytes only: changing a protected file again after approval blocks;
 - names its approver under the signature: editing `approved_by` breaks it;
+- covers content, not permissions: a changed executable bit is not seen;
+- is refused for a protected path whose name is not valid UTF-8, because it could not name the file (1.0.0-rc.2);
+- comes from someone other than the gate: `gate` refuses an `--approver-key` that is its own `--sign-key` (1.0.0-rc.2);
 - expires (`--valid-for`, default 168 hours): extending `expires_at` breaks the signature, and an expired approval blocks.
 
 Commits are deliberately not signed: a rebase that leaves the protected content unchanged stays approved, and one that changes it does not.
