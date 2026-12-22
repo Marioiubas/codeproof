@@ -511,9 +511,13 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     }
     let changed_paths = match (&a.diff, &a.changed_files) {
         (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
-        (None, Some(f)) => Some(gate::parse_changed_files(
-            &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
-        )?),
+        (None, Some(f)) => {
+            let listed = gate::parse_changed_files(
+                &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
+            )?;
+            gate::check_changed_files(&repo_top, &listed)?;
+            Some(listed)
+        }
         (None, None) => None,
     };
     let changed_submodules = match &a.diff {

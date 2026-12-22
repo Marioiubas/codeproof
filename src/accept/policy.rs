@@ -161,15 +161,21 @@ pub struct Rule {
     pub min: Option<f64>,
     #[serde(default)]
     pub max: Option<f64>,
-    /// Statistical evidence must use at least this confidence level.
+    /// The check's estimate must use at least this confidence level. This,
+    /// `min_n` and `min_trials` hold with or without a `metric`, and a check
+    /// that does not record the quantity is unresolved.
     #[serde(default)]
     pub min_confidence: Option<f64>,
+    /// At least this many items behind the check; for an LLM judge, in its
+    /// calibration set.
     #[serde(default)]
     pub min_n: Option<usize>,
+    /// At least this many repeated trials.
     #[serde(default)]
     pub min_trials: Option<usize>,
     /// Judgment evidence from an LLM judge needs at least this agreement
-    /// (Cohen's kappa) with human labels.
+    /// (Cohen's kappa) with human labels. Other evidence has none, and is not
+    /// held to it.
     #[serde(default)]
     pub min_agreement: Option<f64>,
     /// Minimum software evidence level (`traced`, `tested`, `confirmed`).
@@ -427,8 +433,9 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
     }
 
     let mut details: Vec<Vec<CheckOutcome>> = Vec::new();
+    let repeated = repeated_reports(reports);
     for rule in &policy.rules {
-        let (mut r, d) = evaluate_rule(rule, reports);
+        let (mut r, d) = evaluate_rule(rule, reports, &repeated);
         // A rule without a metric passes on each check's own verdict, which
         // no correction can reach: under `multiplicity` it would let every
         // statistical check through at its own level. Fail closed.
@@ -538,6 +545,8 @@ pub const DEFAULT_MIN_CALIBRATION: usize = 30;
 /// What one rule concluded about one matched check, kept so the
 /// multiplicity correction can revisit it.
 struct CheckOutcome {
+    /// From a report that says the same as an earlier one.
+    repeated: bool,
     check: String,
     outcome: RuleOutcome,
     why: String,
@@ -692,17 +701,26 @@ fn correct_for_multiplicity(
         }
     }
     for (ri, checks) in details.iter().enumerate() {
-        let (outcome, reasons) = combine(checks, too_few(&rules[ri], checks.len()));
+        let (outcome, reasons) = combine(checks, too_few(&rules[ri], checks));
         results[ri].outcome = outcome;
         results[ri].reasons = reasons;
     }
 }
 
-fn too_few(rule: &Rule, found: usize) -> Option<String> {
+fn too_few(rule: &Rule, checks: &[CheckOutcome]) -> Option<String> {
+    let again = checks.iter().filter(|c| c.repeated).count();
+    let found = checks.len() - again;
     (found < rule.min_checks).then(|| {
         format!(
-            "expected at least {} check(s) matching `{}`, found {}",
-            rule.min_checks, rule.checks, found
+            "expected at least {} check(s) matching `{}`, found {}{}",
+            rule.min_checks,
+            rule.checks,
+            found,
+            if again > 0 {
+                format!(" ({again} more in a report given twice)")
+            } else {
+                String::new()
+            }
         )
     })
 }
@@ -730,7 +748,28 @@ fn combine(checks: &[CheckOutcome], too_few: Option<String>) -> (RuleOutcome, Ve
     (outcome, violated)
 }
 
-fn evaluate_rule(rule: &Rule, reports: &[AcceptanceReport]) -> (RuleResult, Vec<CheckOutcome>) {
+/// Which reports say the same as an earlier one, their seals aside: given
+/// twice, a report is still one piece of evidence. Two runs of a tool are
+/// told apart by the time they state.
+fn repeated_reports(reports: &[AcceptanceReport]) -> Vec<bool> {
+    let mut seen = std::collections::HashSet::new();
+    reports
+        .iter()
+        .map(|r| {
+            let bare = AcceptanceReport {
+                seal: None,
+                ..r.clone()
+            };
+            serde_json::to_vec(&bare).is_ok_and(|b| !seen.insert(super::evidence::sha256_hex(&b)))
+        })
+        .collect()
+}
+
+fn evaluate_rule(
+    rule: &Rule,
+    reports: &[AcceptanceReport],
+    repeated: &[bool],
+) -> (RuleResult, Vec<CheckOutcome>) {
     // A pattern without glob syntax matches exactly one id; comparing it as
     // a string gives the same answer without compiling a matcher per call.
     let literal = !rule.checks.contains(['*', '?', '[', ']', '{', '}', '\\']);
@@ -743,39 +782,90 @@ fn evaluate_rule(rule: &Rule, reports: &[AcceptanceReport]) -> (RuleResult, Vec<
         Some(m) => m.is_match(id),
         None => id == rule.checks,
     };
-    let mut matched: Vec<&Check> = Vec::new();
-    for rep in reports {
+    let mut matched: Vec<(&Check, &bool)> = Vec::new();
+    for (rep, repeated) in reports.iter().zip(repeated) {
         if let Some(kind) = rule.subject
             && rep.subject.kind != kind
         {
             continue;
         }
-        matched.extend(rep.checks.iter().filter(|c| is_match(&c.id)));
+        matched.extend(
+            rep.checks
+                .iter()
+                .filter(|c| is_match(&c.id))
+                .map(|c| (c, repeated)),
+        );
     }
 
     let details: Vec<CheckOutcome> = matched
         .iter()
-        .map(|check| {
+        .map(|(check, repeated)| {
             let (outcome, why) = evaluate_check(rule, check);
             CheckOutcome {
                 check: check.id.clone(),
                 outcome,
                 why,
+                repeated: **repeated,
                 hypotheses: hypotheses(rule, check),
             }
         })
         .collect();
-    let (outcome, reasons) = combine(&details, too_few(rule, matched.len()));
+    let (outcome, reasons) = combine(&details, too_few(rule, &details));
     (
         RuleResult {
             rule: rule.id.clone(),
             outcome,
-            matched_checks: matched.iter().map(|c| c.id.clone()).collect(),
+            matched_checks: matched.iter().map(|(c, _)| c.id.clone()).collect(),
             reasons,
             adjustments: vec![],
         },
         details,
     )
+}
+
+/// Why the evidence behind `check` is smaller or weaker than the rule's
+/// `min_n`, `min_trials` and `min_confidence`. They hold with or without a
+/// `metric`: a check that does not record what is asked for has not been
+/// shown to meet it.
+fn below_minimum(rule: &Rule, check: &Check) -> Option<String> {
+    let est = check.estimate.as_ref();
+    let measured = |k: &str| check.measurements.get(k).copied();
+    let missing =
+        |k: &str, what: &str| format!("the rule sets `{k}`, and the check does not record {what}");
+    if let Some(c) = rule.min_confidence {
+        match est.map(|e| e.confidence) {
+            None => return Some(missing("min_confidence", "a confidence level")),
+            Some(have) if !(have + 1e-12 >= c) => {
+                return Some(format!(
+                    "interval confidence {have} is below the required {c}"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    // For a judge, `min_n` is the size of its calibration set, tested above.
+    let judge = check.kind == EvidenceKind::Judgment
+        && check.attributes.get("rater").map(String::as_str) != Some("human");
+    if let Some(n) = rule.min_n {
+        match est.map(|e| e.n as f64).or_else(|| measured("n")) {
+            None if judge => {}
+            None => return Some(missing("min_n", "a sample size (`n`)")),
+            Some(have) if !(have >= n as f64) => {
+                return Some(format!("n={have} is below the required {n}"));
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(t) = rule.min_trials {
+        match measured("trials").or_else(|| est.map(|e| e.trials as f64)) {
+            None => return Some(missing("min_trials", "how many trials it had")),
+            Some(have) if !(have >= t as f64) => {
+                return Some(format!("{have} trial(s) is below the required {t}"));
+            }
+            Some(_) => {}
+        }
+    }
+    None
 }
 
 fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
@@ -863,6 +953,15 @@ fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
         }
     }
 
+    if let Some(why) = below_minimum(rule, check) {
+        // A failed check stays a violation, however small its sample.
+        return if check.verdict == CheckVerdict::Fail {
+            (Violated, first_reason(check, "check failed"))
+        } else {
+            (Unresolved, why)
+        };
+    }
+
     // A check's own verdict always counts: an inconclusive check cannot
     // satisfy a threshold (its measurements may be partial), and a failed
     // check cannot be rescued by one.
@@ -902,30 +1001,6 @@ fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
             return (
                 Unresolved,
                 format!("unusable estimate: {}", defects.join("; ")),
-            );
-        }
-        if let Some(c) = rule.min_confidence
-            && est.confidence + 1e-12 < c
-        {
-            return (
-                Unresolved,
-                format!(
-                    "interval confidence {} is below the required {c}",
-                    est.confidence
-                ),
-            );
-        }
-        if let Some(n) = rule.min_n
-            && est.n < n
-        {
-            return (Unresolved, format!("n={} is below the required {n}", est.n));
-        }
-        if let Some(t) = rule.min_trials
-            && est.trials < t
-        {
-            return (
-                Unresolved,
-                format!("{} trial(s) is below the required {t}", est.trials),
             );
         }
         let ci = format!(

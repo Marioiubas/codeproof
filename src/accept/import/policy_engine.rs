@@ -14,7 +14,9 @@
 //!   successes and no failures) is inconclusive.
 //! - `opa eval`: one check per query expression, `policy.opa.<query>`. A
 //!   set or array of deny messages passes when empty; a boolean passes when
-//!   true; any other value cannot be judged and is inconclusive.
+//!   true, but a rule named after what is wrong (`deny`, `violation`,
+//!   `not_allowed`, …) when false. A list under a name for what is right
+//!   (`allow`, `passed`), and any other value, is inconclusive.
 //! - Kyverno: one check per policy rule, `policy.kyverno.<policy>.<rule>`,
 //!   over every resource it reported on: any `fail` fails it, any `error`
 //!   makes it inconclusive, `skip` alone is informational.
@@ -130,6 +132,131 @@ fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
     checks
 }
 
+/// What the name of the rule a query asks for says about its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sense {
+    /// True, or an entry, is bad news: `data.main.deny`.
+    Wrong,
+    /// True, or an entry, is good news: `data.authz.allow`.
+    Right,
+    /// The name does not say, or the query is an expression of its own.
+    Unnamed,
+}
+
+fn sense(query: &str) -> Sense {
+    const WRONG: &[&str] = &[
+        "deny",
+        "denied",
+        "denies",
+        "violation",
+        "violations",
+        "violated",
+        "violates",
+        "error",
+        "errors",
+        "fail",
+        "fails",
+        "failed",
+        "failure",
+        "failures",
+        "block",
+        "blocked",
+        "forbid",
+        "forbidden",
+        "reject",
+        "rejected",
+        "refuse",
+        "refused",
+        "insecure",
+        "unsafe",
+        "invalid",
+        "unauthorized",
+        "unauthorised",
+        "noncompliant",
+        "vulnerable",
+        "disallow",
+        "disallowed",
+        "issue",
+        "issues",
+        "finding",
+        "findings",
+        "warn",
+        "warning",
+        "warnings",
+        "bad",
+    ];
+    const RIGHT: &[&str] = &[
+        "allow",
+        "allowed",
+        "allows",
+        "pass",
+        "passed",
+        "passes",
+        "compliant",
+        "ok",
+        "valid",
+        "authorized",
+        "authorised",
+        "permit",
+        "permitted",
+        "secure",
+        "safe",
+        "approved",
+        "accept",
+        "accepted",
+        "success",
+        "successes",
+    ];
+    // A reference: `data.main.deny`, `data.main["deny"]`, `data.main.deny[x]`.
+    let query = query.trim();
+    let reference = !query.is_empty()
+        && query
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-[]\"'$/".contains(c));
+    let negated = query.strip_prefix("not ").map(str::trim);
+    if let Some(q) = negated {
+        return match sense(q) {
+            Sense::Wrong => Sense::Right,
+            Sense::Right => Sense::Wrong,
+            Sense::Unnamed => Sense::Unnamed,
+        };
+    }
+    if !reference {
+        return Sense::Unnamed;
+    }
+    // The last segment whose name says anything: what follows it is an index.
+    let segments: Vec<&str> = query
+        .split(['.', '[', ']', '"', '\''])
+        .filter(|s| !s.is_empty())
+        .collect();
+    for seg in segments.iter().rev().take(2) {
+        let mut words = Vec::new();
+        for part in seg.split(['_', '-', '/']) {
+            // camelCase too.
+            let mut word = String::new();
+            for c in part.chars() {
+                if c.is_uppercase() && word.chars().last().is_some_and(char::is_lowercase) {
+                    words.push(std::mem::take(&mut word));
+                }
+                word.push(c.to_ascii_lowercase());
+            }
+            words.push(word.to_ascii_lowercase());
+        }
+        let has = |of: &[&str]| words.iter().any(|w| of.contains(&w.as_str()));
+        let inverted = words
+            .iter()
+            .any(|w| ["no", "not", "non", "is_not", "without", "un"].contains(&w.as_str()));
+        match (has(WRONG), has(RIGHT)) {
+            (true, false) | (true, true) => {
+                return if inverted { Sense::Right } else { Sense::Wrong };
+            }
+            (false, true) => return if inverted { Sense::Wrong } else { Sense::Right },
+            (false, false) => {}
+        }
+    }
+    Sense::Unnamed
+}
+
 fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
     let results = v
         .get("result")
@@ -157,7 +284,15 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
             )
             .attr("engine", "opa")
             .attr("query", text.clone());
+            let sense = sense(&text);
             let verdict = match e.get("value") {
+                Some(Value::Array(a)) if sense == Sense::Right => {
+                    c = c.reason(format!(
+                        "`{text}` is a list of {} under a name for what is right: that does not say what is wrong; query the rule that denies",
+                        a.len()
+                    ));
+                    CheckVerdict::Inconclusive
+                }
                 Some(Value::Array(a)) => {
                     c = c.measure("violations", a.len() as f64);
                     for m in msgs(Some(&Value::Array(a.clone()))).iter().take(10) {
@@ -169,6 +304,11 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
                         CheckVerdict::Fail
                     }
                 }
+                Some(Value::Bool(true)) if sense == Sense::Wrong => {
+                    c = c.reason(format!("`{text}` is true"));
+                    CheckVerdict::Fail
+                }
+                Some(Value::Bool(false)) if sense == Sense::Wrong => CheckVerdict::Pass,
                 Some(Value::Bool(true)) => CheckVerdict::Pass,
                 Some(Value::Bool(false)) => {
                     c = c.reason("the query evaluated to false");

@@ -1227,6 +1227,100 @@ pub fn parse_changed_files(list: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Refuses a list of changed files that is in another form than one path per
+/// line: read as paths, its lines name no protected file. A name that does
+/// not exist is not wrong by itself (the change may delete it), but one is
+/// when a file is named within it, or it has the marks of another format,
+/// and when the list names nothing this repository has or had.
+pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
+    const HOW: &str = "write one path per line, relative to the top of the repository, as `git diff --name-only --no-relative` does, or use --diff";
+    let there = |p: &str| std::fs::symlink_metadata(root.join(p)).is_ok();
+    let file = |p: &str| {
+        !p.is_empty()
+            && !Path::new(p).is_absolute()
+            && std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| !m.is_dir())
+    };
+    let mut missing = Vec::new();
+    for p in listed {
+        let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
+        if p.starts_with('/') || p.starts_with("\\\\") || drive || p.contains("://") {
+            anyhow::bail!("the list of changed files holds an absolute path or URL, {p:?}; {HOW}");
+        }
+        if there(p) {
+            continue;
+        }
+        missing.push(p.as_str());
+        let words = p.split_whitespace().collect::<Vec<_>>();
+        let marked = p.trim_start().starts_with(['\'', '"', '{'])
+            || p.trim_start().starts_with("[\"")
+            || matches!(p.trim(), "[" | "]" | "[]")
+            || ["diff --git ", "--- ", "+++ ", "@@ ", "- ", "* ", "deleted:", "modified:"]
+                .iter()
+                .any(|m| p.trim_start().starts_with(m))
+            // `M path`, ` M path`, `?? path`, `R100 path`.
+            || (words.len() > 1
+                && words[0].len() <= 4
+                && words[0].starts_with(['M', 'A', 'D', 'R', 'C', 'T', 'U', '?', '!'])
+                && words[0][1..]
+                    .chars()
+                    .all(|c| "MADRCTU?!".contains(c) || c.is_ascii_digit()));
+        let within = std::iter::once(p.replace('\\', "/"))
+            .chain(
+                p.split([',', ';', '"', '\'', '[', ']', '|'])
+                    .chain(p.split_whitespace())
+                    .chain(p.split([',', '"', '\'', ' ', '[', ']']))
+                    .map(|w| w.trim().to_string()),
+            )
+            .filter(|w| w != p)
+            .find(|w| file(w));
+        // `a/x` and `b/x`, as in a patch.
+        let prefixed = ["a/", "b/", "c/", "i/", "w/", "o/"]
+            .iter()
+            .find_map(|m| p.strip_prefix(m))
+            .filter(|w| file(w));
+        if let Some(w) = within.as_deref().or(prefixed) {
+            anyhow::bail!(
+                "the list of changed files has the line {p:?}, which is no file here but names {w:?}; {HOW}"
+            );
+        }
+        if marked {
+            anyhow::bail!(
+                "the list of changed files has the line {p:?}, which is no file here and not how a path is written; {HOW}"
+            );
+        }
+    }
+    if missing.is_empty() || missing.len() < listed.len() {
+        return Ok(());
+    }
+    // All deleted, or none a path from the top of this repository.
+    let git = |args: &[&str]| {
+        let out = crate::git::hardened_git(root).args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    // Without a repository, or its history, there is nothing to tell by.
+    if git(&["rev-parse", "--is-shallow-repository"]).as_deref() != Some("false") {
+        return Ok(());
+    }
+    let mut args = vec![
+        "--literal-pathspecs",
+        "log",
+        "-1",
+        "--format=%H",
+        "--all",
+        "--",
+    ];
+    args.extend(missing.iter().take(100).copied());
+    if missing.len() <= 100 && git(&args).is_some_and(|o| o.is_empty()) {
+        anyhow::bail!(
+            "the list of changed files names nothing this repository has or had (first: {:?}); {HOW}",
+            missing[0]
+        );
+    }
+    Ok(())
+}
+
 /// Undoes git's C-style quoting; `None` if `s` is not a quoted name.
 fn unquote_path(s: &[u8]) -> Option<Vec<u8>> {
     let mut rest = s.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
