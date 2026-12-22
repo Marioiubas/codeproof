@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `import fuzz-campaign`: judges fuzzing ledgers (AegisQ `fuzz-run-hours.json`) again from their records and reads none of the totals or verdicts in them. Hours count only when they were measured outside the fuzzer, at the implementation the caller names, on a worker the caller lists and, on a GitHub-hosted runner, inside GitHub's own record of the job. A copied run counts once and a distributed worker's report about itself never. A required target without evidence is inconclusive, and a crash fails its target. This adds a command to the frozen command line; nothing existing changes. Requirement CP-73, `tests/v100_fuzz_campaign_tests.rs`.
+
 ## [1.0.0-rc.4] - 2026-12-22
 
 Third audit closure. The follow-up audit of rc.3, over the same four areas and with every finding re-checked by an independent verifier, confirmed 52 findings, 19 of them high. **rc.3 did not meet the first 1.0 criterion.** All 19 are fixed with regression tests, as are 32 of the 33 others; the last is a documented limitation ([docs/AUDIT_1.0_RC3.md](docs/AUDIT_1.0_RC3.md)). Three reviewers then attacked the fixes and found 35 more defects, 10 of them high, about half of them only on the release branch; those are closed or documented too. rc.4 needs an audit of its own. The soak and the external review have not started.

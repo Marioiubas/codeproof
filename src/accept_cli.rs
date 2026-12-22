@@ -1616,7 +1616,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
 // import
 // ---------------------------------------------------------------------------
 
-use codeproof::accept::import::{aegisq, formal, policy_engine};
+use codeproof::accept::import::{aegisq, formal, fuzz_campaign, policy_engine};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ImportSource {
@@ -1625,12 +1625,43 @@ pub enum ImportSource {
     Aegisq(AegisqArgs),
     /// Kani, Prusti, Dafny, TLC or SMT solver output (formal evidence, within its scope)
     Formal(FormalArgs),
+    /// Fuzzing ledgers (AegisQ `fuzz-run-hours.json`): measured CPU-hours per
+    /// target on trusted workers, judged again from the records
+    FuzzCampaign(FuzzCampaignArgs),
     /// OpenTelemetry spans (OTLP/JSON) as agent-trace JSONL for `eval agent`
     Otel(OtelArgs),
     /// OPA/Rego results: `conftest test -o json` or `opa eval --format json`
     Opa(PolicyEngineArgs),
     /// Kyverno PolicyReport / ClusterPolicyReport JSON
     Kyverno(PolicyEngineArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct FuzzCampaignArgs {
+    /// The ledgers of the campaign
+    #[arg(required = true)]
+    pub ledgers: Vec<PathBuf>,
+    /// SHA-256 of the implementation the hours must be for
+    #[arg(long)]
+    pub implementation: String,
+    /// A target that must qualify; repeatable, and one no ledger names is inconclusive
+    #[arg(long = "target", required = true)]
+    pub targets: Vec<String>,
+    /// CPU-hours each target needs
+    #[arg(long, default_value_t = 24.0)]
+    pub hours: f64,
+    /// Trusted workers (TOML), each with who approved it and when
+    #[arg(long)]
+    pub workers: PathBuf,
+    /// GitHub's record of a run's jobs (JSON), for GitHub-hosted workers; repeatable
+    #[arg(long = "monitor")]
+    pub monitors: Vec<PathBuf>,
+    /// Subject the result is about (default: fuzz-campaign)
+    #[arg(long)]
+    pub subject: Option<String>,
+    /// Write the acceptance report here (default: stdout)
+    #[arg(long, short)]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1720,6 +1751,20 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
         ImportSource::Opa(p) => return import_policy_engine(p, policy_engine::Engine::Opa),
         ImportSource::Kyverno(p) => {
             return import_policy_engine(p, policy_engine::Engine::Kyverno);
+        }
+        ImportSource::FuzzCampaign(f) => {
+            let report = fuzz_campaign::import(
+                &f.ledgers,
+                &fuzz_campaign::FuzzCampaignOptions {
+                    implementation: f.implementation,
+                    targets: f.targets,
+                    hours: f.hours,
+                    workers: f.workers,
+                    monitors: f.monitors,
+                    subject: f.subject,
+                },
+            )?;
+            return finish(&report, f.output.as_deref());
         }
         ImportSource::Otel(o) => {
             let text = std::fs::read_to_string(&o.file)

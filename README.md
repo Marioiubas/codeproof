@@ -232,6 +232,7 @@ Run `codeproof explain <RULE|all>` for remediation guidance and examples; [docs/
 | `codeproof remediation --original … --fresh …` | Check that a fix's fresh gate decision is comparable and independent of its proposer |
 | `codeproof pack build\|sign\|index\|search\|install\|verify` | Evaluation marketplace: signed packs of benchmarks, contracts and policies |
 | `codeproof import aegisq <FILE>` | Import AegisQ output as acceptance evidence |
+| `codeproof import fuzz-campaign <LEDGER>... --implementation <SHA256> --workers <TOML> --target <T>...` | Judge fuzzing ledgers again from their records: measured CPU-hours per target on trusted, monitored workers |
 | `codeproof import formal --tool <T> <FILE>` | Import Kani, Prusti, Dafny, TLC or SMT results as formal evidence (proven within scope) |
 | `codeproof import otel <FILE>` | Convert OpenTelemetry OTLP/JSON spans into agent-trace JSONL |
 | `codeproof remote [PATH]` | Run the test command on a ComputeMesh worker (pinned coordinator) |

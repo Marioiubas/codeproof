@@ -390,6 +390,17 @@ codeproof import formal flag --output
 codeproof import formal flag --spec
 codeproof import formal flag --subject
 codeproof import formal flag --tool
+codeproof import fuzz-campaign argument <LEDGERS>...
+codeproof import fuzz-campaign command
+codeproof import fuzz-campaign flag --color
+codeproof import fuzz-campaign flag --hours
+codeproof import fuzz-campaign flag --implementation
+codeproof import fuzz-campaign flag --monitor
+codeproof import fuzz-campaign flag --otel-file
+codeproof import fuzz-campaign flag --output
+codeproof import fuzz-campaign flag --subject
+codeproof import fuzz-campaign flag --target
+codeproof import fuzz-campaign flag --workers
 codeproof import kyverno argument <FILE>
 codeproof import kyverno command
 codeproof import kyverno flag --color
