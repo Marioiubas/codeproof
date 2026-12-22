@@ -93,7 +93,10 @@ pub fn js_declaration<'a>(
                 never = callee
                     .child_by_field_name("arguments")
                     .filter(|a| a.kind() == "arguments")
-                    .and_then(|a| a.named_children(&mut a.walk()).find(|c| c.kind() != "comment"))
+                    .and_then(|a| {
+                        a.named_children(&mut a.walk())
+                            .find(|c| c.kind() != "comment")
+                    })
                     .is_some_and(|t| super::idle::holds_nothing(t, source, &file.empty_tables));
                 true
             }
@@ -207,7 +210,26 @@ pub fn js_declaration<'a>(
             "arrow_function" | "function_expression" | "function" | "generator_function"
         )
     };
-    let function = named.iter().skip(1).find(|n| is_fn(n)).copied();
+    // Angular's `it("x", fakeAsync(() => { … }))` runs the function it wraps.
+    let wrapped = |n: &Node<'a>| {
+        let mut n = *n;
+        while n.kind() == "call_expression"
+            && n.child_by_field_name("function").is_some_and(|f| {
+                matches!(
+                    node_text(f, source).trim(),
+                    "fakeAsync" | "waitForAsync" | "async" | "inject" | "co.wrap" | "sinonTest"
+                )
+            })
+            && let Some(last) = n.child_by_field_name("arguments").and_then(|a| {
+                let mut w = a.walk();
+                a.named_children(&mut w).filter(|c| !c.is_extra()).last()
+            })
+        {
+            n = last;
+        }
+        n
+    };
+    let function = named.iter().skip(1).map(wrapped).find(is_fn);
     // Prefixed roots, and suites (`context`, `suite` are common names
     // too), declare something only with a function to run.
     if (prefixed || suite || own_import) && function.is_none() {

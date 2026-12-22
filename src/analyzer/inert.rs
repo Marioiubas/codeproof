@@ -1598,12 +1598,11 @@ impl<'s> Inert<'s> {
         for (name, whole) in declared.into_iter().filter(|_| !reflected) {
             // Its own declaration, and a call to itself, are not uses.
             let used = leaves.get(name).is_some_and(|at| {
-                at.iter()
-                    .any(|&p| {
-                        (p < whole.0 || p >= whole.1)
-                            && discards.binary_search(&p).is_err()
-                            && !threaded(p, whole)
-                    })
+                at.iter().any(|&p| {
+                    (p < whole.0 || p >= whole.1)
+                        && discards.binary_search(&p).is_err()
+                        && !threaded(p, whole)
+                })
             });
             if !used {
                 inert.push(whole);

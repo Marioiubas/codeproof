@@ -256,6 +256,19 @@ fn has_unseen_assertion(
         })
 }
 
+/// The same question for the languages whose rules read the syntax first:
+/// the rules counted more assertions in the test around `body` than the
+/// flow recorded, so one of them is in a form the flow does not follow (an
+/// imported helper, `block_on(async { .. })`, `sinon.assert.*`).
+fn counted_more_than_seen(out: &FileAnalysis, name: &str, body: Node<'_>, recorded: usize) -> bool {
+    let (first, last) = (body.start_position().row + 1, body.end_position().row + 1);
+    out.tests
+        .iter()
+        .filter(|t| t.name == name && t.line <= first && last <= t.end_line)
+        .min_by_key(|t| t.end_line - t.line)
+        .is_some_and(|t| t.assertions > recorded)
+}
+
 /// Reports CP009, CP012 and CP013 for one Kotlin, C# or Ruby test, by the
 /// rules the other languages use:
 ///

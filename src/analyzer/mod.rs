@@ -1545,8 +1545,9 @@ pub fn findings_caused_elsewhere(
         return Ok(Vec::new());
     }
     let commit = crate::git::resolve_commit(root, base)?;
-    let changed: std::collections::BTreeSet<String> =
-        crate::git_diff::changed_files(root, base)?.into_iter().collect();
+    let changed: std::collections::BTreeSet<String> = crate::git_diff::changed_files(root, base)?
+        .into_iter()
+        .collect();
     let excludes = build_exclude_globset(&config.project.exclude)?;
     let built_in = config.project.exclude == crate::config::default_excludes();
     let options = default_analysis_options();
@@ -2473,9 +2474,8 @@ fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<
 /// no rule. A rule named without brackets (`codeproof:ignore: CP005`) limits
 /// the marker as well: it must not come to cover every rule.
 fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
-    let names = |tag: &str, k: &FindingKind| {
-        tag == k.slug() || tag == k.rule_id().to_ascii_lowercase()
-    };
+    let names =
+        |tag: &str, k: &FindingKind| tag == k.slug() || tag == k.rule_id().to_ascii_lowercase();
     let mut listed = rest
         .trim_start_matches([':', '(', '=', ' ', '\t'])
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -2815,20 +2815,16 @@ pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
 /// `implement me`, what GoLand writes into a stub, and not `implement
 /// metrics`. `lower` is in lower case.
 pub(crate) fn says_implement_me(lower: &str) -> bool {
-    lower.match_indices("implement me").any(|(at, m)| {
-        !lower[at + m.len()..].starts_with(|c: char| c.is_alphanumeric())
-    })
+    lower
+        .match_indices("implement me")
+        .any(|(at, m)| !lower[at + m.len()..].starts_with(|c: char| c.is_alphanumeric()))
 }
 
 /// True for a function whose whole body is to say that it is not written:
 /// `return errors.New("not implemented")`, `bail!("not implemented")`. The
 /// message must be no more than that; one that says what is not supported,
 /// and where, is a refusal. `body` is a block or an expression.
-pub(crate) fn only_says_unwritten(
-    body: Node<'_>,
-    source: &str,
-    makers: &[&str],
-) -> bool {
+pub(crate) fn only_says_unwritten(body: Node<'_>, source: &str, makers: &[&str]) -> bool {
     let mut only = body;
     while only.kind().contains("block") || only.kind().contains("statement_list") {
         let mut w = only.walk();

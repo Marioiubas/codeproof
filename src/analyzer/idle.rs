@@ -78,7 +78,10 @@ impl<'t> Idle<'t> {
                 self.dead.push(span(n));
             }
             "go_statement" => self.goroutines.push(span(n)),
-            "try_statement" | "try_with_resources_statement" | "try_expression" | "begin"
+            "try_statement"
+            | "try_with_resources_statement"
+            | "try_expression"
+            | "begin"
             | "body_statement" => {
                 if let Some(end) = returning_finally(n) {
                     self.dead.push((n.start_byte(), end));
@@ -90,7 +93,11 @@ impl<'t> Idle<'t> {
             if statement {
                 let head = head(n, source);
                 // A statement and the expression it is start together.
-                if self.statements.last().is_none_or(|s| s.1.0 != n.start_byte()) {
+                if self
+                    .statements
+                    .last()
+                    .is_none_or(|s| s.1.0 != n.start_byte())
+                {
                     self.statements.push((head, span(n)));
                 }
                 if head == "StepVerifier"
@@ -295,10 +302,12 @@ impl<'t> Idle<'t> {
         if !self.goroutines.is_empty() {
             // Outside the goroutines, which send what the test waits for.
             let (mut from, mut waits) = (body.start_byte(), false);
-            for (start, end) in self.goroutines.iter().copied().chain([(
-                body.end_byte(),
-                body.end_byte(),
-            )]) {
+            for (start, end) in self
+                .goroutines
+                .iter()
+                .copied()
+                .chain([(body.end_byte(), body.end_byte())])
+            {
                 let between = source.get(from..start).unwrap_or("");
                 waits |= WAITS.iter().any(|w| between.contains(w));
                 from = from.max(end);
@@ -377,7 +386,8 @@ impl<'t> Tables<'t> {
         for (name, runs) in &self.loops {
             let uses = leaves.get(name).map_or(0, Vec::len);
             // Its declaration is the one other place that names it.
-            if (self.empty.contains(name) && uses == looped[name] + 1) || file_tables.contains(*name)
+            if (self.empty.contains(name) && uses == looped[name] + 1)
+                || file_tables.contains(*name)
             {
                 dead.push(*runs);
             }
@@ -453,10 +463,16 @@ pub(crate) fn holds_nothing(n: Node<'_>, source: &str, tables: &BTreeSet<String>
 fn is_empty_table(n: Node<'_>, source: &str) -> bool {
     match n.kind() {
         // Comments do not count: `[ // TODO`.
-        "list" | "tuple" | "dictionary" | "array" | "object" | "hash" | "array_expression"
-        | "array_initializer" | "collection_literal" | "collection_expression" => {
-            named(n).is_empty()
-        }
+        "list"
+        | "tuple"
+        | "dictionary"
+        | "array"
+        | "object"
+        | "hash"
+        | "array_expression"
+        | "array_initializer"
+        | "collection_literal"
+        | "collection_expression" => named(n).is_empty(),
         "as_expression"
         | "satisfies_expression"
         | "parenthesized_expression"

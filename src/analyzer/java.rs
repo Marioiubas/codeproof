@@ -120,7 +120,22 @@ fn walk<'t>(
                     (c.starts_with("@Test(") || c.starts_with("@org.junit.Test("))
                         && c.contains("expected=")
                 });
+                // jqwik fails a `boolean` property that returns `false`.
+                let returns_check = annotations.iter().any(|a| {
+                    let name = a.trim_start_matches('@').split('(').next().unwrap_or(a);
+                    name.rsplit('.').next() == Some("Property")
+                }) && node
+                    .child_by_field_name("type")
+                    .is_some_and(|t| matches!(node_text(t, source).trim(), "boolean" | "Boolean"))
+                    && node.child_by_field_name("body").is_some_and(|b| {
+                        super::common::descendants(b).into_iter().any(|r| {
+                            r.kind() == "return_statement"
+                                && r.named_child(0)
+                                    .is_some_and(|v| !matches!(v.kind(), "true" | "false"))
+                        })
+                    });
                 let assertions = usize::from(expects_throw)
+                    + usize::from(returns_check)
                     + if let Some(body) = node.child_by_field_name("body") {
                         count_java_assertions(body, source, file, &method_name, h, out)
                     } else {

@@ -887,7 +887,12 @@ fn go_text_asserts(text: &str) -> bool {
                 .collect();
             matches!(recv.as_str(), "t" | "b" | "tb" | "f" | "tt" | "T" | "TB")
         })
-    })
+    }) || (["Expect(", "Eventually(", "Consistently("]
+        .iter()
+        .any(|e| text.contains(e))
+        && [").To(", ").ToNot(", ").NotTo(", ").Should(", ").ShouldNot("]
+            .iter()
+            .any(|m| text.contains(m)))
 }
 
 /// Collects Go helpers from a parsed `_test.go` file.
@@ -1840,7 +1845,31 @@ pub fn python_call_asserts(call_text: &str) -> bool {
         || call_text.starts_with("pytest.deprecated_call(")
         || call_text.starts_with("pytest.fail(")
         || (callee.contains('.') && MOCK_ASSERTS.contains(&method))
+        // `torch.testing.assert_close`, `xarray.testing.assert_equal`.
+        || callee.contains(".testing.assert_")
+        || playwright_expect(call_text)
         || LIBRARY_PREFIXES.iter().any(|p| callee.starts_with(p))
+}
+
+/// Playwright's `expect(page).to_have_title("x")`: `expect(page)` alone
+/// checks nothing.
+fn playwright_expect(call_text: &str) -> bool {
+    let Some(rest) = call_text.strip_prefix("expect(") else {
+        return false;
+    };
+    let mut depth = 1;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            let then = rest[i + 1..].trim_start();
+            return then.starts_with(".to_") || then.starts_with(".not_to_");
+        }
+    }
+    false
 }
 
 /// Collects Python helpers: functions not named `test_*` whose body asserts

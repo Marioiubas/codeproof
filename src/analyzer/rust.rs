@@ -586,6 +586,20 @@ fn assertions_at(
         // checks nothing.
         let library_assert = crate::dataflow::helpers::rust_assertion_macro(last)
             || (last.starts_with("verify_") && !is_dropped(node, source));
+        // `ensure!(got == 3)` returns the error the test then fails with.
+        let ensures = last == "ensure"
+            && !node_text(node, source)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .contains("ensure!(true");
+        // The branches of `tokio::select!` are tokens to the grammar.
+        if matches!(last, "select" | "join" | "try_join") {
+            count += super::decl::rust_token_assertions(node, source);
+        }
+        if ensures {
+            count += 1;
+        }
         if !is_assert && (h.asserting_macros.contains(macro_name) || library_assert) {
             count += 1;
         }

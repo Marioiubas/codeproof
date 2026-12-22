@@ -574,6 +574,11 @@ fn js_assertions_at<'t>(
         let is_assert_call =
             js_callee_asserts(fn_text) || is_builder_expect || is_helper_call || is_type_check;
 
+        // fast-check fails a property whose function returns `false`.
+        if raw_fn_text == "fc.assert" && returns_a_check(node, source) {
+            return (1, true);
+        }
+
         if is_expect_chain {
             let full: &str = &full_owned;
             if settles_later(fn_text) && !is_awaited_or_returned(node, callback, &ctx.links) {
@@ -796,6 +801,50 @@ fn is_awaited_or_returned<'t>(
 /// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the
 /// literal `true` as the checked value, read on the syntax tree so
 /// `assert(true === isValid(x))` is a real check.
+/// Whether the function of `fc.assert(fc.property(…, f))` returns a value
+/// that is no literal, so that the property can fail.
+fn returns_a_check(call: Node<'_>, source: &str) -> bool {
+    fn argument<'t>(n: Node<'t>, last: bool) -> Option<Node<'t>> {
+        let args = n.child_by_field_name("arguments")?;
+        let mut w = args.walk();
+        let mut named = args.named_children(&mut w).filter(|c| !c.is_extra());
+        if last { named.last() } else { named.next() }
+    }
+    let Some(property) = argument(call, false).filter(|p| {
+        p.kind() == "call_expression"
+            && p.child_by_field_name("function").is_some_and(|f| {
+                matches!(
+                    node_text(f, source).trim(),
+                    "fc.property" | "fc.asyncProperty"
+                )
+            })
+    }) else {
+        return false;
+    };
+    let Some(body) = argument(property, true)
+        .filter(|f| matches!(f.kind(), "arrow_function" | "function_expression"))
+        .and_then(|f| f.child_by_field_name("body"))
+    else {
+        return false;
+    };
+    let checks = |value: Node<'_>| !matches!(value.kind(), "true" | "false" | "undefined" | "null");
+    if body.kind() != "statement_block" {
+        return checks(body);
+    }
+    let mut found = false;
+    preorder(body, |n, _| {
+        if matches!(
+            n.kind(),
+            "arrow_function" | "function_expression" | "function_declaration"
+        ) {
+            return Visit::Skip;
+        }
+        found |= n.kind() == "return_statement" && n.named_child(0).is_some_and(checks);
+        Visit::Descend
+    });
+    found
+}
+
 fn asserts_literal_true(call: Node<'_>, callee: &str) -> bool {
     let last = callee.rsplit('.').next().unwrap_or(callee).trim();
     if !matches!(last, "assert" | "ok" | "isTrue") {

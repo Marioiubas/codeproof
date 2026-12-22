@@ -452,7 +452,10 @@ pub(super) fn analyze_test_body<'a>(
     // CP012: IgnoredProductionReturn
     // Emit only when a bare production call discards its return value AND neither a side-effect
     // receiver/callback variable nor a ProductionDerived/Unknown assertion validates it.
-    if !state.ignored_prod_calls.is_empty() && !has_non_pure_assertion {
+    if !state.ignored_prod_calls.is_empty()
+        && !has_non_pure_assertion
+        && !super::counted_more_than_seen(out, test_name, callback, state.assertions.len())
+    {
         for ignored in &state.ignored_prod_calls {
             let captured_and_asserted = ignored
                 .receivers_or_captures

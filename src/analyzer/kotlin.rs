@@ -606,7 +606,11 @@ fn production_fun<'t>(
         ));
         return;
     }
-    if super::only_says_unwritten(block.or(body.named_child(0)).unwrap_or(body), source, &["error("]) {
+    if super::only_says_unwritten(
+        block.or(body.named_child(0)).unwrap_or(body),
+        source,
+        &["error("],
+    ) {
         out.findings.push(make_finding(
             FindingKind::PlaceholderImpl,
             Severity::Critical,

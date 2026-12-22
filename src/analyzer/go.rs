@@ -558,6 +558,7 @@ fn go_assertions_at(
         if is_testing_failure
             || expects
             || h.is_asserting_call(fn_txt)
+            || is_library_check(fn_txt, source)
             || names.is_suite_run(fn_txt, first_arg)
         {
             count += 1;
@@ -583,6 +584,32 @@ fn go_assertions_at(
     }
 
     count
+}
+
+/// Gomega's `Expect(x).To(…)` and `Eventually(f).Should(…)`, on the package
+/// or on a `NewWithT(t)`, and GoConvey's `So(x, …)`. `Expect(x)` alone
+/// checks nothing.
+pub(crate) fn is_library_check(callee: &str, source: &str) -> bool {
+    let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact == "So" || compact.ends_with(".So") {
+        return source.contains("goconvey");
+    }
+    let Some((on, "To" | "ToNot" | "NotTo" | "Should" | "ShouldNot")) = compact.rsplit_once('.')
+    else {
+        return false;
+    };
+    on.split('(').next().is_some_and(|start| {
+        matches!(
+            start.rsplit('.').next().unwrap_or(start),
+            "Expect"
+                | "Ω"
+                | "ExpectWithOffset"
+                | "Eventually"
+                | "EventuallyWithOffset"
+                | "Consistently"
+                | "ConsistentlyWithOffset"
+        )
+    })
 }
 
 fn is_empty_go_block(block: Node<'_>) -> bool {

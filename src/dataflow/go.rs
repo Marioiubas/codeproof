@@ -133,7 +133,10 @@ pub(super) fn analyze_go_test_body<'a>(
         }
     }
 
-    if !state.ignored_calls.is_empty() && !has_non_pure_assertion {
+    if !state.ignored_calls.is_empty()
+        && !has_non_pure_assertion
+        && !super::counted_more_than_seen(out, fn_name, body, state.assertions.len())
+    {
         for (stmt_node, sym, captures) in &state.ignored_calls {
             if captures
                 .iter()
@@ -358,7 +361,10 @@ pub(super) fn record_go_helper_assertion<'a>(
         .child_by_field_name("arguments")
         .and_then(|a| a.named_child(0))
         .map(|a| node_text(a, source));
-    if !state.helpers.is_asserting_call(callee) && !state.names.is_suite_run(callee, first_arg) {
+    if !state.helpers.is_asserting_call(callee)
+        && !state.names.is_suite_run(callee, first_arg)
+        && !crate::analyzer::go::is_library_check(callee, source)
+    {
         return false;
     }
     let mut ids = Vec::new();

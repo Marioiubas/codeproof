@@ -60,9 +60,9 @@ fn walk<'t>(
             let is_test_fn =
                 crate::dataflow::helpers::python_is_test_function(node, fam, source, file);
             let skip_reason = if is_test_fn {
-                crate::dataflow::helpers::python_unconditional_skip(node, fam, source).or_else(|| {
-                    has_no_cases(node, fam, source, h).then_some("an empty list of parameters")
-                })
+                crate::dataflow::helpers::python_unconditional_skip(node, fam, source).or_else(
+                    || has_no_cases(node, fam, source, h).then_some("an empty list of parameters"),
+                )
             } else {
                 None
             };

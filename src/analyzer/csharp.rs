@@ -397,6 +397,8 @@ fn assertion_link<'t>(c: Node<'t>, source: &str) -> Link<'t> {
                 | "VerifyRemove"
                 // HttpClient: throws unless the status is 2xx.
                 | "EnsureSuccessStatusCode"
+                // bUnit: throws unless the markup is the expected one.
+                | "MarkupMatches"
         )
         // FakeItEasy: `A.CallTo(…).MustHaveHappenedOnceExactly()`.
         || name.starts_with("MustHaveHappened")
