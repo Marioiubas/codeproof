@@ -314,7 +314,7 @@ fn java_assertions_at(
     });
     if node.kind() == "method_invocation"
         && !is_chain_inner
-        && (crate::dataflow::helpers::java_counts_as_assertion(node, source, &h.asserting)
+        && (crate::dataflow::helpers::java_counts_as_assertion(node, source, h)
             || java_calls_imported_asserting(node, source, h))
     {
         let full = node_text(node, source);

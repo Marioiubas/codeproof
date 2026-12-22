@@ -211,7 +211,18 @@ impl ObservedTests {
     }
 
     fn lookup(&self, test_name: &str, file: Option<&str>) -> Observation {
-        let named = |full: &str| full == test_name || leaf_name(full) == test_name;
+        // A method of a testify suite is reported below the test that runs
+        // the suite: `TestStore/TestGet`.
+        let suite_method =
+            file.is_some_and(|f| f.ends_with("_test.go")) && test_name.starts_with("Test");
+        let named = |full: &str| {
+            full == test_name
+                || leaf_name(full) == test_name
+                || (suite_method
+                    && full
+                        .rsplit_once('/')
+                        .is_some_and(|(_, last)| last == test_name))
+        };
         let hit = |set: &[String], outcome: &str| {
             set.iter().any(|full| named(full))
                 || self.located.iter().any(|r| {

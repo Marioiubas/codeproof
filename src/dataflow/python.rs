@@ -444,6 +444,7 @@ fn python_block<'a>(
                 let txt = node_text(stmt, source);
                 if [
                     "pytest.raises",
+                    "RaisesGroup",
                     "pytest.warns",
                     "assertRaises",
                     "assertWarns",

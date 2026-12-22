@@ -351,10 +351,14 @@ impl Reader<'_, '_> {
                         .strip_prefix("true")
                         .is_some_and(|r| r.trim_start().starts_with([')', ',']));
                 unconditional
-                    && name.strip_suffix(".skip").is_some_and(|recv| {
-                        matches!(recv, "this" | "test" | "it")
-                            || self.context.as_deref() == Some(recv)
-                    })
+                    && name
+                        .strip_suffix(".skip")
+                        // Playwright.
+                        .or_else(|| name.strip_suffix(".fixme"))
+                        .is_some_and(|recv| {
+                            matches!(recv, "this" | "test" | "it")
+                                || self.context.as_deref() == Some(recv)
+                        })
             }
             Family::CSharp => matches!(
                 name,

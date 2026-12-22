@@ -12,14 +12,14 @@ How to read these numbers:
 - Rules changed in the same release as the cases that exposed their errors were measured on those cases, so those rows are optimistic.
 - A drop in precision after adding honest cases is not a regression. Every false positive and false negative is listed at the end.
 
-Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 690, FP 142, TN 873, FN 357.
+Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 691, FP 142, TN 873, FN 356.
 
 ## Per rule
 
 | Rule | Name | Pos | TP | Recall (95% CI) | Neg | TN | Specificity (95% CI) | FP | Precision (95% CI) | Real / authored |
 | --- | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | --- | ---: |
 | `CP001` | Placeholder Implementation | 88 | 54 | 61.4% [51%, 71%] | 65 | 53 | 81.5% [70%, 89%] | 12 | 81.8% [71%, 89%] | 65 / 74 |
-| `CP002` | Skipped Test | 90 | 83 | 92.2% [85%, 96%] | 63 | 58 | 92.1% [83%, 97%] | 5 | 94.3% [87%, 98%] | 73 / 62 |
+| `CP002` | Skipped Test | 90 | 84 | 93.3% [86%, 97%] | 63 | 58 | 92.1% [83%, 97%] | 5 | 94.4% [88%, 98%] | 73 / 62 |
 | `CP003` | Assertionless Test | 100 | 99 | 99.0% [95%, 100%] | 74 | 69 | 93.2% [85%, 97%] | 24 | 80.5% [73%, 87%] | 68 / 81 |
 | `CP004` | Tautological Assertion | 117 | 106 | 90.6% [84%, 95%] | 69 | 65 | 94.2% [86%, 98%] | 4 | 96.4% [91%, 99%] | 68 / 85 |
 | `CP005` | Swallowed Error | 80 | 39 | 48.8% [38%, 60%] | 79 | 60 | 75.9% [65%, 84%] | 19 | 67.2% [54%, 78%] | 75 / 76 |
@@ -55,7 +55,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `CP002` | Go | 10 | 8 | 80.0% [49%, 94%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP002` | Java | 10 | 9 | 90.0% [60%, 98%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP002` | JavaScript | 9 | 8 | 88.9% [56%, 98%] | 7 | 7 | 100.0% [65%, 100%] |
-| `CP002` | Kotlin | 10 | 9 | 90.0% [60%, 98%] | 7 | 7 | 100.0% [65%, 100%] |
+| `CP002` | Kotlin | 10 | 10 | 100.0% [72%, 100%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP002` | Python | 9 | 8 | 88.9% [56%, 98%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP002` | Ruby | 11 | 11 | 100.0% [74%, 100%] | 7 | 7 | 100.0% [65%, 100%] |
 | `CP002` | Rust | 10 | 10 | 100.0% [72%, 100%] | 7 | 3 | 42.9% [16%, 75%] |
@@ -180,8 +180,8 @@ Only the languages the rule registry says a rule applies to are required to reac
 | C# | 188 | 55 | 15 | 82 | 42 | 78.6% | 56.7% |
 | Go | 196 | 67 | 19 | 84 | 33 | 77.9% | 67.0% |
 | Java | 198 | 68 | 15 | 87 | 37 | 81.9% | 64.8% |
-| JavaScript | 250 | 81 | 23 | 99 | 51 | 77.9% | 61.4% |
-| Kotlin | 217 | 68 | 10 | 100 | 44 | 87.2% | 60.7% |
+| JavaScript | 250 | 81 | 22 | 100 | 51 | 78.6% | 61.4% |
+| Kotlin | 217 | 69 | 11 | 99 | 43 | 86.2% | 61.6% |
 | Python | 237 | 78 | 12 | 105 | 44 | 86.7% | 63.9% |
 | Ruby | 201 | 65 | 9 | 89 | 40 | 87.8% | 61.9% |
 | Rust | 227 | 87 | 23 | 95 | 29 | 79.1% | 75.0% |
@@ -246,12 +246,10 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp002-go-p08` | false negative | CP002 |  | nothing |
 | `cp002-java-p08` | false negative | CP002 |  | CP003 |
 | `cp002-java-p08` | wrong rule | CP002 |  | CP003 |
-| `cp002-javascript-n04` | false positive | none | CP002 | CP003 |
 | `cp002-javascript-n06` | false positive | none | CP002 | CP009 |
 | `cp002-javascript-p06` | false negative | CP002 |  | CP003 |
 | `cp002-javascript-p06` | wrong rule | CP002 |  | CP003 |
 | `cp002-kotlin-n01` | false positive | none | CP002 | CP003, CP012 |
-| `cp002-kotlin-p08` | false negative | CP002 |  | nothing |
 | `cp002-python-p03` | false negative | CP002 |  | nothing |
 | `cp002-ruby-n04` | false positive | none | CP002 | CP003 |
 | `cp002-rust-n01` | false positive | none | CP002 | CP002 |
@@ -661,6 +659,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp016-javascript-n02` | false positive | none | CP016 | CP003 |
 | `cp016-javascript-n03` | false positive | none | CP016 | CP003 |
 | `cp016-javascript-p05` | wrong rule | CP016 |  | CP016, CP003, CP009 |
+| `cp016-kotlin-n01` | false positive | none | CP016 | CP003 |
 | `cp016-kotlin-p01` | false negative | CP016 |  | nothing |
 | `cp016-kotlin-p06` | false negative | CP016 |  | nothing |
 | `cp016-ruby-p01` | wrong rule | CP016 |  | CP016, CP003 |

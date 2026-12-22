@@ -76,6 +76,189 @@ pub fn parse_guarded(
         Language::Ruby => ruby_heredoc_guard(source)?,
         _ => {}
     }
+    let tree = parse_text(language, source)?;
+    // Syntax newer than the grammar: a second reading without it.
+    if language == Language::Kotlin
+        && tree.root_node().has_error()
+        && let Some(older) = kotlin_without_newer_syntax(source)
+        && let Ok(second) = parse_text(language, &older)
+        && unparsed_bytes(second.root_node()) < unparsed_bytes(tree.root_node())
+    {
+        return Ok(second);
+    }
+    Ok(tree)
+}
+
+/// Bytes of a file its grammar gave up on.
+fn unparsed_bytes(root: Node<'_>) -> usize {
+    let mut bytes = 0;
+    crate::walk::preorder(root, |n, _| {
+        if n.is_error() {
+            bytes += n.end_byte() - n.start_byte();
+            return crate::walk::Visit::Skip;
+        }
+        if n.has_error() {
+            crate::walk::Visit::Descend
+        } else {
+            crate::walk::Visit::Skip
+        }
+    });
+    bytes
+}
+
+/// Kotlin's guards in `when` (`is Dog if it.barks ->`) and context
+/// parameters (`context(log: Logger)`) are newer than the grammar, which
+/// loses the rest of the file after one. The same text with spaces in their
+/// place, so that every other byte stays where it was; `None` without any.
+fn kotlin_without_newer_syntax(source: &str) -> Option<String> {
+    // How far a guard or a context clause is followed, and its line back.
+    const LOOK: usize = 1000;
+    let mut code = blank_kotlin_text(source);
+    let mut out = source.as_bytes().to_vec();
+    let mut found = false;
+    let mut blank = |out: &mut Vec<u8>, code: &mut Vec<u8>, from: usize, to: usize| {
+        for b in out[from..to].iter_mut().chain(code[from..to].iter_mut()) {
+            if !matches!(*b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+        found = true;
+    };
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let mut i = 0;
+    while i < code.len() {
+        let starts = i == 0 || !word(code[i - 1]);
+        if starts && code[i..].starts_with(b"context(") {
+            let before = code[..i].iter().rev().find(|b| !matches!(b, b' ' | b'\t'));
+            let first =
+                before.is_none_or(|b| matches!(b, b'\n' | b'\r' | b'{' | b'}' | b';' | b')'));
+            let mut depth = 0i32;
+            let end = (i + 7..code.len().min(i + LOOK)).find(|&k| {
+                match code[k] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            if let Some(end) = end.filter(|_| first) {
+                let next: Vec<u8> = code[end + 1..]
+                    .iter()
+                    .copied()
+                    .skip_while(u8::is_ascii_whitespace)
+                    .take_while(|b| b.is_ascii_lowercase() || *b == b'@')
+                    .take(12)
+                    .collect();
+                // A declaration follows; Kotest's `context("…") { }` is a
+                // call.
+                if next.starts_with(b"@")
+                    || matches!(
+                        next.as_slice(),
+                        b"fun"
+                            | b"val"
+                            | b"var"
+                            | b"private"
+                            | b"internal"
+                            | b"public"
+                            | b"protected"
+                            | b"override"
+                            | b"suspend"
+                            | b"inline"
+                            | b"open"
+                            | b"abstract"
+                            | b"operator"
+                            | b"infix"
+                            | b"class"
+                            | b"context"
+                    )
+                {
+                    blank(&mut out, &mut code, i, end + 1);
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        if starts && code[i..].starts_with(b"if") && code.get(i + 2).is_none_or(|b| !word(*b)) {
+            // A condition comes before the guard on its line, and the
+            // branch's arrow after it.
+            let from = i.saturating_sub(LOOK);
+            let line = code[from..i]
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(from, |n| from + n + 1);
+            let branch = code[line..i].trim_ascii();
+            let mut depth = 0i32;
+            let mut arrow = None;
+            for k in i..code.len().min(i + LOOK) {
+                match code[k] {
+                    b'(' | b'[' => depth += 1,
+                    b')' | b']' => depth -= 1,
+                    b'{' | b'}' | b';' if depth == 0 => break,
+                    b'-' if depth == 0 && code.get(k + 1) == Some(&b'>') => {
+                        arrow = Some(k);
+                        break;
+                    }
+                    _ => {}
+                }
+                if depth < 0 {
+                    break;
+                }
+            }
+            if let Some(arrow) = arrow.filter(|_| {
+                !branch.is_empty()
+                    && !branch.windows(2).any(|w| w == b"->")
+                    && !branch.contains(&b'=')
+            }) {
+                blank(&mut out, &mut code, i, arrow);
+                i = arrow;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    found.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+/// Kotlin source with every byte of a comment or a literal's text replaced
+/// by a space, except line breaks.
+fn blank_kotlin_text(source: &str) -> Vec<u8> {
+    let src = source.as_bytes();
+    let mut out = src.to_vec();
+    let mut i = 0;
+    while i < src.len() {
+        let rest = &src[i..];
+        let find = |end: &[u8], from: usize| {
+            rest.get(from..)
+                .and_then(|r| r.windows(end.len()).position(|w| w == end))
+                .map_or(rest.len(), |p| from + p + end.len())
+        };
+        let len = if rest.starts_with(b"//") {
+            rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            find(b"*/", 2)
+        } else if rest.starts_with(b"\"\"\"") {
+            find(b"\"\"\"", 3)
+        } else if matches!(rest[0], b'"' | b'\'') {
+            let mut k = 1;
+            while k < rest.len() && rest[k] != rest[0] && rest[k] != b'\n' {
+                k += if rest[k] == b'\\' { 2 } else { 1 };
+            }
+            (k + 1).min(rest.len())
+        } else {
+            0
+        };
+        for b in &mut out[i..i + len] {
+            if !matches!(*b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+        i += len.max(1);
+    }
+    out
+}
+
+/// One parse of `source`, within its budget of time and depth.
+fn parse_text(language: Language, source: &str) -> std::result::Result<tree_sitter::Tree, String> {
     let mut parser = Parser::new();
     parser
         .set_language(&language.ts_language())
@@ -426,6 +609,148 @@ pub struct UnreadableFile {
     pub rel_path: String,
     pub language: Language,
     pub reason: String,
+}
+
+/// Why a production file's placeholders are not all known: a stretch of it
+/// that the grammar could not parse holds one (`TODO()`, `todo!()`,
+/// `NotImplementedException`) outside every function that was read.
+fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<String> {
+    if !root.has_error() {
+        return None;
+    }
+    let mut lost = None;
+    crate::walk::preorder(root, |n, _| {
+        let function = matches!(
+            n.kind(),
+            "function_declaration"
+                | "function_item"
+                | "function_definition"
+                | "method_declaration"
+                | "method_definition"
+                | "method"
+                | "singleton_method"
+        );
+        if lost.is_some() || function || !n.has_error() {
+            return crate::walk::Visit::Skip;
+        }
+        if !n.is_error() {
+            return crate::walk::Visit::Descend;
+        }
+        // The parser may drop the text it gave up on, so it is read as text.
+        for (i, line) in node_text(n, source).lines().enumerate() {
+            let at = [
+                "TODO(",
+                "todo!(",
+                "unimplemented!(",
+                "throw new NotImplementedException(",
+                "throw NotImplementedError(",
+                "raise NotImplementedError",
+            ]
+            .iter()
+            .find_map(|m| line.find(m));
+            // Not in a comment, a string or a longer name.
+            if let Some(at) = at
+                && !line[..at].contains("//")
+                && !line[..at].contains('#')
+                && !line.trim_start().starts_with('*')
+                && line[..at].matches('"').count() % 2 == 0
+                && !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            {
+                lost = Some(format!(
+                    "the grammar could not parse the code around the placeholder at line {}, so that function was not checked",
+                    n.start_position().row + 1 + i
+                ));
+                break;
+            }
+        }
+        crate::walk::Visit::Skip
+    });
+    lost
+}
+
+/// Marks each Python or Ruby test that a later definition of the same name
+/// in the same class or module replaces: only the last one ever runs.
+/// Alternatives (`if`/`else`, `try`/`except`) are blocks of their own.
+fn mark_redefined_tests(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    analysis: &mut crate::model::FileAnalysis,
+) {
+    // The line of each replaced definition, and of the one that replaces it.
+    let mut replaced = std::collections::BTreeMap::new();
+    crate::walk::preorder(root, |n, _| {
+        if matches!(n.kind(), "module" | "program" | "block" | "body_statement") {
+            let mut last: std::collections::HashMap<&str, usize> = Default::default();
+            let mut w = n.walk();
+            for c in n.named_children(&mut w) {
+                let (def, plain) = if c.kind() == "decorated_definition" {
+                    let mut w = c.walk();
+                    // Another library's decorator may keep the function.
+                    let plain = c
+                        .named_children(&mut w)
+                        .filter(|d| d.kind() == "decorator")
+                        .all(|d| {
+                            let d = node_text(d, source).trim_start_matches('@').trim_start();
+                            let root = d.split(['.', '(']).next().unwrap_or(d).trim();
+                            matches!(
+                                root,
+                                "pytest"
+                                    | "mock"
+                                    | "patch"
+                                    | "unittest"
+                                    | "given"
+                                    | "settings"
+                                    | "hypothesis"
+                            )
+                        });
+                    (c.child_by_field_name("definition"), plain)
+                } else {
+                    (Some(c), true)
+                };
+                let Some(def) =
+                    def.filter(|d| matches!(d.kind(), "function_definition" | "method"))
+                else {
+                    continue;
+                };
+                let Some(name) = def.child_by_field_name("name") else {
+                    continue;
+                };
+                let line = def.start_position().row + 1;
+                if let Some(first) = last.remove(node_text(name, source)) {
+                    replaced.insert(first, line);
+                }
+                if plain {
+                    last.insert(node_text(name, source), line);
+                }
+            }
+        }
+        crate::walk::Visit::Descend
+    });
+    if replaced.is_empty() {
+        return;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    for t in &mut analysis.tests {
+        let Some(by) = replaced.get(&t.line).filter(|_| !t.skipped) else {
+            continue;
+        };
+        t.skipped = true;
+        analysis.findings.push(Finding {
+            kind: FindingKind::SkippedTest,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            file: file.to_string(),
+            line: t.line,
+            column: 1,
+            symbol: t.name.clone(),
+            message: format!(
+                "Test `{}` never runs: the definition at line {by} replaces it",
+                t.name
+            ),
+            snippet: clip_snippet(lines.get(t.line - 1).unwrap_or(&"").trim()),
+        });
+    }
 }
 
 /// Why a file's tests are not all known: a stretch of it that the grammar
@@ -1707,21 +2032,74 @@ fn analyze_source_with_helpers(
         }
     }
     // What was read is still reported; what was lost makes the file partial.
-    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests);
+    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
+        .or_else(|| {
+            (!is_test_file)
+                .then(|| placeholder_lost_to_syntax_errors(root, source))
+                .flatten()
+        });
+    if matches!(language, Language::Python | Language::Ruby) {
+        mark_redefined_tests(root, source, rel_path, &mut analysis);
+    }
 
+    let comments = CommentSpans::new(root, source);
     if !is_test_file {
-        detect_hardcoded_secrets(source, rel_path, &mut analysis);
+        detect_hardcoded_secrets(source, rel_path, &comments, &mut analysis);
     }
     detect_weak_oracles(source, rel_path, &mut analysis);
 
-    apply_inline_suppressions(source, &mut analysis);
+    apply_inline_suppressions(source, &comments, &mut analysis);
 
     Ok(analysis)
 }
 
+/// Where a file's comments are, for the rules that read its text by line: a
+/// `//` or `#` inside a string starts no comment, and `#key` in a JavaScript
+/// class is a private field.
+struct CommentSpans {
+    /// In source order.
+    spans: Vec<(usize, usize)>,
+    /// The first byte of each line.
+    lines: Vec<usize>,
+}
+
+impl CommentSpans {
+    fn new(root: Node<'_>, source: &str) -> Self {
+        let mut spans = Vec::new();
+        crate::walk::preorder(root, |n, _| {
+            if n.kind().contains("comment") {
+                spans.push((n.start_byte(), n.end_byte()));
+                return crate::walk::Visit::Skip;
+            }
+            crate::walk::Visit::Descend
+        });
+        spans.sort_unstable();
+        let mut at = 0;
+        let lines = source
+            .split_inclusive('\n')
+            .map(|l| {
+                let start = at;
+                at += l.len();
+                start
+            })
+            .collect();
+        Self { spans, lines }
+    }
+
+    /// Whether the byte at `column` of the line numbered `line` from 0 is in
+    /// a comment.
+    fn holds(&self, line: usize, column: usize) -> bool {
+        let Some(at) = self.lines.get(line).map(|l| l + column) else {
+            return false;
+        };
+        let i = self.spans.partition_point(|s| s.0 <= at);
+        i > 0 && at < self.spans[i - 1].1
+    }
+}
+
 /// Filters findings suppressed via `codeproof:ignore` or `codeproof:ignore[<kind>]`
-/// on the finding line or the line immediately preceding it.
-fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
+/// in a comment on the finding line or the line immediately preceding it.
+fn apply_inline_suppressions(source: &str, comments: &CommentSpans, analysis: &mut FileAnalysis) {
     let lines: Vec<&str> = source.lines().collect();
     // What follows `codeproof:ignore` on each line, read once per line
     // however many findings it has (all of them, in a file written on one
@@ -1732,7 +2110,7 @@ fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
             return false;
         };
         markers[i]
-            .get_or_insert_with(|| suppression_marker(lines[i]))
+            .get_or_insert_with(|| suppression_marker(lines[i], |c| comments.holds(i, c)))
             .as_deref()
             .is_some_and(|rest| marker_suppresses(rest, kind))
     };
@@ -1752,10 +2130,14 @@ fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
     analysis.findings = kept;
 }
 
-/// What follows `codeproof:ignore` on `line` (lowercased), if it has one.
-fn suppression_marker(line: &str) -> Option<String> {
+/// What follows `codeproof:ignore` on `line` (lowercased), if a comment has
+/// one.
+fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<String> {
     let lower = line.to_ascii_lowercase();
-    let pos = lower.find("codeproof:ignore")?;
+    let pos = lower
+        .match_indices("codeproof:ignore")
+        .map(|(at, _)| at)
+        .find(|at| in_comment(*at))?;
     Some(
         lower[pos + "codeproof:ignore".len()..]
             .trim_start()
@@ -1764,11 +2146,13 @@ fn suppression_marker(line: &str) -> Option<String> {
 }
 
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
-/// no list of rules, or one that names it.
+/// no list of rules, or one that names it. A list that is never closed names
+/// no rule.
 fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
-    if let Some(after_bracket) = rest.strip_prefix('[')
-        && let Some(end) = after_bracket.find(']')
-    {
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        let Some(end) = after_bracket.find(']') else {
+            return false;
+        };
         let scoped = after_bracket[..end].trim();
         return scoped.split(',').any(|tag| {
             tag.trim() == kind.slug() || tag.trim() == kind.rule_id().to_ascii_lowercase()
@@ -1778,7 +2162,12 @@ fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
 }
 
 /// Scans production files for high-confidence hardcoded secret patterns.
-fn detect_hardcoded_secrets(source: &str, file: &str, out: &mut FileAnalysis) {
+fn detect_hardcoded_secrets(
+    source: &str,
+    file: &str,
+    comments: &CommentSpans,
+    out: &mut FileAnalysis,
+) {
     let sk_prefix = concat!("sk", "-");
     let ghp_prefix = concat!("ghp", "_");
     let akia_prefix = concat!("AK", "IA");
@@ -1788,7 +2177,8 @@ fn detect_hardcoded_secrets(source: &str, file: &str, out: &mut FileAnalysis) {
     for (idx, raw_line) in lines.iter().enumerate() {
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with('#') {
+        let indent = raw_line.len() - raw_line.trim_start().len();
+        if (trimmed.starts_with("//") || trimmed.starts_with('#')) && comments.holds(idx, indent) {
             continue;
         }
 
@@ -1914,8 +2304,10 @@ fn has_prefixed_token(
                 .next_back()
                 .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         let tail = &line[abs + prefix.len()..];
-        let tail_len = tail.chars().take_while(|&c| valid_char(c)).count();
-        if before_ok && tail_len >= min_tail_len {
+        let key: Vec<char> = tail.chars().take_while(|&c| valid_char(c)).collect();
+        // `ghp_XXXXXXXXXXXXXXXXXXXX` stands for a token.
+        let placeholder = key.iter().collect::<std::collections::HashSet<_>>().len() < 3;
+        if before_ok && key.len() >= min_tail_len && !placeholder {
             return true;
         }
         start = abs + prefix.len();

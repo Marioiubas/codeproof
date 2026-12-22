@@ -618,7 +618,7 @@ pub fn rust_test_attribute(attr: &str) -> Option<TestKind> {
     let inner = compact.strip_prefix("#[")?.strip_suffix(']')?;
     let path = inner.split(['(', '=']).next().unwrap_or(inner);
     match path.rsplit("::").next().unwrap_or(path) {
-        "test" | "wasm_bindgen_test" => Some(TestKind::Normal),
+        "test" | "wasm_bindgen_test" | "gtest" => Some(TestKind::Normal),
         "rstest" | "test_case" | "quickcheck" => Some(TestKind::Parameterised),
         _ => None,
     }
@@ -1148,6 +1148,51 @@ pub fn go_suite_types(root: Node<'_>, source: &str) -> std::collections::BTreeSe
         let mut w = n.walk();
         stack.extend(n.named_children(&mut w));
     }
+    out
+}
+
+/// The types a Go file gives testify's `suite.Run`, and those it embeds in
+/// another struct, whose methods that one's run then includes. `*` for an
+/// argument whose type its text does not say.
+pub fn go_suites_run(root: Node<'_>, source: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let run = go_testify_suite_alias(root, source).map(|a| format!("{a}.Run"));
+    let compact = |n: Node<'_>| -> String {
+        node_text(n, source)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    crate::walk::preorder(root, |n, _| {
+        match n.kind() {
+            "field_declaration" if n.child_by_field_name("name").is_none() => {
+                if let Some(t) = n.child_by_field_name("type") {
+                    out.insert(compact(t).trim_start_matches('*').to_string());
+                }
+            }
+            "call_expression"
+                if n.child_by_field_name("function")
+                    .is_some_and(|f| run.as_deref() == Some(node_text(f, source).trim())) =>
+            {
+                let suite = n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(1))
+                    .map(compact)
+                    .unwrap_or_default();
+                let ty = match suite.strip_prefix("new(") {
+                    Some(t) => t.strip_suffix(')'),
+                    None => suite
+                        .strip_prefix('&')
+                        .and_then(|t| t.split_once('{'))
+                        .map(|(t, _)| t),
+                };
+                let ty = ty.filter(|t| t.chars().all(|c| c.is_alphanumeric() || c == '_'));
+                out.insert(ty.unwrap_or("*").to_string());
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
     out
 }
 
