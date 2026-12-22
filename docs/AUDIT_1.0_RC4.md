@@ -202,6 +202,11 @@ two did not, so there is no total by severity.
 - An integer underflow stopped the scan in debug builds, and two rules took
   time in the square of the file's length.
 
+In the pinned corpus of real repositories the fixes remove eleven findings, all
+CP012: ten in cobra and one in flask. Each was read: the tests check what the
+production code did, in a subtest's function or in a handler it calls, so the
+findings were false alarms. None is new.
+
 The project's own test of the interrupted runs had a fault that this work
 brought to light: started from a background job, which ignores the signals, it
 passed without interrupting anything. It now requires the process to have died

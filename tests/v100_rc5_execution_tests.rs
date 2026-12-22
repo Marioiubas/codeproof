@@ -8,7 +8,7 @@ use codeproof::runtime::{load_runtime_coverage, parse_istanbul_json, parse_v8_co
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 struct Repo {
@@ -423,6 +423,7 @@ fn an_interrupted_brokered_run_leaves_no_copy() {
 #[cfg(unix)]
 fn interrupt(mut c: Command, started: &Path, signal: &str, look: impl FnOnce()) {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::Stdio;
     let number = match signal {
         "-HUP" => libc::SIGHUP,
         "-INT" => libc::SIGINT,
