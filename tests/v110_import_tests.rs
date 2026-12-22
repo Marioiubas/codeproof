@@ -2,6 +2,7 @@
 //! as acceptance evidence. Fixtures follow the AegisQ v1 schemas.
 
 use codeproof::accept::evidence::{AcceptanceReport, CheckVerdict, EvidenceKind, SubjectKind};
+use codeproof::accept::gate::{GateOptions, Outcome, decide};
 use codeproof::accept::import::aegisq::{self, ImportOptions, PerFinding};
 use codeproof::accept::policy::{Policy, RuleOutcome, evaluate};
 use serde_json::{Value, json};
@@ -613,4 +614,145 @@ fn real_policy_check_fixtures_carry_every_schema_required_field() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- coverage
+
+const MAX_ZERO: &str = "[policy]\nname = \"crypto\"\n[[rules]]\nid = \"no-critical\"\nchecks = \"aegisq.scan.priority.critical\"\nmetric = \"count\"\nmax = 0\n";
+
+/// A clean-looking scan (no findings, no warnings) with this coverage.
+fn covered(coverage: Value) -> Value {
+    let mut doc = scan_doc(vec![], 0, vec![]);
+    doc["coverage"] = coverage;
+    doc
+}
+
+fn gate_max_zero(d: &tempfile::TempDir, r: AcceptanceReport) -> Outcome {
+    let p = d.path().join("crypto.toml");
+    std::fs::write(&p, MAX_ZERO).unwrap();
+    decide(&Policy::load(&p).unwrap(), &[r], &GateOptions::default())
+        .unwrap()
+        .outcome
+}
+
+/// Issue 48: an incomplete scan with no findings and no warnings is not an
+/// inventory of nothing, whatever AegisQ's own gate or exit status said.
+// @req(CP-38) @req(CP-70)
+#[test]
+fn incomplete_coverage_is_inconclusive_whatever_aegisqs_gate_said() {
+    let d = tempfile::tempdir().unwrap();
+    let failure =
+        json!([{"kind": "unsupported-language", "count": 12, "detail": "12 Swift files"}]);
+    let incomplete = [
+        json!({"complete": false, "evidence_status": "inconclusive", "coverage_failures": failure}),
+        // AegisQ's own gate let it through.
+        json!({"complete": false, "evidence_status": "inconclusive", "coverage_failures": failure,
+               "gate": {"allow_incomplete": true, "outcome": "passed-for-declared-scope"}}),
+        // Contradictory, unknown or malformed records are not complete.
+        json!({"complete": true, "evidence_status": "inconclusive"}),
+        json!({"complete": true, "coverage_failures": failure}),
+        json!({"complete": true, "coverage_failures": "none"}),
+        json!({"complete": "true"}),
+        json!({"evidence_status": "complete-for-declared-scope"}),
+        json!({}),
+        json!("complete"),
+    ];
+    for cov in incomplete {
+        let r = aegisq::import(&write(&d, "scan.json", &covered(cov.clone())), &opts()).unwrap();
+        for id in ["aegisq.scan.summary", "aegisq.scan.priority.critical"] {
+            let c = check(&r, id);
+            assert_eq!(c.verdict, CheckVerdict::Inconclusive, "{cov}: {c:#?}");
+            assert!(c.measurements.is_empty(), "{cov}: counts must be withheld");
+        }
+        assert_ne!(gate_max_zero(&d, r), Outcome::Accept, "{cov}");
+    }
+    let r = aegisq::import(
+        &write(
+            &d,
+            "scan.json",
+            &covered(json!({"complete": false, "coverage_failures": failure})),
+        ),
+        &opts(),
+    )
+    .unwrap();
+    let why = check(&r, "aegisq.scan.summary").reasons.join("\n");
+    assert!(why.contains("12 Swift files"), "{why}");
+}
+
+/// A scan complete for its declared scope is evaluated normally, and what
+/// the scope left out is visible in the acceptance report.
+// @req(CP-38) @req(CP-70)
+#[test]
+fn complete_coverage_keeps_its_verdict_and_shows_exclusions() {
+    let d = tempfile::tempdir().unwrap();
+    let doc = covered(json!({
+        "complete": true,
+        "evidence_status": "complete-for-declared-scope",
+        "scope": {"include_vendored": false, "exclude": ["legacy/**"]},
+        "coverage_failures": [],
+        "scope_exclusions": [{"kind": "excluded-path", "count": 3, "detail": "legacy/**", "declared_by": "--exclude"}],
+    }));
+    let r = aegisq::import(&write(&d, "scan.json", &doc), &opts()).unwrap();
+    let c = check(&r, "aegisq.scan.summary");
+    assert_eq!(c.verdict, CheckVerdict::Info, "{c:#?}");
+    assert_eq!(c.attributes["coverage"], "complete-for-declared-scope");
+    assert_eq!(c.attributes["coverage_scope_exclude"], "legacy/**");
+    assert_eq!(c.attributes["coverage_scope_include_vendored"], "false");
+    assert!(c.attributes["coverage_scope_exclusions"].contains("legacy/**"));
+    assert!(
+        r.limitations.iter().any(|l| l.contains("legacy/**")),
+        "{:?}",
+        r.limitations
+    );
+    assert_eq!(gate_max_zero(&d, r), Outcome::Accept);
+
+    // AegisQ 1.0 reports no coverage: today's checks stay, and it says so.
+    let r = aegisq::import(
+        &write(&d, "old.json", &scan_doc(vec![], 0, vec![])),
+        &opts(),
+    )
+    .unwrap();
+    let c = check(&r, "aegisq.scan.summary");
+    assert_eq!(c.verdict, CheckVerdict::Info);
+    assert_eq!(c.attributes["coverage"], "not-reported");
+    assert!(
+        r.limitations
+            .iter()
+            .any(|l| l.contains("does not report its coverage"))
+    );
+}
+
+/// A policy check or diff made from an incomplete scan cannot show that
+/// something is absent, but a violation it found still fails.
+// @req(CP-38) @req(CP-70)
+#[test]
+fn policy_check_and_diff_from_an_incomplete_scan_do_not_pass() {
+    let d = tempfile::tempdir().unwrap();
+    let mut doc = policy_doc(true, vec![]);
+    let r = aegisq::import(&write(&d, "p.json", &doc), &opts()).unwrap();
+    assert_eq!(check(&r, "aegisq.policy").verdict, CheckVerdict::Pass);
+    doc["report"]["coverage"] = json!({"complete": false});
+    let r = aegisq::import(&write(&d, "p.json", &doc), &opts()).unwrap();
+    assert!(
+        r.checks
+            .iter()
+            .all(|c| c.verdict == CheckVerdict::Inconclusive),
+        "{:#?}",
+        r.checks
+    );
+
+    let mut doc = policy_doc(
+        false,
+        vec![entry("aegisq.private-key", "violation", "critical", None)],
+    );
+    doc["report"]["coverage"] = json!({"complete": false});
+    let r = aegisq::import(&write(&d, "p.json", &doc), &opts()).unwrap();
+    assert_eq!(check(&r, "aegisq.policy").verdict, CheckVerdict::Fail);
+
+    let doc = json!({"tool": "aegisq", "schema_version": "1", "counts": {"new": 0},
+        "before": {"summary": {}}, "after": {"summary": {}, "coverage": {"complete": false}}});
+    let r = aegisq::import(&write(&d, "d.json", &doc), &opts()).unwrap();
+    let c = check(&r, "aegisq.diff");
+    assert_eq!(c.verdict, CheckVerdict::Inconclusive);
+    assert!(c.measurements.is_empty());
 }

@@ -229,6 +229,24 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
                 }
                 c
             }
+            // `#[kani::should_panic]` prints `SUCCESSFUL (encountered one or
+            // more panics as expected)`: some execution panics, which says
+            // nothing about the others. Any other qualifier, or a failed
+            // property under a success, is not understood either.
+            Some(r)
+                if r.starts_with("SUCCESSFUL")
+                    && !unsupported
+                    && (r.trim_end_matches('.') != "SUCCESSFUL" || !failures.is_empty()) =>
+            {
+                let mut c = c.verdict(CheckVerdict::Inconclusive).reason(format!(
+                    "Kani reports {r:?} with {} failed propert(ies): a panic that was expected is not a property proven for every execution",
+                    failures.len()
+                ));
+                for f in failures.iter().take(5) {
+                    c = c.reason(format!("failed: {f}"));
+                }
+                c
+            }
             Some(r) if r.starts_with("SUCCESSFUL") && !unsupported => proven(c),
             Some(r) if r.starts_with("FAILED") => {
                 let unwind_only = !failures.is_empty()
@@ -338,18 +356,26 @@ fn prusti(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
 fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     const SCOPE: &str =
         "deductive verification of the program against its own annotated specifications";
-    let Some(summary) = text
+    // A log may hold several runs: all of them count, not the first.
+    let summaries: Vec<&str> = text
         .lines()
-        .find(|l| l.contains("Dafny program verifier finished with"))
-    else {
+        .filter(|l| l.contains("Dafny program verifier finished with"))
+        .map(|l| l.split("finished with").nth(1).unwrap_or(""))
+        .collect();
+    if summaries.is_empty() {
         bail!("no `Dafny program verifier finished with` line: is this `dafny verify` output?");
-    };
-    let tail = summary.split("finished with").nth(1).unwrap_or("");
-    let verified = count_before(tail, "verified").unwrap_or(0.0);
-    let errors = count_before(tail, "error").unwrap_or(0.0);
-    let timeouts = count_before(tail, "time").unwrap_or(0.0);
-    let resource = count_before(tail, "out").unwrap_or(0.0);
-    let inconclusive = count_before(tail, "inconclusive").unwrap_or(0.0);
+    }
+    let total =
+        |what: &str| -> f64 { summaries.iter().filter_map(|t| count_before(t, what)).sum() };
+    // One run that verified nothing is not covered by another that did.
+    let empty_run = summaries
+        .iter()
+        .any(|t| count_before(t, "verified").unwrap_or(0.0) == 0.0);
+    let verified = total("verified");
+    let errors = total("error");
+    let timeouts = total("time");
+    let resource = total("out");
+    let inconclusive = total("inconclusive");
     let mut c = formal(
         format!("formal.dafny.{}", safe(name)),
         format!("Dafny verification of `{name}`"),
@@ -387,7 +413,7 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     } else if timeouts + resource + inconclusive > 0.0 {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("some verification conditions timed out or ran out of resources")
-    } else if verified == 0.0 {
+    } else if empty_run {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("nothing was verified")
     } else if !vacuous.is_empty() {

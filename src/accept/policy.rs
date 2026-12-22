@@ -430,6 +430,16 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
     }
 
     if policy.policy.require_all_checks_pass {
+        // As for a rule without a metric: a statistical check passing at its
+        // own level is uncorrected, unless a rule with a metric judged it
+        // (and so corrected it) above.
+        let corrected: std::collections::BTreeSet<String> = policy
+            .rules
+            .iter()
+            .filter(|r| r.metric.is_some())
+            .filter_map(|r| results.iter().find(|x| x.rule == r.id))
+            .flat_map(|x| x.matched_checks.iter().cloned())
+            .collect();
         let mut r = RuleResult {
             rule: "policy.require_all_checks_pass".into(),
             outcome: RuleOutcome::Satisfied,
@@ -449,6 +459,20 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
                         r.outcome = RuleOutcome::Unresolved;
                         r.reasons.push(format!("{} is inconclusive", c.id));
                     }
+                    CheckVerdict::Pass
+                        if policy.policy.multiplicity != Multiplicity::None
+                            && c.kind == EvidenceKind::Statistical
+                            && !corrected.contains(&c.id) =>
+                    {
+                        if r.outcome != RuleOutcome::Violated {
+                            r.outcome = RuleOutcome::Unresolved;
+                        }
+                        r.reasons.push(format!(
+                            "multiplicity = \"{}\" cannot correct {}, a statistical check judged by its own verdict; add a rule with a `metric` and a bound for it",
+                            policy.policy.multiplicity.label(),
+                            c.id
+                        ));
+                    }
                     _ => {}
                 }
             }
@@ -461,6 +485,9 @@ pub fn evaluate(policy: &Policy, reports: &[AcceptanceReport]) -> Vec<RuleResult
     }
     results
 }
+
+/// Calibration items a model judge needs when the rule sets no `min_n`.
+pub const DEFAULT_MIN_CALIBRATION: usize = 30;
 
 /// What one rule concluded about one matched check, kept so the
 /// multiplicity correction can revisit it.
@@ -751,7 +778,7 @@ fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
             let n_cal = check.measurements.get("n_calibration").copied();
             // The policy sets the floor (`min_n`, default 30), not the
             // report: `eval judge --min-calibration-n 1` must not lower it.
-            let min_cal = rule.min_n.unwrap_or(30) as f64;
+            let min_cal = rule.min_n.unwrap_or(DEFAULT_MIN_CALIBRATION) as f64;
             match n_cal {
                 None => {
                     return (

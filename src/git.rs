@@ -6,9 +6,16 @@
 //! drivers, external diff and textconv drivers, hooks, and lazy-fetch remote
 //! helpers. Every git call CodeProof makes goes through [`hardened_git`], which
 //! neutralises each of those before git runs.
+//!
+//! A submodule has a configuration of its own, and `git status` or `git diff`
+//! in the superproject starts another git inside it that inherits none of the
+//! overrides. Those calls therefore pass [`IGNORE_SUBMODULE_TREES`], and
+//! [`dirty_submodules`] reads each submodule through its own [`hardened_git`]
+//! (1.0.0-rc.2 audit).
 
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Config overrides applied to every git invocation.
@@ -19,7 +26,18 @@ const BASE_OVERRIDES: &[&str] = &[
     "protocol.allow=never",
     "diff.external=",
     "core.quotePath=false",
+    "diff.ignoreSubmodules=dirty",
 ];
+
+/// Required on every `git status` and `git diff`: keeps git from starting
+/// another git inside a submodule's work tree, where that submodule's own
+/// configuration could run commands. On the command line it also overrides
+/// `ignore = all` in `.gitmodules`, so a changed submodule commit is always
+/// reported. Uncommitted edits inside submodules: [`dirty_submodules`].
+pub const IGNORE_SUBMODULE_TREES: &str = "--ignore-submodules=dirty";
+
+/// How deep nested submodules are followed.
+const MAX_SUBMODULE_DEPTH: usize = 16;
 
 /// Builds a `git` command for `root` with repository-controlled execution hooks disabled.
 ///
@@ -28,9 +46,19 @@ const BASE_OVERRIDES: &[&str] = &[
 /// splits at the first `=`, so a driver whose name contains one
 /// (`filter.x=y.clean`, selected by `filter=x=y` in `.gitattributes`) would
 /// be overridden under the wrong key and still run (1.0.0-rc.1 audit).
+///
+/// Driver names are bytes, not text: decoding `ev\xffil` lossily would
+/// override a driver of another name (1.0.0-rc.2 audit). When the drivers
+/// cannot be listed or a name cannot be passed on (invalid UTF-8 on
+/// Windows), the command is made to fail rather than run unprotected.
 pub fn hardened_git(root: &Path) -> Command {
     let mut cmd = base_command(root);
-    let overrides = filter_overrides(&configured_filter_drivers(root));
+    let Some(names) = configured_filter_drivers(root) else {
+        // git refuses to start: "bogus count in GIT_CONFIG_COUNT".
+        cmd.env("GIT_CONFIG_COUNT", "filter-drivers-unknown");
+        return cmd;
+    };
+    let overrides = filter_overrides(&names);
     cmd.env("GIT_CONFIG_COUNT", overrides.len().to_string());
     for (i, (key, value)) in overrides.iter().enumerate() {
         cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
@@ -40,15 +68,39 @@ pub fn hardened_git(root: &Path) -> Command {
 }
 
 /// The `(key, value)` pairs that disable every named filter driver.
-fn filter_overrides(names: &[String]) -> Vec<(String, String)> {
+fn filter_overrides(names: &[OsString]) -> Vec<(OsString, &'static str)> {
     let mut out = Vec::new();
     for name in names {
-        for key in ["clean", "smudge", "process"] {
-            out.push((format!("filter.{name}.{key}"), String::new()));
+        for (key, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            let mut k = OsString::from("filter.");
+            k.push(name);
+            k.push(".");
+            k.push(key);
+            out.push((k, value));
         }
-        out.push((format!("filter.{name}.required"), "false".to_string()));
     }
     out
+}
+
+/// The bytes git printed as an OS string, or `None` where the platform
+/// cannot represent them exactly.
+fn exact_os_string(bytes: &[u8]) -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(bytes).to_os_string())
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes)
+            .ok()
+            .map(|s| OsStr::new(s).to_os_string())
+    }
 }
 
 fn base_command(root: &Path) -> Command {
@@ -79,36 +131,121 @@ fn base_command(root: &Path) -> Command {
     cmd
 }
 
-/// Lists every filter driver name configured in any scope visible from `root`.
+/// Lists every filter driver name configured in any scope visible from
+/// `root`, or `None` when git could not say or a name cannot be represented.
 ///
 /// `git config` only reads configuration; it never runs filters, hooks or
 /// fsmonitor, so it is safe to call before the overrides exist.
-fn configured_filter_drivers(root: &Path) -> Vec<String> {
-    let Ok(out) = base_command(root)
-        .args([
-            "config",
-            "-z",
-            "--includes",
-            "--name-only",
-            "--get-regexp",
-            r"^filter\..*\.(clean|smudge|process|required)$",
-        ])
+fn configured_filter_drivers(root: &Path) -> Option<Vec<OsString>> {
+    // Every name, matched here: git's own regular expressions follow the
+    // locale, and `.` need not match a byte that is not valid UTF-8.
+    let out = base_command(root)
+        .args(["config", "-z", "--includes", "--name-only", "--list"])
         .output()
-    else {
-        return Vec::new();
-    };
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
     // NUL-separated: a subsection name may hold any byte but NUL and newline.
-    let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter_map(|key| {
-            let rest = key.trim_matches('\n').strip_prefix("filter.")?;
-            let (name, _) = rest.rsplit_once('.')?;
-            Some(name.to_string())
-        })
-        .collect();
+    let mut names = Vec::new();
+    for key in out.stdout.split(|b| *b == 0) {
+        let Some(rest) = key.strip_prefix(b"filter.") else {
+            continue;
+        };
+        let Some(dot) = rest.iter().rposition(|b| *b == b'.') else {
+            continue;
+        };
+        names.push(exact_os_string(&rest[..dot])?);
+    }
     names.sort();
     names.dedup();
-    names
+    Some(names)
+}
+
+/// The submodules under `root` (paths relative to it, as git prints them)
+/// whose work tree has uncommitted changes, including untracked files and
+/// changes in nested submodules. Each is read through its own
+/// [`hardened_git`]. A submodule that cannot be read counts as changed.
+pub fn dirty_submodules(root: &Path) -> Result<Vec<String>> {
+    dirty_submodules_at(root, 0)
+}
+
+fn dirty_submodules_at(root: &Path, depth: usize) -> Result<Vec<String>> {
+    let out = hardened_git(root)
+        .args(["ls-files", "--stage", "-z"])
+        .output()
+        .context("Failed to invoke `git ls-files --stage`")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "`git ls-files --stage` failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let mut dirty = Vec::new();
+    for entry in out.stdout.split(|b| *b == 0) {
+        // `160000 <commit> <stage>\t<path>`
+        if !entry.starts_with(b"160000 ") {
+            continue;
+        }
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        let raw = &entry[tab + 1..];
+        let shown = String::from_utf8_lossy(raw).into_owned();
+        let dir = exact_os_string(raw).map(|p| root.join(PathBuf::from(p)));
+        let changed = match dir {
+            // Not checked out: there is no work tree to differ.
+            Some(d) if std::fs::symlink_metadata(d.join(".git")).is_err() => false,
+            Some(d) => depth >= MAX_SUBMODULE_DEPTH || submodule_is_dirty(root, &d, depth),
+            None => true,
+        };
+        if changed {
+            dirty.push(shown);
+        }
+    }
+    dirty.sort();
+    dirty.dedup();
+    Ok(dirty)
+}
+
+fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
+    // A broken `.git` in the submodule must not make git walk up and answer
+    // for the superproject instead.
+    let top = hardened_git(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output();
+    let own = top.is_ok_and(|o| {
+        o.status.success()
+            && Path::new(String::from_utf8_lossy(&o.stdout).trim_end_matches(['\n', '\r']))
+                .canonicalize()
+                .is_ok_and(|t| dir.canonicalize().is_ok_and(|d| d == t))
+    });
+    if !own || root.canonicalize().ok() == dir.canonicalize().ok() {
+        return true;
+    }
+    let status = hardened_git(dir)
+        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
+        .output();
+    if !status.is_ok_and(|o| o.status.success() && o.stdout.is_empty()) {
+        return true;
+    }
+    dirty_submodules_at(dir, depth + 1).map_or(true, |d| !d.is_empty())
+}
+
+/// Whether the work tree at `root` has uncommitted changes, submodules
+/// included. `None` when git could not say.
+pub fn is_dirty(root: &Path) -> Option<bool> {
+    let output = hardened_git(root)
+        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    if !output.stdout.is_empty() {
+        return Some(true);
+    }
+    dirty_submodules(root).ok().map(|d| !d.is_empty())
 }
 
 /// Resolves a user- or agent-supplied ref to a full commit id.

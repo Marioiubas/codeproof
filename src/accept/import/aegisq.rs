@@ -15,6 +15,10 @@
 //! - A scan with warnings, skipped files, no files scanned or a summary that
 //!   disagrees with the findings is `inconclusive`, and its counts are
 //!   withheld: a partial inventory cannot show that something is absent.
+//!   So is a document whose `coverage` object says anything but "complete"
+//!   ([`coverage_gaps`]); AegisQ's own gate outcome and exit status never
+//!   make up for it. A path excluded on purpose does not make the scan
+//!   partial, but it is listed in the report as not analysed.
 //!   A bench in which everything was skipped is inconclusive: skip is not
 //!   pass. A fuzzy diff (`best_effort`) is inconclusive.
 //! - Nothing here is `statistical`: AegisQ's exposure probability comes from
@@ -150,6 +154,146 @@ fn slug(s: &str) -> String {
         .collect()
 }
 
+/// How many entries of a list from the document are copied into the report.
+const LISTED: usize = 10;
+
+/// Why the `coverage` object at `at` (AegisQ 1.1: what the scan did and did
+/// not analyse) shows an incomplete scan. Empty when it is complete for its
+/// declared scope, or when there is no such object: AegisQ 1.0 and probes
+/// say nothing about their gaps, so absence is reported as a limitation, not
+/// read as complete.
+///
+/// Only `complete: true` with no recorded failure counts as complete. The
+/// field is not in a released AegisQ yet, so an unknown shape is a gap too.
+/// `coverage.gate` is deliberately not read: `--allow-incomplete` changes
+/// what AegisQ exits with, not what it analysed.
+fn coverage_gaps(v: &Value, at: &str) -> Vec<String> {
+    let Some(c) = v.pointer(at).filter(|c| !c.is_null()) else {
+        return Vec::new();
+    };
+    if !c.is_object() {
+        return vec!["AegisQ's coverage record is not an object".into()];
+    }
+    let mut gaps = Vec::new();
+    match c.get("complete") {
+        Some(Value::Bool(true)) => {}
+        Some(Value::Bool(false)) => {
+            gaps.push("AegisQ reports that its coverage is incomplete".into());
+        }
+        _ => gaps.push("AegisQ's coverage record does not say whether the scan is complete".into()),
+    }
+    match c.get("evidence_status") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(st)) if st == "complete-for-declared-scope" => {}
+        Some(st) => gaps.push(format!(
+            "AegisQ's coverage evidence status is {}",
+            st.as_str().map_or_else(|| st.to_string(), String::from)
+        )),
+    }
+    match c.get("coverage_failures") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(fs)) => {
+            for f in fs.iter().take(LISTED) {
+                gaps.push(format!("not covered: {}", describe_gap(f)));
+            }
+            if fs.len() > LISTED {
+                gaps.push(format!(
+                    "and {} more coverage failure(s)",
+                    fs.len() - LISTED
+                ));
+            }
+        }
+        Some(_) => gaps.push("AegisQ's coverage_failures is not a list".into()),
+    }
+    gaps
+}
+
+/// One `{kind, count, detail, declared_by}` entry as text.
+fn describe_gap(f: &Value) -> String {
+    let mut t = s(f, "/kind").unwrap_or("unspecified").to_string();
+    if let Some(c) = f.get("count").and_then(Value::as_u64) {
+        t.push_str(&format!(" ({c})"));
+    }
+    if let Some(d) = s(f, "/detail").filter(|d| !d.trim().is_empty()) {
+        t.push_str(&format!(": {d}"));
+    }
+    if let Some(d) = s(f, "/declared_by").filter(|d| !d.trim().is_empty()) {
+        t.push_str(&format!(" [declared by {d}]"));
+    }
+    t
+}
+
+/// Records what the scan was measured against, so a path left out with
+/// `--exclude` shows in the acceptance report. Returns the check and the
+/// limitations to add.
+fn record_scope(v: &Value, mut summary: Check) -> (Check, Vec<String>) {
+    let Some(c) = v.get("coverage").filter(|c| c.is_object()) else {
+        return (
+            summary.attr("coverage", "not-reported"),
+            vec!["the AegisQ document does not report its coverage, so it does not say what it left unanalysed".into()],
+        );
+    };
+    summary = summary.attr(
+        "coverage",
+        if coverage_gaps(v, "/coverage").is_empty() {
+            "complete-for-declared-scope"
+        } else {
+            "incomplete"
+        },
+    );
+    if let Some(x) = c
+        .pointer("/scope/exclude")
+        .and_then(Value::as_array)
+        .filter(|x| !x.is_empty())
+    {
+        let x: Vec<String> = x
+            .iter()
+            .map(|p| p.as_str().map_or_else(|| p.to_string(), String::from))
+            .collect();
+        summary = summary.attr("coverage_scope_exclude", x.join(", "));
+    }
+    if let Some(b) = c
+        .pointer("/scope/include_vendored")
+        .and_then(Value::as_bool)
+    {
+        summary = summary.attr("coverage_scope_include_vendored", b.to_string());
+    }
+    let mut limits = Vec::new();
+    if let Some(x) = c
+        .get("scope_exclusions")
+        .and_then(Value::as_array)
+        .filter(|x| !x.is_empty())
+    {
+        let mut all: Vec<String> = x.iter().take(LISTED).map(describe_gap).collect();
+        if x.len() > LISTED {
+            all.push(format!("and {} more", x.len() - LISTED));
+        }
+        let all = all.join("; ");
+        limits.push(format!(
+            "excluded from the AegisQ scan and so not evidenced: {all}"
+        ));
+        summary = summary.attr("coverage_scope_exclusions", all);
+    }
+    (summary, limits)
+}
+
+/// Withdraws what a policy check or diff made from an incomplete scan cannot
+/// show: a PASS or a count of nothing. Violations that were found stand.
+fn withhold_for_gaps(r: &mut AcceptanceReport, gaps: &[String]) {
+    if gaps.is_empty() {
+        return;
+    }
+    for c in &mut r.checks {
+        if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
+            c.verdict = CheckVerdict::Inconclusive;
+            c.measurements.clear();
+            c.reasons
+                .push("made from an incomplete AegisQ scan; counts withheld".into());
+            c.reasons.extend(gaps.iter().cloned());
+        }
+    }
+}
+
 /// Reasons the document is too old, or of unknown age, to rely on. With a
 /// maximum age, a missing or unparsable date is of unknown age: it cannot
 /// be shown to be fresh, so it is not (v1.0.0-rc.1). `generated` may be an
@@ -196,6 +340,14 @@ pub fn import(path: &Path, opts: &ImportOptions) -> Result<AcceptanceReport> {
         DocKind::BenchSizes => bench_sizes(&v),
         DocKind::Diff => diff(&v),
     };
+    // A policy check or diff may carry the coverage of the scans behind it.
+    let behind: &[&str] = match kind {
+        DocKind::PolicyCheck => &["/coverage", "/report/coverage"],
+        DocKind::Diff => &["/coverage", "/before/coverage", "/after/coverage"],
+        _ => &[],
+    };
+    let gaps: Vec<String> = behind.iter().flat_map(|at| coverage_gaps(&v, at)).collect();
+    withhold_for_gaps(&mut report, &gaps);
     let label = match kind {
         DocKind::Scan => "scan",
         DocKind::Probe => "probe",
@@ -322,6 +474,7 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
             findings.len()
         ));
     }
+    partial.extend(coverage_gaps(v, "/coverage"));
     if let Some(stale) = staleness(s(v, "/generated"), opts.max_age_days) {
         partial.push(stale);
     }
@@ -350,6 +503,7 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
     for w in warnings.iter().take(10) {
         summary = summary.reason(format!("warning: {w}"));
     }
+    let (mut summary, coverage_limits) = record_scope(v, summary);
     let mut checks = Vec::new();
     if partial.is_empty() {
         summary = summary
@@ -544,6 +698,7 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
     r.limitations.push(
         "AegisQ's inventory covers the cryptography its detectors recognise in the scanned files; absence from it is not proof of absence".into(),
     );
+    r.limitations.extend(coverage_limits);
     if v.pointer("/assumptions/crqc_cdf_is_illustrative_default")
         .and_then(Value::as_bool)
         == Some(true)

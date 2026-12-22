@@ -346,11 +346,7 @@ fn build_binds(opts: &ExportOptions, recorded: &[(String, String)]) -> Result<Bi
                 "git".into(),
                 json!({ "repo": abs.to_string_lossy(), "commit": commit }),
             );
-            let dirty = crate::git::hardened_git(&abs)
-                .args(["status", "--porcelain"])
-                .output()
-                .map(|o| !o.stdout.is_empty())
-                .unwrap_or(true);
+            let dirty = crate::git::is_dirty(&abs).unwrap_or(true);
             if dirty {
                 limitations.push(
                     "the repository had uncommitted changes; binds.git names HEAD, not the working tree that was evaluated".into(),

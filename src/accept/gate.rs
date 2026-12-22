@@ -147,6 +147,14 @@ pub fn content_changes_digest(root: &Path, paths: &[String]) -> Result<String> {
     sorted.dedup();
     let mut lines = Vec::with_capacity(sorted.len());
     for p in &sorted {
+        // A name that is not valid UTF-8 reaches this point with U+FFFD in
+        // place of its bytes. No such file exists, so it would be bound as
+        // the constant `deleted` whatever its content (1.0.0-rc.2 audit).
+        if p.contains(char::REPLACEMENT_CHARACTER) {
+            anyhow::bail!(
+                "protected path `{p}` is not valid UTF-8, so an approval cannot be bound to its content; rename the file"
+            );
+        }
         let rel = Path::new(p);
         if rel.is_absolute()
             || rel.components().any(|c| {
@@ -400,22 +408,12 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         }
     }
     if let Some(changed) = &opts.changed_paths {
-        let mut b = GlobSetBuilder::new();
-        for pat in &policy.policy.protect.paths {
-            b.add(Glob::new(pat).with_context(|| format!("invalid [protect] glob `{pat}`"))?);
-        }
-        let set = b.build()?;
-        let policy_path = opts.policy_repo_path.as_deref().map(normalise);
-        let hits: Vec<String> = changed
-            .iter()
-            .map(|c| c.trim_start_matches("./").to_string())
-            .filter(|c| {
-                let slash = normalise(c);
-                set.is_match(c)
-                    || set.is_match(&slash)
-                    || policy_path.as_deref() == Some(slash.as_str())
-            })
-            .collect();
+        let hits = protected_hits(
+            &policy.policy.protect.paths,
+            opts.policy_repo_path.as_deref(),
+            opts.repo_root.as_deref(),
+            changed,
+        )?;
         if !hits.is_empty() {
             p.protected_changes = hits.clone();
             match approval_status(policy, opts, &hits)? {
@@ -434,6 +432,53 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         }
     }
     Ok(p)
+}
+
+/// The changed paths that `[protect] paths` or the policy file itself
+/// protects, as the change names them.
+///
+/// Git reports a submodule as one changed path that stands for everything
+/// below it, so a directory is protected when some path inside it could
+/// match a pattern: `golden/**` protects the submodule `golden`, and
+/// `*.lock` (which matches at any depth) protects every submodule.
+pub fn protected_hits(
+    protect: &[String],
+    policy_repo_path: Option<&str>,
+    repo_root: Option<&Path>,
+    changed: &[String],
+) -> Result<Vec<String>> {
+    let mut set = GlobSetBuilder::new();
+    for pat in protect {
+        set.add(Glob::new(pat).with_context(|| format!("invalid [protect] glob `{pat}`"))?);
+    }
+    let set = set.build()?;
+    // The text every match of a pattern starts with.
+    let literal = |pat: &str| -> String {
+        let end = pat.find(['*', '?', '[', '{', '\\']).unwrap_or(pat.len());
+        pat[..end].to_string()
+    };
+    let mut prefixes: Vec<String> = protect.iter().map(|p| literal(p)).collect();
+    let policy_path = policy_repo_path.map(normalise);
+    prefixes.extend(policy_path.clone());
+    let mut hits = Vec::new();
+    for c in changed {
+        let c = c.trim_start_matches("./").to_string();
+        let slash = normalise(&c);
+        let below = format!("{slash}/");
+        let is_dir = repo_root
+            .is_some_and(|r| std::fs::symlink_metadata(r.join(&c)).is_ok_and(|m| m.is_dir()));
+        if set.is_match(&c)
+            || set.is_match(&slash)
+            || policy_path.as_deref() == Some(slash.as_str())
+            // The protected files lie below `c`. No file can be there, so
+            // this holds for a submodule that was removed as well.
+            || prefixes.iter().any(|p| p.starts_with(&below))
+            || (is_dir && prefixes.iter().any(|p| below.starts_with(p.as_str())))
+        {
+            hits.push(c);
+        }
+    }
+    Ok(hits)
 }
 
 fn approval_status(
@@ -797,18 +842,21 @@ pub fn check_evidence_freshness(
 /// own `.codeproof/` directory and `report` itself (at most five, then a
 /// count).
 fn tracked_edits(root: &Path, report: &Path) -> Vec<String> {
-    let Ok(o) = crate::git::hardened_git(root)
+    let o = match crate::git::hardened_git(root)
         .args([
             "status",
             "--porcelain=v1",
             "-z",
             "--untracked-files=no",
+            crate::git::IGNORE_SUBMODULE_TREES,
             "--",
             ".",
         ])
         .output()
-    else {
-        return Vec::new();
+    {
+        Ok(o) if o.status.success() => o,
+        // Not knowing is not the same as nothing edited.
+        _ => return vec!["(git status failed, so local edits are unknown)".into()],
     };
     let top = repo_toplevel(root).ok();
     let report = report.canonical().ok();
@@ -830,6 +878,12 @@ fn tracked_edits(root: &Path, report: &Path) -> Vec<String> {
         }
         out.push(path);
     }
+    match crate::git::dirty_submodules(root) {
+        Ok(subs) => out.extend(subs),
+        Err(_) => out.push("(submodules could not be read)".into()),
+    }
+    out.sort();
+    out.dedup();
     if out.len() > 5 {
         let more = out.len() - 5;
         out.truncate(5);
@@ -853,6 +907,7 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
             "--name-only",
             "-z",
             "--no-renames",
+            crate::git::IGNORE_SUBMODULE_TREES,
             base.as_str(),
             "--",
         ],
@@ -882,6 +937,7 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
             out.push(path.to_string());
         }
     }
+    out.extend(crate::git::dirty_submodules(root)?);
     out.sort();
     out.dedup();
     Ok(out)

@@ -26,6 +26,7 @@ use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
 };
 use crate::accept::gate::{Decision, Outcome};
+use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -262,18 +263,69 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
         |d: &Decision| -> BTreeSet<String> { d.sources.iter().map(|s| s.digest.clone()).collect() };
     let same_subject = versions(o) == versions(f);
     let same_sources = digests(o) == digests(f);
-    checks.push(
-        pass_or_fail(
-            check(
-                "evidence_changed",
-                "The fresh decision judged new evidence",
-            ),
-            !(same_subject && same_sources),
-            "the fresh decision judged the same subject version and the same evidence bytes as the original",
-        )
-        .measure("original_sources", digests(o).len() as f64)
-        .measure("fresh_sources", digests(f).len() as f64),
-    );
+    // Leaving a report out changes the set of sources without adding any
+    // evidence: that is how a failing check disappears (1.0.0-rc.2 audit).
+    let nothing_new = digests(f).is_subset(&digests(o));
+    let fewer = f.sources.len() < o.sources.len();
+    // Checks the original's unmet rules read and the fresh decision never
+    // saw. Per-finding checks are named after the finding, so a fixed one is
+    // meant to be gone.
+    let matched = |d: &Decision| -> BTreeSet<String> {
+        d.rules
+            .iter()
+            .flat_map(|r| r.matched_checks.clone())
+            .collect()
+    };
+    let seen = matched(f);
+    let unseen: BTreeSet<String> = o
+        .rules
+        .iter()
+        .filter(|r| r.outcome != RuleOutcome::Satisfied)
+        .flat_map(|r| r.matched_checks.iter())
+        .filter(|c| !c.contains(".finding.") && !seen.contains(*c))
+        .cloned()
+        .collect();
+    let mut why = Vec::new();
+    if same_subject && same_sources {
+        why.push("the fresh decision judged the same subject version and the same evidence bytes as the original".to_string());
+    } else if nothing_new {
+        why.push(
+            "every report the fresh decision judged was already in the original; none is new"
+                .to_string(),
+        );
+    }
+    if fewer {
+        why.push(format!(
+            "the fresh decision judged {} report(s), the original {}: evidence was left out",
+            f.sources.len(),
+            o.sources.len()
+        ));
+    }
+    let mut c = pass_or_fail(
+        check(
+            "evidence_changed",
+            "The fresh decision judged new evidence, and all of the original's checks",
+        ),
+        why.is_empty(),
+        why.join("; "),
+    )
+    .measure("original_sources", digests(o).len() as f64)
+    .measure("fresh_sources", digests(f).len() as f64);
+    if !unseen.is_empty() {
+        if c.verdict == CheckVerdict::Pass {
+            c = c.verdict(CheckVerdict::Inconclusive);
+        }
+        c = c.reason(format!(
+            "check(s) the original decision did not accept were not judged again: {}",
+            unseen
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    checks.push(c);
 
     let c = check("outcome", "The fresh decision accepts").attr("fresh_outcome", f.outcome.label());
     checks.push(match f.outcome {
