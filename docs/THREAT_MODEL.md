@@ -1,6 +1,6 @@
 # CodeProof Threat Model & Execution Security
 
-Current as of 1.0.0-rc.4. Every claim below cites the tests that check it (`Tests:`), and `tests/v390_security_tests.rs` fails CI when a cited test is missing or renamed, or when a claim cites none. A claim that states scope rather than a mechanism says `Untested:` and why.
+Current as of 1.0.0-rc.5. Every claim below cites the tests that check it (`Tests:`), and `tests/v390_security_tests.rs` fails CI when a cited test is missing or renamed, or when a claim cites none. A claim that states scope rather than a mechanism says `Untested:` and why.
 
 ## 1. Execution Modes (`ExecutionPolicy`)
 
@@ -95,6 +95,9 @@ The HTTP server can run as an organisation-wide service. See [OPERATIONS.md](OPE
   - A protected file whose name is not valid UTF-8 cannot be approved, and a moved, removed or replaced submodule counts as a change whatever `.gitmodules` says. One with uncommitted edits cannot be approved.
   - The gate refuses its own signing key as an approver's.
   - *Residual:* an approval does not cover a file's executable bit.
+- **Changed-file lists and commits (1.0.0-rc.5).** Tests: `tests/v100_rc5_acceptance_tests.rs::a_list_of_changed_files_in_another_format_is_refused`, `tests/v100_rc5_acceptance_tests.rs::a_strict_gate_leaves_software_without_a_commit_unresolved`, `tests/v100_rc5_acceptance_tests.rs::a_report_given_twice_counts_once`.
+  - A line of `--changed-files` that is no path the repository has or had is refused, so the output of another command (`git status`, a patch, a JSON list) cannot hide a protected change. A shallow clone does not know every deleted file: fetch the history.
+  - A strict gate leaves a report about software that names no commit unresolved. `remote` records it; `import formal --commit` states it for a tool that does not.
 - **Protected changes (1.0.0-rc.4).** Tests: `tests/v100_rc4_acceptance_tests.rs::changed_file_lists_are_read_as_git_writes_them`, `tests/v100_rc4_acceptance_tests.rs::a_protected_change_is_seen_in_a_quoted_or_empty_list`, `tests/v100_rc4_acceptance_tests.rs::a_list_of_something_else_than_names_is_refused`, `tests/v100_rc4_execution_tests.rs::the_api_gate_finds_the_policy_in_the_repository_itself`, `tests/v100_rc4_execution_tests.rs::the_http_api_follows_no_link_to_a_policy`, `tests/v100_rc4_outputs_tests.rs::base_layers_kept_in_the_repository_are_protected`.
   - `--changed-files` reads names as git quotes them (`"golden/\303\251.json"`), and lists separated by NUL (`git diff --name-only -z`), so a name outside ASCII cannot slip past a protected path. UTF-16, as Windows PowerShell writes it, is decoded. A list in another format (`--name-status`) is an error.
   - The API's `gate` finds the policy's place in the repository itself and refuses a linked policy, as the command does, also over HTTP. A `policy_repo_path` in the request that is wrong is an error, and so is a `repo_root` below the top of the repository, to which changed paths are not relative.

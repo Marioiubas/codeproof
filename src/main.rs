@@ -302,7 +302,8 @@ enum Commands {
         /// Output format
         #[arg(long, value_enum, default_value_t = ScanFormat::Terminal)]
         format: ScanFormat,
-        /// Only report findings in files changed since this git ref (e.g. the PR base SHA)
+        /// Only report findings in files changed since this git ref (e.g. the
+        /// PR base SHA), and those that the change causes in other files
         #[arg(long)]
         diff: Option<String>,
         /// Optional file path to write the rendered output to

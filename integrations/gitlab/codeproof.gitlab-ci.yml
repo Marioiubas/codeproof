@@ -7,6 +7,11 @@
 # findings as a Code Quality report (shown in merge requests) and fails on
 # high or critical findings. It never runs repository code. The verify job
 # runs the test suite; enable it with CODEPROOF_VERIFY: "true".
+#
+# The scan job has no `rules`, so by GitLab's default it runs in branch
+# pipelines, where it scans everything. To compare with the target branch, run
+# it in merge request pipelines: give `codeproof-scan` a rule in your own file
+# (`if: $CI_PIPELINE_SOURCE == "merge_request_event"`).
 
 variables:
   CODEPROOF_VERSION: "v0.39.0"
@@ -27,13 +32,14 @@ codeproof-scan:
     - *codeproof-install
     - |
       base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
-      diff=()
+      # Plain sh, which has no arrays: many images have no bash.
+      set --
       if [ -n "$base" ]; then
         git fetch --depth=1 --end-of-options origin "$base" >/dev/null 2>&1 || true
-        diff=(--diff "$base")
+        set -- --diff "$base"
       fi
-      codeproof scan . ${diff[@]+"${diff[@]}"} --format gitlab --output gl-code-quality-report.json --fail-on none || true
-      codeproof scan . ${diff[@]+"${diff[@]}"} --fail-on "$CODEPROOF_FAIL_ON"
+      codeproof scan . "$@" --format gitlab --output gl-code-quality-report.json --fail-on none || true
+      codeproof scan . "$@" --fail-on "$CODEPROOF_FAIL_ON"
   artifacts:
     when: always
     reports:

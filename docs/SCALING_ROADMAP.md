@@ -952,13 +952,32 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **The fixes had defects of their own.** Three reviewers found 35, 10 of them high, about half only on the release branch. They are fixed or documented in the record. The corrected code has been tested and the reviewers' reproductions re-run, but no reviewer has looked at it again.
 - **Behaviour that is stricter than in rc.3** is listed under "Changed" in the changelog. The one most likely to need action: committed files in `build/`, `dist/` or `node_modules/` are now scanned.
 - **No frozen format changed.** Unknown fields in sealed files are refused by checking them against the published schemas, which stay as they are. The API's `gate` params gained `changed_submodules`, and `compare --format json` an optional `notes` list.
-- **Follow-up audit of rc.4, soak and external review:** not started.
+- **Follow-up audit of rc.4:** done; it did not meet criterion 1 either (rc.5). Soak and external review: not started.
+
+### v1.0.0-rc.5: Fourth audit closure
+
+**Theme.** Close the follow-up audit of rc.4 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.4, with the severities of the audit before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+
+**Acceptance criteria.** Requirement CP-73 and [AUDIT_1.0_RC4.md](AUDIT_1.0_RC4.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.4 did not meet criterion 1.** 63 findings were confirmed: 17 high, 32 medium and 14 low. 60 are fixed; F22 (coverage with relative paths from another package), F19 (finished API answers held in memory) and O7 (the executable bit is not in the digest) are documented limitations.
+- **The number of highs has not come down:** 7, 11, 19, 17. Two of the 63 findings came with rc.4; the rest had been missed before. Another audit should be expected to find more.
+- **The fixes had defects of their own.** Four reviewers found some 50. About a third were never in a release. The corrected code has been tested and the reviewers' reproductions re-run, but no reviewer has looked at it again.
+- **Not every form of a test that cannot fail is found.** The record lists the known ones that are still credited.
+- **Verification report format 0.8.2.** Results that could belong to several tests are inconclusive, and the report says so in optional fields. Older reports are read as before; an older CodeProof refuses a newer report, by version.
+- **Behaviour that is stricter than in rc.4** is listed under "Changed" in the changelog. The one most likely to need action: a `coverage_command` that only converts the report of the test run must now write its own.
+- **Follow-up audit of rc.5, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11) and rc.4 (19); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19) and rc.5 (17); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |

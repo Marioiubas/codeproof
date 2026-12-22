@@ -419,9 +419,26 @@ fn an_interrupted_brokered_run_leaves_no_copy() {
     }
 }
 
-/// Starts `c`, waits for the file `started`, looks, and sends `signal`.
+/// Starts `c`, waits for the file `started`, looks, and ends it by `signal`.
 #[cfg(unix)]
 fn interrupt(mut c: Command, started: &Path, signal: &str, look: impl FnOnce()) {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let number = match signal {
+        "-HUP" => libc::SIGHUP,
+        "-INT" => libc::SIGINT,
+        "-QUIT" => libc::SIGQUIT,
+        "-TERM" => libc::SIGTERM,
+        other => panic!("{other}"),
+    };
+    // A signal that is ignored where the tests run (`nohup`, a background
+    // job) would stay ignored in CodeProof, on purpose.
+    // SAFETY: `signal` is async-signal-safe.
+    unsafe {
+        c.pre_exec(move || {
+            libc::signal(number, libc::SIG_DFL);
+            Ok(())
+        });
+    }
     let mut child = c
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -441,7 +458,8 @@ fn interrupt(mut c: Command, started: &Path, signal: &str, look: impl FnOnce()) 
         .status()
         .unwrap();
     assert!(ok.success());
-    assert!(!child.wait().unwrap().success());
+    // Ended by the signal, not by getting to the end.
+    assert_eq!(child.wait().unwrap().signal(), Some(number), "{signal}");
 }
 
 /// The report set aside for the coverage command is back when the run is cut
@@ -1021,6 +1039,54 @@ fn the_buildkite_hook_compares_with_the_merge_base() {
         {
             assert!(line.contains("--end-of-options"), "{file}: {line}");
         }
+    }
+}
+
+/// The GitLab job runs in whatever shell its image has.
+// @req(CP-73)
+#[cfg(unix)]
+#[test]
+fn the_gitlab_scan_job_runs_in_a_plain_shell() {
+    let yml = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("integrations/gitlab/codeproof.gitlab-ci.yml"),
+    )
+    .unwrap();
+    let block: String = yml
+        .lines()
+        .skip_while(|l| l.trim() != "- |")
+        .skip(1)
+        .take_while(|l| l.starts_with("      "))
+        .map(|l| format!("{}\n", l.trim_start()))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("codeproof", "#!/bin/sh\necho \"ran $*\"\n"),
+        ("git", "#!/bin/sh\n"),
+    ] {
+        script(&dir.path().join(name), text);
+    }
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    for (base, diff) in [("", ""), ("abc", " --diff abc")] {
+        let mut c = Command::new("sh");
+        c.args(["-ec", &block])
+            .env("PATH", &path)
+            .env("CI_MERGE_REQUEST_DIFF_BASE_SHA", base)
+            .env("CODEPROOF_FAIL_ON", "high");
+        let (code, out) = finish(c);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out.lines().last(),
+            Some(&*format!("ran scan .{diff} --fail-on high")),
+            "{out}"
+        );
+        assert!(
+            out.starts_with(&format!("ran scan .{diff} --format gitlab ")),
+            "{out}"
+        );
     }
 }
 

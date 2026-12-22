@@ -5,6 +5,7 @@
 ## Automated Collection (`--collect-coverage`)
 
 1. **Configured `[project].coverage_command`**: Executes the configured coverage generator under `ExecutionPolicy` and loads `[project].coverage_path` (or auto-discovers `coverage/lcov.info`, `coverage/coverage-final.json`, `lcov.info`, `coverage/`).
+   Only a report that the command wrote is used (1.0.0-rc.5). Those that were there before, committed or left by the test run, are set aside while it runs, and put back if it writes none or is interrupted. So the command must write its report itself: one that only converts the report of the test run does not find it, and the error says so.
 2. **Native Node.js Per-Test `NODE_V8_COVERAGE` Collection**: When `[project].coverage_command` is omitted on a Node.js JS/TS project, CodeProof runs each active test individually with `node --test --test-name-pattern=^<test>$ <file>` and an isolated temporary `NODE_V8_COVERAGE` directory:
    - Emits genuine `CoverageAttribution::PerTest` (`runtime_per_test`) edges per `(requirement, test, target_file)` in `ExecutionGraph`.
    - Unions all raw V8 JSON spans through `parse_v8_coverage_json` for exact aggregate line and branch coverage (`source_format = "node_v8_per_test"`).
@@ -16,6 +17,12 @@
 2. **LCOV (`*.info`)**: Parses `SF:`, `DA:`, `LF:`/`LH:`, `BRDA:`, and `BRF:`/`BRH:` (`AggregateOnly`).
 3. **Istanbul / Vitest (`coverage-final.json`)**: Parses `statementMap`/`s`/`l` and `branchMap`/`b` (`AggregateOnly`).
 4. **Explicit Per-Test JSON (`attribution: "per_test"`)**: Preserves `CoverageAttribution::PerTest` edges directly.
+
+What a report counts for (1.0.0-rc.5):
+
+- **Files inside the project only.** An absolute path outside the verified directory is ignored, so a report of a whole monorepo can be used for one package. A relative path is taken to be relative to the project: do not concatenate the reports of several packages.
+- **Lines that exist.** A line beyond the end of its file that a report calls executed counts for nothing, with a warning: the report is about another version of the file. One it calls missed still counts as missed.
+- **V8 offsets** count UTF-16 units, as V8 does, so text outside ASCII moves nothing.
 
 ## Diff Invalidation Rule (`CP014`)
 

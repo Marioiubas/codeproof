@@ -1,5 +1,51 @@
 # Changelog
 
+## [1.0.0-rc.5] - 2026-12-22
+
+Fourth audit closure. The follow-up audit of rc.4, over the same four areas and with every finding re-checked by an independent verifier, confirmed 63 findings, 17 of them high. **rc.4 did not meet the first 1.0 criterion.** All 17 are fixed with regression tests, as are 43 of the 46 others; the last three are documented limitations ([docs/AUDIT_1.0_RC4.md](docs/AUDIT_1.0_RC4.md)). Four reviewers then attacked the fixes and found some 50 more defects, about a third of them only on the release branch; those are closed or documented too. rc.5 needs an audit of its own. The soak and the external review have not started.
+
+### Changed
+These are stricter than rc.4 and can change a verdict:
+- **A test counts only by a result of its own.** Results are matched by file, package, module, class and suite, not by the name alone. A test that did not run is "not observed" even when one of the same name passed elsewhere, and a result that could belong to several tests is inconclusive.
+- **A results file that the run did not write is refused**, however recent it is. An unknown JUnit `status` is not a pass.
+- **Coverage: only what the run wrote, for files in the project.** Reports that were there before `coverage_command` are set aside while it runs, and put back if it writes none. **Upgrade note:** a command that only converts the report of the test run must now write its own. Lines past the end of a file that a report calls executed count for nothing.
+- **Mutation: a mutant that does not compile is no kill**, also for Go (`go vet` and `go build` included), Gradle, Kotlin and .NET. Scores that counted those will drop. Each mutant starts from the same tree.
+- **More tests that cannot fail are CP003:** an `async` test in a plain `unittest.TestCase`; async assertions without `await`; goroutines and threads nobody waits for; `StepVerifier` without `verify` and soft assertions never collected; a loop over a table that is empty in the source; a failure the test raises and catches itself; a testify suite that is built and not run; a `TestMain` that ends with `os.Exit(0)` whatever the tests did.
+- **More stubs are CP001**, among them C# properties and Go functions that only return a "not implemented" error.
+- **`scan --diff` also shows findings that the change causes in other files**, such as the tests a changed helper no longer checks anything for, and says how many older ones it leaves out. This is what the GitHub Action, the GitLab job and the Buildkite plugin run on a pull request.
+- **A `codeproof:ignore` marker that names a rule in another form** (`codeproof:ignore(rule)`) covers that rule only. It used to silence every rule.
+- **Formal logs:** a TLC warning not known to be harmless, or a run with nothing to check, any Dafny count besides "verified", and an SMT answer without a query in the script make the import inconclusive.
+- **Terraform:** a change to an AWS prefix list is judged with the unchanged rules that use it, as `terraform.ingress.<list>`. A plan that failed or defers changes makes `terraform.changes` inconclusive and adds two inconclusive checks, `terraform.plan` and `terraform.ingress.unplanned`. Sources of a Google firewall policy rule that are not understood are inconclusive.
+- **OPA:** `deny: true` fails. A boolean counts by the name of its rule; when the name says neither, or more than that (`block_public_access`), it is inconclusive. `count(data.main.deny) == 0` is still read.
+- **Agents:** tool calls and text inside messages count, from spans too. A canary in what the agent said or passed to a tool fails, also inside a message; one in a field CodeProof does not read makes the run inconclusive.
+- **`eval dataset`** compares every text field of an item, and refuses a corpus that is not UTF-8. Embedding vectors without a direction are inconclusive.
+- **Policies:** `min_n`, `min_confidence`, `min_trials` and `min_agreement` hold without a `metric` too. One report given twice, also as a copy, counts once.
+- **`gate --changed-files` refuses a line that is no path** the repository has or had, and paths with `..`. In a shallow clone, fetch the history first.
+- **`gate --strict` leaves a report about software without a commit unresolved**, whatever made it.
+- **AegisQ findings with an unknown status or priority** make the inventory partial.
+- **A signed file must use the current names of the format**: `confirmed`, the old name of an evidence level, no longer verifies there. Structs written as lists and repeated fields are refused.
+- **Brokered runs** read the coverage report and results files that were written in the copy they ran on, not ones that were in the repository before. A broker's answer that contradicts itself is refused.
+- **The GitHub Action** stops on an unknown `fail-on`. **The Buildkite plugin** compares with the merge base and stops when there is none.
+- **Verification report format 0.8.2:** a recorded test result may say its package, suites, line and count. Older reports are read as before; an older CodeProof refuses a newer report, by version.
+
+### Added
+- `import formal --commit <id>` states which commit a log is about.
+- `import otel` reads the message layouts of OpenAI, Anthropic, Gemini and Bedrock.
+- Assertions recognised: Gomega, GoConvey, Angular's `fakeAsync`, `waitForAsync` and `inject`, Playwright, `torch.testing`, fast-check, sinon, ArchUnit, jqwik, bUnit, `anyhow::ensure!`, `block_on`, `pytest.deprecated_call`, JUnit 4 `expected`.
+- `@req` is read above a class, a `describe` and the first method of a class.
+- `compare` follows a finding that moved, and notes a rise in suppressed findings.
+- Requirement CP-73 and its tests: `tests/v100_rc5_{execution,acceptance,outputs,static}_tests.rs`.
+
+### Fixed (follow-up audit)
+- **High, execution:** a committed coverage report was used for the run (F1); text outside ASCII moved V8 coverage (F3); coverage of a neighbouring package counted (F4); mutants that do not compile were kills (F5).
+- **High, acceptance:** TLC warnings (A1); opened prefix lists (A2); Google firewall sources (A3, new in rc.4); canaries outside the final output (A4); contamination outside the main field (A6); tool calls inside messages (A9); Dafny solver exceptions (A10).
+- **High, outputs and static analysis:** results credited to a namesake (O1), also `charge (sandbox)` to `charge` (O12); `async` tests in a plain `TestCase` (S2); damage in files a change does not touch (S3); self-caught failures (S6); empty tables (S7).
+- **Medium and low:** the record lists all 46. Among them: a Kotlin file on which the scan never ended (S4); a testify suite declared with `var` reported as never run (S5, new in rc.4); an old `remote` report accepted for a new commit (F10); HTTP contracts that never ended (F12); credentials in more header forms are redacted (O9).
+- Interrupted brokered and remote runs remove their copies, also on SIGHUP and SIGQUIT, and `remote` cancels its job.
+- The GitLab template works in images without bash.
+
+Test suite growth: 731 to 1017 tests (+39.1%) in 73 binaries, almost all of it regression tests for the four audits and the reviews of their fixes.
+
 ## [1.0.0-rc.4] - 2026-12-22
 
 Third audit closure. The follow-up audit of rc.3, over the same four areas and with every finding re-checked by an independent verifier, confirmed 52 findings, 19 of them high. **rc.3 did not meet the first 1.0 criterion.** All 19 are fixed with regression tests, as are 32 of the 33 others; the last is a documented limitation ([docs/AUDIT_1.0_RC3.md](docs/AUDIT_1.0_RC3.md)). Three reviewers then attacked the fixes and found 35 more defects, 10 of them high, about half of them only on the release branch; those are closed or documented too. rc.4 needs an audit of its own. The soak and the external review have not started.
@@ -43,8 +89,6 @@ These are stricter than rc.3 and can change a verdict:
 ### Fixed (review of the fixes)
 - **High:** `remote` wrote through a committed link on the local machine; the API's gate over HTTP followed a linked policy, and missed it when `repo_root` was below the top; `--otel-file` and `audit append` wrote through links; UTF-16 lists of changed files hid protected changes; AWS prefix lists open to the internet passed; corpora not in UTF-8 counted as clean; a skipped Go test showed as verified through another test's subtest; rejection tests that do fail were CP003; and any call named `fail…` credited a test that asserts only in its handler.
 - **Medium and low:** listed in [the record](docs/AUDIT_1.0_RC3.md#review-of-the-fixes), with the limits that remain.
-
-Test suite growth: 731 to 945 tests (+29.3%) in 69 binaries, almost all of it regression tests for the three audits and the reviews of their fixes.
 
 ## [1.0.0-rc.3] - 2026-12-22
 
