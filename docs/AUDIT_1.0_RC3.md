@@ -36,7 +36,7 @@ project, not an external review. The external review has not started.
 - **Close.** Each finding is fixed with a regression test tagged
   `@req(CP-72)`, or listed as a limitation. The tests are in
   `tests/v100_rc4_{execution,acceptance,outputs,static}_tests.rs`; the static
-  cases, 376 of them with controls and those of the review, are in `fixtures/static/rc4_cases.json`.
+  cases, 380 of them with controls and those of the review, are in `fixtures/static/rc4_cases.json`.
   The verifiers' reproductions were re-run against the fixed build.
 
 IDs are new. They are unrelated to the same IDs in the records of
@@ -203,6 +203,12 @@ release: two of them took time in the square of the nesting (Kotlin lambdas,
 Ruby blocks; 4,000 levels took 13 s instead of 0.6 s in a debug build). Reading
 the corrections for the same pattern found five more places. All are linear
 now, with scaling tests for them.
+
+CodeProof's scan of its own tests found one more, older than the audit: a Rust
+test that checks through a closure it keeps in a local (`let check = |x|
+assert_eq!(f(x), 1);`) was CP012. That is fixed too. In the pinned corpus the
+fixes add three findings, in requests (2) and HTTParty (1). Each was read: all
+three tests pass when nothing is thrown (S2).
 
 One form was judged otherwise than the reviewer proposed: a handler that
 asserts and then rethrows (`except E: assert …; raise`) earns no credit. Such a

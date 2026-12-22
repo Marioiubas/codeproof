@@ -3526,6 +3526,47 @@
    "findings": [],
    "exit": 0,
    "tests": 3
+  },
+  "rs_closure_that_asserts": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let mut seen = 0;\n    let mut check = |n: u32| { seen += 1; assert_eq!(save(n), seen); };\n    check(1);\n    check(2);\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "NO rs closure that does not": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let mut run = |n: u32| save(n);\n    run(1);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:5"
+   ]
+  },
+  "NO rs closure rebound": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let check = |n: u32| assert_eq!(save(n), 1);\n    let check = |n: u32| save(n);\n    check(1);\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "ignored_production_return:a.rs:6"
+   ]
+  },
+  "NO rs closure with an inner one": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let run = |n: u32| { let _c = || assert!(true); save(n) };\n    run(1);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:5",
+    "tautological_assertion:a.rs:4"
+   ]
   }
  }
 }
