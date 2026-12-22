@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.0.0-rc.3] - 2026-12-22
+
+Strict acceptance (#46). By default `gate` only warns when nobody pinned the policy, supplied the changed paths or signed the evidence. A pipeline or a policy can now make those mandatory. This changes two frozen formats, so it comes before the soak.
+
+### Added
+- **`gate --strict`**, `strict = true` in `[policy]`, and `strict` in the API's `gate` params. Each blocks without a pinned policy digest, the changed paths, and evidence signed by the evidence key, and refuses version 1 approvals. Any of them switches it on; none, and no policy layer, can switch another off. Use the flag in the pipeline: a policy that is not pinned can be edited by the change it judges.
+- **`import aegisq --commit <id>`** records which commit was scanned, which AegisQ does not. The gate then treats a report for another commit as stale, and a strict gate accepts a scan, policy check or diff only for the gated commit.
+- Requirement CP-71 and its tests: `tests/v100_rc3_strict_tests.rs`.
+
+### Changed
+- **Policy format 2** adds `strict`. A policy that sets it must state `schema_version = "2"`, so an older CodeProof refuses the file. A policy without it needs no change.
+- **Decision format 1.1.0** adds `protection.strict`. Decisions written before are read and verified as before; **an older CodeProof refuses decisions written by this release**, by version. Upgrade whatever runs `check-decision`, `remediation` or `audit` together with the gate.
+- **`remediation`** fails a fix that was gated less strictly than the original.
+
+### Not included
+- Verifying AegisQ's own report signatures (`aegisq attest`), which are still under review. #46 stays open for it.
+
 ## [1.0.0-rc.2] - 2026-12-22
 
 Follow-up audit closure. The 1.0 criteria ask for a second audit that finds no high-severity issue. The second audit, of rc.1, found 11, so **rc.1 did not meet the criterion**. All 11 are fixed with regression tests, as are 23 of the 24 medium and low findings; the last is a documented limitation ([docs/AUDIT_1.0_RC2.md](docs/AUDIT_1.0_RC2.md)). rc.2 needs a follow-up audit of its own. The soak and the external review have not started.

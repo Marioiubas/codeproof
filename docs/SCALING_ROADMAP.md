@@ -919,6 +919,22 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **#48:** the optional policy setting that would let an owner accept a declared, narrower scope is not included. Incomplete coverage is inconclusive, and the policy's `on_inconclusive` decides.
 - **Soak and external review:** not started.
 
+### v1.0.0-rc.3: Strict acceptance
+
+**Theme.** The last known change to a frozen format, made before the soak starts (issue #46).
+
+**Deliverables**
+- A strict profile: `gate --strict` and `[policy] strict = true`.
+- Imported AegisQ reports bound by SHA-256 and by commit.
+
+**Acceptance criteria.** Requirement CP-71: a strict gate never accepts without a pinned policy digest, the changed paths and signed evidence, whichever of the policy, a layer or the pipeline asked for it.
+
+**Status: shipped.** Deviations:
+- **Two formats got a new version.** Policy 2 (adds `strict`) and decision 1.1.0 (adds `protection.strict`). Version 1 policies and 1.0.0 decisions are read as before; a CodeProof older than rc.3 refuses the new ones by version or field name.
+- **The commit is stated, not read.** AegisQ does not record which commit it scanned, so `import aegisq --commit` takes the pipeline's word, and the report says so.
+- **Not included from #46:** verifying AegisQ's own report signatures. Its signing is still under review; the issue stays open for it.
+- **Follow-up audit, soak and external review:** not started. The audit runs against this release, not rc.2.
+
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
