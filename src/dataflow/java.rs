@@ -157,7 +157,11 @@ fn is_java_library_check(name: &str, call: Node<'_>, source: &str) -> bool {
             after(&["await", "given", "with"])
         }
         // `rule.check(classes)` on an `ArchRule` made before.
-        "check" => after(&["should"]) || source.contains("import com.tngtech.archunit."),
+        "check" => {
+            // Imports come before the first class.
+            let end = source.find("class ").unwrap_or(source.len());
+            after(&["should"]) || source[..end].contains("import com.tngtech.archunit.")
+        }
         _ => false,
     }
 }

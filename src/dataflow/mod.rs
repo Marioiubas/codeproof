@@ -260,8 +260,9 @@ fn has_unseen_assertion(
 /// the rules counted more assertions in the test around `body` than the
 /// flow recorded, so one of them is in a form the flow does not follow (an
 /// imported helper, `block_on(async { .. })`, `sinon.assert.*`). One that
-/// only a thrown exception reaches (`catch (e) { fail(e); }`), or in a Rust
-/// closure under a name, which the flow does follow, is no such form.
+/// only a thrown exception reaches (`catch (e) { fail(e); }`), in a Rust
+/// closure under a name, which the flow does follow, or in a closure that
+/// sees nothing but constants, is no such form.
 fn counted_more_than_seen(
     out: &FileAnalysis,
     name: &str,
@@ -270,8 +271,20 @@ fn counted_more_than_seen(
     recorded: usize,
 ) -> bool {
     let mut elsewhere = 0;
+    let mut computed = None;
     crate::walk::preorder(body, |n, _| {
         let set_apart = match n.kind() {
+            "arrow_function"
+            | "function_expression"
+            | "func_literal"
+            | "lambda_expression"
+            | "closure_expression"
+            | "async_block"
+                if n.id() != body.id() =>
+            {
+                let computed = computed.get_or_insert_with(|| computed_names(body, source));
+                sees_only_constants(n, source, computed)
+            }
             "catch_clause" | "except_clause" | "rescue" | "catch_block" => true,
             "let_declaration" => n
                 .child_by_field_name("value")
@@ -282,10 +295,12 @@ fn counted_more_than_seen(
             return crate::walk::Visit::Descend;
         }
         let text = source.get(n.byte_range()).unwrap_or_default();
-        elsewhere += ["assert", "Assert", "expect", "fail("]
-            .iter()
-            .map(|w| text.match_indices(w).count())
-            .sum::<usize>();
+        elsewhere += [
+            "assert", "Assert", "expect", "fail(", ".Error(", ".Errorf(", ".Fatal(", ".Fatalf(",
+        ]
+        .iter()
+        .map(|w| text.match_indices(w).count())
+        .sum::<usize>();
         crate::walk::Visit::Skip
     });
     let (first, last) = (body.start_position().row + 1, body.end_position().row + 1);
@@ -294,6 +309,93 @@ fn counted_more_than_seen(
         .filter(|t| t.name == name && t.line <= first && last <= t.end_line)
         .min_by_key(|t| t.end_line - t.line)
         .is_some_and(|t| t.assertions > recorded + elsewhere)
+}
+
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .filter(|w| !w.is_empty())
+        .map(move |w| (w.as_ptr() as usize - text.as_ptr() as usize + w.len(), w))
+}
+
+/// The variables of a test that a call gave their value.
+fn computed_names<'s>(body: Node<'_>, source: &'s str) -> BTreeSet<&'s str> {
+    let mut names = BTreeSet::new();
+    crate::walk::preorder(body, |n, _| {
+        if matches!(
+            n.kind(),
+            "variable_declarator"
+                | "short_var_declaration"
+                | "var_spec"
+                | "let_declaration"
+                | "assignment_expression"
+                | "assignment_statement"
+        ) && let Some((name, value)) = source.get(n.byte_range()).and_then(|t| t.split_once('='))
+            && value.contains('(')
+        {
+            names.extend(words(name).map(|(_, w)| w));
+        }
+        crate::walk::Visit::Descend
+    });
+    names
+}
+
+/// `t.Run("x", func(t *testing.T) { if 3 != 3 { t.Fatal() } })`: a closure
+/// that calls nothing but assertions, reads no variable that a call gave its
+/// value, and is given nothing that one made.
+fn sees_only_constants(closure: Node<'_>, source: &str, computed: &BTreeSet<&str>) -> bool {
+    const SAYS: &[&str] = &[
+        "to", "be", "not", "error", "fatal", "is", "equal", "fail", "for", "of", "aslist", "run",
+        "if", "while", "some", "ok", "async", "return", "it", "func", "function", "list", "print",
+        "log",
+    ];
+    // Exactly these: `assertSum(1, 2)` is the project's, and may call it.
+    const CHECKS: &[&str] = &[
+        "assert",
+        "expect",
+        "assertall",
+        "assertequals",
+        "assertequal",
+        "asserttrue",
+        "assertfalse",
+        "assertnull",
+        "assertnotnull",
+        "assertthat",
+        "assertnotequals",
+        "assertsame",
+        "assertarrayequals",
+        "assert_eq",
+        "assert_ne",
+        "assert_matches",
+        "debug_assert",
+        "debug_assert_eq",
+    ];
+    let calls_others = |text: &str| {
+        words(text).any(|(end, w)| {
+            let called = text[end..].trim_start_matches('!').starts_with('(');
+            let lower = w.to_ascii_lowercase();
+            called
+                && !CHECKS.contains(&lower.as_str())
+                && !SAYS.iter().any(|s| lower.starts_with(s))
+        })
+    };
+    let text = source.get(closure.byte_range()).unwrap_or_default();
+    if calls_others(text) || words(text).any(|(_, w)| computed.contains(w)) {
+        return false;
+    }
+    // What the statement says before it: `add(1, 2).forEach(`.
+    let before = source.get(..closure.start_byte()).unwrap_or_default();
+    let before = before.rsplit(['\n', ';', '{']).next().unwrap_or_default();
+    let given = closure
+        .child_by_field_name("parameters")
+        .or_else(|| closure.child_by_field_name("parameter"))
+        .is_some_and(|p| {
+            words(source.get(p.byte_range()).unwrap_or_default())
+                .next()
+                .is_some()
+        });
+    closure.kind() == "func_literal"
+        || !given
+        || !(calls_others(before) || words(before).any(|(_, w)| computed.contains(w)))
 }
 
 /// Reports CP009, CP012 and CP013 for one Kotlin, C# or Ruby test, by the

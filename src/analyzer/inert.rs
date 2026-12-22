@@ -553,9 +553,16 @@ fn tolerates_one_error(cond: Node<'_>, error: &str, source: &str) -> bool {
 fn go_error_check<'s>(cond: Node<'_>, source: &'s str) -> Option<&'s str> {
     let (l, r) = short(cond, source).split_once("!=")?;
     let l = l.trim();
-    let named = l.to_ascii_lowercase();
-    (r.trim() == "nil" && (named == "e" || named.contains("err")) && words(l).count() == 1)
-        .then_some(l)
+    // `err`, `errs`, `err2`, `readErr`, not `overrides` or `stderr`.
+    let last = l.rsplit(['.', '_']).next().unwrap_or(l);
+    let error = matches!(last, "e" | "err" | "errs" | "error" | "Err")
+        || (last.len() == 4 && last.ends_with("err"))
+        || ["Err", "Error", "Errs"].iter().any(|w| last.ends_with(w))
+        || last
+            .strip_prefix("err")
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        || l.starts_with("err_");
+    (r.trim() == "nil" && error && words(l).count() == 1).then_some(l)
 }
 
 /// A node whose children are statements run in order.
@@ -888,12 +895,32 @@ impl<'s> Reader<'s, '_> {
         if handler.end_byte() - handler.start_byte() > 2000 {
             return false;
         }
-        let error = self.caught(handler).map(|e| node_text(e, self.source));
+        let mut error = self.caught(handler).map(|e| node_text(e, self.source));
         let voice = Voice {
             family: Some(self.family),
             ..Voice::default()
         };
-        let statements = self.handled(handler);
+        let mut statements = self.handled(handler);
+        // `const err = e as Error;` is another name for it, and leaving or
+        // being done is no check.
+        if let (Some(e), Some(first)) = (error, statements.first())
+            && let Some((name, value)) = short(*first, self.source).split_once('=')
+            && ["const ", "let ", "var "]
+                .iter()
+                .any(|w| name.starts_with(w))
+            && words(value)
+                .all(|w| w == e || matches!(w, "as" | "Error" | "any" | "unknown" | "Exception"))
+        {
+            error = words(name).nth(1);
+            statements.remove(0);
+        }
+        statements.retain(|s| {
+            let said = short(*s, self.source).trim_end_matches(';').trim();
+            !matches!(
+                said,
+                "return" | "done()" | "cb()" | "next()" | "resolve()" | "pass"
+            )
+        });
         !statements.is_empty()
             && statements.iter().all(|s| {
                 let inner = (s.kind() == "expression_statement")
@@ -994,27 +1021,18 @@ fn holds_for_any_error(text: &str, error: Option<&str>) -> bool {
         "kind_of",
         "instanceoftype",
         "typeof",
-        "type",
         "equal",
         "strictequal",
         "toequal",
-        // The error, read without a look at what it says.
-        "message",
         "getmessage",
-        "str",
-        "repr",
-        "len",
         "string",
         "tostring",
+        "tobegreaterthan",
+        "greaterthan",
+        "tohaveproperty",
+        "property",
+        "have",
         "0",
-        // The most general types.
-        "error",
-        "exception",
-        "throwable",
-        "baseexception",
-        "standarderror",
-        "assertionerror",
-        "assertionfailederror",
         "class",
         "java",
         "null",
@@ -1022,13 +1040,31 @@ fn holds_for_any_error(text: &str, error: Option<&str>) -> bool {
         "none",
         "undefined",
     ];
+    // The most general types; `error` itself is a variable like any other.
+    const TYPES: &[&str] = &[
+        "Error",
+        "Exception",
+        "Throwable",
+        "BaseException",
+        "StandardError",
+        "AssertionError",
+        "AssertionFailedError",
+    ];
+    // The error, read without a look at what it says.
+    const PARTS: &[&str] = &["message", "name", "length", "stack", "type"];
+    const READERS: &[&str] = &["str", "repr", "len", "type"];
     // `assert.ok(e, "should have thrown")`: a message, unless it is what the
-    // error is compared with.
+    // error is compared with. `typeof e === "object"` compares nothing.
     let lower = text.to_ascii_lowercase();
-    let quoted = ['"', '\'', '`'].iter().any(|q| text.contains(*q));
+    let quoted = text.split(['"', '\'', '`']).skip(1).step_by(2).any(|q| {
+        !matches!(
+            q,
+            "" | "message" | "name" | "stack" | "string" | "object" | "error" | "Error"
+        )
+    });
     if quoted
         && [
-            "equal", "contain", "match", "include", "==", " in ", "tobe(", "eq",
+            "equal", "contain", "match", "include", "==", " in ", "tobe(", "eq", ".be(", "with",
         ]
         .iter()
         .any(|w| lower.contains(w))
@@ -1051,10 +1087,32 @@ fn holds_for_any_error(text: &str, error: Option<&str>) -> bool {
     if none && !lower.contains("not") && !lower.contains("!=") {
         return false;
     }
+    // `assert(!e)` says so too, and `not isinstance(e, AssertionError)` that
+    // it is not the test's own.
+    let not = |what: &str| {
+        ["!", "not "].iter().any(|n| {
+            said.match_indices(&format!("{n}{what}")).any(|(i, m)| {
+                let rest = said[i + m.len()..].trim_start();
+                rest.is_empty() || rest.starts_with([')', ';', ','])
+            })
+        })
+    };
+    if error.is_some_and(not)
+        || (said.contains("Assertion") && (lower.contains("not") || said.contains('!')))
+    {
+        return false;
+    }
     let mut any = false;
+    let mut from = 0;
     words(&said).all(|w| {
         any = true;
-        Some(w) == error || SAID.contains(&w.to_ascii_lowercase().as_str())
+        let at = said[from..].find(w).map_or(from, |i| from + i);
+        from = at + w.len();
+        Some(w) == error
+            || TYPES.contains(&w)
+            || SAID.contains(&w.to_ascii_lowercase().as_str())
+            || (PARTS.contains(&w) && said[..at].ends_with('.'))
+            || (READERS.contains(&w) && said[from..].starts_with('('))
     }) && any
 }
 
@@ -1084,6 +1142,9 @@ struct Found<'t> {
     discards: Vec<usize>,
     /// Statements that always fail the test.
     fails: Vec<Failing<'t>>,
+    /// Those of them, by where they start, that a handler content with any
+    /// error receives.
+    swallowed: HashSet<usize>,
     /// Conditionals: the condition, and the end of what depends on it.
     ifs: Vec<(Span, usize)>,
     /// Handlers, judged with `fails`.
@@ -1110,13 +1171,21 @@ impl OnFailure<'_> {
         // `fail()` after the call, in the `try` or once it is over.
         if fails().any(|x| {
             x.depth <= self.depth
-                && (x.at >= self.span.1
+                && ((x.at >= self.span.1 && !f.swallowed.contains(&x.at))
                     || match self.code {
                         Some((start, end)) => x.at >= start && x.at < end && !taken(x),
                         None => false,
                     })
         }) {
             return true;
+        }
+        // The test's own failure runs the handler where nothing else does, so
+        // that `done()` or `thrown = true` stands there says nothing.
+        if self
+            .code
+            .is_some_and(|(start, end)| fails().any(|x| x.at >= start && x.at < end && taken(x)))
+        {
+            return false;
         }
         // A handler that ends in `fail()`: nothing may throw. (To rethrow is
         // to do what no handler would.)
@@ -1553,6 +1622,20 @@ impl<'s> Inert<'s> {
             .collect();
         let mut handlers: Vec<OnFailure<'s>> = Vec::new();
         if !f.on_failure.is_empty() && !runs_handlers(body, source, family, helpers) {
+            f.swallowed = f
+                .on_failure
+                .iter()
+                .take(1024)
+                .filter_map(|h| Some((h.code?, h.takes.as_ref()?)))
+                .flat_map(|((start, end), takes)| {
+                    let r = &r;
+                    f.fails
+                        .iter()
+                        .take(4096)
+                        .filter(move |x| x.at >= start && x.at < end && r.receives(takes, x))
+                })
+                .map(|x| x.at)
+                .collect();
             for (inner, check) in std::mem::take(&mut f.go_errors) {
                 if !check.required(&f, &voice, &r) {
                     f.inert.push(inner);
@@ -1579,6 +1662,7 @@ impl<'s> Inert<'s> {
                 .map(|p| words(p).collect())
                 .unwrap_or_default()
         };
+        idle.settle(body, source);
         let Found {
             mut inert,
             declared,
@@ -1608,7 +1692,7 @@ impl<'s> Inert<'s> {
                 inert.push(whole);
             }
         }
-        inert.extend(idle.finish(body, source, &leaves, &helpers.empty_tables));
+        inert.extend(idle.finish(body, source, &leaves, &helpers.tables()));
         Inert {
             source,
             dead: outermost(inert),
@@ -1941,6 +2025,16 @@ fn on_failure<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             else {
                 return;
             };
+            // `e := list.Front()`: an error has no fields to read.
+            if name == "e"
+                && short(then, source).match_indices("e.").any(|(i, m)| {
+                    let text = short(then, source);
+                    !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        && !text[i + m.len()..].starts_with("Error()")
+                })
+            {
+                return;
+            }
             note(then, None, Some(name), None);
             let handler = OnFailure {
                 span: span(then),

@@ -783,23 +783,22 @@ fn redefined_classes(
     };
     // `alias test_a_old test_a`, `alias_method :old, :test_a`: a method that
     // something else in the class names may go on under another name.
-    let keeps = |class: Node<'_>, method: &str| -> bool {
+    let kept = |class: Node<'_>| -> std::collections::HashSet<&str> {
         let Some(body) = class.child_by_field_name("body") else {
-            return false;
+            return Default::default();
         };
         let mut w = body.walk();
         body.named_children(&mut w)
             .filter(|m| matches!(m.kind(), "alias" | "call" | "assignment"))
-            .any(|m| {
+            .flat_map(|m| {
                 let text = node_text(m, source);
                 let start = text
                     .char_indices()
                     .nth(400)
                     .map_or(text, |(i, _)| &text[..i]);
-                start
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                    .any(|w| w == method)
+                start.split(|c: char| !(c.is_alphanumeric() || c == '_'))
             })
+            .collect()
     };
     let mut seen: std::collections::HashMap<&str, Vec<(String, usize)>> = Default::default();
     let mut w = block.walk();
@@ -823,18 +822,26 @@ fn redefined_classes(
         let own = methods(c);
         if c.kind() == "class" {
             let first = seen.entry(name).or_default();
+            let keeps = kept(c);
+            let mut places: std::collections::HashMap<String, usize> = first
+                .iter()
+                .enumerate()
+                .map(|(i, (m, _))| (m.clone(), i))
+                .collect();
             for (m, at) in own {
-                let Some(old) = first.iter_mut().find(|(o, _)| *o == m) else {
+                let Some(&i) = places.get(&m) else {
+                    places.insert(m.clone(), first.len());
                     first.push((m, at));
                     continue;
                 };
+                let old = &mut first[i].1;
                 // Twice in one body is for the caller to judge.
-                if old.1 < line && !keeps(c, &m) {
-                    replaced.insert(old.1, at);
+                if *old < line && !keeps.contains(m.as_str()) {
+                    replaced.insert(*old, at);
                 }
-                old.1 = at;
+                *old = at;
             }
-            first.retain(|(m, _)| !keeps(c, m));
+            first.retain(|(m, _)| !keeps.contains(m.as_str()));
             continue;
         }
         // `class TestX(TestX)` still runs what it inherits.

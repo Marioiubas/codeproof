@@ -1218,8 +1218,25 @@ fn note_go_suites(
         n.child_by_field_name("name")
             .map(|x| node_text(x, source).trim().to_string())
     };
+    // `suite.Run(t, &s)`: the variables whose address is taken.
+    let addressed: std::collections::BTreeSet<&str> = source
+        .match_indices('&')
+        .map(|(i, _)| {
+            let rest = source[i + 1..].trim_start();
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .collect();
+    let taken = |name: &str| addressed.contains(name);
+    // The end of what is only built to be checked.
+    let mut unused = None;
     // The type or the test a node is in.
     crate::walk::preorder_with(root, None::<String>, |n, within: &Option<String>| {
+        if unused.is_some_and(|end| n.start_byte() < end) {
+            return Some(within.clone());
+        }
         let mut built = None;
         match n.kind() {
             "type_spec" => return Some(name_of(n)),
@@ -1238,15 +1255,19 @@ fn note_go_suites(
                     h.go_suites_run.insert(t);
                 }
             }
-            // `_ = &CartSuite{}` runs nothing.
+            // `_ = &CartSuite{}` runs nothing, nor does
+            // `var _ suite.TestingSuite = &CartSuite{}`.
             "assignment_statement"
                 if n.child_by_field_name("left").map(compact).as_deref() == Some("_") =>
             {
-                return None;
+                unused = Some(n.end_byte());
+            }
+            "var_spec" if name_of(n).as_deref() == Some("_") => {
+                unused = Some(n.end_byte());
             }
             "composite_literal" => built = n.child_by_field_name("type").map(compact),
             // `var s CartSuite`, run as `&s`.
-            "var_spec" => {
+            "var_spec" if name_of(n).is_some_and(|name| taken(&name)) => {
                 built = n
                     .child_by_field_name("type")
                     .map(|t| compact(t).trim_start_matches('*').to_string());

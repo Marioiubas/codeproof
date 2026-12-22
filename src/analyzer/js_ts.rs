@@ -833,7 +833,23 @@ fn returns_a_check(call: Node<'_>, source: &str) -> bool {
         let mut named = args.named_children(&mut w).filter(|c| !c.is_extra());
         if last { named.last() } else { named.next() }
     }
-    let Some(property) = argument(call, false).filter(|p| {
+    let mut property = argument(call, false);
+    // `fc.property(…).beforeEach(…)`.
+    while let Some(f) = property
+        .filter(|p| p.kind() == "call_expression")
+        .and_then(|p| p.child_by_field_name("function"))
+        .filter(|f| {
+            f.child_by_field_name("property")
+                .is_some_and(|m| matches!(node_text(m, source), "beforeEach" | "afterEach"))
+        })
+    {
+        property = f.child_by_field_name("object");
+    }
+    // A property or a predicate under a name: what it says is not read.
+    if property.is_some_and(|p| p.kind() == "identifier") {
+        return true;
+    }
+    let Some(property) = property.filter(|p| {
         p.kind() == "call_expression"
             && p.child_by_field_name("function").is_some_and(|f| {
                 matches!(
@@ -844,7 +860,11 @@ fn returns_a_check(call: Node<'_>, source: &str) -> bool {
     }) else {
         return false;
     };
-    let Some(body) = argument(property, true)
+    let predicate = argument(property, true);
+    if predicate.is_some_and(|p| p.kind() == "identifier") {
+        return true;
+    }
+    let Some(body) = predicate
         .filter(|f| matches!(f.kind(), "arrow_function" | "function_expression"))
         .and_then(|f| f.child_by_field_name("body"))
     else {

@@ -3005,5 +3005,2145 @@
     "placeholder_impl:a.py:1"
    ]
   }
+ },
+ "review_refused": {
+  "js_done": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", (done) => {\n  try {\n    parse(\"5\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(e).toBeInstanceOf(Error);\n    done();\n  }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_typeof_msg": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", () => {\n  try {\n    parse(\"5\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(typeof e.message).toBe(\"string\");\n  }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_msg_len": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", () => {\n  try {\n    parse(\"5\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(e.message.length).toBeGreaterThan(0);\n  }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_haveprop": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", () => {\n  try {\n    parse(\"5\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(e).toHaveProperty(\"message\");\n  }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_as_error": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", () => {\n  try {\n    parse(\"5\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    const err = e as Error;\n    expect(err).toBeInstanceOf(Error);\n  }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_return": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", () => {\n  try {\n    parse(\"5\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(e).toBeInstanceOf(Error);\n    return;\n  }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_name": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", () => {\n  try {\n    parse(\"5\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(e.name).toBe(\"Error\");\n  }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "go_index_loop": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\ttests := []struct{ a, b, want int }{\n\t\t// TODO: Add test cases.\n\t}\n\tfor i := range tests {\n\t\ttt := tests[i]\n\t\tif got := Add(tt.a, tt.b); got != tt.want {\n\t\t\tt.Errorf(\"got %d\", got)\n\t\t}\n\t}\n}\n\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.go:5"
+   ]
+  },
+  "go_make0": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\ttests := make([]struct{ a, b, want int }, 0)\n\tfor _, tt := range tests {\n\t\tif got := Add(tt.a, tt.b); got != tt.want {\n\t\t\tt.Errorf(\"got %d\", got)\n\t\t}\n\t}\n}\n\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.go:5"
+   ]
+  },
+  "js_cases_generic": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"adds\", () => {\n  const cases = new Array<number>();\n  for (const a of cases) expect(add(a, 1)).toBe(a + 1);\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "rb_frozen": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  CASES = [].freeze\n  def test_add\n    CASES.each { |a, b, want| assert_equal want, Calc.add(a, b) }\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.rb:5"
+   ]
+  },
+  "rb_frozen_local": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  def test_add\n    cases = {}.freeze\n    cases.each_pair { |a, b| assert_equal b, Calc.add(a, a) }\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.rb:4"
+   ]
+  },
+  "java_empty_newArrayList_fq": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() { java.util.List<int[]> cases = new java.util.ArrayList<>(); for (int[] c : cases) { assertEquals(c[2], Calc.add(c[0], c[1])); } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:4"
+   ]
+  },
+  "go_range_goroutine": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tfor _, tc := range []struct{ a, b, want int }{{1, 2, 99}} {\n\t\tgo func() {\n\t\t\tif got := Add(tc.a, tc.b); got != tc.want {\n\t\t\t\tt.Errorf(\"got %d\", got)\n\t\t\t}\n\t\t}()\n\t}\n}\n\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.go:5"
+   ]
+  },
+  "go_range10_goroutine": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tfor i := range 10 {\n\t\tgo func() {\n\t\t\tif got := Add(i, 1); got != 99 { t.Errorf(\"got %d\", got) }\n\t\t}()\n\t}\n}\n\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.go:5"
+   ]
+  },
+  "go_named_goroutine": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tcheck := func() {\n\t\tif got := Add(1, 2); got != 99 { t.Errorf(\"got %d\", got) }\n\t}\n\tgo check()\n}\n\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.go:5"
+   ]
+  },
+  "java_executor_execute": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() {\n    var pool = java.util.concurrent.Executors.newFixedThreadPool(2);\n    pool.execute(() -> assertEquals(99, Calc.add(1, 2)));\n    pool.shutdown();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:4",
+    "ignored_production_return:CalcTest.java:7"
+   ]
+  },
+  "java_executor_named": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    var threads = java.util.concurrent.Executors.newFixedThreadPool(2);\n    threads.submit(() -> assertEquals(99, Calc.add(1, 2)));\n    threads.shutdown();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:4",
+    "ignored_production_return:CalcTest.java:7"
+   ]
+  },
+  "java_vthread": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    Thread t = Thread.ofVirtual().start(() -> assertEquals(99, Calc.add(1, 2)));\n    t.join();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:4",
+    "ignored_production_return:CalcTest.java:6"
+   ]
+  },
+  "java_startVirtual": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    Thread.startVirtualThread(() -> assertEquals(99, Calc.add(1, 2))).join();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:4"
+   ]
+  },
+  "kt_scope_launch": {
+   "files": {
+    "src/main/kotlin/Calc.kt": "object Calc { fun add(a:Int,b:Int)=a+b\n fun parse(s:String):Int = s.toInt() }\n",
+    "src/test/kotlin/CalcTest.kt": "import kotlinx.coroutines.*\nimport kotlin.test.*\nclass CalcTest { @Test fun adds() { CoroutineScope(Dispatchers.Default).launch { assertEquals(99, Calc.add(1, 2)) } } }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.kt:3"
+   ]
+  },
+  "py_executor_submit": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\nfrom concurrent.futures import ThreadPoolExecutor\ndef test_add():\n    def check():\n        assert add(1, 2) == 99\n    with ThreadPoolExecutor() as ex:\n        ex.submit(check)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "py_process": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\nimport multiprocessing\ndef test_add():\n    def check():\n        assert add(1, 2) == 99\n    p = multiprocessing.Process(target=check)\n    p.start(); p.join()\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "rs_spawn_in_async": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[tokio::test]\nasync fn adds() {\n    tokio::spawn(async { assert_eq!(add(1, 2), 99); });\n    tokio::time::sleep(std::time::Duration::from_millis(10)).await;\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.rs:3",
+    "ignored_production_return:calc.rs:4",
+    "ignored_production_return:calc.rs:5"
+   ]
+  },
+  "sv_var_none": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nimport reactor.core.publisher.*;\nimport java.time.Duration;\nclass CalcTest {\n  @Test void drops() {\n    StepVerifier v = StepVerifier.create(Flux.just(Calc.add(1, 2))).expectNext(99).expectComplete();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:6"
+   ]
+  },
+  "soft_commented": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport org.assertj.core.api.*;\nimport static org.assertj.core.api.Assertions.*;\nclass CalcTest {\n  @Test void soft() {\n    SoftAssertions softly = new SoftAssertions();\n    softly.assertThat(Calc.add(1, 2)).isEqualTo(99);\n    // TODO softly.assertAll();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:5"
+   ]
+  },
+  "cs_throwasync_msg_unawaited": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public void Rejects() { Func<Task> act = () => Task.Run(() => Calc.Parse(\"5\")); act.Should().ThrowAsync<FormatException>().WithMessage(\"*\"); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTests.cs:6"
+   ]
+  },
+  "cs_discard": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public void Rejects() { Func<Task> act = () => Task.Run(() => Calc.Parse(\"5\")); _ = act.Should().ThrowAsync<FormatException>(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTests.cs:6"
+   ]
+  },
+  "js_act_unawaited": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport * as rtl from \"@testing-library/react\";\nit(\"shows\", async () => { rtl.waitFor(() => expect(add(1, 2)).toBe(99)); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_waitFor_void": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { waitFor } from \"@testing-library/react\";\nit(\"shows\", async () => { void waitFor(() => expect(add(1, 2)).toBe(99)); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "suite_iface_check": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\ntype CartSuite struct{ suite.Suite }\nfunc (s *CartSuite) TestAdd() { s.Equal(3, Add(1, 2)) }\nvar _ suite.TestingSuite = &CartSuite{}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:calc_test.go:7"
+   ]
+  },
+  "suite_var_never_run": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\ntype CartSuite struct{ suite.Suite }\nfunc (s *CartSuite) TestAdd() { s.Equal(3, Add(1, 2)) }\nvar s CartSuite\nfunc TestOther(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"x\") } }\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:calc_test.go:7"
+   ]
+  },
+  "uni_assertEqual_coro": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import unittest\nfrom src.calc import add, parse, aadd\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(aadd(1, 2))\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4"
+   ]
+  },
+  "pw_unawaited": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom playwright.async_api import expect\n@pytest.mark.asyncio\nasync def test_a(page):\n    await page.goto(\"/\")\n    expect(page.locator(\"h1\")).to_have_text(\"x\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4"
+   ]
+  },
+  "cp012_go_lambda": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tAdd(1, 2)\n\tfunc() {\n\t\tx := 3\n\t\tif x != 3 { t.Fatal(\"x\") }\n\t}()\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "ignored_production_return:calc_test.go:6",
+    "ignored_production_return:calc_test.go:7"
+   ]
+  },
+  "cp012_go_sub": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tAdd(1, 2)\n\tt.Run(\"x\", func(t *testing.T) {\n\t\tx := 3\n\t\tif x != 3 { t.Fatal(\"x\") }\n\t})\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "ignored_production_return:calc_test.go:6"
+   ]
+  },
+  "cp012_rs_block": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[test]\nfn adds() { add(1, 2); (0..3).for_each(|i| assert!(i < 3)); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "ignored_production_return:calc.rs:3",
+    "ignored_production_return:calc.rs:3"
+   ]
+  },
+  "cp012_rs_async": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[test]\nfn adds() { add(1, 2); block_on(async { let x = 3; assert_eq!(x, 3); }); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "ignored_production_return:calc.rs:3",
+    "ignored_production_return:calc.rs:3"
+   ]
+  },
+  "rs_async_fn_unawaited": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\nasync fn check() { assert_eq!(add(1, 2), 99); }\n#[tokio::test]\nasync fn adds() { let _ = check(); }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.rs:4",
+    "ignored_production_return:calc.rs:4"
+   ]
+  },
+  "pw_unawaited_plain": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "from playwright.async_api import Page, expect\nasync def test_title(page: Page):\n    await page.goto(\"https://example.com\")\n    expect(page).to_have_title(\"Nope\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:2"
+   ]
+  },
+  "cf_unawaited_js": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"title\", async ({ page }) => { await page.goto(\"/\"); expect(page).toHaveTitle(\"x\"); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:2"
+   ]
+  },
+  "java_soft_commented_verify": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport org.assertj.core.api.SoftAssertions;\nclass CalcTest {\n  @Test void a() {\n    SoftAssertions softly = new SoftAssertions();\n    softly.assertThat(Calc.add(1, 2)).isEqualTo(99);\n    // softly.assertAll();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:4"
+   ]
+  },
+  "js_two_tries": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects bad input\", () => {\n  try { parse(\"5\"); throw new Error(\"should have thrown\"); } catch (e) { expect(e).toBeInstanceOf(Error); }\n  try { parse(\"6\"); throw new Error(\"should have thrown\"); } catch (e) { expect(e).toBeInstanceOf(Error); }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "py_two_tries": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_rejects():\n    try:\n        parse(\"5\")\n        assert False\n    except Exception as e:\n        assert isinstance(e, Exception)\n    try:\n        parse(\"6\")\n        assert False\n    except Exception as e:\n        assert isinstance(e, Exception)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4"
+   ]
+  },
+  "java_two_tries": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void rejects() {\n    try { Calc.parse(\"5\"); fail(); } catch (Throwable t) { assertNotNull(t); }\n    try { Calc.parse(\"6\"); fail(); } catch (Throwable t) { assertNotNull(t); }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:4"
+   ]
+  },
+  "go_range_goroutine_param": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tinputs := []int{1, 2}\n\tfor _, in := range inputs {\n\t\tgo func(in int) {\n\t\t\tif got := Add(in, 1); got != 99 { t.Errorf(\"got %d\", got) }\n\t\t}(in)\n\t}\n}\n\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc_test.go:5"
+   ]
+  },
+  "ts_waitfor_dom": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport * as RTL from \"@testing-library/react\";\nit(\"shows\", async () => { const { waitFor } = RTL; RTL.waitFor(() => expect(add(1, 2)).toBe(99)); });\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "js_done_handler2": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", (done) => {\n  load(\"5\").then(() => { throw new Error(\"should have thrown\"); }).catch((e) => { expect(e).toBeInstanceOf(Error); done(); });\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:calc.test.ts:3"
+   ]
+  },
+  "java_pool_named_executor_execute": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport java.util.concurrent.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    ExecutorService executor = Executors.newFixedThreadPool(2);\n    executor.execute(() -> assertEquals(99, Calc.add(1, 2)));\n    executor.shutdown();\n    executor.awaitTermination(1, TimeUnit.SECONDS);\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:CalcTest.java:5",
+    "ignored_production_return:CalcTest.java:8",
+    "ignored_production_return:CalcTest.java:9"
+   ]
+  }
+ },
+ "review_kept": {
+  "js_same_error": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nconst api = { get: jest.fn() };\nit(\"passes the error on\", async () => {\n  const error = new Error(\"boom\");\n  api.get.mockRejectedValue(error);\n  try {\n    await load(\"x\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(e).toBe(error);\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_same_error_fail": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"passes the error on\", async () => {\n  const error = new Error(\"boom\");\n  try {\n    await load(\"x\");\n    fail(\"should have thrown\");\n  } catch (e) {\n    expect(e).toEqual(error);\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_same_message": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nconst message = \"bad\";\nit(\"explains\", () => {\n  try {\n    parse(\"x\");\n    throw new Error(\"should have thrown\");\n  } catch (e) {\n    expect(e.message).toBe(message);\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_same_message": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_message():\n    message = \"invalid literal\"\n    try:\n        parse(\"x\")\n        assert False\n    except Exception as e:\n        assert str(e) == message\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_is_error": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_passes_error_on(client):\n    error = ValueError(\"x\")\n    client.get.side_effect = error\n    try:\n        parse(\"x\")\n        raise AssertionError(\"no error\")\n    except BaseException as e:\n        assert e is error\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_catch_null": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"does not throw\", async () => {\n  try {\n    const n = await load(\"3\");\n    expect(n).toBe(3);\n  } catch (e) {\n    expect(e).toBeNull();\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_catch_undefined": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"does not throw\", async () => {\n  try {\n    const n = await load(\"3\");\n    expect(n).toBe(3);\n  } catch (e) {\n    expect(e).toBeUndefined();\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_chai_not_exist": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"does not throw\", async () => {\n  try {\n    const n = await load(\"3\");\n    expect(n).to.equal(3);\n  } catch (e) {\n    expect(e).to.not.exist;\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_assert_not_e": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import assert from \"node:assert\";\nimport { load } from \"../src/calc\";\nit(\"does not throw\", async () => {\n  try {\n    const n = await load(\"3\");\n    assert.equal(n, 3);\n  } catch (e) {\n    assert(!e);\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_catch_chain_null": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"does not throw\", () => {\n  return load(\"3\").then((n) => { expect(n).toBe(3); }).catch((e) => { expect(e).toBeNull(); });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_iferror": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import assert from \"node:assert\";\nimport { load } from \"../src/calc\";\nit(\"does not throw\", async () => {\n  try {\n    const n = await load(\"3\");\n    assert.equal(n, 3);\n  } catch (e) {\n    assert.ifError(e);\n  }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_assert_not_e": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_no_error():\n    try:\n        assert parse(\"5\") == 5\n    except Exception as e:\n        assert not e\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_assertIsNone": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import unittest\nfrom src.calc import parse\nclass T(unittest.TestCase):\n    def test_no_error(self):\n        try:\n            self.assertEqual(parse(\"5\"), 5)\n        except Exception as e:\n            self.assertIsNone(e)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_be_nil": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "spec/calc_spec.rb": "require \"calc\"\nRSpec.describe Calc do\n  it \"parses\" do\n    begin\n      expect(Calc.parse(\"5\")).to eq(5)\n    rescue Exception => e\n      expect(e).to be_nil\n    end\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_equal_error": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "spec/calc_spec.rb": "require \"calc\"\nRSpec.describe Calc do\n  it \"passes the error on\" do\n    error = ArgumentError.new(\"x\")\n    begin\n      Calc.parse(\"x\")\n      raise \"nothing raised\"\n    rescue => e\n      expect(e).to equal(error)\n    end\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_catch_same": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void passesOn() {\n    RuntimeException error = new RuntimeException(\"x\");\n    try { Calc.parse(\"x\"); fail(\"no exception\"); } catch (Throwable e) { assertSame(error, e); }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_overrides": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestO(t *testing.T) {\n\toverrides := Load()\n\tif overrides != nil {\n\t\tif overrides.N != 1 {\n\t\t\tt.Errorf(\"got %d\", overrides.N)\n\t\t}\n\t}\n}\ntype O struct{ N int }\nfunc Load() *O { return &O{1} }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_wantError_param": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"errors\"\n\t\"strconv\"\n)\nfunc TestParse(t *testing.T) {\n\tcheck := func(in string, want int, wantError error) {\n\t\tgot, err := Parse(in)\n\t\tif wantError != nil {\n\t\t\tif !errors.Is(err, wantError) {\n\t\t\t\tt.Fatalf(\"Parse(%q) = %v\", in, err)\n\t\t\t}\n\t\t\treturn\n\t\t}\n\t\tif got != want { t.Errorf(\"got %d\", got) }\n\t}\n\tcheck(\"1\", 1, nil)\n\tcheck(\"x\", 0, strconv.ErrSyntax)\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_elem": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"container/list\"\n)\nfunc TestList(t *testing.T) {\n\tl := list.New()\n\tl.PushBack(Add(1, 2))\n\te := l.Front()\n\tif e != nil {\n\t\tif e.Value != 3 {\n\t\t\tt.Errorf(\"got %v\", e.Value)\n\t\t}\n\t}\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_filled_other_file": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\ntype tc struct{ a, b, want int }\nvar cases []tc\nfunc TestAdd(t *testing.T) {\n\tfor _, c := range cases {\n\t\tif got := Add(c.a, c.b); got != c.want {\n\t\t\tt.Errorf(\"got %d\", got)\n\t\t}\n\t}\n}\n\n",
+    "calc_linux_test.go": "package x\nfunc init() {\n\tcases = append(cases, tc{1, 2, 3})\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_collect_chan": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tvar got []int\n\tcollect(&got)\n\tfor _, g := range got {\n\t\tif g != Add(1, 2) { t.Errorf(\"got %d\", g) }\n\t}\n}\nfunc collect(p *[]int) { *p = append(*p, 3) }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_file_two_params": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\nCASES = []\nif True:\n    CASES.append((1, 2, 3))\n@pytest.mark.parametrize(\"a,b,want\", CASES)\ndef test_add(a, b, want):\n    assert add(a, b) == want\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_seen_event": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"emits\", () => {\n  const seen: number[] = [];\n  record(seen);\n  for (const s of seen) expect(s).toBe(add(1, 2));\n});\nfunction record(x: number[]) { x.push(3); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_hash_each": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  def test_add\n    { [1, 2] => 3 }.each { |(a, b), want| assert_equal want, Calc.add(a, b) }\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_static_filled": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  private static final java.util.List<int[]> CASES = new java.util.ArrayList<>();\n  static { CASES.add(new int[]{1,2,3}); }\n  @Test void adds() { for (int[] c : CASES) { assertEquals(c[2], Calc.add(c[0], c[1])); } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_superclass_filled": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  protected java.util.List<int[]> cases = new java.util.ArrayList<>();\n  @org.junit.jupiter.api.BeforeEach void fill() { load(this); }\n  static void load(CalcTest t) { t.cases.add(new int[]{1,2,3}); }\n  @Test void adds() { for (int[] c : cases) { assertEquals(c[2], Calc.add(c[0], c[1])); } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_protected_filled_by_sub": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/AbstractCalcTest.java": "import org.junit.jupiter.api.Test;\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.*;\nabstract class AbstractCalcTest {\n  protected final List<int[]> cases = new ArrayList<>();\n  @Test void adds() { for (int[] c : cases) { assertEquals(c[2], Calc.add(c[0], c[1])); } }\n}\n",
+    "src/test/java/CalcTest.java": "class CalcTest extends AbstractCalcTest {\n  CalcTest() { cases.add(new int[]{1, 2, 3}); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_protected_filled_by_sub": {
+   "files": {
+    "src/main/kotlin/Calc.kt": "object Calc { fun add(a:Int,b:Int)=a+b\n fun parse(s:String):Int = s.toInt() }\n",
+    "src/test/kotlin/AbstractCalcTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\nabstract class AbstractCalcTest {\n  protected val cases = mutableListOf<Triple<Int, Int, Int>>()\n  @Test fun adds() { for ((a, b, want) in cases) { assertEquals(want, Calc.add(a, b)) } }\n}\n",
+    "src/test/kotlin/CalcTest.kt": "class CalcTest : AbstractCalcTest() {\n  init { cases.add(Triple(1, 2, 3)) }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_waittimeout_helper": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"sync\"\n\t\"time\"\n)\nfunc TestAdd(t *testing.T) {\n\tvar wg sync.WaitGroup\n\twg.Add(1)\n\tgo func() {\n\t\tdefer wg.Done()\n\t\tif got := Add(1, 2); got != 3 { t.Errorf(\"got %d\", got) }\n\t}()\n\twaitTimeout(t, &wg, time.Second)\n}\nfunc waitTimeout(t *testing.T, wg *sync.WaitGroup, d time.Duration) {\n\tt.Helper()\n\tdone := make(chan struct{})\n\tgo func() { wg.Wait(); close(done) }()\n\tselect {\n\tcase <-done:\n\tcase <-time.After(d):\n\t\tt.Fatal(\"timed out\")\n\t}\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_waitfor_helper2": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"sync\"\n\t\"time\"\n)\nfunc TestAdd(t *testing.T) {\n\tdone := make(chan struct{})\n\tgo func() {\n\t\tdefer close(done)\n\t\tif got := Add(1, 2); got != 3 { t.Errorf(\"got %d\", got) }\n\t}()\n\tawait(done)\n}\nfunc await(c chan struct{}) { <-c }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_defer_wait": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"sync\"\n)\nfunc TestAdd(t *testing.T) {\n\tvar wg sync.WaitGroup\n\tdefer wg.Wait()\n\twg.Add(1)\n\tgo func() {\n\t\tdefer wg.Done()\n\t\tif got := Add(1, 2); got != 3 { t.Errorf(\"got %d\", got) }\n\t}()\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_cleanup_wait": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"sync\"\n)\nfunc TestAdd(t *testing.T) {\n\tvar wg sync.WaitGroup\n\tt.Cleanup(wg.Wait)\n\twg.Add(1)\n\tgo func() {\n\t\tdefer wg.Done()\n\t\tif got := Add(1, 2); got != 3 { t.Errorf(\"got %d\", got) }\n\t}()\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_pipe_server": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"net\"\n\t\"io\"\n)\nfunc TestServe(t *testing.T) {\n\tclient, server := net.Pipe()\n\tgo func() {\n\t\tdefer server.Close()\n\t\tbuf := make([]byte, 5)\n\t\tn, err := server.Read(buf)\n\t\tif err != nil || string(buf[:n]) != \"hello\" { t.Errorf(\"got %q %v\", buf[:n], err) }\n\t\tserver.Write([]byte(\"bye\"))\n\t}()\n\tclient.Write([]byte(\"hello\"))\n\tio.ReadAll(client)\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_latch": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    var latch = new java.util.concurrent.CountDownLatch(1);\n    new Thread(() -> { assertEquals(3, Calc.add(1, 2)); latch.countDown(); }).start();\n    assertTrue(latch.await(1, java.util.concurrent.TimeUnit.SECONDS));\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_runTest_launch": {
+   "files": {
+    "src/main/kotlin/Calc.kt": "object Calc { fun add(a:Int,b:Int)=a+b\n fun parse(s:String):Int = s.toInt() }\n",
+    "src/test/kotlin/CalcTest.kt": "import kotlinx.coroutines.*\nimport kotlinx.coroutines.test.*\nimport kotlin.test.*\nclass CalcTest { @Test fun adds() = runTest { launch { assertEquals(3, Calc.add(1, 2)) } } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_thread_queue": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\nimport threading, queue\ndef test_add():\n    q = queue.Queue()\n    def work():\n        q.put(add(1, 2))\n    threading.Thread(target=work).start()\n    assert q.get(timeout=1) == 3\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rs_scope": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[test]\nfn adds() { std::thread::scope(|s| { s.spawn(|| { assert_eq!(add(1, 2), 3); }); }); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rs_spawn_vec_join": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[test]\nfn adds() { let hs: Vec<_> = (0..4).map(|i| std::thread::spawn(move || { assert_eq!(add(i, 1), i + 1); })).collect(); for h in hs { h.join().unwrap(); } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rs_spawn_is_finished": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[test]\nfn adds() { let h = std::thread::Builder::new().stack_size(1<<20).spawn(|| { assert_eq!(add(1, 1), 2); }).unwrap(); h.join().unwrap(); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_thread_join": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  def test_add\n    4.times.map { |i| Thread.new { assert_equal i + 1, Calc.add(i, 1) } }.each(&:join)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "sv_verifyThenAssertThat": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nimport reactor.core.publisher.*;\nimport java.time.Duration;\nclass CalcTest {\n  @Test void drops() {\n    StepVerifier.create(Flux.just(Calc.add(1, 2))).expectNext(3).expectComplete().verifyThenAssertThat().hasNotDroppedElements();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "sv_verifyThen2": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nimport reactor.core.publisher.*;\nimport java.time.Duration;\nclass CalcTest {\n  @Test void drops() {\n    StepVerifier.create(Flux.just(Calc.add(1, 2)))\n        .expectNext(3)\n        .verifyErrorMessage(\"x\");\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "sv_verify_duration": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nimport reactor.core.publisher.*;\nimport java.time.Duration;\nclass CalcTest {\n  @Test void drops() {\n    StepVerifier.withVirtualTime(() -> Flux.just(Calc.add(1, 2)))\n        .expectSubscription().thenAwait(Duration.ofDays(1)).expectNext(3).expectComplete()\n        .verify(Duration.ofSeconds(1));\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "sv_assertThat_verify": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nimport reactor.core.publisher.*;\nimport java.time.Duration;\nclass CalcTest {\n  @Test void drops() {\n    StepVerifier.create(Flux.just(Calc.add(1, 2))).expectNext(3).verifyThenAssertThat(Duration.ofSeconds(5)).tookLessThan(Duration.ofSeconds(1));\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "soft_field_aftereach": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport org.assertj.core.api.*;\nimport static org.assertj.core.api.Assertions.*;\nclass CalcTest {\n  private SoftAssertions softly;\n  @org.junit.jupiter.api.BeforeEach void up() { softly = new SoftAssertions(); }\n  @org.junit.jupiter.api.AfterEach void down() { softly.assertAll(); }\n  @Test void soft() {\n    softly.assertThat(Calc.add(1, 2)).isEqualTo(3);\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "soft_var": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport org.assertj.core.api.*;\nimport static org.assertj.core.api.Assertions.*;\nclass CalcTest {\n  @Test void soft() {\n    var softly = new SoftAssertions();\n    softly.assertThat(Calc.add(1, 2)).isEqualTo(3);\n    softly.assertThat(Calc.add(1, 3)).as(\"x\").isEqualTo(4);\n    softly.assertAll();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "soft_local_helper": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport org.assertj.core.api.*;\nimport static org.assertj.core.api.Assertions.*;\nclass CalcTest {\n  @Test void soft() {\n    SoftAssertions softly = new SoftAssertions();\n    softly.assertThat(Calc.add(1, 2)).isEqualTo(3);\n    softly.errorsCollected().forEach(e -> { throw new AssertionError(e); });\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "soft_try": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport org.assertj.core.api.*;\nimport static org.assertj.core.api.Assertions.*;\nclass CalcTest {\n  @Test void soft() {\n    try (AutoCloseableSoftAssertions softly = new AutoCloseableSoftAssertions()) {\n      softly.assertThat(Calc.add(1, 2)).isEqualTo(3);\n    }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "soft_kt_apply": {
+   "files": {
+    "src/main/kotlin/Calc.kt": "object Calc { fun add(a:Int,b:Int)=a+b\n fun parse(s:String):Int = s.toInt() }\n",
+    "src/test/kotlin/CalcTest.kt": "import org.assertj.core.api.SoftAssertions\nimport org.junit.jupiter.api.Test\nclass CalcTest { @Test fun soft() { SoftAssertions().apply { assertThat(Calc.add(1, 2)).isEqualTo(3); assertAll() } } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_throwasync_expr": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public Task Rejects() { Func<Task> act = () => Task.Run(() => Calc.Parse(\"x\")); return act.Should().ThrowAsync<FormatException>(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_throwasync_arrow": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  private readonly Func<Task> act = () => Task.Run(() => Calc.Parse(\"x\"));\n  [Fact] public Task Rejects() => act.Should().ThrowAsync<FormatException>();\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_throwasync_wait": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public void Rejects() { Func<Task> act = () => Task.Run(() => Calc.Parse(\"x\")); act.Should().ThrowAsync<FormatException>().Wait(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_throwasync_getresult": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public void Rejects() { Func<Task> act = () => Task.Run(() => Calc.Parse(\"x\")); act.Should().ThrowAsync<FormatException>().GetAwaiter().GetResult(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_throwasync_configure": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public async Task Rejects() { Func<Task> act = () => Task.Run(() => Calc.Parse(\"x\")); (await act.Should().ThrowAsync<FormatException>()).WithMessage(\"*\"); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_throwasync_msg": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public async Task Rejects() { Func<Task> act = () => Task.Run(() => Calc.Parse(\"x\")); await act.Should().ThrowAsync<FormatException>().WithMessage(\"*\"); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_taskrun_getresult": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public void Adds() { Task.Run(async () => { await Task.Yield(); Assert.Equal(3, Calc.Add(1, 2)); }).GetAwaiter().GetResult(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_taskrun_await": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit;\nusing FluentAssertions;\nusing System;\nusing System.Threading.Tasks;\npublic class CalcTests {\n  [Fact] public async Task Adds() { await Task.Run(() => { Assert.Equal(3, Calc.Add(1, 2)); }); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_waitFor_arrow": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { waitFor } from \"@testing-library/react\";\nit(\"shows\", () => waitFor(() => { expect(add(1, 2)).toBe(3); }));\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_waitFor_return": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { waitFor } from \"@testing-library/react\";\nit(\"shows\", () => { return waitFor(() => { expect(add(1, 2)).toBe(3); }); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_waitFor_then": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { waitFor } from \"@testing-library/react\";\nit(\"shows\", (done) => { waitFor(() => { expect(add(1, 2)).toBe(3); }).then(() => done()).catch(done); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_waitFor_local_sync": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nfunction waitFor(f: () => void) { f(); }\nit(\"shows\", () => { waitFor(() => { expect(add(1, 2)).toBe(3); }); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_waitFor_all": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { waitFor } from \"@testing-library/react\";\nit(\"shows\", async () => { await Promise.all([waitFor(() => { expect(add(1, 2)).toBe(3); })]); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_finally_done": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"loads\", (done) => { load(\"3\").then((n) => { expect(n).toBe(3); }).finally(() => done()); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_catch_then_done": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"loads\", (done) => { load(\"3\").then((n) => { expect(n).toBe(3); done(); }).catch(done); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_testmain_skip": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"os\"\n\t\"fmt\"\n)\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"DATABASE_URL\") == \"\" {\n\t\tfmt.Println(\"DATABASE_URL not set, skipping\")\n\t\tos.Exit(0)\n\t}\n\tm.Run()\n}\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"no\") } }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_testmain_helperproc": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"os\"\n\t\"fmt\"\n)\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"GO_WANT_HELPER_PROCESS\") == \"1\" {\n\t\tfmt.Println(\"hello\")\n\t\tos.Exit(0)\n\t}\n\tos.Exit(m.Run())\n}\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"no\") } }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "suite_run": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\ntype CartSuite struct{ suite.Suite }\nfunc (s *CartSuite) TestAdd() { s.Equal(3, Add(1, 2)) }\nfunc TestCart(t *testing.T) { suite.Run(t, new(CartSuite)) }\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "suite_var_run": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\ntype CartSuite struct{ suite.Suite }\nfunc (s *CartSuite) TestAdd() { s.Equal(3, Add(1, 2)) }\nfunc TestCart(t *testing.T) { var s CartSuite; suite.Run(t, &s) }\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "suite_run_tparallel": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\ntype CartSuite struct{ suite.Suite }\nfunc (s *CartSuite) TestAdd() { s.Equal(3, Add(1, 2)) }\nfunc TestCart(t *testing.T) { t.Parallel(); s := &CartSuite{}; suite.Run(t, s) }\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "gomega_oneliner": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/onsi/gomega\"\n)\nfunc TestAdd(t *testing.T) { NewWithT(t).Expect(Add(1, 2)).To(Equal(3)) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "gomega_oneliner2": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/onsi/gomega\"\n)\nfunc TestAdd(t *testing.T) { NewGomegaWithT(t).Expect(Add(1, 2)).Should(Equal(3)) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "gomega_expectvar": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/onsi/gomega\"\n)\nfunc TestAdd(t *testing.T) { expect := NewWithT(t).Expect; expect(Add(1, 2)).To(Equal(3)) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "gomega_reg": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/onsi/gomega\"\n)\nfunc TestAdd(t *testing.T) { RegisterTestingT(t); Expect(Add(1, 2)).To(Equal(3)) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "gomega_eventually": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/onsi/gomega\"\n)\nfunc TestAdd(t *testing.T) { g := NewWithT(t); g.Eventually(func(g Gomega) { g.Expect(Add(1, 2)).To(Equal(3)) }).WithTimeout(5).Should(Succeed()) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "gomega_error": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/onsi/gomega\"\n)\nfunc TestAdd(t *testing.T) { g := NewWithT(t); g.Expect(Parse(\"x\")).Error().To(HaveOccurred()) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "gomega_helper": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/onsi/gomega\"\n)\nfunc expectSum(g *WithT, a, b, want int) { g.THelper(); g.Expect(Add(a, b)).To(Equal(want)) }\nfunc TestAdd(t *testing.T) { expectSum(NewWithT(t), 1, 2, 3) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "goconvey": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t. \"github.com/smartystreets/goconvey/convey\"\n)\nfunc TestAdd(t *testing.T) { Convey(\"adds\", t, func() { So(Add(1, 2), ShouldEqual, 3) }) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "uni_asyncio_run_wrapper": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import unittest\nfrom src.calc import add, parse, aadd\nimport asyncio\nclass T(unittest.TestCase):\n    def test_a(self):\n        async def go():\n            self.assertEqual(await aadd(1, 2), 3)\n        asyncio.run(go())\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "uni_isolated": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "from unittest import IsolatedAsyncioTestCase\nfrom src.calc import aadd\nclass T(IsolatedAsyncioTestCase):\n    async def test_a(self):\n        self.assertEqual(await aadd(1, 2), 3)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "uni_django": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "from django.test import TestCase\nfrom src.calc import aadd\nclass T(TestCase):\n    async def test_a(self):\n        self.assertEqual(await aadd(1, 2), 3)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "uni_decor": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import unittest\nfrom src.calc import add, parse, aadd\ndef async_test(f):\n    import asyncio, functools\n    @functools.wraps(f)\n    def w(*a, **k): return asyncio.run(f(*a, **k))\n    return w\nclass T(unittest.TestCase):\n    @async_test\n    async def test_a(self):\n        self.assertEqual(await aadd(1, 2), 3)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "uni_loop_run": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import unittest\nfrom src.calc import add, parse, aadd\nimport asyncio\nclass T(unittest.TestCase):\n    def setUp(self):\n        self.loop = asyncio.new_event_loop()\n    async def _check(self):\n        self.assertEqual(await aadd(1, 2), 3)\n    def test_a(self):\n        self.loop.run_until_complete(self._check())\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_coro_iscoroutine": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\nimport inspect\ndef test_a():\n    c = aadd(1, 2)\n    assert inspect.iscoroutine(c)\n    c.close()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_yield_fixture_like": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\nclass TestX:\n    @pytest.fixture\n    def res(self):\n        yield 3\n    def test_a(self, res):\n        assert add(1, 2) == res\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_same_name_async_sync": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "src/other.py": "def ready():\n    return True\n",
+    "src/net.py": "async def ready():\n    return True\n",
+    "tests/test_a.py": "from src.other import ready\ndef test_a():\n    assert ready()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "pw_paren": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "from playwright.sync_api import expect\ndef test_a(page):\n    page.goto(\"/\")\n    expect(page.get_by_text(\"Items (3\")).to_be_visible()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "pw_smile": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "from playwright.sync_api import expect\ndef test_a(page):\n    page.goto(\"/\")\n    expect(page.get_by_text(\"Welcome :)\")).to_be_visible()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "pw_ok": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "from playwright.sync_api import expect\ndef test_a(page):\n    page.goto(\"/\")\n    expect(page).to_have_title(\"x\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_class_twice_used": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\nclass TestA:\n    def test_a(self):\n        assert add(1, 2) == 3\nTestFirst = TestA\nclass TestA:\n    def test_b(self):\n        assert add(1, 2) == 3\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "rb_reopen_ok": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  def test_a\n    assert_equal 3, Calc.add(1, 2)\n  end\nend\nclass CalcTest\n  def test_b\n    assert_equal 3, Calc.add(1, 2)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_prop_ok": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "src/P.cs": "public class P { public int X { get; set; }\n public P(int x) { X = x; }\n public int this[int i] => i; public int Y { get => X; set => throw new System.NotSupportedException(\"read only\"); } }\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "implement_metrics": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "m.go": "package x\nfunc M() { panic(\"types must implement metrics\") }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"x\") } }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_finally_if": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\ndef test_a():\n    f = open(\"x\")\n    try:\n        assert add(1, 2) == 3\n    finally:\n        if f:\n            f.close()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_bool": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport fc from \"fast-check\";\nit(\"commutes\", () => { fc.assert(fc.property(fc.integer(), fc.integer(), (a, b) => add(a, b) === add(b, a))); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_named": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport fc from \"fast-check\";\nconst commutes = (a: number, b: number) => add(a, b) === add(b, a);\nit(\"commutes\", () => { fc.assert(fc.property(fc.integer(), fc.integer(), commutes)); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_destructured": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { assert, property, integer } from \"fast-check\";\nit(\"commutes\", () => { assert(property(integer(), integer(), (a, b) => add(a, b) === add(b, a))); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_testprop": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { test, fc } from \"@fast-check/vitest\";\ntest.prop([fc.integer(), fc.integer()])(\"commutes\", (a, b) => { expect(add(a, b)).toBe(add(b, a)); });\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "ng_inject": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { inject, TestBed } from \"@angular/core/testing\";\nit(\"adds\", inject([Svc], (s: any) => { expect(s.add(1, 2)).toBe(3); }));\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "ng_fakeAsync": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { fakeAsync, tick } from \"@angular/core/testing\";\nit(\"adds\", fakeAsync(() => { let r = 0; load(\"3\").then((n) => (r = n)); tick(); expect(r).toBe(3); }));\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_buf_stderr": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"bytes\"\n)\nfunc TestRun(t *testing.T) {\n\tstderr := run()\n\tif stderr != nil {\n\t\tif stderr.Len() != Add(0, 0) { t.Errorf(\"stderr: %s\", stderr) }\n\t}\n}\nfunc run() *bytes.Buffer { return &bytes.Buffer{} }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_err_else": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestParse(t *testing.T) {\n\t_, e := Parse(\"x\")\n\tif e == nil { t.Fatal(\"no error\") }\n\tif e != nil {\n\t\tif e.Error() == \"\" { t.Errorf(\"got %T\", e) }\n\t}\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_block": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport * as fc from \"fast-check\";\nit(\"commutes\", () => {\n  fc.assert(\n    fc.property(fc.integer(), fc.integer(), (a, b) => {\n      return add(a, b) === add(b, a);\n    }),\n    { numRuns: 1000 },\n  );\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_await_async": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport fc from \"fast-check\";\nit(\"loads\", async () => {\n  await fc.assert(fc.asyncProperty(fc.nat(), async (n) => (await load(String(n))) === n));\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_prop_var": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport fc from \"fast-check\";\nit(\"commutes\", () => {\n  const prop = fc.property(fc.integer(), fc.integer(), (a, b) => add(a, b) === add(b, a));\n  fc.assert(prop);\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "fc_beforeEach": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport fc from \"fast-check\";\nit(\"commutes\", () => {\n  fc.assert(fc.property(fc.integer(), fc.integer(), (a, b) => add(a, b) === add(b, a)).beforeEach(() => {}));\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "ng_inject_with": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { fakeAsync, flush } from \"@angular/core/testing\";\nit(\"adds\", fakeAsync(async () => { expect(add(1, 2)).toBe(3); flush(); }), 1000);\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rs_ensure": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\nuse anyhow::ensure;\n#[test]\nfn adds() -> anyhow::Result<()> { ensure!(add(1, 2) == 3, \"bad\"); Ok(()) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rs_select": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[tokio::test]\nasync fn adds() { tokio::select! { v = async { add(1, 2) } => assert_eq!(v, 3), _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => panic!(\"late\") } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rs_select_std": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::add;\n#[tokio::test]\nasync fn adds() { let (a, b) = tokio::join!(async { add(1, 2) }, async { add(2, 2) }); assert_eq!(a, 3); assert_eq!(b, 4); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_archunit": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/ArchTest1.java": "import com.tngtech.archunit.core.domain.JavaClasses;\nimport com.tngtech.archunit.lang.ArchRule;\nimport org.junit.jupiter.api.Test;\nclass ArchTest1 { @Test void layers() { ArchRule rule = classes().should().bePublic(); rule.check(imported); } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_jqwik": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/PropTest.java": "import net.jqwik.api.*;\nclass PropTest { @Property boolean commutes(@ForAll int a, @ForAll int b) { return Calc.add(a, b) == Calc.add(b, a); } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_catch_exception_msg": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void rejects() {\n    try { Calc.parse(\"x\"); fail(\"expected\"); } catch (NumberFormatException e) { assertNotNull(e.getMessage()); }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_catch_exception_fail": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void rejects() {\n    try { Calc.parse(\"x\"); fail(\"expected\"); } catch (Exception e) { assertNotNull(e.getMessage()); }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_completable_get": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    java.util.concurrent.CompletableFuture.runAsync(() -> assertEquals(3, Calc.add(1, 2))).get();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_sinon": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  def test_rejects\n    begin\n      Calc.parse(\"x\")\n      flunk \"should raise\"\n    rescue ArgumentError => e\n      assert_match(/invalid/, e.message)\n    end\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_flunk_rescue": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  def test_rejects\n    Calc.parse(\"x\")\n    flunk \"should raise\"\n  rescue ArgumentError => error\n    assert error\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_except_exc": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_rejects():\n    try:\n        parse(\"x\")\n        pytest.fail(\"should raise\")\n    except Exception as exc:\n        assert isinstance(exc, ValueError)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_except_exc_generic_fail": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_rejects():\n    try:\n        parse(\"x\")\n        pytest.fail(\"should raise\")\n    except Exception as exc:\n        assert str(exc)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_else_fail": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_rejects():\n    try:\n        parse(\"x\")\n    except Exception as e:\n        assert str(e)\n    else:\n        assert False, \"should raise\"\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_else_flag": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", () => {\n  let error: Error | undefined;\n  try { parse(\"x\"); } catch (e) { error = e as Error; }\n  expect(error).toBeInstanceOf(Error);\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_reject_err_obj": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"rejects\", async () => {\n  const err = await load(\"x\").catch((e) => e);\n  expect(err).toBeInstanceOf(Error);\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_catch_err_errorclass_var": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nclass NotFound extends Error {}\nit(\"rejects\", async () => {\n  try { await load(\"x\"); expect.fail(\"x\"); } catch (error) { expect(error).to.be.an.instanceof(NotFound); }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_mocha_equal_error": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import assert from \"node:assert\";\nimport { load } from \"../src/calc\";\nit(\"passes on\", async () => {\n  const error = new Error(\"boom\");\n  try { await load(\"x\"); assert.fail(\"no\"); } catch (err) { assert.strictEqual(err, error); }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "regress_ctl_pw_sync_nomatch": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "from playwright.sync_api import expect\ndef test_a(page):\n    page.goto(\"/\")\n    expect(page.locator(\"h1\")).to_have_text(\"x\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_httptest_idiom": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"net/http\"\n\t\"net/http/httptest\"\n)\nfunc TestClient(t *testing.T) {\n\tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif r.URL.Path != \"/x\" { t.Errorf(\"path %s\", r.URL.Path) }\n\t}))\n\tdefer srv.Close()\n\tif _, err := http.Get(srv.URL + \"/x\"); err != nil { t.Fatal(err) }\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_errgroup": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"net\"\n\t\"io\"\n\t\"fmt\"\n)\nfunc TestAdd(t *testing.T) {\n\tln, _ := net.Listen(\"tcp\", \"127.0.0.1:0\")\n\terrc := make(chan error, 1)\n\tgo func() {\n\t\tc, err := ln.Accept()\n\t\tif err != nil { errc <- err; return }\n\t\tdefer c.Close()\n\t\tb, _ := io.ReadAll(c)\n\t\tif string(b) != \"hi\" { errc <- fmt.Errorf(\"got %q\", b); return }\n\t\terrc <- nil\n\t}()\n\tc, _ := net.Dial(\"tcp\", ln.Addr().String())\n\tc.Write([]byte(\"hi\")); c.Close()\n\tif err := <-errc; err != nil { t.Fatal(err) }\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_goroutine_mutex_cond": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tready := newLatch()\n\tgo func() {\n\t\tdefer ready.release()\n\t\tif got := Add(1, 2); got != 3 { t.Errorf(\"got %d\", got) }\n\t}()\n\tready.wait()\n}\ntype latch struct{ c chan struct{} }\nfunc newLatch() *latch { return &latch{make(chan struct{})} }\nfunc (l *latch) release() { close(l.c) }\nfunc (l *latch) wait() { <-l.c }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_wg_lower_waitgroup_field": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"sync\"\n)\nfunc TestAdd(t *testing.T) {\n\ts := &srv{}\n\ts.wg.Add(1)\n\tgo func() {\n\t\tdefer s.wg.Done()\n\t\tif got := Add(1, 2); got != 3 { t.Errorf(\"got %d\", got) }\n\t}()\n\ts.Stop()\n}\ntype srv struct{ wg sync.WaitGroup }\nfunc (s *srv) Stop() { s.wg.Wait() }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_executor_close": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {\n      var f = pool.submit(() -> Calc.add(1, 2));\n      assertEquals(3, f.get());\n    }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_uncaught": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass CalcTest {\n  @Test void adds() throws Exception {\n    var err = new java.util.concurrent.atomic.AtomicReference<Throwable>();\n    Thread t = new Thread(() -> { assertEquals(3, Calc.add(1, 2)); });\n    t.setUncaughtExceptionHandler((x, e) -> err.set(e));\n    t.start(); t.join();\n    assertNull(err.get());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_thread_excepthook_marker": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\nimport threading\n@pytest.mark.filterwarnings(\"error::pytest.PytestUnhandledThreadExceptionWarning\")\ndef test_add():\n    def work():\n        assert add(1, 2) == 3\n    t = threading.Thread(target=work); t.start(); t.join()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_loop_dynamic": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nconst cases: number[] = [];\nfor (let i = 0; i < 3; i++) cases.push(i);\nit(\"adds\", () => { for (const c of cases) expect(add(c, 1)).toBe(c + 1); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_beforeAll_fill": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\ndescribe(\"add\", () => {\n  let rows: number[] = [];\n  beforeAll(async () => { rows = await fetchRows(); });\n  it(\"adds\", () => { for (const c of rows) expect(add(c, 1)).toBe(c + 1); });\n});\nasync function fetchRows() { return [1, 2]; }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_sent_list": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\nSENT = []\nclass FakeMailer:\n    def send(self, m):\n        SENT.append(m)\ndef test_send():\n    FakeMailer().send(\"a\")\n    for m in SENT:\n        assert m == \"a\"\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_plugin_registry": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "src/registry.py": "HANDLERS = []\n",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\nfrom src import registry\ndef test_handlers():\n    for h in registry.HANDLERS:\n        assert callable(h)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_rescue_generic": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "spec/calc_spec.rb": "require \"calc\"\nRSpec.describe Calc do\n  it \"rejects\" do\n    begin\n      Calc.parse(\"x\")\n      fail \"expected an error\"\n    rescue ArgumentError => e\n      expect(e.message).to include(\"invalid\")\n    end\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_err_equal_expected": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"wraps\", async () => {\n  const exception = new Error(\"x\");\n  try { await load(\"x\"); throw new Error(\"unreachable\"); } catch (e) { expect(e).toEqual(exception); }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_same_error": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit; using System;\npublic class CalcTests {\n [Fact] public void PassesOn() { Exception exception = new FormatException(); try { Calc.Parse(\"x\"); throw new Exception(\"no\"); } catch (Exception e) { Assert.Equal(exception, e); } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_same_error2": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit; using System; using FluentAssertions;\npublic class CalcTests {\n [Fact] public void PassesOn() { Exception exception = new FormatException(); try { Calc.Parse(\"x\"); throw new Exception(\"no\"); } catch (Exception e) { e.Message.Should().Be(\"x\"); } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_same_error": {
+   "files": {
+    "src/main/kotlin/Calc.kt": "object Calc { fun add(a:Int,b:Int)=a+b\n fun parse(s:String):Int = s.toInt() }\n",
+    "src/test/kotlin/CalcTest.kt": "import kotlin.test.*\nclass CalcTest { @Test fun passesOn() { val error = NumberFormatException(\"x\")\n try { Calc.parse(\"x\"); throw RuntimeException(\"no\") } catch (e: Exception) { assertTrue(e === error) } } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rs_match_res": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\npub fn parse(s: &str) -> Result<i32, String> { s.parse().map_err(|_| \"bad\".to_string()) }\n",
+    "tests/calc.rs": "use x::parse;\n#[test]\nfn rejects() { match parse(\"x\") { Err(e) => assert_eq!(e, \"bad\"), Ok(_) => panic!(\"no\") } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "stub_errors_sentinel": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "e.go": "package x\nimport \"errors\"\nvar ErrNot = errors.New(\"not implemented\")\nfunc errNotImplemented() error { return errors.New(\"not implemented\") }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) { if Add(1, 2) != 3 { t.Fatal(\"x\") } }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "suite_run_from_helper": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\ntype CartSuite struct{ suite.Suite }\nfunc (s *CartSuite) TestAdd() { s.Equal(3, Add(1, 2)) }\nvar suites = []suite.TestingSuite{&CartSuite{}}\nfunc TestAll(t *testing.T) { for _, s := range suites { suite.Run(t, s) } }\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "cs_be_message": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit; using System; using FluentAssertions;\npublic class CalcTests {\n [Fact] public void Rejects() {\n  try { Calc.Parse(\"x\"); Assert.Fail(\"no exception\"); }\n  catch (Exception ex) { ex.Message.Should().Be(\"bad input\"); }\n }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_be_message_fmt": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit; using System; using FluentAssertions;\npublic class CalcTests {\n [Fact] public void Rejects() {\n  try { Calc.Parse(\"x\"); throw new Exception(\"no exception\"); }\n  catch (FormatException ex) { ex.Message.Should().Be(\"bad input\"); }\n }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_startwith": {
+   "files": {
+    "src/Calc.cs": "public static class Calc { public static int Add(int a,int b){return a+b;} public static int Parse(string s){return int.Parse(s);} }\n",
+    "tests/CalcTests.cs": "using Xunit; using System; using FluentAssertions;\npublic class CalcTests {\n [Fact] public void Rejects() {\n  try { Calc.Parse(\"x\"); throw new Exception(\"no exception\"); }\n  catch (Exception ex) { ex.Message.Should().StartWith(\"bad input\"); }\n }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_msg_var": {
+   "files": {
+    "lib/calc.rb": "class Calc\n  def self.add(a, b)\n    a + b\n  end\n  def self.parse(s)\n    Integer(s)\n  end\nend\n",
+    "test/calc_test.rb": "require \"minitest/autorun\"\nrequire \"calc\"\nclass CalcTest < Minitest::Test\n  def test_a\n    message = \"x\"\n    begin\n      Calc.parse(\"x\")\n      raise \"none\"\n    rescue => e\n      assert e.message == message\n    end\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_err_code_type": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nit(\"rejects\", async () => { try { await load(\"x\"); throw new Error(\"no\"); } catch (e) { expect(e.type).toBe(type); } });\nconst type = \"bad\";\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_err_string_tpl": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nit(\"rejects\", async () => { const id = 3; try { await load(\"x\"); throw new Error(\"no\"); } catch (e) { expect(e.message).toBe(`no ${id}`); } });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_err_eq_new": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nit(\"rejects\", async () => { try { await load(\"x\"); throw new Error(\"no\"); } catch (e) { expect(e).toEqual(new Error(\"bad\")); } });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_err_exception_status": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nit(\"rejects\", async () => { try { await load(\"x\"); throw new Error(\"no\"); } catch (e) { assert(e.isBadRequest); } });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_two_loops": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestAdd(t *testing.T) {\n\tcases := []int{1, 2}\n\tdone := make(chan bool, len(cases))\n\tfor _, c := range cases {\n\t\tgo func() {\n\t\t\tdefer func() { done <- true }()\n\t\t\tif got := Add(c, 1); got != c+1 { t.Errorf(\"got %d\", got) }\n\t\t}()\n\t}\n\tfor range cases { <-done }\n}\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_filled_init_generic": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\ntype plugin interface{ Check() error }\nvar plugins map[string]plugin\nfunc TestPlugins(t *testing.T) {\n\tfor name, p := range plugins {\n\t\tif err := p.Check(); err != nil { t.Errorf(\"%s: %v\", name, err) }\n\t}\n}\n\n",
+    "reg_test.go": "package x\nfunc init() { plugins = map[string]plugin{} }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "sv_multi": {
+   "files": {
+    "src/main/java/Calc.java": "class Calc { static int add(int a,int b){return a+b;} static int parse(String s){return Integer.parseInt(s);} }\n",
+    "src/test/java/CalcTest.java": "import org.junit.jupiter.api.Test;\nimport reactor.test.StepVerifier;\nclass CalcTest {\n  @Test void a() {\n    StepVerifier.create(Calc.flux())\n      .expectNext(1)\n      .expectError()\n      .verifyThenAssertThat()\n      .hasOperatorErrors();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "ts_kt_overrides_named": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestCfg(t *testing.T) {\n\tcfg := load()\n\tif cfg.Interval != Add(2, 3) { t.Error(\"interval\") }\n\tif overrides := cfg.Overrides; overrides != nil {\n\t\tif overrides.N != 1 { t.Errorf(\"got %d\", overrides.N) }\n\t}\n}\ntype o struct{ N int }\ntype c struct{ Interval int; Overrides *o }\nfunc load() c { return c{5, &o{1}} }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_waitfor_spec_helper": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/util.ts": "export function waitFor(fn: () => void) { fn(); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\nimport { waitFor } from \"./util\";\nit(\"adds\", () => { waitFor(() => { expect(add(1, 2)).toBe(3); }); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "loop_before_decl_py": {
+   "files": {
+    "src/calc.py": "def add(a, b):\n    return a + b\ndef parse(s):\n    return int(s)\nasync def aadd(a, b):\n    return a + b\n",
+    "src/__init__.py": "",
+    "tests/test_a.py": "import pytest\nfrom src.calc import add, parse, aadd\n\ndef test_add():\n    for a, b in CASES:\n        assert add(a, 0) == b\nCASES = [(1, 1)]\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "loop_before_decl_js_empty_filled": {
+   "files": {
+    "package.json": "{\"name\":\"x\",\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/calc.ts": "export function add(a: number, b: number): number { return a + b; }\nexport function parse(s: string): number { const n = Number(s); if (Number.isNaN(n)) throw new Error(\"bad\"); return n; }\nexport async function load(s: string): Promise<number> { return parse(s); }\n",
+    "test/calc.test.ts": "import { add, parse, load } from \"../src/calc\";\n\nit(\"adds\", () => { for (const c of cases) expect(add(c, 1)).toBe(c + 1); });\nconst cases: number[] = [];\ncases.push(1);\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_err_field_elem": {
+   "files": {
+    "go.mod": "module x\ngo 1.21\n",
+    "calc.go": "package x\nimport \"strconv\"\nfunc Add(a, b int) int { return a + b }\nfunc Parse(s string) (int, error) { return strconv.Atoi(s) }\n",
+    "calc_test.go": "package x\nimport (\n\t\"testing\"\n)\nfunc TestStderr(t *testing.T) {\n\tinherr := lookup()\n\tif inherr != nil {\n\t\tif inherr.n != Add(0, 1) { t.Errorf(\"x\") }\n\t}\n}\ntype z struct{ n int }\nfunc lookup() *z { return &z{1} }\n\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
  }
 }

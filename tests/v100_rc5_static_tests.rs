@@ -161,6 +161,66 @@ fn stubs_are_found_in_their_other_forms() {
     item("S12", 32);
 }
 
+/// What the review of these rules found: more tests that check nothing.
+// @req(CP-73)
+#[test]
+fn the_other_forms_the_review_found_are_refused_too() {
+    item("review_refused", 40);
+}
+
+/// And valid tests that they must leave alone.
+// @req(CP-73)
+#[test]
+fn the_rules_leave_the_valid_tests_of_the_review_alone() {
+    item("review_kept", 100);
+}
+
+/// Thousands of threads, checks or definitions in one file take time in
+/// proportion.
+// @req(CP-73)
+#[test]
+fn the_new_rules_are_linear_in_the_size_of_a_file() {
+    let time = |name: &str, text: String| {
+        let repo = Repo::new();
+        repo.write(name, &text);
+        let start = Instant::now();
+        repo.json(&["scan", ".", "--format", "json", "--no-cache"]);
+        start.elapsed()
+    };
+    let threads = |n: usize| {
+        let body: String = (0..n)
+            .map(|i| format!("    std::thread::spawn(|| assert_eq!(f({i}), 1));\n"))
+            .collect();
+        format!("#[test]\nfn a() {{\n{body}}}\n")
+    };
+    let checks = |n: usize| {
+        let body: String = (0..n).map(|i| format!("    v.check({i});\n")).collect();
+        format!(
+            "import org.junit.jupiter.api.Test;\nclass ATest {{ @Test void a() {{\n{body}    assertEquals(1, f());\n}} }}\n"
+        )
+    };
+    let names = |n: usize| {
+        let body: String = (0..n)
+            .map(|i| format!("  def test_a{i}\n    assert_equal 1, f({i})\n  end\n  test \"x{i}\" do\n    assert_equal {i}, f({i})\n  end\n"))
+            .collect();
+        format!("class ATest < Minitest::Test\n{body}end\n")
+    };
+    type Text<'a> = &'a dyn Fn(usize) -> String;
+    let all: [(&str, Text<'_>, usize); 3] = [
+        ("tests/a.rs", &threads, 750),
+        ("ATest.java", &checks, 3000),
+        ("a_test.rb", &names, 400),
+    ];
+    for (file, text, n) in all {
+        let (small, large) = (time(file, text(n)), time(file, text(4 * n)));
+        // Four times the size: 4 when linear, 16 when quadratic.
+        assert!(
+            large < small * 9 + Duration::from_secs(1),
+            "{file}: {small:?}, then {large:?}"
+        );
+    }
+}
+
 /// Emptying a helper disarms the tests that call it. `scan --diff` says so
 /// although their file did not change, and names no older finding.
 // @req(CP-73)

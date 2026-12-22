@@ -203,7 +203,15 @@ fn walk<'t>(
                             source,
                         ));
                     } else {
-                        if super::only_says_unwritten(body, source, &["errors.New(", "fmt.Errorf("])
+                        // `func errNotImplemented() error` makes the error
+                        // that others return.
+                        let names_it = fn_name.to_lowercase().contains("implemented");
+                        if !names_it
+                            && super::only_says_unwritten(
+                                body,
+                                source,
+                                &["errors.New(", "fmt.Errorf("],
+                            )
                         {
                             out.findings.push(make_finding(
                                 FindingKind::PlaceholderImpl,
@@ -591,25 +599,54 @@ fn go_assertions_at(
 /// checks nothing.
 pub(crate) fn is_library_check(callee: &str, source: &str) -> bool {
     let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
+    // Imports come before the first function.
+    let imports = |library: &str| {
+        let end = source.find("\nfunc ").unwrap_or(source.len());
+        source[..end].contains(library)
+    };
     if compact == "So" || compact.ends_with(".So") {
-        return source.contains("goconvey");
+        return imports("goconvey");
     }
     let Some((on, "To" | "ToNot" | "NotTo" | "Should" | "ShouldNot")) = compact.rsplit_once('.')
     else {
         return false;
     };
-    on.split('(').next().is_some_and(|start| {
-        matches!(
-            start.rsplit('.').next().unwrap_or(start),
-            "Expect"
-                | "Ω"
-                | "ExpectWithOffset"
-                | "Eventually"
-                | "EventuallyWithOffset"
-                | "Consistently"
-                | "ConsistentlyWithOffset"
-        )
-    })
+    // The calls of the chain: `NewWithT(t).Expect(x)`.
+    let (mut depth, mut from, mut quote) = (0usize, 0, None);
+    for (i, c) in on.char_indices() {
+        match (quote, c) {
+            (Some(q), _) => {
+                if c == q && !on[..i].ends_with('\\') {
+                    quote = None;
+                }
+            }
+            (None, '"' | '`' | '\'') => quote = Some(c),
+            (None, '(') => {
+                let name = on[from..i].rsplit('.').next().unwrap_or("");
+                if depth == 0
+                    && (matches!(
+                        name,
+                        "Expect"
+                            | "Ω"
+                            | "ExpectWithOffset"
+                            | "Eventually"
+                            | "EventuallyWithOffset"
+                            | "Consistently"
+                            | "ConsistentlyWithOffset"
+                    ) || (name == "expect" && imports("gomega")))
+                {
+                    return true;
+                }
+                depth += 1;
+            }
+            (None, ')') => {
+                depth = depth.saturating_sub(1);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_empty_go_block(block: Node<'_>) -> bool {
@@ -656,6 +693,15 @@ fn drops_test_result(main: Node<'_>, source: &str) -> bool {
         .collect::<Vec<_>>()
         .join("\n");
     if said.matches("os.Exit(").count() != 1 || !said.contains("os.Exit(0)") {
+        return false;
+    }
+    // `if noDatabase { os.Exit(0) }` before the tests run skips them.
+    let (Some(exit), Some(run)) = (said.find("os.Exit(0)"), said.rfind(".Run()")) else {
+        return !said.contains(".Run()");
+    };
+    let open = said[..exit].matches('{').count();
+    let deferred = said[..exit].trim_end().ends_with("defer");
+    if (exit < run && !deferred) || open != said[..exit].matches('}').count() + 1 {
         return false;
     }
     // Its result read, `if code := m.Run(); code != 0 { panic(…) }`, may

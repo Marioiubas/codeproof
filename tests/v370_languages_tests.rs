@@ -1168,41 +1168,51 @@ fn timed_scan(files: &[(&str, &str)]) -> (std::time::Duration, Vec<(String, Stri
 #[test]
 fn csharp_and_ruby_data_flow_is_linear_in_the_tests_of_a_file() {
     // 0.37.0 re-read every member of the enclosing class for each test:
-    // 4,000 tests took 82 s. The bound is generous; linear work takes well
-    // under a second.
-    const N: usize = 4_000;
-    let cs_tests: String = (0..N)
-        .map(|i| {
-            format!(
-                "        [Fact]\n        public void T{i}()\n        {{\n            Assert.Equal(42, _sut.Compute());\n        }}\n"
-            )
-        })
-        .collect();
-    let (took, found) = timed_scan(&[
-        ("src/Calc.cs", CS_CALC),
-        ("tests/CalcTests.cs", &cs_test_class(&cs_tests)),
-    ]);
-    assert_eq!(
-        reported(&found, DISCONNECTED, "tests/CalcTests.cs"),
-        ["Genuine"]
-    );
-    assert!(took.as_secs() < 10, "C#: {N} tests took {took:?}");
-
-    let rb_examples: String = (0..N)
-        .map(|i| format!("  it \"t{i}\" do\n    expect(calc.compute).to eq(42)\n  end\n"))
-        .collect();
-    let spec = rb_spec(&format!(
-        "  let(:calc) {{ described_class.new }}\n  before {{ @x = 1 }}\n{rb_examples}"
-    ));
-    let (took, found) = timed_scan(&[
-        ("lib/acme/calc.rb", RB_CALC),
-        ("spec/acme/calc_spec.rb", &spec),
-    ]);
-    assert_eq!(
-        reported(&found, DISCONNECTED, "spec/acme/calc_spec.rb"),
-        ["genuine"]
-    );
-    assert!(took.as_secs() < 10, "Ruby: {N} tests took {took:?}");
+    // 4,000 tests took 82 s. Growth is measured, not seconds, which say as
+    // much about the machine: four times the tests take four times as long
+    // when linear, and sixteen times when each reads all the others.
+    let grows = |language: &str, scan: &dyn Fn(usize) -> std::time::Duration| {
+        let (small, large) = (scan(1_000), scan(4_000));
+        assert!(
+            large < small * 8 + std::time::Duration::from_secs(2),
+            "{language}: 1,000 tests took {small:?}, 4,000 took {large:?}"
+        );
+    };
+    grows("C#", &|n| {
+        let tests: String = (0..n)
+            .map(|i| {
+                format!(
+                    "        [Fact]\n        public void T{i}()\n        {{\n            Assert.Equal(42, _sut.Compute());\n        }}\n"
+                )
+            })
+            .collect();
+        let (took, found) = timed_scan(&[
+            ("src/Calc.cs", CS_CALC),
+            ("tests/CalcTests.cs", &cs_test_class(&tests)),
+        ]);
+        assert_eq!(
+            reported(&found, DISCONNECTED, "tests/CalcTests.cs"),
+            ["Genuine"]
+        );
+        took
+    });
+    grows("Ruby", &|n| {
+        let examples: String = (0..n)
+            .map(|i| format!("  it \"t{i}\" do\n    expect(calc.compute).to eq(42)\n  end\n"))
+            .collect();
+        let spec = rb_spec(&format!(
+            "  let(:calc) {{ described_class.new }}\n  before {{ @x = 1 }}\n{examples}"
+        ));
+        let (took, found) = timed_scan(&[
+            ("lib/acme/calc.rb", RB_CALC),
+            ("spec/acme/calc_spec.rb", &spec),
+        ]);
+        assert_eq!(
+            reported(&found, DISCONNECTED, "spec/acme/calc_spec.rb"),
+            ["genuine"]
+        );
+        took
+    });
 }
 
 // @req(CP-65)

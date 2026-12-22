@@ -171,6 +171,9 @@ pub struct FileHelpers {
     /// and only loops over. Per file, like `foreign`.
     #[serde(default)]
     pub empty_tables: BTreeSet<String>,
+    /// Go: what any file of the package assigns to, which may fill a table
+    /// that another one declares.
+    pub go_assigned: BTreeSet<String>,
     /// Python: `async def`s of this file whose name nothing else in it has.
     /// Calling one runs nothing until it is awaited. Per file.
     #[serde(default)]
@@ -504,6 +507,14 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
 }
 
 impl FileHelpers {
+    /// The tables that nothing fills.
+    pub fn tables(&self) -> BTreeSet<String> {
+        self.empty_tables
+            .difference(&self.go_assigned)
+            .cloned()
+            .collect()
+    }
+
     /// Adds `other`'s helpers to these.
     pub fn extend(&mut self, other: &FileHelpers) {
         self.asserting.extend(other.asserting.iter().cloned());
@@ -520,6 +531,7 @@ impl FileHelpers {
         self.go_suites.extend(other.go_suites.iter().cloned());
         self.go_suites_run
             .extend(other.go_suites_run.iter().cloned());
+        self.go_assigned.extend(other.go_assigned.iter().cloned());
         for (own, theirs) in [
             (&mut self.go_suite_entries, &other.go_suite_entries),
             (&mut self.go_embedded_in, &other.go_embedded_in),
@@ -620,6 +632,7 @@ impl FileHelpers {
             && self.shadowed.is_empty()
             && self.go_suites.is_empty()
             && self.go_suites_run.is_empty()
+            && self.go_assigned.is_empty()
             && self.go_embedded_in.is_empty()
             && self.handed_modules.is_empty()
             && self.checkers.is_empty()
@@ -904,6 +917,18 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     crate::analyzer::decl::note_go_suites_run(&mut h, root, source);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
+        if n.kind() == "assignment_statement"
+            && let Some(left) = n.child_by_field_name("left")
+        {
+            let mut w = left.walk();
+            h.go_assigned.extend(left.named_children(&mut w).map(|l| {
+                node_text(l, source)
+                    .split('[')
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            }));
+        }
         if matches!(n.kind(), "function_declaration" | "method_declaration")
             && let Some(name) = n.child_by_field_name("name")
         {
@@ -1124,12 +1149,20 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let words = WordsAt::new(source, RUST_ASSERT_WORDS);
     let mut h = FileHelpers::default();
     let mut stack = vec![root];
+    let mut plain = BTreeSet::new();
     while let Some(n) = stack.pop() {
         match n.kind() {
             "function_item" => {
                 if let Some(name) = n.child_by_field_name("name") {
+                    let before = source.get(n.start_byte()..name.start_byte()).unwrap_or("");
                     let name = node_text(name, source).trim().to_string();
                     let attrs = rust_preceding_attrs(n, &links, source);
+                    // An attribute such as `#[tokio::main]` makes it plain.
+                    if before.contains("async ") && attrs.is_empty() {
+                        h.coroutines.insert(name.clone());
+                    } else {
+                        plain.insert(name.clone());
+                    }
                     let is_test = attrs.iter().any(|a| a.contains("test"));
                     if !is_test {
                         match n.child_by_field_name("return_type") {
@@ -1194,6 +1227,7 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         stack.extend(n.children(&mut w));
     }
     note_receivers(&mut h, root, source);
+    h.coroutines.retain(|c| !plain.contains(c));
     h
 }
 
@@ -1857,9 +1891,17 @@ fn playwright_expect(call_text: &str) -> bool {
     let Some(rest) = call_text.strip_prefix("expect(") else {
         return false;
     };
-    let mut depth = 1;
+    let (mut depth, mut quote, mut escaped) = (1, None, false);
     for (i, c) in rest.char_indices() {
+        if let Some(q) = quote {
+            if !escaped && c == q {
+                quote = None;
+            }
+            escaped = c == '\\' && !escaped;
+            continue;
+        }
         match c {
+            '"' | '\'' => quote = Some(c),
             '(' => depth += 1,
             ')' => depth -= 1,
             _ => {}
