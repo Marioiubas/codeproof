@@ -44,7 +44,7 @@ These are stricter than rc.3 and can change a verdict:
 - **High:** `remote` wrote through a committed link on the local machine; the API's gate over HTTP followed a linked policy, and missed it when `repo_root` was below the top; `--otel-file` and `audit append` wrote through links; UTF-16 lists of changed files hid protected changes; AWS prefix lists open to the internet passed; corpora not in UTF-8 counted as clean; a skipped Go test showed as verified through another test's subtest; rejection tests that do fail were CP003; and any call named `fail…` credited a test that asserts only in its handler.
 - **Medium and low:** listed in [the record](docs/AUDIT_1.0_RC3.md#review-of-the-fixes), with the limits that remain.
 
-Test suite growth: 731 to 943 tests (+29.0%) in 69 binaries, almost all of it regression tests for the three audits and the reviews of their fixes.
+Test suite growth: 731 to 945 tests (+29.3%) in 69 binaries, almost all of it regression tests for the three audits and the reviews of their fixes.
 
 ## [1.0.0-rc.3] - 2026-12-22
 

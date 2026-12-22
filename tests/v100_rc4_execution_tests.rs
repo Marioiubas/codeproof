@@ -195,39 +195,62 @@ fn a_scan_that_read_nothing_says_so() {
     assert!(code == 0 && out.contains("checked nothing"), "{code} {out}");
 }
 
-/// Names that are not UTF-8 name real files: their content, their link
-/// targets and their absence are all part of the digest.
-// @req(CP-72)
-#[cfg(target_os = "linux")]
-#[test]
-fn the_input_digest_reads_files_whatever_their_name() {
+/// The content of files with these names, a link's target and a file's
+/// absence are all part of the input digest.
+#[cfg(unix)]
+fn every_change_is_in_the_digest(file: &[u8], dir: &[u8], second: &[u8], targets: [&[u8]; 2]) {
     use codeproof::artifact::input_tree_digest;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let r = Repo::new();
     let root = r.path("");
-    let odd = root.join(OsStr::from_bytes(b"caf\xe9.csv"));
-    let dir = root.join(OsStr::from_bytes(b"d\xe9"));
-    let link = root.join(OsStr::from_bytes(b"l"));
+    let file = root.join(OsStr::from_bytes(file));
+    let dir = root.join(OsStr::from_bytes(dir));
+    let link = root.join("l");
     std::fs::create_dir(&dir).unwrap();
-    std::fs::write(&odd, "1").unwrap();
+    std::fs::write(&file, "1").unwrap();
     std::fs::write(dir.join("x"), "1").unwrap();
-    std::os::unix::fs::symlink(OsStr::from_bytes(b"a\xe9"), &link).unwrap();
+    std::os::unix::fs::symlink(OsStr::from_bytes(targets[0]), &link).unwrap();
     r.commit();
     let digest = || input_tree_digest(&root).unwrap();
     let mut seen = std::collections::BTreeSet::from([digest()]);
     let mut changed = |what: &str| assert!(seen.insert(digest()), "{what} went unnoticed");
-    std::fs::write(&odd, "2").unwrap();
+    std::fs::write(&file, "2").unwrap();
     changed("content");
     std::fs::write(dir.join("x"), "2").unwrap();
     changed("content below an odd directory");
-    std::fs::write(root.join(OsStr::from_bytes(b"caf\xea.csv")), "2").unwrap();
+    std::fs::write(root.join(OsStr::from_bytes(second)), "2").unwrap();
     changed("a second odd name");
     std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(OsStr::from_bytes(b"a\xea"), &link).unwrap();
+    std::os::unix::fs::symlink(OsStr::from_bytes(targets[1]), &link).unwrap();
     changed("a link target");
-    std::fs::remove_file(&odd).unwrap();
+    std::fs::remove_file(&file).unwrap();
     changed("deletion");
+}
+
+// @req(CP-72)
+#[cfg(unix)]
+#[test]
+fn the_input_digest_reads_files_with_odd_names() {
+    every_change_is_in_the_digest(
+        "caf\u{e9} \"1\".csv".as_bytes(),
+        "d\u{e9}\tx".as_bytes(),
+        "caf\u{ea}\n.csv".as_bytes(),
+        ["a\u{e9}".as_bytes(), "a\u{ea}".as_bytes()],
+    );
+}
+
+/// Names that are not UTF-8 name real files too. Not mapped to a
+/// requirement: macOS refuses such names, so the test cannot run there.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_input_digest_reads_files_whatever_their_name() {
+    every_change_is_in_the_digest(
+        b"caf\xe9.csv",
+        b"d\xe9",
+        b"caf\xea.csv",
+        [b"a\xe9", b"a\xea"],
+    );
 }
 
 /// The digest of an ordinary tree is what rc.3 computed, so its reports
@@ -618,4 +641,37 @@ fn the_buildkite_plugin_reads_its_settings_under_either_name() {
         code == 0 && out.contains("ran scan . --fail-on high"),
         "{out}"
     );
+}
+
+/// A requirement whose test is not compiled on one platform is not tested
+/// there, and the self-check on macOS then has no verdict. (On Windows the
+/// Unix-only tests are allowed for: `scripts/windows-inconclusive.sh`.)
+#[test]
+fn a_mapped_test_is_for_no_single_unix() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut wrong = Vec::new();
+    let mut files: Vec<_> = std::fs::read_dir(tests)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.retain(|path| path.extension().is_some_and(|e| e == "rs"));
+    assert!(files.len() > 50, "{files:?}");
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        // The attributes and comments directly above each function.
+        let mut above: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            if line.starts_with("#[") || line.starts_with("//") {
+                above.push(line);
+                continue;
+            }
+            let mapped = above.iter().any(|l| l.contains("@req("));
+            let single = above.iter().any(|l| l.starts_with("#[cfg(target_os"));
+            if line.starts_with("fn ") && mapped && single {
+                wrong.push(format!("{}: {line}", path.display()));
+            }
+            above.clear();
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
