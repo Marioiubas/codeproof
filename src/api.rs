@@ -107,6 +107,10 @@ struct GateParams {
     /// policy makes that mandatory)
     #[serde(default)]
     evidence_key: Option<PathBuf>,
+    /// Decide strictly, as `gate --strict` does, even if the policy does not
+    /// ask for it
+    #[serde(default)]
+    strict: bool,
 }
 
 fn params<T: for<'de> Deserialize<'de>>(v: &Value) -> std::result::Result<T, ApiError> {
@@ -240,6 +244,7 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
             approver_key: p.approver_key,
             repo_root: p.repo_root,
             evidence,
+            strict: p.strict,
         },
     )
 }

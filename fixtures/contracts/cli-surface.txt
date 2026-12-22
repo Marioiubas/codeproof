@@ -347,6 +347,7 @@ codeproof gate flag --repo
 codeproof gate flag --report
 codeproof gate flag --revoked
 codeproof gate flag --sign-key
+codeproof gate flag --strict
 codeproof golden check command
 codeproof golden check flag --color
 codeproof golden check flag --lock
@@ -371,6 +372,7 @@ codeproof impact flag --otel-file
 codeproof import aegisq argument <FILE>
 codeproof import aegisq command
 codeproof import aegisq flag --color
+codeproof import aegisq flag --commit
 codeproof import aegisq flag --max-age-days
 codeproof import aegisq flag --otel-file
 codeproof import aegisq flag --output

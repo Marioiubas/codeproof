@@ -11,6 +11,10 @@
 //!   or any `[protect].paths` glob (golden data, gate configuration) is a
 //!   block unless an approval signed by a separate key covers exactly those
 //!   changes.
+//!
+//! Leaving either out is a warning, unless acceptance is strict (`strict` in
+//! the policy or [`GateOptions::strict`], 1.0.0-rc.3): then it is a block,
+//! as is evidence the evidence key did not sign.
 
 use super::evidence::{
     AcceptanceReport, EvidenceIntegrity, Integrity, SourceRef, Subject, sha256_hex,
@@ -23,7 +27,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const DECISION_SCHEMA_VERSION: &str = "1.0.0";
+/// 1.1.0 (1.0.0-rc.3) adds `protection.strict`.
+pub const DECISION_SCHEMA_VERSION: &str = "1.1.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -324,6 +329,15 @@ pub struct GateOptions {
     pub repo_root: Option<PathBuf>,
     /// Integrity of each evidence report, in the order of the reports.
     pub evidence: Vec<EvidenceIntegrity>,
+    /// Decide strictly even if the policy does not ask for it. The pipeline
+    /// sets this: a policy that is not pinned could drop its own `strict`.
+    pub strict: bool,
+}
+
+impl GateOptions {
+    fn strict_under(&self, policy: &LoadedPolicy) -> bool {
+        self.strict || policy.policy.policy.strict
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -331,6 +345,10 @@ pub struct Protection {
     pub outcome: RuleOutcome,
     pub policy_digest_pinned: bool,
     pub changed_paths_checked: bool,
+    /// The decision was strict: asked for by the policy or by the pipeline
+    /// (`gate --strict`). Absent when it was not (schema 1.1.0).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict: bool,
     /// `diff:<base>` or `list` (v0.23; absent in older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_paths_from: Option<String>,
@@ -449,6 +467,7 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         outcome: RuleOutcome::Satisfied,
         policy_digest_pinned: opts.expected_policy_digest.is_some(),
         changed_paths_checked: opts.changed_paths.is_some(),
+        strict: opts.strict_under(policy),
         changed_paths_from: opts.changed_paths.as_ref().map(|_| {
             opts.changed_paths_from
                 .clone()
@@ -459,6 +478,23 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
         approver_key_id: None,
         reasons: vec![],
     };
+    if p.strict {
+        for (done, why) in [
+            (
+                p.policy_digest_pinned,
+                "strict acceptance requires a pinned policy digest (--policy-digest)",
+            ),
+            (
+                p.changed_paths_checked,
+                "strict acceptance requires the changed paths (--diff or --changed-files)",
+            ),
+        ] {
+            if !done {
+                p.outcome = RuleOutcome::Violated;
+                p.reasons.push(why.into());
+            }
+        }
+    }
     if let Some(expected) = &opts.expected_policy_digest {
         let expected = if expected.starts_with("sha256:") {
             expected.clone()
@@ -598,6 +634,9 @@ fn approval_status(
     }
     let want = match a.version {
         1 => {
+            if opts.strict_under(policy) {
+                return Ok(Err("the approval is v1, which binds path names but not content, approver or expiry; strict acceptance requires a v2 approval".into()));
+            }
             if !policy.policy.protect.accept_v1_approvals {
                 return Ok(Err("the approval is v1, which binds path names but not content, approver or expiry; re-approve with this version (or set [protect] accept_v1_approvals = true)".into()));
             }
@@ -661,18 +700,19 @@ fn decide_inner(
     let protection = check_protection(policy, opts)?;
     let rules = evaluate(&policy.policy, reports);
 
+    let strict = protection.strict;
     let mut reasons = Vec::new();
     let mut warnings = Vec::new();
     if reports.is_empty() {
         reasons.push("no evidence reports were supplied".into());
     }
-    if !protection.policy_digest_pinned {
+    if !protection.policy_digest_pinned && !strict {
         warnings.push(
             "policy digest was not pinned (--policy-digest): the policy file is trusted as found"
                 .into(),
         );
     }
-    if !protection.changed_paths_checked {
+    if !protection.changed_paths_checked && !strict {
         warnings.push(
             "changed paths were not supplied (--diff or --changed-files): protected-path edits were not checked"
                 .into(),
@@ -688,11 +728,16 @@ fn decide_inner(
         .iter()
         .filter(|e| e.integrity != Integrity::Signed)
         .collect();
-    if policy.policy.policy.require_signed_evidence {
+    if policy.policy.policy.require_signed_evidence || strict {
+        let who = if policy.policy.policy.require_signed_evidence {
+            "the policy"
+        } else {
+            "strict acceptance"
+        };
         if opts.evidence.len() != reports.len() {
             evidence_violated = true;
             reasons.push(format!(
-                "the policy requires signed evidence but the integrity of {} of {} report(s) was not established",
+                "{who} requires signed evidence but the integrity of {} of {} report(s) was not established",
                 reports.len().saturating_sub(opts.evidence.len()),
                 reports.len()
             ));
@@ -700,7 +745,7 @@ fn decide_inner(
         for e in &unsigned {
             evidence_violated = true;
             reasons.push(format!(
-                "the policy requires signed evidence but {} is {}{}",
+                "{who} requires signed evidence but {} is {}{}",
                 e.path,
                 e.integrity.label(),
                 e.note
@@ -728,6 +773,13 @@ fn decide_inner(
             }
         }
     }
+    let unbound = if strict {
+        unbound_reports(reports, opts.repo_root.as_deref())
+    } else {
+        Vec::new()
+    };
+    let any_unbound = !unbound.is_empty();
+    reasons.extend(unbound);
     for r in &rules {
         if r.outcome != RuleOutcome::Satisfied {
             for why in &r.reasons {
@@ -739,8 +791,9 @@ fn decide_inner(
     let any_violated = protection.outcome == RuleOutcome::Violated
         || evidence_violated
         || rules.iter().any(|r| r.outcome == RuleOutcome::Violated);
-    let any_unresolved =
-        reports.is_empty() || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
+    let any_unresolved = reports.is_empty()
+        || any_unbound
+        || rules.iter().any(|r| r.outcome == RuleOutcome::Unresolved);
     let outcome = if any_violated {
         Outcome::Block
     } else if any_unresolved {
@@ -779,8 +832,41 @@ fn decide_inner(
     Ok(d)
 }
 
+/// Why each imported AegisQ report about code is not shown to be about the
+/// commit checked out at `repo`; empty when every one is. AegisQ does not
+/// record the commit it scanned, so the importer is told (`--commit`).
+fn unbound_reports(reports: &[AcceptanceReport], repo: Option<&Path>) -> Vec<String> {
+    let about_code = |r: &&AcceptanceReport| {
+        r.sources
+            .iter()
+            .any(|s| super::import::aegisq::is_about_code(&s.kind))
+    };
+    let head = repo.and_then(|r| crate::git::resolve_commit(r, "HEAD").ok());
+    reports
+        .iter()
+        .filter(about_code)
+        .filter_map(|r| {
+            let name = &r.subject.name;
+            let Some(c) = r.subject.version.as_deref().filter(|v| is_commit_id(v)) else {
+                return Some(format!(
+                    "strict acceptance: the AegisQ report about {name} does not say which commit was scanned (import it with --commit)"
+                ));
+            };
+            match &head {
+                Some(h) if h.eq_ignore_ascii_case(c) => None,
+                Some(h) => Some(format!(
+                    "strict acceptance: the AegisQ report about {name} is for commit {c}, but the gated repository is at {h}"
+                )),
+                None => Some(format!(
+                    "strict acceptance: the AegisQ report about {name} is for commit {c}, but there is no gated repository to compare it with"
+                )),
+            }
+        })
+        .collect()
+}
+
 /// Whether `s` has the form of a full git object id (SHA-1 or SHA-256).
-fn is_commit_id(s: &str) -> bool {
+pub(crate) fn is_commit_id(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -1103,8 +1189,9 @@ pub fn render_decision(d: &Decision) -> String {
         ));
     }
     s.push_str(&format!(
-        "  protection: {:?}{}\n",
+        "  protection: {:?}{}{}\n",
         d.protection.outcome,
+        if d.protection.strict { " (strict)" } else { "" },
         d.protection
             .approved_by
             .as_deref()

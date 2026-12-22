@@ -242,6 +242,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "strict": {
+          "description": "The decision was strict: asked for by the policy or by the pipeline\n(`gate --strict`). Absent when it was not (schema 1.1.0).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -453,6 +457,6 @@
   ],
   "title": "Decision",
   "type": "object",
-  "x-codeproof-version": "1.0.0",
+  "x-codeproof-version": "1.1.0",
   "x-codeproof-version-field": "schema_version"
 }

@@ -57,14 +57,18 @@ impl Multiplicity {
     }
 }
 
-/// The policy format version this release reads and writes.
-pub const POLICY_SCHEMA_VERSION: &str = "1";
+/// The newest policy format version this release reads. Version 2
+/// (1.0.0-rc.3) adds `strict`; a version 1 policy means what it always did.
+pub const POLICY_SCHEMA_VERSION: &str = "2";
+/// Every policy format version this release reads.
+pub const POLICY_SCHEMA_VERSIONS: [&str; 2] = ["1", POLICY_SCHEMA_VERSION];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyMeta {
-    /// The policy format's version (0.35). Absent means 1; any other major
-    /// version is refused by name rather than read with a guessed meaning.
+    /// The policy format's version (0.35): 1 or 2, and 2 when `strict` is
+    /// set. Absent means 1; any other major version is refused by name
+    /// rather than read with a guessed meaning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_version: Option<String>,
     pub name: String,
@@ -89,6 +93,14 @@ pub struct PolicyMeta {
     /// is given with `--evidence-key`; anything else blocks.
     #[serde(default)]
     pub require_signed_evidence: bool,
+    /// Strict acceptance (1.0.0-rc.3, format version 2). What is otherwise
+    /// a warning blocks: a policy digest that was not pinned, changed paths
+    /// that were not supplied, and evidence not signed by the evidence key.
+    /// Version 1 approvals are refused, and an AegisQ report about code
+    /// that does not name the gated commit is unresolved. `gate --strict`
+    /// asks for the same; neither can switch the other off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict: bool,
     /// Correction across every statistical threshold comparison in one
     /// decision (`none`, `holm` or `by`).
     #[serde(default)]
@@ -103,6 +115,14 @@ pub struct PolicyMeta {
     /// switch the base's correction off. `None`: every rule counts.
     #[serde(skip)]
     pub correcting_rules: Option<std::collections::BTreeSet<String>>,
+}
+
+impl PolicyMeta {
+    fn states_version_2(&self) -> bool {
+        self.schema_version
+            .as_deref()
+            .is_some_and(|v| v.trim().split('.').next() == Some("2"))
+    }
 }
 
 fn default_version() -> String {
@@ -268,11 +288,17 @@ impl Policy {
     fn validate(&self) -> Result<()> {
         if let Some(v) = &self.policy.schema_version {
             let major = v.trim().split('.').next().unwrap_or_default();
-            if major != POLICY_SCHEMA_VERSION {
+            if !POLICY_SCHEMA_VERSIONS.contains(&major) {
                 anyhow::bail!(
-                    "[policy].schema_version {v:?} is not supported: this CodeProof reads policy schema version {POLICY_SCHEMA_VERSION}"
+                    "[policy].schema_version {v:?} is not supported: this CodeProof reads policy schema versions {}",
+                    POLICY_SCHEMA_VERSIONS.join(" and ")
                 );
             }
+        }
+        if self.policy.strict && !self.policy.states_version_2() {
+            anyhow::bail!(
+                "[policy].strict needs `schema_version = \"2\"`, so that a CodeProof too old to know the setting refuses the policy"
+            );
         }
         if self.policy.name.trim().is_empty() {
             anyhow::bail!("[policy].name must not be empty");

@@ -90,6 +90,12 @@ pub struct GateArgs {
     /// whose bytes differ blocks. Also read from CODEPROOF_POLICY_DIGEST.
     #[arg(long, env = "CODEPROOF_POLICY_DIGEST")]
     pub policy_digest: Option<String>,
+    /// Block, rather than warn, without a pinned policy digest, the changed
+    /// paths, or evidence signed by --evidence-key; `strict = true` in the
+    /// policy asks for the same. An AegisQ report must also name the gated
+    /// commit (`import aegisq --commit`)
+    #[arg(long)]
+    pub strict: bool,
     /// Repository of the change under evaluation (for --diff)
     #[arg(long, default_value = ".")]
     pub repo: PathBuf,
@@ -108,8 +114,8 @@ pub struct GateArgs {
     /// Public key each report's signature is checked against: a report's
     /// seal (or a verification report's proof_hash) signed by it is graded
     /// signed; one signed by another key, or unsigned, is graded sealed. Only
-    /// a policy with require_signed_evidence makes a signature by this key
-    /// mandatory
+    /// --strict, or a policy with strict or require_signed_evidence, makes a
+    /// signature by this key mandatory
     #[arg(long)]
     pub evidence_key: Option<PathBuf>,
     /// Sign the decision record with this Ed25519 private key
@@ -542,6 +548,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             approver_key: a.approver_key.clone(),
             repo_root: Some(repo_top.clone()),
             evidence,
+            strict: a.strict,
         },
     )?;
     if !layer_refs.is_empty() {
@@ -1677,6 +1684,11 @@ pub struct AegisqArgs {
     /// Treat syntax fallbacks in the scan as partial coverage
     #[arg(long)]
     pub strict: bool,
+    /// Full id of the commit that was scanned (`git rev-parse HEAD`), which
+    /// AegisQ does not record: the gate then refuses the report for another
+    /// commit. For a scan, policy check or diff
+    #[arg(long)]
+    pub commit: Option<String>,
     /// Write the acceptance report here (default: stdout)
     #[arg(long, short)]
     pub output: Option<PathBuf>,
@@ -1744,6 +1756,7 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
             per_finding: a.per_finding,
             max_age_days: a.max_age_days,
             strict: a.strict,
+            commit: a.commit,
         },
     )?;
     let code = finish(&report, a.output.as_deref())?;

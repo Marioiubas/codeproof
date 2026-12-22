@@ -504,7 +504,7 @@ fn a_schema_rejects_an_artifact_that_breaks_its_contract() {
     pol["rules"][0]["min_level"] = "certain".into();
     assert!(!validator("policy").is_valid(&pol));
     let mut pol = instance(&f.join("policy.toml"));
-    pol["policy"]["schema_version"] = "2".into();
+    pol["policy"]["schema_version"] = "3".into();
     assert!(!validator("policy").is_valid(&pol));
 
     for (file, name) in [
@@ -1019,7 +1019,7 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
         let p = write_tmp(&t, file, &j.to_string());
         evidence::load_any_report(&p).unwrap();
     }
-    for v in ["2.0.0", "0.1.0", "1.0.1"] {
+    for v in ["2.0.0", "0.1.0", "1.1.1"] {
         let mut j = read_json(&f.join("decision.json"));
         j["schema_version"] = v.into();
         let e = serde_json::from_value::<gate::Decision>(j.clone())
@@ -1039,15 +1039,15 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
     let a: gate::Approval = serde_json::from_value(a).unwrap();
     assert!(a.signed_message().unwrap_err().contains("version 3"));
 
-    // TOML: policy and pack manifest schema_version 2.
+    // TOML: policy and pack manifest: the first version not read.
     let pol = std::fs::read_to_string(f.join("policy.toml"))
         .unwrap()
         .replace(
             "version = \"1.0.0\"",
-            "version = \"1.0.0\"\nschema_version = \"2\"",
+            "version = \"1.0.0\"\nschema_version = \"3\"",
         );
     let e = err_of(policy::Policy::parse(&pol));
-    assert!(e.contains("\"2\"") && e.contains("not supported"), "{e}");
+    assert!(e.contains("\"3\"") && e.contains("not supported"), "{e}");
     let man = std::fs::read_to_string(f.join("pack-manifest.toml"))
         .unwrap()
         .replace(

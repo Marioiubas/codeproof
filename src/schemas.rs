@@ -186,7 +186,30 @@ fn tighten(a: &Artifact, v: &mut Value) {
         "verification-report" | "acceptance-report" | "decision" => {
             field.insert("pattern".into(), version_pattern(a.current_version).into());
         }
-        "policy" | "pack-manifest" => {
+        "policy" => {
+            let versions = crate::accept::policy::POLICY_SCHEMA_VERSIONS.join("|");
+            field.insert(
+                "pattern".into(),
+                format!("^\\s*({versions})(\\.[0-9]+)*\\s*$").into(),
+            );
+            // `strict` is a version 2 setting.
+            let meta = at(v, "/$defs/PolicyMeta");
+            meta.insert(
+                "if".into(),
+                serde_json::json!({
+                    "properties": {"strict": {"const": true}},
+                    "required": ["strict"],
+                }),
+            );
+            meta.insert(
+                "then".into(),
+                serde_json::json!({
+                    "properties": {"schema_version": {"type": "string", "pattern": "^\\s*2(\\.[0-9]+)*\\s*$"}},
+                    "required": ["schema_version"],
+                }),
+            );
+        }
+        "pack-manifest" => {
             field.insert(
                 "pattern".into(),
                 format!("^\\s*{}(\\.[0-9]+)*\\s*$", a.current_version).into(),
