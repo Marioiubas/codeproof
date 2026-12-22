@@ -153,6 +153,12 @@ jobs:
             exit "$code"
           fi
 
+      - name: Show the failing tests of the self-verify run
+        # The report on the terminal gives only the exit code of `cargo test`.
+        if: failure()
+        run: |
+          $(command -v python3 || command -v python) -c 'import json; t=json.load(open(".codeproof/report.json", encoding="utf-8")).get("test_run") or {}; print(ascii(t.get("stdout_tail", "")).replace("\\n", "\n"))' || true
+
       - name: Show SARIF results on failure
         if: failure()
         # Windows runners have `python`, not `python3`.
