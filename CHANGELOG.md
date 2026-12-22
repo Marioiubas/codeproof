@@ -25,7 +25,7 @@ These are stricter than rc.4 and can change a verdict:
 - **AegisQ findings with an unknown status or priority** make the inventory partial.
 - **A signed file must use the current names of the format**: `confirmed`, the old name of an evidence level, no longer verifies there. Structs written as lists and repeated fields are refused.
 - **Brokered runs** read the coverage report and results files that were written in the copy they ran on, not ones that were in the repository before. A broker's answer that contradicts itself is refused.
-- **The GitHub Action** stops on an unknown `fail-on`. **The Buildkite plugin** compares with the merge base and stops when there is none.
+- **The GitHub Action** stops on an unknown `fail-on`. It works on macOS runners again when there is no base commit, and in `verify` mode without `mutate`; before, macOS's bash 3.2 stopped the step with an error. **The Buildkite plugin** compares with the merge base and stops when there is none.
 - **Verification report format 0.8.2:** a recorded test result may say its package, suites, line and count. Older reports are read as before; an older CodeProof refuses a newer report, by version.
 
 ### Added

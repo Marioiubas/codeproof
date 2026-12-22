@@ -207,6 +207,12 @@ CP012: ten in cobra and one in flask. Each was read: the tests check what the
 production code did, in a subtest's function or in a handler it calls, so the
 findings were false alarms. None is new.
 
+CI found one more, which the audit and the review had missed: the GitHub Action's
+main step stopped with an error under macOS's bash 3.2 when there was no base
+commit, and in `verify` mode without `mutate`. The job failed; nothing passed
+wrongly. rc.4 has the defect too. It is fixed, and was reproduced and
+checked again with bash 3.2.57.
+
 The project's own test of the interrupted runs had a fault that this work
 brought to light: started from a background job, which ignores the signals, it
 passed without interrupting anything. It now requires the process to have died

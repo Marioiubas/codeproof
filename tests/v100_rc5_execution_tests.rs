@@ -1144,6 +1144,17 @@ fn an_action_step_reports_its_own_result() {
         let (code, _) = finish(c);
         (code, std::fs::read_to_string(temp.join("out")).unwrap())
     };
+    // Without a base there is no `--diff`. To bash 3.2, which macOS has, an
+    // empty array is an unset variable: only its guarded form works there.
+    let text = action_step("Run CodeProof");
+    for (at, _) in text.match_indices("[@]}\"") {
+        let array = &text[..at];
+        assert!(
+            array[..array.rfind('"').unwrap()].ends_with("[@]+"),
+            "an unguarded array: {}",
+            array.lines().last().unwrap()
+        );
+    }
     let (_, out) = step("one", "fail", "none");
     assert!(out.contains("verdict=PASS"), "{out}");
     assert!(sarif.exists());
