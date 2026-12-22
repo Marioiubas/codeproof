@@ -147,6 +147,11 @@ The reviewers' reproductions were re-run against the corrected build.
 - NUnit was not recognised through a global `using`. A comment in a numpy
   import hid the names after it. A link to an ignored file was not reported.
 
+The corpus check then found one more, which rc.1 had too: CP009 reported
+`assert(false)` in a callback that must not run, and values read from an import
+after one of its properties was set. Both are fixed, and CP009 false positives
+in the accuracy suite fell from 28 to 16.
+
 ## Known limitations
 
 - **A6.** A decision does not record which run a report describes. A passing

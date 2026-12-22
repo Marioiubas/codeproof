@@ -225,7 +225,7 @@ pub(super) fn analyze_python_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if super::assertion::is_tautological(super::assertion::Family::Python, rec.text) {
+                if super::assertion::is_constant(super::assertion::Family::Python, rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;

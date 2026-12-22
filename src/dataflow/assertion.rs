@@ -58,6 +58,26 @@ pub fn is_tautological(family: Family, text: &str) -> bool {
     parse(family, text).is_some_and(|c| check_always_passes(family, &c))
 }
 
+/// True when the assertion in `text` is about `true` or `false` alone: a
+/// tautology, or `assert(false)`, which marks a line that must not be
+/// reached and checks that well.
+pub fn is_constant(family: Family, text: &str) -> bool {
+    if is_tautological(family, text) {
+        return true;
+    }
+    if text.len() > MAX_ASSERTION_LEN {
+        return false;
+    }
+    match parse(family, text) {
+        Some(Check::Truthy(a)) => truth(family, &a) == Some(false),
+        Some(Check::Falsy(a)) => truth(family, &a) == Some(true),
+        Some(Check::Equal(a, b)) => {
+            matches!((literal_bool(&a), literal_bool(&b)), (Some(a), Some(b)) if a != b)
+        }
+        _ => false,
+    }
+}
+
 /// Longest assertion text the model reads.
 const MAX_ASSERTION_LEN: usize = 4096;
 

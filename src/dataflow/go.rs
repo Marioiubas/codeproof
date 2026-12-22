@@ -106,7 +106,7 @@ pub(super) fn analyze_go_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if is_tautological_go_text(&state.names.canonical_assert_text(rec.text)) {
+                if is_constant_go_text(&state.names.canonical_assert_text(rec.text)) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -413,8 +413,8 @@ pub(super) fn record_go_call_assertion<'a>(
     });
 }
 
-pub(super) fn is_tautological_go_text(text: &str) -> bool {
-    super::assertion::is_tautological(super::assertion::Family::Go, text)
+pub(super) fn is_constant_go_text(text: &str) -> bool {
+    super::assertion::is_constant(super::assertion::Family::Go, text)
 }
 
 /// The origin of a Go expression. Iterative over operators, brackets,

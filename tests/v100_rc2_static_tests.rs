@@ -844,3 +844,40 @@ fn review_a_link_to_a_file_the_scan_leaves_out_is_reported() {
     assert_eq!(incomplete.len(), 1, "{incomplete:?}");
     assert!(incomplete[0].ends_with("test_unread.py"), "{incomplete:?}");
 }
+
+// @req(CP-70)
+#[test]
+fn review_a_line_that_must_not_be_reached_is_not_disconnected() {
+    let cp009 = |path: &str, lang: Language, src: &str| {
+        let a = analyze_source(path, lang, src).unwrap();
+        count(&a, FindingKind::DisconnectedAssertion)
+    };
+    let js = |body: &str| format!("import app from '../src/app';\nit('a', () => {{ {body} }});\n");
+    for (body, want) in [
+        (
+            "app.on(() => { assert(false); }); expect(app.run()).toBe(1);",
+            0,
+        ),
+        ("assert(0); expect(app.run()).toBe(1);", 0),
+        ("app.run(); expect(true).toBe(false);", 0),
+        // Changing one property does not make the import a local value.
+        ("app.proto.foo = () => 1; expect(app().foo()).toBe(1);", 0),
+        ("const x = 1; app.run(); expect(x).toBe(1);", 1),
+        ("app.run(); expect(1 + 1).toBe(2);", 1),
+    ] {
+        let src = js(body);
+        assert_eq!(
+            cp009("tests/a.test.ts", Language::TypeScript, &src),
+            want,
+            "{src}"
+        );
+    }
+    let py = "from src.app import run\n\ndef test_a():\n    try:\n        run()\n        assert False\n    except ValueError as e:\n        assert e.code == 1\n";
+    assert_eq!(cp009("tests/test_a.py", Language::Python, py), 0);
+    let py = py.replace("assert False", "x = 1\n        assert x == 1");
+    assert_eq!(
+        cp009("tests/test_a.py", Language::Python, &py),
+        1,
+        "control"
+    );
+}

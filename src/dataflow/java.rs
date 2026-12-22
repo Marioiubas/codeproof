@@ -420,7 +420,7 @@ pub(super) fn analyze_java_test_body<'a>(
     for rec in &state.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if is_tautological_java_text(rec.text) {
+                if is_constant_java_text(rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;
@@ -611,8 +611,8 @@ pub(super) fn is_java_assertion_name(name: &str) -> bool {
     )
 }
 
-pub(super) fn is_tautological_java_text(text: &str) -> bool {
-    super::assertion::is_tautological(super::assertion::Family::Java, text)
+pub(super) fn is_constant_java_text(text: &str) -> bool {
+    super::assertion::is_constant(super::assertion::Family::Java, text)
 }
 
 /// The origin of a Java expression. Iterative over operators, brackets,

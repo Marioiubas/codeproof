@@ -282,7 +282,7 @@ fn report_flow(
     for rec in &flow.assertions {
         match rec.origin {
             ValueOrigin::LocalPure => {
-                if assertion::is_tautological(family, rec.text) {
+                if assertion::is_constant(family, rec.text) {
                     continue;
                 }
                 emitted_disconnected = true;

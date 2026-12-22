@@ -19,6 +19,7 @@ These are stricter than rc.1 and can change a verdict:
 - **`fleet report` counts a repository as inconclusive** when a PASS sits beside a report that could not be read, and names the file.
 - **An AegisQ run with incomplete coverage is inconclusive** (#48): when its `coverage` record says anything but complete, or lists coverage failures. Paths excluded on purpose are listed as not analysed. A document without the record passes as before, with a limitation saying so.
 - **`eval dataset`:** items too short for the overlap check make contamination inconclusive when they could carry the share above `--max-overlap`.
+- **CP009 no longer reports a line that must not be reached** (`assert(false)`, `assert False`, `expect(true).toBe(false)`), nor an import after one of its properties was set. Both were false positives in rc.1 too; analysing `test/` directories showed them on express.
 - **JavaScript and TypeScript files in a `test/` directory** are test code, except below `src`, `app`, `pages`, `lib`, `components`, `routes` or `views`.
 
 ### Added
@@ -37,14 +38,14 @@ These are stricter than rc.1 and can change a verdict:
 - **Medium:** a repository's `rust-toolchain.toml` could choose the `rustc` that ran (E2); moved submodules under protected paths (A5); remediation by leaving a report out (A6); Kani `should_panic` and multi-run Dafny logs read as proven (A7, A8); tool calls dropped from OpenTelemetry traces (A9); multiplicity skipped under `require_all_checks_pass` (A10); unanalysed files in workspaces (O2); `fleet` (O3); raw names in `compare`, `mutate` and workspace output (O4); `compare` (O5); constant skips (S6); tests lost to syntax errors (S7); linked tests (S8); unrecognised assertion libraries (S9); `test/` helpers (S10); always-true comparisons (S11).
 - **Low:** key ids depended on the PEM file's line endings, so a copy escaped revocation (A12); an added source line that looks like a diff header (S12); edited reports in `render`, and a sticky comment that anyone could have written (O6); documentation (O7).
 
-Accuracy suite: TP 689 → 690, FN 358 → 357, FP 154 (unchanged), TN 869 → 871. Two CP003 false positives on Python became true negatives. Two always-skipped tests that rc.1 missed are now reported, as CP003 rather than the expected CP002, so they count as wrong-rule detections. The regression and dev suites are unchanged.
+Accuracy suite: TP 689 → 690, FN 358 → 357, FP 154 → 142, TN 869 → 873. CP009 false positives fell from 28 to 16. Two always-skipped tests that rc.1 missed are now reported, as CP003 rather than the expected CP002, so they count as wrong-rule detections. The regression and dev suites are unchanged.
 
 ### Fixed (review of this release)
 Two independent reviewers attacked the fixes above before release and found 24 more defects, six of them high. Some were the audited defect in another form, others were valid work that a fix now refused. None of these fixes had been released. All 24 are corrected; [docs/AUDIT_1.0_RC2.md](docs/AUDIT_1.0_RC2.md#review-of-the-fixes) lists them.
 - **High:** an approval covered a submodule with uncommitted edits; a failing report could still be left out of a remediation by giving a passing one twice; assertions whose failure is stored or handed to a callback, Playwright `setup` projects, and Rust tests with `#[cfg(..)] return;` were reported as CP003.
 - **Medium and low:** other spellings of a PEM key; submodules of another owner, with build output, removed, replaced or not checked out; honest remediations; a layer standing in for its base's correction; noise in `compare`, `fleet report`, `doctor` and `--diff`; `t.skip()` under node:test, tape, tap and AVA; `@Test` in comments; routes named `test`; mock expectations that allow no call.
 
-Test suite growth: 731 to 853 tests (+16.7%) in 64 binaries, almost all of it regression tests for the two audits and their reviews.
+Test suite growth: 731 to 854 tests (+16.8%) in 64 binaries, almost all of it regression tests for the two audits and their reviews.
 
 ### Known limitations (documented, not fixed)
 - An approval does not cover a protected file's executable bit (A14). A decision does not record which run a report describes, so `remediation` cannot tell a passing report of another run from a repeated one. The limits of the static checks are listed in [docs/AUDIT_1.0_RC2.md](docs/AUDIT_1.0_RC2.md#known-limitations).
