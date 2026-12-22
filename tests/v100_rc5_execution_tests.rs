@@ -111,11 +111,8 @@ fn lcov(hit: usize) -> String {
     format!("SF:src/calc.py\n{lines}end_of_record\n")
 }
 
-const COPY: &str = if cfg!(windows) {
-    "copy made.info lcov.info"
-} else {
-    "cp made.info lcov.info"
-};
+// Commands run in `sh`, on Windows in the one that Git brings.
+const COPY: &str = "cp made.info lcov.info";
 
 /// How many lines of `src/calc.py` the coverage used for the verdict has.
 fn executed(r: &Repo, more: &[&str]) -> (i32, Option<usize>) {
@@ -182,12 +179,7 @@ fn only_coverage_the_command_wrote_is_used() {
 // @req(CP-73)
 #[test]
 fn a_coverage_command_that_wants_the_old_report_says_so() {
-    let look = if cfg!(windows) {
-        "type lcov.info"
-    } else {
-        "cat lcov.info"
-    };
-    let r = coverage_repo(look, "");
+    let r = coverage_repo("cat lcov.info", "");
     r.write("lcov.info", &lcov(10));
     r.commit();
     let (code, out) = r.run(&["verify", ".", "--collect-coverage"]);
