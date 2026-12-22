@@ -85,7 +85,7 @@ const APP: &str = "def add(a, b):\n    return a + b\n";
 // E1. A filter driver runs under no name, in no submodule.
 // ---------------------------------------------------------------------
 
-// @req(CP-70)
+// Linux only (not tried with the git that macOS ships), so not mapped to CP-70: a mapped test must run on every CI platform.
 #[cfg(target_os = "linux")]
 #[test]
 fn e1_a_filter_driver_with_a_name_that_is_not_utf8_cannot_run() {

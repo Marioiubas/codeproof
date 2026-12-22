@@ -581,7 +581,8 @@ fn a9_a_forbidden_call_outside_the_root_span_is_not_lost() {
 // A1. A protected path that is not UTF-8 cannot be approved by a lossy name.
 // ---------------------------------------------------------------------
 
-// @req(CP-70)
+// Linux only (macOS refuses to create a file name that is not UTF-8), so not
+// mapped to CP-70: a mapped test must run on every CI platform.
 #[cfg(target_os = "linux")]
 #[test]
 fn a1_a_protected_path_that_is_not_utf8_is_refused() {
