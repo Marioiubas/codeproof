@@ -154,6 +154,7 @@ pub(crate) fn count_assertions(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(node, source, family, h);
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
         match is_assertion(n) {
@@ -170,7 +171,7 @@ pub(crate) fn count_assertions(
                         source,
                     ));
                 } else {
-                    count += 1;
+                    count += inert.credit(n, 1);
                 }
                 continue;
             }
@@ -179,7 +180,7 @@ pub(crate) fn count_assertions(
         if let Some(callee) = call_name(n)
             && h.is_asserting_call(&callee)
         {
-            count += 1;
+            count += inert.credit(n, 1);
             continue;
         }
         let mut w = n.walk();

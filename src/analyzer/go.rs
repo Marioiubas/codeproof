@@ -345,8 +345,10 @@ fn count_go_assertions(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Go, h);
     preorder(body, |node, _| {
-        count += go_assertions_at(node, source, file, fn_name, h, names, out);
+        let here = go_assertions_at(node, source, file, fn_name, h, names, out);
+        count += inert.credit(node, here);
         Visit::Descend
     });
     count

@@ -2,6 +2,7 @@ pub mod common;
 pub mod csharp;
 pub mod decl;
 pub mod go;
+pub(crate) mod inert;
 pub mod java;
 pub mod js_ts;
 pub mod kotlin;
@@ -398,15 +399,37 @@ pub struct UnreadableFile {
     pub reason: String,
 }
 
-/// Reads a source file for analysis. Bytes that are not valid UTF-8 (a
-/// Latin-1 comment, say) are decoded lossily, so the file is still
-/// analysed rather than skipped.
+/// Reads a source file for analysis. UTF-16 is decoded by its byte-order
+/// mark, as compilers do; other bytes that are not valid UTF-8 (a Latin-1
+/// comment, say) are decoded lossily, so the file is still analysed rather
+/// than skipped.
+///
+/// A file still holding NUL characters is an error: it is not the text a
+/// parser would be reading (UTF-16 with no mark, a binary file), and an
+/// empty analysis of it would look like a clean one.
 pub fn read_source_lossy(path: &Path) -> std::io::Result<String> {
     let bytes = crate::paths::read(path)?;
-    Ok(match String::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    })
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        utf16(rest, u16::from_le_bytes)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        utf16(rest, u16::from_be_bytes)
+    } else {
+        match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        }
+    };
+    if text.contains('\0') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "it holds NUL characters, so it is not source text in UTF-8, or in UTF-16 with a byte-order mark",
+        ));
+    }
+    Ok(text)
 }
 
 /// [`collect_source_files`], also returning the supported files that could
@@ -420,41 +443,39 @@ pub fn collect_source_files_reporting(
     let mut files = Vec::new();
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
+    // `.gitignore` keeps build output out of a scan, but only git's own
+    // patterns count (an `.ignore` file is a search tool's setting), and a
+    // tracked file is part of the project whatever pattern matches it.
     let walker = WalkBuilder::new(root)
         .hidden(false)
+        .ignore(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
         .build();
+    let walked = walker.filter_map(|entry| entry.ok().map(|e| e.into_path()));
+    let tracked = crate::git::tracked_but_ignored(root)
+        .into_iter()
+        .map(|rel| root.join(rel));
+    let mut seen = std::collections::HashSet::new();
 
-    for entry in walker {
+    for path in walked.chain(tracked) {
         crate::deadline::check()?;
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = entry.path();
-        // Symlinks are never followed: a link could point outside the
-        // repository (its target would be read and reported) or loop.
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
-        }
-        // A file reached through a linked directory is outside the tree too.
-        match fs::canonicalize(path) {
-            Ok(c) if c.starts_with(&canonical_root) => {}
-            _ => continue,
+        };
+        if meta.is_dir() || !seen.insert(path.clone()) {
+            continue;
         }
         let rel = path
             .strip_prefix(root)
-            .unwrap_or(path)
+            .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-
         if excludes.is_match(&rel) {
             continue;
         }
-
-        let Some(language) = Language::from_path(path) else {
+        let Some(language) = Language::from_path(&path) else {
             continue;
         };
         // The go tool ignores `testdata/` directories: Go files there are
@@ -462,8 +483,38 @@ pub fn collect_source_files_reporting(
         if language == Language::Go && rel.split('/').any(|seg| seg == "testdata") {
             continue;
         }
+        let target = fs::canonicalize(&path).ok();
+        // A file reached through a linked directory is outside the tree.
+        let inside = target
+            .as_ref()
+            .is_some_and(|c| c.starts_with(&canonical_root));
+        // Symlinks are never followed: a link could point outside the
+        // repository (its target would be read and reported) or loop. One
+        // to another source file of the tree loses nothing, since that file
+        // is scanned itself; any other is source this scan did not read.
+        if meta.file_type().is_symlink() {
+            let scanned_itself = inside
+                && target
+                    .as_ref()
+                    .is_some_and(|c| c.is_dir() || Language::from_path(c).is_some());
+            // Emacs marks a file being edited with a dangling `.#name` link.
+            let editor_lock = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".#"));
+            if !scanned_itself && !editor_lock {
+                unreadable.push(UnreadableFile {
+                    rel_path: rel,
+                    language,
+                    reason: "it is a symbolic link to something that is not a source file of this tree, and links are not followed".to_string(),
+                });
+            }
+            continue;
+        }
+        if !meta.is_file() || !inside {
+            continue;
+        }
 
-        let source = match read_source_lossy(path) {
+        let source = match read_source_lossy(&path) {
             Ok(s) => s,
             Err(e) => {
                 unreadable.push(UnreadableFile {
@@ -476,7 +527,7 @@ pub fn collect_source_files_reporting(
         };
 
         files.push(ScannedFile {
-            abs_path: path.to_path_buf(),
+            abs_path: path,
             rel_path: rel,
             language,
             source,

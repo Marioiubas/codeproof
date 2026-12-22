@@ -416,6 +416,7 @@ fn count_test_assertions_and_tautologies(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Rust, h);
     // Whether the node is in the body of a branch (a `match` arm, the block
     // of an `if` or its `else`, the `else` block of a `let ... else`): a
     // `panic!` there fails the test when its check does not hold, and is
@@ -446,10 +447,9 @@ fn count_test_assertions_and_tautologies(
             && (node.kind() == "match_arm"
                 || ctx.branched
                 || ctx.bodies.contains(&Some(node.id())));
-        count += assertions_at(node, source, file, fn_name, h, out);
-        if here && is_failing_macro(node, source) {
-            count += 1;
-        }
+        let own = assertions_at(node, source, file, fn_name, h, out)
+            + usize::from(here && is_failing_macro(node, source));
+        count += inert.credit(node, own);
         let field = |f: &str| node.child_by_field_name(f).map(|c| c.id());
         let bodies = match node.kind() {
             "if_expression" => [field("consequence"), field("alternative")],

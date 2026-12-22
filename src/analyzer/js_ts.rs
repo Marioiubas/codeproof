@@ -482,10 +482,11 @@ fn count_js_assertions<'t>(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(callback, source, Family::JavaScript, &ctx.helpers);
     preorder(node, |n, _| {
         let (here, inside) =
             js_assertions_at(n, callback, source, file, test_name, ctx, builders, out);
-        count += here;
+        count += inert.credit(n, here);
         if inside { Visit::Descend } else { Visit::Skip }
     });
     count

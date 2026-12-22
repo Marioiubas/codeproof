@@ -211,9 +211,10 @@ fn count_python_assertions(
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
+    let inert = super::inert::Inert::of(body, source, Family::Python, h);
     preorder(body, |node, _| {
         let (here, inside) = python_assertions_at(node, source, file, fn_name, h, out);
-        count += here;
+        count += inert.credit(node, here);
         if inside { Visit::Descend } else { Visit::Skip }
     });
     count

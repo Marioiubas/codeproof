@@ -208,6 +208,36 @@ fn dirty_submodules_at(root: &Path, depth: usize) -> Result<Vec<String>> {
     Ok(dirty)
 }
 
+/// The files under `root` that git tracks although an ignore pattern matches
+/// them, relative to `root`; empty when `root` is not in a repository.
+///
+/// An ignore pattern says what git should not start tracking, never that a
+/// committed file is not part of the project: a walk that honours
+/// `.gitignore` must add these back, or a one-line commit hides any source.
+pub fn tracked_but_ignored(root: &Path) -> Vec<PathBuf> {
+    let Ok(out) = hardened_git(root)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    out.stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .filter_map(exact_os_string)
+        .map(PathBuf::from)
+        .collect()
+}
+
 fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
     // A broken `.git` in the submodule must not make git walk up and answer
     // for the superproject instead.
