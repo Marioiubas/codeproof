@@ -289,13 +289,13 @@ impl Policy {
     }
 
     fn validate(&self) -> Result<()> {
-        if let Some(v) = &self.policy.schema_version {
-            if !major_version(v).is_some_and(|m| POLICY_SCHEMA_VERSIONS.contains(&m)) {
-                anyhow::bail!(
-                    "[policy].schema_version {v:?} is not supported: this CodeProof reads policy schema versions {}",
-                    POLICY_SCHEMA_VERSIONS.join(" and ")
-                );
-            }
+        if let Some(v) = &self.policy.schema_version
+            && !major_version(v).is_some_and(|m| POLICY_SCHEMA_VERSIONS.contains(&m))
+        {
+            anyhow::bail!(
+                "[policy].schema_version {v:?} is not supported: this CodeProof reads policy schema versions {}",
+                POLICY_SCHEMA_VERSIONS.join(" and ")
+            );
         }
         let stated = self.policy.schema_version.as_deref();
         if self.policy.strict && stated.and_then(major_version) != Some(POLICY_SCHEMA_VERSION) {
