@@ -12,6 +12,7 @@ use codeproof::accept::intelos::{self, ExportOptions};
 use codeproof::accept::policy::Policy;
 use codeproof::accept::{fleet, keys, policy_layers, translog};
 use codeproof::api::{self, ApiConfig};
+use codeproof::output::write_file;
 use codeproof::paths::PathExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -103,7 +104,9 @@ pub struct GateArgs {
     /// Base ref of the change; changed files are checked against [protect]
     #[arg(long, conflicts_with = "changed_files")]
     pub diff: Option<String>,
-    /// File listing changed repository paths, one per line
+    /// File listing changed repository paths, one per line or separated by
+    /// NUL: write it with `git diff --name-only --no-renames -z BASE`, since
+    /// without `--no-renames` git leaves out the old name of a renamed file
     #[arg(long)]
     pub changed_files: Option<PathBuf>,
     /// Signed approval for protected-path changes (from `codeproof approve`)
@@ -309,16 +312,9 @@ pub struct ApiArgs {
 
 fn write_or_print(content: &str, output: Option<&Path>) -> Result<()> {
     match output {
-        Some(p) => {
-            if let Some(parent) = p.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(p, content).with_context(|| format!("Failed to write {}", p.display()))
-        }
+        Some(p) => write_file(p, content),
         None => {
-            print!("{content}");
+            print!("{}", crate::term::for_stdout(content));
             Ok(())
         }
     }
@@ -330,38 +326,18 @@ pub fn run_evidence(a: EvidenceArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The policy file's path inside `repo` (`None` when it lies outside), so
-/// that changing it counts as a protected change.
-///
-/// A symbolic link inside the repository is refused: the gate would read
-/// and protect the link's target while the change only replaces the link
-/// (1.0.0-rc.2 audit).
-fn policy_repo_path(repo: &Path, policy: &Path) -> Result<Option<String>> {
-    let (Ok(repo), Ok(file)) = (repo.canonical(), policy.canonical()) else {
-        return Ok(None);
-    };
-    let absolute = std::path::absolute(policy)?;
-    let mut walked = PathBuf::new();
-    for part in absolute.components() {
-        walked.push(part);
-        let is_link = fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link
-            && walked
-                .parent()
-                .and_then(|p| p.canonical().ok())
-                .is_some_and(|p| p.starts_with(&repo))
-        {
-            anyhow::bail!(
-                "the policy {} is reached through the symbolic link {} inside the repository, which a change could redirect; pass the real file",
-                policy.display(),
-                walked.display()
-            );
+/// Protects the base policy files kept in the repository, and their
+/// signatures, as the policy file itself is: a change could otherwise put
+/// another signed layer in the place of one (1.0.0-rc.3 audit).
+fn protect_layer_files(policy: &mut Policy, repo: &Path, layers: &[PathBuf]) -> Result<()> {
+    for layer in layers {
+        if let Some(rel) = gate::policy_repo_path(repo, layer)? {
+            let pattern = globset::escape(&rel);
+            policy.protect.paths.push(format!("{pattern}.att.json"));
+            policy.protect.paths.push(pattern);
         }
     }
-    Ok(file
-        .strip_prefix(&repo)
-        .ok()
-        .map(|p| p.to_string_lossy().replace('\\', "/")))
+    Ok(())
 }
 
 /// Refuses an approver key that is also the gate's signing key: the gate
@@ -456,7 +432,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         };
         logged_serial = translog::layer_serials(&entries, |record| match &own_key {
             None => true,
-            Some(f) => serde_json::from_str::<Decision>(record)
+            Some(f) => codeproof::schemas::read_signed::<Decision>("decision", record.as_bytes())
                 .ok()
                 .and_then(|d| d.verify(Some(f.path())).ok())
                 .unwrap_or(false),
@@ -483,8 +459,14 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         }
     }
     refuse_self_approval(a.approver_key.as_deref(), a.sign_key.as_deref())?;
+    let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let mut policy = Policy::load(&a.policy)?;
     let mut layer_refs = Vec::new();
+    // A layer the log's decisions used and this run was not given: its
+    // floor cannot be checked, since a layer is known by its name.
+    let logged_layers: std::collections::BTreeSet<String> =
+        logged_serial.keys().map(|(n, _)| n.clone()).collect();
+    let missing_layers: Vec<String>;
     if !a.base_policies.is_empty() {
         if a.layer_key.is_none() && a.layer_keys.is_empty() {
             anyhow::bail!("--base-policy needs --layer-key or --layer-key-for NAME=PATH");
@@ -502,8 +484,15 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         )?;
         policy.policy = merged;
         layer_refs = refs;
+        missing_layers = logged_layers
+            .into_iter()
+            .filter(|n| !layer_refs.iter().any(|l| l.name == *n))
+            .collect();
+        protect_layer_files(&mut policy.policy, &repo_top, &a.base_policies)?;
     } else if !a.layer_keys.is_empty() || !a.min_layer_versions.is_empty() {
         anyhow::bail!("--layer-key-for and --min-layer-version apply to --base-policy layers");
+    } else {
+        missing_layers = logged_layers.into_iter().collect();
     }
     let mut reports = Vec::with_capacity(a.reports.len());
     let mut evidence = Vec::with_capacity(a.reports.len());
@@ -520,18 +509,11 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         reports.push(report);
         evidence.push(integrity);
     }
-    let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let changed_paths = match (&a.diff, &a.changed_files) {
         (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
-        (None, Some(f)) => Some(
-            fs::read_to_string(f)
-                .with_context(|| format!("Failed to read {}", f.display()))?
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect(),
-        ),
+        (None, Some(f)) => Some(gate::parse_changed_files(
+            &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
+        )?),
         (None, None) => None,
     };
     let changed_submodules = match &a.diff {
@@ -549,7 +531,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             expected_policy_digest: a.policy_digest.clone(),
             changed_paths,
             changed_submodules,
-            policy_repo_path: policy_repo_path(&repo_top, &a.policy)?,
+            policy_repo_path: gate::policy_repo_path(&repo_top, &a.policy)?,
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             approval,
             approver_key: a.approver_key.clone(),
@@ -559,6 +541,11 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             strict: a.strict,
         },
     )?;
+    for name in &missing_layers {
+        decision.warnings.push(format!(
+            "policy layer `{name}` was used by earlier decisions in the log and is not among the layers of this one (--min-layer-version {name}=SERIAL requires it)"
+        ));
+    }
     if !layer_refs.is_empty() {
         decision.policy.layers = layer_refs;
         decision.seal()?;
@@ -572,7 +559,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     }
     if let Some(log) = &a.log {
         let e = translog::append(log, "decision", json.as_bytes())?;
-        eprintln!(
+        note!(
             "logged decision as entry {} of {} ({})",
             e.seq,
             log.display(),
@@ -581,7 +568,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     }
     match a.format {
         GateFormat::Terminal => print!("{}", crate::term::paint(&render_decision(&decision))),
-        GateFormat::Json => println!("{json}"),
+        GateFormat::Json => println!("{}", crate::term::json_visible(&json)),
     }
     Ok(ExitCode::from(decision.outcome.exit_code()))
 }
@@ -609,9 +596,10 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
     }
     let changed = changed_paths_since(&a.repo, &a.diff)?;
     let root = gate::repo_toplevel(&a.repo)?;
+    protect_layer_files(&mut policy.policy, &root, &a.base_policies)?;
     let hits = gate::protected_hits(
         &policy.policy.protect.paths,
-        policy_repo_path(&root, &a.policy)?.as_deref(),
+        gate::policy_repo_path(&root, &a.policy)?.as_deref(),
         Some(&root),
         &changed,
         &gate::changed_submodules_since(&a.repo, &a.diff)?,
@@ -641,7 +629,7 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
         &format!("{}\n", serde_json::to_string_pretty(&approval)?),
         Some(&a.output),
     )?;
-    eprintln!(
+    note!(
         "Approved {} protected change(s) until {expires_at}: {}",
         hits.len(),
         hits.join(", ")
@@ -666,7 +654,7 @@ pub fn run_seal(a: SealArgs) -> Result<ExitCode> {
     let out = a.output.as_ref().unwrap_or(&a.report);
     write_or_print(&format!("{}\n", report.to_json()?), Some(out))?;
     let seal = report.seal.as_ref().expect("sealed above");
-    eprintln!(
+    note!(
         "Sealed {} ({}){}",
         out.display(),
         seal.digest,
@@ -681,7 +669,7 @@ pub fn run_seal(a: SealArgs) -> Result<ExitCode> {
 pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
     let raw = fs::read_to_string(&a.decision)
         .with_context(|| format!("Failed to read {}", a.decision.display()))?;
-    let d: Decision = serde_json::from_str(&raw)
+    let d: Decision = codeproof::schemas::read_signed("decision", raw.as_bytes())
         .with_context(|| format!("{} is not a decision record", a.decision.display()))?;
     let mut ok = d.verify(a.verify_key.as_deref())?;
     // Every key the record relies on, with the role it acted in.
@@ -714,7 +702,7 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         // against the keyring's copy of the key it claims.
         match &d.signature {
             None => {
-                println!("Decision record is not signed, and --keyring requires a signature");
+                say!("Decision record is not signed, and --keyring requires a signature");
                 ok = false;
             }
             Some(sig) => {
@@ -722,7 +710,7 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
                 if let Ok(entry) = ring.check(&sig.key_id, "decision", d.decided_at)
                     && !d.verify(Some(entry.public_key.as_path()))?
                 {
-                    println!(
+                    say!(
                         "Decision record's signature does not verify against keyring key {}",
                         sig.key_id
                     );
@@ -732,7 +720,7 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         }
         for (what, role, id) in &used {
             if let Err(why) = ring.check(id, role, d.decided_at) {
-                println!("Decision record's {what}: {why:#}");
+                say!("Decision record's {what}: {why:#}");
                 ok = false;
             }
         }
@@ -741,7 +729,7 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         let entries = translog::read(log)?;
         match translog::verify_entries(&entries) {
             Err(why) => {
-                println!("{} does not verify: {why}", log.display());
+                say!("{} does not verify: {why}", log.display());
                 ok = false;
             }
             Ok(_) => {
@@ -749,15 +737,18 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
                 // this digest, not a stub that only names it.
                 let logged = entries.iter().find(|e| {
                     e.kind == "decision"
-                        && serde_json::from_str::<Decision>(&e.record)
-                            .ok()
-                            .filter(|l| l.decision_digest == d.decision_digest)
-                            .and_then(|l| l.verify(None).ok())
-                            .unwrap_or(false)
+                        && codeproof::schemas::read_signed::<Decision>(
+                            "decision",
+                            e.record.as_bytes(),
+                        )
+                        .ok()
+                        .filter(|l| l.decision_digest == d.decision_digest)
+                        .and_then(|l| l.verify(None).ok())
+                        .unwrap_or(false)
                 });
                 match logged {
                     None => {
-                        println!("Decision record is not in {}", log.display());
+                        say!("Decision record is not in {}", log.display());
                         ok = false;
                     }
                     Some(e) => {
@@ -766,7 +757,7 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
                             if let Some(&at) = revoked.get(&id.to_ascii_lowercase())
                                 && at < e.seq
                             {
-                                println!(
+                                say!(
                                     "Decision record relies on key {id} ({what}), revoked at entry {at}, before it was logged at entry {}",
                                     e.seq
                                 );
@@ -797,13 +788,13 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         }
         for (what, id) in named {
             if revoked.is_revoked(id) {
-                println!("Decision record relies on revoked key {id} ({what})");
+                say!("Decision record relies on revoked key {id} ({what})");
                 ok = false;
             }
         }
     }
     if ok {
-        println!(
+        say!(
             "Decision record intact{}: {} ({})",
             if a.verify_key.is_some() {
                 " and signed by the given key"
@@ -815,7 +806,7 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         );
         Ok(ExitCode::from(d.outcome.exit_code()))
     } else {
-        println!("Decision record does NOT verify: it was altered or not signed by the given key");
+        say!("Decision record does NOT verify: it was altered or not signed by the given key");
         Ok(ExitCode::from(2))
     }
 }
@@ -840,7 +831,7 @@ pub fn run_export(t: ExportTarget) -> Result<ExitCode> {
         (None, Some(path)) => {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("Failed to read {}", path.display()))?;
-            let d: Decision = serde_json::from_str(&raw)
+            let d: Decision = codeproof::schemas::read_signed("decision", raw.as_bytes())
                 .with_context(|| format!("{} is not a decision record", path.display()))?;
             intelos::from_decision(&d, a.verify_key.as_deref(), &opts)?
         }
@@ -904,7 +895,7 @@ pub fn run_api(a: ApiArgs) -> Result<ExitCode> {
             );
         }
         let listener = codeproof::api_http::bind(addr, &cfg)?;
-        eprintln!(
+        note!(
             "codeproof api listening on http://{}{}",
             listener.local_addr()?,
             if !cfg.tenants.is_empty() {
@@ -1295,14 +1286,14 @@ fn parse_confidence(s: &str) -> std::result::Result<f64, String> {
 fn finish(report: &AcceptanceReport, output: Option<&Path>) -> Result<ExitCode> {
     write_or_print(&format!("{}\n", report.to_json()?), output)?;
     for c in &report.checks {
-        eprintln!(
+        note!(
             "{:<13} {:<40} {}",
             c.verdict.label(),
             c.id,
             c.reasons.first().map(String::as_str).unwrap_or("")
         );
     }
-    eprintln!("verdict: {}", report.verdict.label());
+    note!("verdict: {}", report.verdict.label());
     Ok(ExitCode::from(match report.verdict {
         CheckVerdict::Pass => 0,
         CheckVerdict::Fail => 1,
@@ -1315,6 +1306,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Model(a) => {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
+            a.scorer.check(&ds)?;
             let preds_out = || {
                 a.output
                     .as_deref()
@@ -1343,7 +1335,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                         },
                         &out,
                     )?;
-                    eprintln!(
+                    note!(
                         "{} request(s) to {}, {} error(s); predictions in {}",
                         run.requests,
                         run.url,
@@ -1412,6 +1404,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Compare(a) => {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
+            a.scorer.check(&ds)?;
             let cand = model::load_predictions(&a.predictions)?;
             let base = model::load_predictions(&a.baseline)?;
             let report = model::compare_models(
@@ -1462,6 +1455,13 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
         EvalCommand::Trials(a) => {
             let info = model_info(&a.id)?;
             let ds = model::load_dataset(&a.dataset)?;
+            a.scorer.check(&ds)?;
+            let mut files = std::collections::BTreeSet::new();
+            for p in &a.predictions {
+                if !files.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())) {
+                    anyhow::bail!("{} is given twice: one file is one trial", p.display());
+                }
+            }
             let trials = a
                 .predictions
                 .iter()
@@ -1513,9 +1513,8 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 text.push_str(&serde_json::to_string(c)?);
                 text.push('\n');
             }
-            fs::write(&a.output, text)
-                .with_context(|| format!("Failed to write {}", a.output.display()))?;
-            eprintln!(
+            write_file(&a.output, text)?;
+            note!(
                 "{} candidate(s) from {} failing and {} near-miss item(s) ({} with nothing to perturb) in {}; all are pending_review",
                 g.candidates.len(),
                 g.failing,
@@ -1523,14 +1522,14 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 g.skipped,
                 a.output.display()
             );
-            eprintln!(
+            note!(
                 "next: set each status to approved or rejected, then `codeproof attest sign --purpose golden-additions` and `codeproof eval promote`"
             );
             Ok(ExitCode::SUCCESS)
         }
         EvalCommand::Promote(a) => {
             let p = adversarial::promote(&a.reviewed, &a.attestation, &a.reviewer_key, &a.golden)?;
-            eprintln!(
+            note!(
                 "added {} approved item(s) to {} (key {}); {} rejected, {} still pending",
                 p.added,
                 a.golden.display(),
@@ -1539,7 +1538,7 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 p.pending
             );
             if p.added > 0 {
-                eprintln!("re-lock the golden set: `codeproof golden lock …`");
+                note!("re-lock the golden set: `codeproof golden lock …`");
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1548,8 +1547,8 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                 anyhow::bail!("--margin must be in (0, 1) and --p in [0, 1]");
             }
             let n = codeproof::accept::stats::required_sample_size(a.p, a.margin, a.confidence);
-            println!("{n}");
-            eprintln!(
+            say!("{n}");
+            note!(
                 "{n} independent items give a {:.0}% interval of about ±{} at p = {} (normal approximation; Wilson is close for p away from 0 and 1)",
                 a.confidence * 100.0,
                 a.margin,
@@ -1601,8 +1600,8 @@ pub fn run_eval(cmd: EvalCommand) -> Result<ExitCode> {
                     text.push_str(&serde_json::to_string(item)?);
                     text.push('\n');
                 }
-                fs::write(q, text).with_context(|| format!("Failed to write {}", q.display()))?;
-                eprintln!(
+                write_file(q, text)?;
+                note!(
                     "review queue: {} item(s) in {}",
                     out.queue.len(),
                     q.display()
@@ -1732,17 +1731,16 @@ pub fn run_import(src: ImportSource) -> Result<ExitCode> {
                 out.push('\n');
             }
             match &o.output {
-                Some(p) => std::fs::write(p, out)
-                    .with_context(|| format!("Failed to write {}", p.display()))?,
-                None => print!("{out}"),
+                Some(p) => write_file(p, out)?,
+                None => print!("{}", crate::term::for_stdout(&out)),
             }
-            eprintln!(
+            note!(
                 "{} span(s) -> {} run(s)",
                 converted.spans,
                 converted.runs.len()
             );
             for n in &converted.notes {
-                eprintln!("note: {n}");
+                note!("note: {n}");
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -1898,7 +1896,7 @@ pub fn run_monitor(a: MonitorArgs) -> Result<ExitCode> {
             &format!("{}\n", serde_json::to_string_pretty(inc)?),
             Some(path),
         )?;
-        eprintln!(
+        note!(
             "incident opened: {} regression(s) in {}",
             inc.regressions.len(),
             path.display()
@@ -1942,9 +1940,8 @@ pub fn run_golden(cmd: GoldenCommand) -> Result<ExitCode> {
         GoldenCommand::Lock { lock, name, files } => {
             let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             let l = golden::lock(&lock, &name, &refs)?;
-            fs::write(&lock, format!("{}\n", serde_json::to_string_pretty(&l)?))
-                .with_context(|| format!("Failed to write {}", lock.display()))?;
-            eprintln!(
+            write_file(&lock, format!("{}\n", serde_json::to_string_pretty(&l)?))?;
+            note!(
                 "locked {} file(s) in {}; add it and the files to the policy's [protect].paths",
                 l.files.len(),
                 lock.display()
@@ -2120,9 +2117,8 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
         } => {
             let att = attest::sign(&file, &purpose, &key, signer)?;
             let out = output.unwrap_or_else(|| default_att(&file));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))
-                .with_context(|| format!("Failed to write {}", out.display()))?;
-            eprintln!(
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))?;
+            note!(
                 "attested {} ({}) for {purpose} with key {} in {}",
                 file.display(),
                 att.file_digest,
@@ -2147,9 +2143,8 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
             )?;
             let env = attest::sign_dsse(&st, &key)?;
             let out = output.unwrap_or_else(|| default_intoto(&report));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&env)?))
-                .with_context(|| format!("Failed to write {}", out.display()))?;
-            eprintln!(
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&env)?))?;
+            note!(
                 "signed eval-run statement for {} with key {} in {}",
                 report.display(),
                 env.signatures[0].keyid,
@@ -2170,7 +2165,7 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
             match attest::verify_dsse(&env, &key, Some(&report))? {
                 Ok(st) => {
                     let remote = &st["predicate"]["remote"];
-                    println!(
+                    say!(
                         "VALID: {} signed as an evaluation run{}",
                         report.display(),
                         if remote["worker_attested"] == false {
@@ -2182,7 +2177,7 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(why) => {
-                    println!("INVALID: {why}");
+                    say!("INVALID: {why}");
                     Ok(ExitCode::from(1))
                 }
             }
@@ -2196,7 +2191,7 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
             let att = attest::load(&attestation.unwrap_or_else(|| default_att(&file)))?;
             match attest::verify(&att, &file, &purpose, &key)? {
                 Ok(()) => {
-                    println!(
+                    say!(
                         "VALID: {} attested for {purpose} by key {}{}",
                         file.display(),
                         att.key_id,
@@ -2205,7 +2200,7 @@ pub fn run_attest(cmd: AttestCommand) -> Result<ExitCode> {
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(why) => {
-                    println!("INVALID: {why}");
+                    say!("INVALID: {why}");
                     Ok(ExitCode::from(1))
                 }
             }
@@ -2337,9 +2332,8 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
         PackCommand::Build { dir, output } => {
             let b = pack::build(&dir)?;
             let out = output.unwrap_or_else(|| PathBuf::from(pack::bundle_file_name(&b)));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&b)?))
-                .with_context(|| format!("Failed to write {}", out.display()))?;
-            eprintln!(
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&b)?))?;
+            note!(
                 "built {} {} ({} file(s), {}) in {}; sign it with `codeproof pack sign`",
                 b.manifest.pack.name,
                 b.manifest.pack.version,
@@ -2360,8 +2354,8 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
             )?;
             let att = attest::sign(&bundle, pack::PURPOSE, &key, publisher)?;
             let out = pack::att_path(&bundle);
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))?;
-            eprintln!(
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&att)?))?;
+            note!(
                 "signed {} with key {} in {}",
                 bundle.display(),
                 att.key_id,
@@ -2372,15 +2366,15 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
         PackCommand::Index { dir, name, output } => {
             let idx = pack::index(&dir, name)?;
             let out = output.unwrap_or_else(|| dir.join("index.json"));
-            fs::write(&out, format!("{}\n", serde_json::to_string_pretty(&idx)?))?;
-            eprintln!("indexed {} pack(s) in {}", idx.packs.len(), out.display());
+            write_file(&out, format!("{}\n", serde_json::to_string_pretty(&idx)?))?;
+            note!("indexed {} pack(s) in {}", idx.packs.len(), out.display());
             Ok(ExitCode::SUCCESS)
         }
         PackCommand::Search { index, query } => {
             let idx = pack::load_index(&index)?;
             let hits = pack::search(&idx, query.as_deref());
             for e in &hits {
-                println!(
+                say!(
                     "{:<32} {:<10} {:<24} {:<14} {}",
                     e.name,
                     e.version,
@@ -2389,7 +2383,7 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
                     e.summary.as_deref().unwrap_or("")
                 );
             }
-            eprintln!("{} pack(s)", hits.len());
+            note!("{} pack(s)", hits.len());
             Ok(ExitCode::SUCCESS)
         }
         PackCommand::Install {
@@ -2406,7 +2400,7 @@ pub fn run_pack(cmd: PackCommand) -> Result<ExitCode> {
                 any: accept_any_licence,
             };
             let i = pack::install(&root, &index, &spec, &trusted, &lic)?;
-            eprintln!(
+            note!(
                 "installed {} {} ({}, key {}) in {}; recorded in {}",
                 i.entry.name,
                 i.entry.version,
@@ -2534,7 +2528,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             let bytes = fs::read(&record)
                 .with_context(|| format!("Failed to read {}", record.display()))?;
             if kind == "decision" {
-                let d: Decision = serde_json::from_slice(&bytes)
+                let d: Decision = codeproof::schemas::read_signed("decision", &bytes)
                     .with_context(|| format!("{} is not a decision record", record.display()))?;
                 if !d.verify(None)? {
                     anyhow::bail!(
@@ -2544,7 +2538,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 }
             }
             let e = translog::append(&log, &kind, &bytes)?;
-            println!("appended entry {} ({})", e.seq, e.hash);
+            say!("appended entry {} ({})", e.seq, e.hash);
             Ok(ExitCode::SUCCESS)
         }
         AuditCommand::VerifyLog {
@@ -2566,7 +2560,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             if let (Some(c), Some(p)) = (&cp, &revoked)
                 && keys::RevocationList::load(p)?.is_revoked(&c.key_id)
             {
-                println!(
+                say!(
                     "INVALID: the checkpoint is signed by revoked key {}",
                     c.key_id
                 );
@@ -2576,7 +2570,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             if let (Some(c), Some(p)) = (&cp, &keyring) {
                 let ring = keys::Keyring::load(p)?;
                 if let Err(why) = ring.check(&c.key_id, "log", c.signed_at) {
-                    println!("INVALID: checkpoint key: {why:#}");
+                    say!("INVALID: checkpoint key: {why:#}");
                     return Ok(ExitCode::from(1));
                 }
                 let mut kept = Vec::new();
@@ -2589,7 +2583,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                         .map_or(c.signed_at, |w| w.signed_at);
                     match ring.check(&id, "witness", at) {
                         Ok(_) => kept.push(k),
-                        Err(why) => eprintln!("not counting witness {}: {why:#}", k.display()),
+                        Err(why) => note!("not counting witness {}: {why:#}", k.display()),
                     }
                 }
                 witness_keys = kept;
@@ -2597,7 +2591,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
             if let (Some(c), Some(p)) = (&cp, &revoked) {
                 let list = keys::RevocationList::load(p)?;
                 if let Some(w) = c.witnesses.iter().find(|w| list.is_revoked(&w.key_id)) {
-                    println!("INVALID: witness key {} is revoked", w.key_id);
+                    say!("INVALID: witness key {} is revoked", w.key_id);
                     return Ok(ExitCode::from(1));
                 }
             }
@@ -2626,16 +2620,17 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                         .into_iter()
                         .find(|(_, id)| list.is_revoked(id))
                     {
-                        println!(
+                        say!(
                             "INVALID: entry {} ({}) relies on revoked key {id} ({what})",
-                            e.seq, e.kind
+                            e.seq,
+                            e.kind
                         );
                         return Ok(ExitCode::from(1));
                     }
                 }
             }
             if v.valid {
-                println!(
+                say!(
                     "VALID: {} entries{}",
                     v.entries,
                     v.checkpoint
@@ -2644,7 +2639,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 );
                 Ok(ExitCode::SUCCESS)
             } else {
-                println!("INVALID: {}", v.reason.unwrap_or_default());
+                say!("INVALID: {}", v.reason.unwrap_or_default());
                 Ok(ExitCode::from(1))
             }
         }
@@ -2677,7 +2672,7 @@ pub fn run_audit(cmd: AuditCommand) -> Result<ExitCode> {
                 &format!("{}\n", serde_json::to_string_pretty(&c)?),
                 output.as_deref(),
             )?;
-            eprintln!(
+            note!(
                 "witnessed {} entries at {} ({} witness signature(s))",
                 c.size,
                 c.head,
@@ -2743,7 +2738,7 @@ pub fn run_policy(cmd: PolicyCommand) -> Result<ExitCode> {
                 Some(k) => policy_layers::resolve(bases, k, &repo.policy)?.0,
                 None => {
                     if !bases.is_empty() {
-                        eprintln!(
+                        note!(
                             "warning: base layers are not checked for a signature (no --layer-key)"
                         );
                     }

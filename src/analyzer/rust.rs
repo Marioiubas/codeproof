@@ -163,6 +163,7 @@ fn walk<'t>(
                         ));
                     }
                     out.tests.push(TestCase {
+                        reported_as: Vec::new(),
                         name: t.name,
                         file: file.to_string(),
                         line: t.start.start_position().row + 1,
@@ -248,6 +249,7 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    reported_as: Vec::new(),
                     name: fn_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,
@@ -510,6 +512,18 @@ pub(crate) fn is_library_check(call: Node<'_>, source: &str) -> bool {
     }
 }
 
+/// Whether the value of `node` goes nowhere: `verify_that!(…);`,
+/// `let _ = verify_that!(…);`.
+fn is_dropped(node: Node<'_>, source: &str) -> bool {
+    let line = source[..node.start_byte()]
+        .rsplit([';', '{', '}'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    source[node.end_byte()..].trim_start().starts_with(';')
+        && (line.is_empty() || line.replace(' ', "") == "let_=")
+}
+
 /// `panic!(...)`, `unreachable!(...)`.
 fn is_failing_macro(node: Node<'_>, source: &str) -> bool {
     node.kind() == "macro_invocation"
@@ -547,7 +561,10 @@ fn assertions_at(
         // A path-qualified or library assertion macro (`insta::assert_snapshot!`,
         // `assert_matches!`, `prop_assert_eq!`): its last segment says so.
         let last = macro_name.rsplit("::").next().unwrap_or(macro_name);
-        let library_assert = last.starts_with("assert") || last.starts_with("prop_assert");
+        // googletest's `verify_that!` returns the outcome: dropped, it
+        // checks nothing.
+        let library_assert = crate::dataflow::helpers::rust_assertion_macro(last)
+            || (last.starts_with("verify_") && !is_dropped(node, source));
         if !is_assert && (h.asserting_macros.contains(macro_name) || library_assert) {
             count += 1;
         }

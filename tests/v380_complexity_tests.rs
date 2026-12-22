@@ -577,3 +577,73 @@ fn an_escaped_quote_char_literal_does_not_end_the_literal_early() {
         "{kinds:?}"
     );
 }
+
+// @req(CP-72)
+#[test]
+fn nested_fixtures_objects_and_redefinitions_are_linear() {
+    // A function in a function call, in a call's arguments.
+    scan_scales("javascript then(", "tests/t.test.ts", 2_000, |n| {
+        format!(
+            "it('a', () => {{ {}expect(f()).toBe(1){} }});\n",
+            "p.then(() => ".repeat(n),
+            ")".repeat(n)
+        )
+    });
+    scan_scales("javascript member chain", "tests/t.test.ts", 4_000, |n| {
+        format!("it('a', () => {{ expect(f()).to{}; }});\n", ".be".repeat(n))
+    });
+    scan_scales("javascript nested objects", "tests/t.test.ts", 2_000, |n| {
+        format!(
+            "const x = {}1{};\nit('a', () => {{ expect(f(x)).toBe(1); }});\n",
+            "{ a: ".repeat(n),
+            " }".repeat(n)
+        )
+    });
+    scan_scales(
+        "javascript nested fixtures",
+        "tests/t.test.ts",
+        2_000,
+        |n| {
+            format!(
+                "import * as m from './m';\nconst x = {}1{};\nit('a', () => {{ expect(f(x)).toBe(1); }});\n",
+                "{ a: async ({}, use) => { await use(".repeat(n),
+                "); } }".repeat(n)
+            )
+        },
+    );
+    // Each of many tests looked for the same marks in the whole file.
+    scan_scales(
+        "javascript tests with a handler",
+        "tests/t.test.ts",
+        1_000,
+        |n| {
+            (0..n)
+            .map(|i| {
+                format!(
+                    "it('a{i}', () => {{ try {{ f({i}); }} catch (e) {{ expect(e.code).toBe({i}); }} }});\n"
+                )
+            })
+            .collect()
+        },
+    );
+    scan_scales(
+        "python nested keyword arguments",
+        "tests/test_a.py",
+        1_000,
+        |n| {
+            format!(
+                "def test_a():\n    x = {}1{}\n    assert f(x) == 1\n",
+                "g(a=b, c=".repeat(n),
+                ")".repeat(n)
+            )
+        },
+    );
+    // A definition at every level, before the block that holds the next.
+    scan_scales("ruby redefinitions", "spec/a_spec.rb", 2_000, |n| {
+        format!(
+            "{}it 't' do\n expect(f).to eq(1)\nend\n{}",
+            "def test_a\nend\nx = describe 'd' do\n".repeat(n),
+            "end\n".repeat(n)
+        )
+    });
+}

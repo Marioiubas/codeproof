@@ -585,3 +585,11 @@ criticality = "critical"
 files = ["src/accept/gate.rs", "src/accept/policy.rs", "src/accept/policy_layers.rs", "src/accept/remediation.rs", "src/accept/import/aegisq.rs"]
 tests = ["CP-71"]
 min_assertions = 10
+
+[[requirements]]
+id = "CP-72"
+title = "Third audit closure (1.0.0-rc.4): every file git tracks is scanned, digested and copied, whatever its name, its directory or the ignore files say; nothing is written through a link the repository chose; a request, a changed-file list or an integration cannot reach past what it is confined to; a formal log, results file, evaluation or trace that is incomplete or contradicts itself passes nothing; an assertion or test that never runs earns no credit; no name forges a line of output, and no signed file carries a field its digest does not cover"
+criticality = "critical"
+files = ["src/git.rs", "src/output.rs", "src/schemas.rs", "src/results_import.rs", "src/results_xml.rs", "src/compare.rs", "src/accept/gate.rs", "src/accept/import/formal.rs", "src/accept/manifests.rs", "src/analyzer/inert.rs"]
+tests = ["CP-72"]
+min_assertions = 100

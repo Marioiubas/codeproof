@@ -99,6 +99,9 @@ fn default_project_name() -> String {
     "unnamed-project".to_string()
 }
 
+/// Where builds, package managers and caches put their output. Used when a
+/// configuration has no `exclude`, and then only for files git does not
+/// track (1.0.0-rc.4): a committed `build/release.py` is source.
 pub fn default_excludes() -> Vec<String> {
     vec![
         "target/**".to_string(),

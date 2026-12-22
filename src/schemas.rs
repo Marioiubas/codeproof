@@ -343,6 +343,100 @@ pub fn find(name: &str) -> Option<Artifact> {
     artifacts().into_iter().find(|a| a.name == name)
 }
 
+/// The first field of `value` that the artifact's format does not define,
+/// as a dotted path. A digest is computed over the fields this release
+/// knows, so it says nothing about such a field: an artifact with one is not
+/// intact, whoever signed the rest (1.0.0-rc.3 audit).
+pub fn unknown_field(artifact: &str, value: &Value) -> Option<String> {
+    static SCHEMAS: std::sync::LazyLock<std::collections::HashMap<&'static str, Value>> =
+        std::sync::LazyLock::new(|| artifacts().iter().map(|a| (a.name, a.schema())).collect());
+    let root = SCHEMAS.get(artifact)?;
+    undefined(root, root, value).map(|p| p.trim_start_matches('.').to_string())
+}
+
+fn undefined(root: &Value, schema: &Value, value: &Value) -> Option<String> {
+    if let Some(target) = schema.get("$ref").and_then(Value::as_str) {
+        let target = root.pointer(target.trim_start_matches('#'))?;
+        return undefined(root, target, value);
+    }
+    if let Some(any) = ["anyOf", "oneOf"]
+        .iter()
+        .find_map(|k| schema.get(k)?.as_array())
+    {
+        // Reading already refused a value that fits no alternative.
+        let mut found = None;
+        for s in any {
+            match undefined(root, s, value) {
+                None if value.is_object() && !describes_object(root, s) => {}
+                None => return None,
+                some => found = some,
+            }
+        }
+        return found;
+    }
+    match value {
+        Value::Object(fields) => {
+            let known = schema.get("properties").and_then(Value::as_object);
+            let others = schema.get("additionalProperties").filter(|s| **s != false);
+            fields.iter().find_map(|(k, v)| {
+                match (known.and_then(|p| p.get(k)), others, known) {
+                    (Some(s), _, _) | (None, Some(s), _) => undefined(root, s, v),
+                    (None, None, Some(_)) => Some(String::new()),
+                    // Free-form.
+                    (None, None, None) => None,
+                }
+                .map(|rest| format!(".{k}{rest}"))
+            })
+        }
+        Value::Array(items) => {
+            let one = schema.get("items");
+            let each = schema.get("prefixItems").and_then(Value::as_array);
+            items.iter().enumerate().find_map(|(i, v)| {
+                let s = each.and_then(|e| e.get(i)).or(one)?;
+                undefined(root, s, v).map(|rest| format!("[{i}]{rest}"))
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether the schema is one an object can match.
+fn describes_object(root: &Value, schema: &Value) -> bool {
+    match schema.get("$ref").and_then(Value::as_str) {
+        Some(t) => root
+            .pointer(t.trim_start_matches('#'))
+            .is_some_and(|s| describes_object(root, s)),
+        None => {
+            schema.is_boolean()
+                || schema.get("properties").is_some()
+                || schema.get("type").is_none_or(|t| {
+                    t == "object" || t.as_array().is_some_and(|a| a.contains(&"object".into()))
+                }) && schema.get("const").is_none()
+                    && schema.get("enum").is_none()
+        }
+    }
+}
+
+/// Reads a decision record or an approval, refusing a field its digest or
+/// signature would not cover ([`unknown_field`]).
+pub fn read_signed<T: serde::de::DeserializeOwned>(
+    artifact: &str,
+    bytes: &[u8],
+) -> anyhow::Result<T> {
+    let typed = serde_json::from_slice(bytes)?;
+    if let Some(field) = unknown_field(artifact, &serde_json::from_slice(bytes)?) {
+        anyhow::bail!("{}", uncovered(&field));
+    }
+    Ok(typed)
+}
+
+/// What is said of an artifact with an [`unknown_field`].
+pub(crate) fn uncovered(field: &str) -> String {
+    format!(
+        "it has the field `{field}`, which its format does not define and its digest does not cover"
+    )
+}
+
 /// The schema files as they should be committed: (file name, pretty JSON
 /// with a trailing newline).
 pub fn rendered() -> Vec<(String, String)> {
@@ -386,7 +480,7 @@ pub fn write_all(dir: &std::path::Path, check: bool) -> anyhow::Result<Vec<Strin
         let path = dir.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             if !check {
-                std::fs::write(&path, text)?;
+                crate::output::write_file(&path, text)?;
             }
             stale.push(name.clone());
         }

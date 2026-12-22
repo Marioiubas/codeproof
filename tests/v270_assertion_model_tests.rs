@@ -469,9 +469,9 @@ def test_q(queue):
     );
 
     let js = r#"
+class Harness { expectEmpty() { expect(this.size).toBe(0); } }
 const queue = new Harness();
 test("drains", () => { run(queue); queue.expectEmpty(); });
-function expectEmpty(q) { expect(q.size).toBe(0); }
 "#;
     let a = analyze("src/q.test.js", Language::JavaScript, js);
     assert!(

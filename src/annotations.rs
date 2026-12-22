@@ -11,9 +11,12 @@ use crate::model::{Finding, Severity};
 use serde_json::{Value, json};
 
 fn escape_data(s: &str) -> String {
-    s.replace('%', "%25")
+    let s = s
+        .replace('%', "%25")
         .replace('\r', "%0D")
-        .replace('\n', "%0A")
+        .replace('\n', "%0A");
+    // Colour codes would be stripped later, leaving another file's name.
+    crate::term::sanitize(&s)
 }
 
 fn escape_property(s: &str) -> String {

@@ -813,7 +813,17 @@ pub fn report_from_str(
         key_id: None,
         note: None,
     };
-    let mut report = if value.get("checks").is_some() && value.get("subject").is_some() {
+    let acceptance = value.get("checks").is_some() && value.get("subject").is_some();
+    let unknown = crate::schemas::unknown_field(
+        if acceptance {
+            "acceptance-report"
+        } else {
+            "verification-report"
+        },
+        &value,
+    )
+    .map(|field| crate::schemas::uncovered(&field));
+    let mut report = if acceptance {
         let mut r = serde_json::from_value::<AcceptanceReport>(value)
             .with_context(|| format!("{} is not a valid acceptance report", path.display()))?;
         match r.seal.clone() {
@@ -827,6 +837,10 @@ pub fn report_from_str(
                     let why = "the report's seal does not match its content: it was modified after it was sealed";
                     integrity.note = Some(why.into());
                     demote(&mut r, why);
+                } else if let Some(why) = unknown {
+                    integrity.integrity = Integrity::Broken;
+                    demote(&mut r, &why);
+                    integrity.note = Some(why);
                 } else {
                     integrity.integrity = Integrity::Sealed;
                     if let (Some(key), Some(sig)) = (evidence_key, &seal.signature) {
@@ -865,7 +879,7 @@ pub fn report_from_str(
             )
         })?;
         let seal = match crate::artifact::compute_canonical_proof_hash(&vr) {
-            Ok(actual) if !vr.proof_hash.is_empty() && actual == vr.proof_hash => None,
+            Ok(actual) if !vr.proof_hash.is_empty() && actual == vr.proof_hash => unknown,
             Ok(_) if vr.proof_hash.is_empty() => {
                 Some("the report carries no proof_hash seal".to_string())
             }

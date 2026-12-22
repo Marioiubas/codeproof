@@ -222,6 +222,12 @@ pub fn generate(dataset: &Path, predictions: &Path, opts: &GenerateOptions) -> R
                 i + 1
             );
         };
+        if let Some(why) = opts.scorer.unusable(expected) {
+            bail!(
+                "{}: the expected value of item {id:?} {why}",
+                dataset.display()
+            );
+        }
         let p = preds.get(&id);
         let output = p.and_then(|p| p.get("output")).filter(|o| !o.is_null());
         let errored = p.and_then(|p| p.get("error")).is_some_and(|e| !e.is_null());
@@ -355,8 +361,7 @@ pub fn promote(
             text.push_str(l);
             text.push('\n');
         }
-        std::fs::write(golden, text)
-            .with_context(|| format!("Failed to write {}", golden.display()))?;
+        crate::output::write_file(golden, text)?;
     }
     Ok(Promoted {
         added: lines.len(),

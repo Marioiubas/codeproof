@@ -54,7 +54,7 @@
   "httparty": {
     "files": 87,
     "findings": {
-      "assertionless_test": 4,
+      "assertionless_test": 5,
       "tautological_assertion": 2
     },
     "tests": 813
@@ -79,7 +79,7 @@
   "requests": {
     "files": 37,
     "findings": {
-      "assertionless_test": 10,
+      "assertionless_test": 12,
       "excessive_mocking": 4,
       "ignored_production_return": 2,
       "skipped_test": 1,

@@ -101,6 +101,8 @@ pub mod observed;
 #[doc(hidden)]
 pub mod oidc;
 #[doc(hidden)]
+pub mod output;
+#[doc(hidden)]
 pub mod packs;
 #[doc(hidden)]
 pub mod paths;
@@ -108,6 +110,7 @@ pub mod paths;
 pub mod perf;
 #[doc(hidden)]
 pub mod results_import;
+mod results_xml;
 #[doc(hidden)]
 pub mod runner;
 #[doc(hidden)]

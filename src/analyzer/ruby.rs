@@ -619,5 +619,6 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             h.record_calls(&name, s.callees.clone());
         }
     }
+    crate::dataflow::helpers::note_receivers(&mut h, root, source);
     h
 }

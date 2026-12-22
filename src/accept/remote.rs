@@ -3,7 +3,7 @@
 //! CodeProof shells out to the `cmesh` CLI, as it does with git and docker.
 //! The flow:
 //!
-//! 1. Bundle `git archive HEAD` together with a wrapper (`cp-task.sh`) and
+//! 1. Bundle the files of `HEAD`, checked-out submodules included, together with a wrapper (`cp-task.sh`) and
 //!    the test command (`cp-command.sh`), then compute an input digest over
 //!    the bundle.
 //! 2. `cmesh submit` with a request id derived from that digest, the command
@@ -169,45 +169,146 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// Builds `<staging>/bundle` from `git archive HEAD`, the wrapper and the
-/// command. Returns whether the working tree had uncommitted changes.
-fn build_bundle(root: &Path, staging: &Path, command: &str) -> Result<bool> {
-    let bundle = staging.join("bundle");
-    std::fs::create_dir_all(&bundle)?;
-    let tar = staging.join("head.tar");
-    let out = crate::git::hardened_git(root)
-        .args(["archive", "--format=tar", "-o"])
-        .arg(&tar)
-        .arg("HEAD")
+fn git_text(mut git: Command, args: &[&str], what: &str) -> Result<String> {
+    let out = git
+        .args(args)
         .output()
-        .context("running git archive")?;
+        .with_context(|| format!("running git to {what}"))?;
     if !out.status.success() {
         bail!(
-            "git archive HEAD failed in {}: {}",
-            root.display(),
+            "git could not {what}: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let st = Command::new("tar")
-        .arg("-xf")
-        .arg(&tar)
-        .arg("-C")
-        .arg(&bundle)
-        .status()
-        .context("running tar")?;
-    if !st.success() {
-        bail!("could not unpack the git archive");
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim_end_matches(['\n', '\r'])
+        .to_string())
+}
+
+/// Checks every file of `tree`, of the repository `root` is in, out into
+/// `dst`, with the submodules it names. `git` starts git in a directory.
+///
+/// Not `git archive`: that leaves out the paths the repository marks
+/// `export-ignore` and rewrites those marked `export-subst`, so a change
+/// could keep a failing test from the worker (1.0.0-rc.3 audit).
+fn export_tree(
+    git: fn(&Path) -> Command,
+    root: &Path,
+    tree: &str,
+    staging: &Path,
+    dst: &Path,
+    depth: usize,
+) -> Result<()> {
+    if depth > 16 {
+        bail!("submodules are nested too deeply");
     }
-    std::fs::remove_file(&tar)?;
-    for name in ["cp-task.sh", "cp-command.sh"] {
-        if bundle.join(name).exists() {
-            bail!("the repository already contains {name}; refusing to overwrite it");
+    let index = staging.join(format!("index-{depth}"));
+    let _ = std::fs::remove_file(&index);
+    let top = PathBuf::from(git_text(
+        git(root),
+        &["rev-parse", "--show-toplevel"],
+        "find the work tree",
+    )?);
+    // At the top: from a subdirectory git would only handle that part of
+    // the index, whose paths are relative to `root`.
+    let with_index = || {
+        let mut c = git(&top);
+        c.env("GIT_INDEX_FILE", &index);
+        c
+    };
+    git_text(with_index(), &["read-tree", tree], "read the commit")?;
+    // The trailing separator makes it a directory, not a name prefix.
+    let prefix = format!(
+        "--prefix={}/",
+        dst.to_str().context("the staging directory is not UTF-8")?
+    );
+    git_text(
+        with_index(),
+        &["checkout-index", "--all", "--force", &prefix],
+        "export the commit's files",
+    )?;
+    let listed = with_index()
+        .args(["ls-files", "-s", "-z"])
+        .output()
+        .context("running git ls-files")?;
+    if !listed.status.success() {
+        bail!("git could not list the commit's files");
+    }
+    let mut missing = Vec::new();
+    for entry in String::from_utf8_lossy(&listed.stdout).split('\0') {
+        let Some((meta, rel)) = entry.split_once('\t') else {
+            continue;
+        };
+        let out = dst.join(rel);
+        let mut fields = meta.split(' ');
+        if fields.next() != Some("160000") {
+            if std::fs::symlink_metadata(&out).is_err() {
+                missing.push(rel.to_string());
+            }
+            continue;
         }
+        let commit = fields.next().unwrap_or_default();
+        let sub = root.join(rel);
+        if std::fs::symlink_metadata(sub.join(".git")).is_err() {
+            bail!(
+                "the submodule {rel} is not checked out, so the worker would run without it; run `git submodule update --init --recursive`"
+            );
+        }
+        std::fs::create_dir_all(&out)?;
+        export_tree(
+            crate::git::hardened_git_in_submodule,
+            &sub,
+            commit,
+            staging,
+            &out,
+            depth + 1,
+        )
+        .with_context(|| format!("in the submodule {rel}"))?;
     }
-    std::fs::write(bundle.join("cp-task.sh"), WRAPPER)?;
-    std::fs::write(bundle.join("cp-command.sh"), format!("{command}\n"))?;
+    let _ = std::fs::remove_file(&index);
+    if let Some(first) = missing.first() {
+        bail!(
+            "{} file(s) of the commit could not be exported (first: {first})",
+            missing.len()
+        );
+    }
+    Ok(())
+}
+
+/// Builds `<staging>/bundle` from the files of `HEAD`, the wrapper and the
+/// command. Returns the tree's id and whether the working tree had
+/// uncommitted changes.
+fn build_bundle(root: &Path, staging: &Path, command: &str) -> Result<(String, bool)> {
+    let bundle = staging.join("bundle");
+    std::fs::create_dir_all(&bundle)?;
+    // `HEAD:./` is the tree of the directory the project is in.
+    let tree = git_text(
+        crate::git::hardened_git(root),
+        &["rev-parse", "--verify", "HEAD:./"],
+        "find the commit to test",
+    )?;
+    export_tree(crate::git::hardened_git, root, &tree, staging, &bundle, 0)?;
+    // Created new, never through what the commit holds: a committed link
+    // `cp-command.sh -> ~/.profile` to a file that does not exist yet would
+    // otherwise have the repository write its command there.
+    for (name, text) in [
+        ("cp-task.sh", WRAPPER.to_string()),
+        ("cp-command.sh", format!("{command}\n")),
+    ] {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(bundle.join(name))
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => anyhow::anyhow!(
+                    "the repository already contains {name}; refusing to overwrite it"
+                ),
+                _ => anyhow::Error::new(e).context(format!("Failed to write {name}")),
+            })?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+    }
     let dirty = crate::git::is_dirty(root).unwrap_or(true);
-    Ok(dirty)
+    Ok((tree, dirty))
 }
 
 pub fn request_id(input_digest: &str, command: &str, spec: &str) -> String {
@@ -287,13 +388,15 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
         .tempdir()
         .context("creating a staging directory")?;
     let staging = staging.path();
-    let dirty = build_bundle(&opts.root, staging, &opts.command)?;
+    let (tree, dirty) = build_bundle(&opts.root, staging, &opts.command)?;
     let input = bundle_digest(&staging.join("bundle"))?;
     let spec = format!(
         "require={};timeout={};attempts=1;tasks=0:0",
         opts.require, opts.task_timeout_secs
     );
-    let rid = request_id(&input, &opts.command, &spec);
+    // The input digest covers regular files; the tree id also binds links
+    // and file modes.
+    let rid = request_id(&input, &opts.command, &format!("{spec};tree={tree}"));
 
     let base = Check::new(
         "remote.tests",
@@ -507,7 +610,15 @@ pub fn run_remote(coord: &Coordinator, opts: &RemoteOptions) -> Result<Acceptanc
     if let Some(d) = field("duration_s") {
         c = c.measure("duration_s", d as f64);
     }
-    c = if exit == 0 {
+    let log = |name: &str| {
+        std::fs::read(out_dir.join(name))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    };
+    c = if exit == 0 && crate::runner::detect_zero_tests(&log("stdout.log"), &log("stderr.log")) {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason("the test command exited 0 on the worker but ran no tests")
+    } else if exit == 0 {
         c.verdict(CheckVerdict::Pass)
             .reason("the test command exited 0 on the worker")
     } else {

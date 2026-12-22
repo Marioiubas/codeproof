@@ -375,6 +375,7 @@ fn extract_js_test<'t>(
     }
 
     TestCase {
+        reported_as: Vec::new(),
         name: test_name,
         file: file.to_string(),
         line: node.start_position().row + 1,
@@ -545,7 +546,12 @@ fn js_assertions_at<'t>(
         // (`utils.shouldHaveBody`): a method of some other object is not.
         let is_helper_call = matches!(func.kind(), "identifier" | "member_expression")
             && ctx.helpers.is_asserting_call(raw_fn_text);
-        let is_assert_call = js_callee_asserts(fn_text) || is_builder_expect || is_helper_call;
+        // Vitest's type tests (`add.test-d.ts`): the compiler checks these,
+        // and at run time they do nothing.
+        let is_type_check = (file.contains(".test-d.") || file.contains(".spec-d."))
+            && (fn_text.starts_with("expectTypeOf(") || fn_text == "assertType");
+        let is_assert_call =
+            js_callee_asserts(fn_text) || is_builder_expect || is_helper_call || is_type_check;
 
         if is_expect_chain {
             let full: &str = &full_owned;

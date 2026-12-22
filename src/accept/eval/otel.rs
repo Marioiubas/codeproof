@@ -189,22 +189,39 @@ fn tool_call(sp: &Span) -> Option<(String, Value)> {
         .is_some_and(|k| k.eq_ignore_ascii_case("TOOL"));
     let execute_tool =
         a.get("gen_ai.operation.name").and_then(Value::as_str) == Some("execute_tool");
+    // OpenLLMetry, the Vercel AI SDK and MCP.
+    let traceloop_tool = a
+        .get("traceloop.span.kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| k.eq_ignore_ascii_case("tool"));
+    let mcp_tool = a.get("mcp.method.name").and_then(Value::as_str) == Some("tools/call");
     let name = a
         .get("gen_ai.tool.name")
         .or_else(|| a.get("tool.name"))
+        .or_else(|| a.get("ai.toolCall.name"))
+        .or_else(|| a.get("mcp.tool.name"))
+        .or_else(|| {
+            traceloop_tool
+                .then(|| a.get("traceloop.entity.name"))
+                .flatten()
+        })
         .map(text_of)
         .filter(|n| !n.is_empty())
-        .or_else(|| (execute_tool || openinference_tool).then(|| sp.name.clone()))?;
-    if !(execute_tool
-        || openinference_tool
-        || a.contains_key("gen_ai.tool.name")
-        || a.contains_key("tool.name"))
-    {
-        return None;
-    }
+        .or_else(|| {
+            let known = execute_tool || openinference_tool || traceloop_tool || mcp_tool;
+            // `tools/call search` is how MCP names the span.
+            known.then(|| sp.name.trim_start_matches("tools/call ").to_string())
+        })?;
     let raw = a
         .get("gen_ai.tool.call.arguments")
         .or_else(|| a.get("tool.parameters"))
+        .or_else(|| a.get("ai.toolCall.args"))
+        .or_else(|| a.get("ai.toolCall.input"))
+        .or_else(|| {
+            traceloop_tool
+                .then(|| a.get("traceloop.entity.input"))
+                .flatten()
+        })
         .or_else(|| openinference_tool.then(|| a.get("input.value")).flatten());
     let args = match raw {
         Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::String(s.clone())),
@@ -212,6 +229,24 @@ fn tool_call(sp: &Span) -> Option<(String, Value)> {
         None => Value::Object(Map::new()),
     };
     Some((name, args))
+}
+
+/// Whether a span follows one of the conventions that mark tool calls. In a
+/// trace where none does, a tool call would not be recognised.
+fn marks_tools(sp: &Span) -> bool {
+    sp.attrs.keys().any(|k| {
+        [
+            "gen_ai.",
+            "openinference.",
+            "traceloop.",
+            "ai.",
+            "mcp.",
+            "llm.",
+            "tool.",
+        ]
+        .iter()
+        .any(|p| k.starts_with(p))
+    })
 }
 
 /// Converts OTLP/JSON text into agent-trace runs, one per trace id.
@@ -302,7 +337,14 @@ pub fn convert(text: &str) -> Result<Converted> {
             .cloned()
             .unwrap_or(Value::Null);
         run.insert("output".into(), output);
-        run.insert("tool_calls".into(), Value::Array(tool_calls));
+        if tool_calls.is_empty() && group.len() > 1 && !group.iter().any(marks_tools) {
+            out.notes.push(format!(
+                "trace {trace_id}: none of its {} spans follows a convention for tool calls this importer knows; imported without `tool_calls`",
+                group.len()
+            ));
+        } else {
+            run.insert("tool_calls".into(), Value::Array(tool_calls));
+        }
         run.insert("otel_trace_id".into(), trace_id.clone().into());
         match root.status_code {
             1 => {

@@ -168,11 +168,7 @@ pub fn append(path: &Path, kind: &str, bytes: &[u8]) -> Result<Entry> {
         prev,
         hash,
     };
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("Failed to open {}", path.display()))?;
+    let mut f = crate::output::open_append(path)?;
     writeln!(f, "{}", serde_json::to_string(&e)?)?;
     f.sync_all()?;
     Ok(e)

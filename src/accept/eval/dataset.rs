@@ -93,20 +93,111 @@ fn ngrams(ws: &[String], n: usize) -> impl Iterator<Item = String> + '_ {
     ws.windows(n).map(|w| w.join(" "))
 }
 
+/// The text in a JSON value, in order, without its keys: what is left when
+/// neither the escapes nor the layout of the file count.
+fn leaves(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Null => {}
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| leaves(x, out)),
+        Value::Object(m) => m.values().for_each(|x| leaves(x, out)),
+        other => out.push(other.to_string()),
+    }
+}
+
 fn item_text(v: &Value) -> String {
     // The parts a model sees or is scored on.
     let mut parts = Vec::new();
     for key in ["input", "prompt", "question", "expected", "answer"] {
-        match v.get(key) {
-            Some(Value::String(s)) => parts.push(s.clone()),
-            Some(Value::Null) | None => {}
-            Some(other) => parts.push(other.to_string()),
+        if let Some(x) = v.get(key) {
+            leaves(x, &mut parts);
         }
     }
     if parts.is_empty() {
-        parts.push(v.to_string());
+        leaves(v, &mut parts);
     }
     parts.join("\n")
+}
+
+/// The word n-grams of a corpus file: of its raw text and, where it holds
+/// JSON or JSON lines, of the text those stand for (`caf\u00e9`, `\n`).
+/// `Err` says why the file could not be read as text.
+fn corpus_grams(bytes: &[u8], n: usize, grams: &mut HashSet<String>) -> Result<(), String> {
+    const NOT_TEXT: &[(&[u8], &str)] = &[
+        (&[0x1f, 0x8b], "is gzip-compressed"),
+        (b"PK\x03\x04", "is a zip archive"),
+        (&[0x28, 0xb5, 0x2f, 0xfd], "is zstd-compressed"),
+        (b"BZh", "is bzip2-compressed"),
+        (&[0xfd, b'7', b'z', b'X', b'Z'], "is xz-compressed"),
+        (&[0xff, 0xfe], "is UTF-16, not UTF-8"),
+        (&[0xfe, 0xff], "is UTF-16, not UTF-8"),
+        (b"PAR1", "is a Parquet file"),
+    ];
+    if let Some((_, why)) = NOT_TEXT.iter().find(|(magic, _)| bytes.starts_with(magic)) {
+        return Err((*why).into());
+    }
+    if bytes.contains(&0) {
+        return Err("holds NUL bytes, so it is not text".into());
+    }
+    // In another encoding every word with an accent, or every word, would
+    // read as something else and match nothing.
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err("is not UTF-8 (convert it, for example with iconv)".into());
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    let raw = words(text);
+    if raw.is_empty() {
+        return Err("holds no words".into());
+    }
+    grams.extend(ngrams(&raw, n));
+    let mut add = |v: &Value| {
+        let mut parts = Vec::new();
+        leaves(v, &mut parts);
+        grams.extend(ngrams(&words(&parts.join("\n")), n));
+    };
+    // One document, one per line, or several one after another.
+    let mut whole = true;
+    for v in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
+        match v {
+            Ok(v) => add(&v),
+            Err(_) => {
+                whole = false;
+                break;
+            }
+        }
+    }
+    if !whole {
+        for l in text.lines() {
+            if let Ok(v) = serde_json::from_str::<Value>(l) {
+                add(&v);
+            } else if l.contains('\\') {
+                // Not JSON as a whole (a comma too many, a comment, code),
+                // but its strings are written the same way.
+                add(&Value::Array(string_literals(l)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The strings in double quotes on a line, with their escapes decoded.
+fn string_literals(line: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match (start, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), '\\') => escaped = true,
+            (Some(s), '"') => {
+                out.extend(serde_json::from_str::<Value>(&line[s..=i]));
+                start = None;
+            }
+            (None, '"') => start = Some(i),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// One embedding line.
@@ -497,6 +588,7 @@ pub fn check_dataset(
     if !opts.corpora.is_empty() {
         let n = opts.ngram.max(1);
         let mut grams: HashSet<String> = HashSet::new();
+        let mut unread: Vec<String> = Vec::new();
         for c in &opts.corpora {
             let cb = std::fs::read(c).with_context(|| format!("Failed to read {}", c.display()))?;
             sources.push(SourceRef {
@@ -504,8 +596,9 @@ pub fn check_dataset(
                 path: c.to_string_lossy().into_owned(),
                 digest: format!("sha256:{}", sha256_hex(&cb)),
             });
-            let ws = words(&String::from_utf8_lossy(&cb));
-            grams.extend(ngrams(&ws, n));
+            if let Err(why) = corpus_grams(&cb, n, &mut grams) {
+                unread.push(format!("corpus {} {why}", c.display()));
+            }
         }
         let mut contaminated = 0usize;
         let mut too_short = 0usize;
@@ -555,6 +648,11 @@ pub fn check_dataset(
                 opts.max_overlap * 100.0
             ))
             .verdict(CheckVerdict::Inconclusive)
+        } else if !unread.is_empty() {
+            for why in unread {
+                c = c.reason(format!("{why}: nothing was compared with it"));
+            }
+            c.verdict(CheckVerdict::Inconclusive)
         } else {
             c.verdict(CheckVerdict::Pass)
         };

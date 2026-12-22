@@ -229,7 +229,7 @@ pub fn run_policy(data: &[u8]) {
 
 /// Approvals, as the gate checks one against a change to protected paths.
 pub fn run_approval(data: &[u8]) {
-    let Ok(approval) = serde_json::from_slice::<Approval>(data) else {
+    let Ok(approval) = crate::schemas::read_signed::<Approval>("approval", data) else {
         return;
     };
     let _ = approval.signed_message();
@@ -251,7 +251,7 @@ pub fn run_approval(data: &[u8]) {
 
 /// Gate decision records, as `accept check-decision` reads them.
 pub fn run_decision(data: &[u8]) {
-    let Ok(d) = serde_json::from_slice::<Decision>(data) else {
+    let Ok(d) = crate::schemas::read_signed::<Decision>("decision", data) else {
         return;
     };
     let _ = d.verify(None);

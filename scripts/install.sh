@@ -118,9 +118,11 @@ say "checksum verified ($actual)"
 tar -xzf "$tmp/$ARCHIVE" -C "$tmp"
 mkdir -p "$INSTALL_DIR"
 install_bin="$INSTALL_DIR/codeproof"
-cp "$tmp/codeproof-$VERSION-$target/codeproof" "$install_bin.tmp"
-chmod 755 "$install_bin.tmp"
-mv -f "$install_bin.tmp" "$install_bin"
+# A name nobody can have put a link at.
+staged=$(mktemp "$INSTALL_DIR/.codeproof.XXXXXX")
+cp "$tmp/codeproof-$VERSION-$target/codeproof" "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$install_bin"
 
 say "installed $("$install_bin" --version) to $install_bin"
 case ":$PATH:" in

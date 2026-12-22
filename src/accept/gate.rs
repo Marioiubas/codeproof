@@ -492,6 +492,11 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                 p.changed_paths_checked,
                 "strict acceptance requires the changed paths (--diff or --changed-files)",
             ),
+            (
+                opts.changed_paths_from.is_some()
+                    || opts.changed_paths.as_ref().is_none_or(|c| !c.is_empty()),
+                "strict acceptance does not accept an empty list of changed paths: a command that failed writes one too (use --diff)",
+            ),
         ] {
             if !done {
                 p.outcome = RuleOutcome::Violated;
@@ -1157,6 +1162,151 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The paths in a list of changed files: separated by NUL if there is one
+/// (`git diff -z`), else one per line. A line git quoted, because the name
+/// is not plain ASCII, is decoded: `"golden/\\303\\251.jsonl"` is not a path
+/// under `golden/` (1.0.0-rc.3 audit). A UTF-16 list, as Windows PowerShell
+/// writes with `>`, is decoded; one that is neither is refused, because its
+/// protected paths would go unseen.
+pub fn parse_changed_files(list: &[u8]) -> Result<Vec<String>> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16(&units)
+            .ok()
+            .filter(|s| b.len().is_multiple_of(2) && !s.contains('\0'))
+            .context("the list of changed files is not text; write it as UTF-8")
+    };
+    if let Some(rest) = list.strip_prefix(&[0xff, 0xfe]) {
+        return parse_changed_files(utf16(rest, u16::from_le_bytes)?.as_bytes());
+    }
+    if let Some(rest) = list.strip_prefix(&[0xfe, 0xff]) {
+        return parse_changed_files(utf16(rest, u16::from_be_bytes)?.as_bytes());
+    }
+    let list = list.strip_prefix("\u{feff}".as_bytes()).unwrap_or(list);
+    if let Some(records) = list
+        .strip_suffix(&[0])
+        .or(list.contains(&0).then_some(list))
+    {
+        let records: Vec<&[u8]> = records.split(|b| *b == 0).collect();
+        // git writes no empty name and none that is one line break. UTF-16
+        // and UTF-32 without a mark do, and names of one letter each.
+        let letters = records.len() > 1 && records.iter().all(|r| r.len() == 1);
+        if letters || records.iter().any(|r| matches!(r, [] | [b'\n'] | [b'\r'])) {
+            anyhow::bail!(
+                "the list of changed files is neither UTF-8 nor a list `git diff --name-only -z` writes; write it as UTF-8, or use --diff"
+            );
+        }
+        return Ok(records.into_iter().map(text).collect());
+    }
+    let mut out = Vec::new();
+    for line in list.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(name) = unquote_path(trimmed) {
+            out.push(text(&name));
+            continue;
+        }
+        // git quotes a name that holds a tab, so this is another format.
+        if trimmed.contains(&b'\t') {
+            anyhow::bail!(
+                "the list of changed files must hold one path per line, as `git diff --name-only` writes it; this line holds more: {:?}",
+                text(trimmed)
+            );
+        }
+        // A name may itself end with a space.
+        out.push(text(trimmed));
+        if trimmed.len() != line.len() {
+            out.push(text(line));
+        }
+    }
+    out.dedup();
+    Ok(out)
+}
+
+/// Undoes git's C-style quoting; `None` if `s` is not a quoted name.
+fn unquote_path(s: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = s.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
+    let mut out = Vec::with_capacity(rest.len());
+    while let [first, tail @ ..] = rest {
+        rest = tail;
+        if *first != b'\\' {
+            out.push(*first);
+            continue;
+        }
+        let [escape, tail @ ..] = rest else {
+            return None;
+        };
+        rest = tail;
+        out.push(match escape {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            b'"' | b'\\' => *escape,
+            b'0'..=b'3' => {
+                let [b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..] = rest else {
+                    return None;
+                };
+                rest = tail;
+                (escape - b'0') * 64 + (b - b'0') * 8 + (c - b'0')
+            }
+            _ => return None,
+        });
+    }
+    Some(out)
+}
+
+/// Refuses a policy reached through a symbolic link in a directory that
+/// `in_repository` holds for.
+pub(crate) fn refuse_linked_policy(
+    policy: &Path,
+    in_repository: impl Fn(&Path) -> bool,
+) -> Result<()> {
+    let absolute = std::path::absolute(policy)?;
+    let mut walked = PathBuf::new();
+    for part in absolute.components() {
+        walked.push(part);
+        let is_link = std::fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link
+            && walked
+                .parent()
+                .and_then(|p| p.canonical().ok())
+                .is_some_and(|p| in_repository(&p))
+        {
+            anyhow::bail!(
+                "the policy {} is reached through the symbolic link {} inside the repository, which a change could redirect; pass the real file",
+                policy.display(),
+                walked.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The policy file's path inside `repo` (`None` when it lies outside), so
+/// that changing it counts as a protected change.
+///
+/// A symbolic link inside the repository is refused: the gate would read
+/// and protect the link's target while the change only replaces the link
+/// (1.0.0-rc.2 audit).
+pub fn policy_repo_path(repo: &Path, policy: &Path) -> Result<Option<String>> {
+    let (Ok(repo), Ok(file)) = (repo.canonical(), policy.canonical()) else {
+        return Ok(None);
+    };
+    refuse_linked_policy(policy, |dir| dir.starts_with(&repo))?;
+    Ok(file
+        .strip_prefix(&repo)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/")))
+}
+
 /// The paths changed since `base_ref` that are a submodule now or were one
 /// in `base_ref`, relative to the repository's top level.
 pub fn changed_submodules_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
@@ -1199,26 +1349,31 @@ pub fn changed_submodules_since(root: &Path, base_ref: &str) -> Result<Vec<Strin
 /// Human-readable decision summary.
 pub fn render_decision(d: &Decision) -> String {
     let mut s = String::new();
-    s.push_str(&format!(
-        "Gate decision: {}  (policy {} v{}, {})\n",
+    // Each piece is one line: names and reasons in it come from the change.
+    let mut line = |text: String| {
+        s.push_str(&crate::term::sanitize(&text));
+        s.push('\n');
+    };
+    line(format!(
+        "Gate decision: {}  (policy {} v{}, {})",
         d.outcome.label(),
-        crate::term::sanitize(&d.policy.name),
-        crate::term::sanitize(&d.policy.version.to_string()),
+        d.policy.name,
+        d.policy.version,
         d.policy.digest
     ));
     for subj in &d.subjects {
-        s.push_str(&format!(
-            "  subject: {} {}{}\n",
+        line(format!(
+            "  subject: {} {}{}",
             subj.kind.label(),
-            crate::term::sanitize(&subj.name),
+            subj.name,
             subj.digest
                 .as_deref()
-                .map(|x| format!(" ({})", crate::term::sanitize(x)))
+                .map(|x| format!(" ({})", x))
                 .unwrap_or_default()
         ));
     }
-    s.push_str(&format!(
-        "  protection: {:?}{}{}\n",
+    line(format!(
+        "  protection: {:?}{}{}",
         d.protection.outcome,
         if d.protection.strict { " (strict)" } else { "" },
         d.protection
@@ -1228,8 +1383,8 @@ pub fn render_decision(d: &Decision) -> String {
             .unwrap_or_default()
     ));
     for e in &d.evidence {
-        s.push_str(&format!(
-            "  evidence: {} [{}]{}\n",
+        line(format!(
+            "  evidence: {} [{}]{}",
             e.path,
             e.integrity.label(),
             e.key_id
@@ -1244,17 +1399,17 @@ pub fn render_decision(d: &Decision) -> String {
             RuleOutcome::Violated => "FAIL",
             RuleOutcome::Unresolved => "??  ",
         };
-        s.push_str(&format!(
-            "  [{mark}] {}  ({} check(s))\n",
+        line(format!(
+            "  [{mark}] {}  ({} check(s))",
             r.rule,
             r.matched_checks.len()
         ));
         for why in &r.reasons {
-            s.push_str(&format!("         {why}\n"));
+            line(format!("         {why}"));
         }
     }
     for why in &d.protection.reasons {
-        s.push_str(&format!("  protection: {why}\n"));
+        line(format!("  protection: {why}"));
     }
     // The rest: whatever is not a rule's reason or protection's, above.
     for why in &d.reasons {
@@ -1264,12 +1419,12 @@ pub fn render_decision(d: &Decision) -> String {
                     .is_some_and(|w| r.reasons.iter().any(|x| x == w))
             });
         if !shown {
-            s.push_str(&format!("  reason: {}\n", crate::term::sanitize(why)));
+            line(format!("  reason: {}", why));
         }
     }
     for w in &d.warnings {
-        s.push_str(&format!("  warning: {w}\n"));
+        line(format!("  warning: {w}"));
     }
-    s.push_str(&format!("  decision digest: {}\n", d.decision_digest));
+    line(format!("  decision digest: {}", d.decision_digest));
     s
 }

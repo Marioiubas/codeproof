@@ -387,8 +387,15 @@ fn s6_a_literal_skip_condition_is_no_condition() {
 // @req(CP-70)
 #[test]
 fn s7_a_test_the_grammar_cannot_parse_is_reported() {
-    let guard = "class A { fun h(z: Any) = when (z) { is Int if z > 1 -> 1\n else -> 2 }\n @Test fun t() { add(1, 2) } }\n";
-    let a = analyze_source("src/test/kotlin/ATest.kt", Language::Kotlin, guard).unwrap();
+    let guard = |g: &str| {
+        let text = format!(
+            "class A {{ fun h(z: Any) = when (z) {{ is Int {g} -> 1\n else -> 2 }}\n @Test fun t() {{ add(1, 2) }} }}\n"
+        );
+        analyze_source("src/test/kotlin/ATest.kt", Language::Kotlin, &text).unwrap()
+    };
+    // A guard was such a loss until 1.0.0-rc.4.
+    assert_eq!(guard("if z > 1").tests.len(), 1);
+    let a = guard("&&");
     assert!(a.tests.is_empty(), "the grammar still loses it: {a:#?}");
     let why = a.unanalyzed.expect("the file is not fully analysed");
     assert!(why.contains("line 3"), "{why}");

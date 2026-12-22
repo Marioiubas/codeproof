@@ -255,34 +255,145 @@ fn dirty_submodules_at(
     Ok(dirty)
 }
 
-/// The files under `root` that git tracks although an ignore pattern matches
-/// them, relative to `root`; empty when `root` is not in a repository.
+/// Which files under a directory git tracks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tracked {
+    /// The directory is in no repository.
+    NoRepository,
+    /// It is in one, but git could not list its files: it is not installed,
+    /// or it refuses a repository another user owns.
+    Unknown(String),
+    /// Relative to the directory, those of checked-out submodules included.
+    Files(Vec<PathBuf>),
+}
+
+impl Tracked {
+    /// The listed files; empty unless git listed them.
+    pub fn files(&self) -> &[PathBuf] {
+        match self {
+            Tracked::Files(f) => f,
+            _ => &[],
+        }
+    }
+}
+
+/// The files under `root` that git tracks.
 ///
 /// An ignore pattern says what git should not start tracking, never that a
 /// committed file is not part of the project: a walk that honours
-/// `.gitignore` must add these back, or a one-line commit hides any source.
-pub fn tracked_but_ignored(root: &Path) -> Vec<PathBuf> {
-    let Ok(out) = hardened_git(root)
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--ignored",
-            "--exclude-standard",
-        ])
-        .output()
-    else {
+/// `.gitignore`, or leaves out build directories, must add these back, or a
+/// one-line commit hides any source. All of them, not those git calls
+/// ignored: other readers of `.gitignore` match more than git does (they
+/// expand `{a,b}` and follow a linked ignore file; 1.0.0-rc.3 audit).
+pub fn tracked_files(root: &Path) -> Tracked {
+    let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let in_repository = |dir: &Path| {
+        dir.ancestors()
+            .any(|a| std::fs::symlink_metadata(a.join(".git")).is_ok())
+    };
+    let mut files = Vec::new();
+    match list_tracked(root, hardened_git(root), Path::new(""), 0, &mut files) {
+        Ok(()) => Tracked::Files(files),
+        // A linked directory can lead into a repository, too.
+        Err(_)
+            if !in_repository(&absolute)
+                && !root.canonicalize().is_ok_and(|real| in_repository(&real)) =>
+        {
+            Tracked::NoRepository
+        }
+        Err(e) => Tracked::Unknown(format!("{e:#}")),
+    }
+}
+
+/// The files under `root` git neither tracks nor ignores. Empty when git
+/// cannot say, or outside a repository.
+pub fn unignored_files(root: &Path) -> Vec<PathBuf> {
+    let out = hardened_git(root)
+        .args(["ls-files", "-z", "--others", "--exclude-standard"])
+        .output();
+    let Some(out) = out.ok().filter(|o| o.status.success()) else {
         return Vec::new();
     };
-    if !out.status.success() {
-        return Vec::new();
-    }
     out.stdout
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
-        .filter_map(exact_os_string)
-        .map(PathBuf::from)
+        .filter_map(|p| exact_os_string(p).map(PathBuf::from))
         .collect()
+}
+
+/// Whether the directory `name` in `parent` holds only files git ignores.
+/// `None` when git cannot say, or outside a repository.
+pub fn holds_only_ignored(parent: &Path, name: &OsStr) -> Option<bool> {
+    let out = hardened_git(parent)
+        .args([
+            "--literal-pathspecs",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+        ])
+        .arg(name)
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout.is_empty())
+}
+
+fn list_tracked(
+    dir: &Path,
+    mut git: Command,
+    prefix: &Path,
+    depth: usize,
+    files: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let out = git
+        .args(["ls-files", "-s", "-z", "--cached"])
+        .output()
+        .context("git could not be started")?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("{}", why.lines().next().unwrap_or("git failed").trim());
+    }
+    for entry in out.stdout.split(|b| *b == 0) {
+        // `<mode> <object> <stage>\t<path>`
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        let rel = exact_os_string(&entry[tab + 1..])
+            .map(PathBuf::from)
+            .context("a tracked file has a name this platform cannot hold")?;
+        if !entry.starts_with(b"160000") {
+            files.push(prefix.join(rel));
+            continue;
+        }
+        let sub = dir.join(&rel);
+        if std::fs::symlink_metadata(sub.join(".git")).is_err() {
+            continue;
+        }
+        let at = prefix.join(&rel);
+        if depth >= MAX_SUBMODULE_DEPTH || !is_own_work_tree(&sub) {
+            anyhow::bail!("the submodule {} could not be read", at.display());
+        }
+        let git = hardened_git_in_submodule(&sub);
+        list_tracked(&sub, git, &at, depth + 1, files)
+            .with_context(|| format!("in the submodule {}", at.display()))?;
+    }
+    Ok(())
+}
+
+/// Whether git, started in `dir`, answers for `dir` itself: with a broken
+/// `.git` there it would walk up and answer for the superproject instead.
+fn is_own_work_tree(dir: &Path) -> bool {
+    let top = hardened_git_in_submodule(dir)
+        .args(["rev-parse", "--show-toplevel"])
+        .output();
+    top.is_ok_and(|o| {
+        o.status.success()
+            && Path::new(String::from_utf8_lossy(&o.stdout).trim_end_matches(['\n', '\r']))
+                .canonicalize()
+                .is_ok_and(|t| dir.canonicalize().is_ok_and(|d| d == t))
+    })
 }
 
 /// Whether the submodule at `dir`, a directory in the work tree at `root`,
@@ -292,18 +403,7 @@ pub fn submodule_has_edits(root: &Path, dir: &Path) -> bool {
 }
 
 fn submodule_is_dirty(root: &Path, dir: &Path, untracked: bool, depth: usize) -> bool {
-    // A broken `.git` in the submodule must not make git walk up and answer
-    // for the superproject instead.
-    let top = hardened_git_in_submodule(dir)
-        .args(["rev-parse", "--show-toplevel"])
-        .output();
-    let own = top.is_ok_and(|o| {
-        o.status.success()
-            && Path::new(String::from_utf8_lossy(&o.stdout).trim_end_matches(['\n', '\r']))
-                .canonicalize()
-                .is_ok_and(|t| dir.canonicalize().is_ok_and(|d| d == t))
-    });
-    if !own || root.canonicalize().ok() == dir.canonicalize().ok() {
+    if !is_own_work_tree(dir) || root.canonicalize().ok() == dir.canonicalize().ok() {
         return true;
     }
     let mut status = hardened_git_in_submodule(dir);

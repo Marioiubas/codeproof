@@ -1,0 +1,3572 @@
+{
+ "S1": {
+  "ctl_disabled_plain": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "ctl_disabled_multi_companion": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object {\n        const val ID = 1\n    }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:12"
+   ]
+  },
+  "BUG_disabled_oneline_companion": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "disabled_noargs_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "ignore_args_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Ignore(\"x\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "ignore_noargs_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Ignore\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "disabled_args_sameline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"x\") class PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "disabled_args_internal": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\ninternal class PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "disabled_args_open": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nopen class PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "disabled_then_other_ann": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\n@Tag(\"a\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:11"
+   ]
+  },
+  "other_ann_then_disabled_noargs": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Tag(\"a\")\n@Disabled\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:11"
+   ]
+  },
+  "displayname_then_disabled_args": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@DisplayName(\"a\")\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:11"
+   ]
+  },
+  "extendwith_disabled": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@ExtendWith(MockKExtension::class)\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:11"
+   ]
+  },
+  "oneline_fake_class": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    class Fake : Gw { override fun send() = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_fake_2": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    private class Fake { val x = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_fun_body": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    private fun helper() { println(\"x\") }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_fun_decl": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    private fun helper() { val x = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_fun_return": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    private fun helper(): Int { return 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_getter": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    val x: Int get() { return 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_lazy": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    val x by lazy { Foo() }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_init": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    init { setup() }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_enum": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    enum class C { A, B }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_beforeeach": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    @BeforeEach fun s() { x = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_object": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    object Ids { val a = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_empty_companion": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object {}\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "oneline_after_tests": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n    companion object { const val ID = 1 }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "oneline_in_other_class_after": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\nclass Fake : Gw { override fun send() = 1 }\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "oneline_in_other_class_before": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\nclass Fake : Gw { override fun send() = 1 }\n\n@Disabled(\"flaky\")\nclass PayTest {\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:6"
+   ]
+  },
+  "method_disabled_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    @Disabled(\"x\")\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "method_disabled_oneline_classann": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Tag(\"a\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    @Disabled(\"x\")\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "method_disabled_first": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Tag(\"a\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Disabled(\"x\")\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "noassert_oneline_classann": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Tag(\"a\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        charge(5)\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:10"
+   ]
+  },
+  "noassert_oneline_classann_noargs": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Nested\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Test\n    fun charges() {\n        charge(5)\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:10"
+   ]
+  },
+  "nested_disabled_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\nclass PayTest {\n\n    @Nested\n    @Disabled(\"x\")\n    inner class A {\n    companion object { const val ID = 1 }\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:12"
+   ]
+  },
+  "nested_in_disabled": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object { const val ID = 1 }\n\n    @Nested\n    inner class A {\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:12"
+   ]
+  },
+  "kotest_ctl": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nclass S : FunSpec({\n    test(\"a\") {\n        charge(5)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:6"
+   ]
+  },
+  "kotest_ctl_ann": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\n@Tags(\"x\")\nclass S : FunSpec({\n    test(\"a\") {\n        charge(5)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:7"
+   ]
+  },
+  "kotest_ann_oneline_body": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\n@Tags(\"x\")\nclass S : FunSpec({\n    test(\"a\") {\n        charge(5)\n    }\n}) {\n    companion object { const val ID = 1 }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:7"
+   ]
+  },
+  "kotest_noann_oneline_body": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nclass S : FunSpec({\n    test(\"a\") {\n        charge(5)\n    }\n}) {\n    companion object { const val ID = 1 }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:6"
+   ]
+  },
+  "kotest_oneline_class_before": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nclass Fake { val x = 1 }\n\nclass S : FunSpec({\n    test(\"a\") {\n        charge(5)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:8"
+   ]
+  },
+  "kotest_oneline_class_before_ann": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nclass Fake { val x = 1 }\n\n@Tags(\"x\")\nclass S : FunSpec({\n    test(\"a\") {\n        charge(5)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:9"
+   ]
+  },
+  "kotest_ann_local_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\n@Tags(\"x\")\nclass S : FunSpec({\n    test(\"a\") {\n        class F { val x = 1 }\n        charge(5)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:7"
+   ]
+  },
+  "kotest_ann_oneline_object_expr": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\n@Tags(\"x\")\nclass S : FunSpec({\n    test(\"a\") {\n        val g = object : Gw { override fun send() = 1 }\n        charge(5)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:7"
+   ]
+  },
+  "kotest_noann_oneline_object_expr": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nclass S : FunSpec({\n    test(\"a\") {\n        val g = object : Gw { override fun send() = 1 }\n        charge(5)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:6"
+   ]
+  },
+  "junit_objexpr_disabled": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nimport org.junit.jupiter.api.*\n@Disabled(\"x\")\nclass T {\n    private val g = object : Gw { override fun send() = 1 }\n    @Test\n    fun a() {\n        assertEquals(1, charge(g))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "junit_objexpr_disabled_ctl": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nimport org.junit.jupiter.api.*\n@Disabled(\"x\")\nclass T {\n    private val g = object : Gw {\n        override fun send() = 1\n    }\n    @Test\n    fun a() {\n        assertEquals(1, charge(g))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:11"
+   ]
+  },
+  "method_only_disabled_in_plain": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport io.kotest.core.spec.style.*\n\nimport org.junit.jupiter.api.*\nclass T {\n    companion object { const val ID = 1 }\n    @Disabled(\"x\")\n    @Test\n    fun a() {\n        assertEquals(1, charge(g))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:8"
+   ]
+  },
+  "c_fun1": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    private fun helper() = 3\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_data": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    data class P(val a: Int)\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_obj_expr_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    private val g = object : Gw { override fun send() = 1 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_obj_expr_inbody_none": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "c_iface_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    interface G { fun send(): Int }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_sealed": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    sealed class X { object Y : X() }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_companion_semicolon": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object { const val ID = 1; }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_companion_jvmstatic": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object { @JvmStatic fun cases() = listOf(1) }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_companion_two_oneline": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    companion object { val a = 1; val b = 2 }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_fake_fun_block": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n    class Fake : Gw { override fun send() { } }\n\n    @Test\n    fun charges() {\n        assertEquals(5, charge(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:10"
+   ]
+  },
+  "c_localclass_in_test": {
+   "files": {
+    "src/test/kotlin/PayTest.kt": "package p\n\nimport org.junit.jupiter.api.*\nimport kotlin.test.assertEquals\n\n@Disabled(\"flaky\")\nclass PayTest {\n\n    @Test\n    fun charges() {\n        val g = object : Gw { override fun send() = 1 }\n        assertEquals(5, charge(g))\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.kt:9"
+   ]
+  },
+  "c_java_ctl": {
+   "files": {
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\n@Disabled(\"x\")\nclass PayTest {\n  static class Fake implements Gw { public int send() { return 1; } }\n  @Test void a() { assertEquals(5, Pay.charge(5)); }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:PayTest.java:6"
+   ]
+  }
+ },
+ "S2": {
+  "py_except_only": {
+   "files": {
+    "tests/test_a.py": "from app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n    except ValueError as e:\n        assert str(e) == \"bad\"\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3"
+   ]
+  },
+  "py_noassert_ctl": {
+   "files": {
+    "tests/test_a.py": "from app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n    except ValueError as e:\n        print(e)\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3",
+    "ignored_production_return:test_a.py:5"
+   ]
+  },
+  "py_fail_in_try": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n        pytest.fail(\"no raise\")\n    except ValueError as e:\n        assert str(e) == \"bad\"\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_else_fail": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n    except ValueError as e:\n        assert str(e) == \"bad\"\n    else:\n        pytest.fail(\"no raise\")\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_assert_false_in_try": {
+   "files": {
+    "tests/test_a.py": "from app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n        assert False, \"no raise\"\n    except ValueError as e:\n        assert str(e) == \"bad\"\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_captured": {
+   "files": {
+    "tests/test_a.py": "from app import parse\n\ndef test_bad():\n    err = None\n    try:\n        parse(\"x\")\n    except ValueError as e:\n        err = e\n    assert str(err) == \"bad\"\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_outside_too": {
+   "files": {
+    "tests/test_a.py": "from app import parse\n\ndef test_bad():\n    try:\n        r = parse(\"x\")\n    except ValueError as e:\n        assert str(e) == \"bad\"\n        return\n    assert r is None\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_except_fail_only": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_ok():\n    try:\n        parse(\"1\")\n    except ValueError as e:\n        pytest.fail(f\"raised {e}\")\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "js_catch_only": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try {\n    await parse(\"x\");\n  } catch (e) {\n    expect(e.message).toBe(\"bad\");\n  }\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "js_catch_only_expect_assertions": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  expect.assertions(1);\n  try {\n    await parse(\"x\");\n  } catch (e) {\n    expect(e.message).toBe(\"bad\");\n  }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "js_hasAssertions": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  expect.hasAssertions();\n  try {\n    await parse(\"x\");\n  } catch (e) {\n    expect(e.message).toBe(\"bad\");\n  }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "js_promise_catch_only": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", () => {\n  return parse(\"x\").catch(e => expect(e.message).toBe(\"bad\"));\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "js_fail_in_try": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try {\n    await parse(\"x\");\n    throw new Error(\"no throw\");\n  } catch (e) {\n    expect(e.message).toBe(\"bad\");\n  }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "js_noassert_ctl": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try {\n    await parse(\"x\");\n  } catch (e) {\n    console.log(e.message);\n  }\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2",
+    "ignored_production_return:a.test.js:4"
+   ]
+  },
+  "java_catch_only": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @Test void bad() {\n    try {\n      A.parse(\"x\");\n    } catch (IllegalArgumentException e) {\n      assertEquals(\"bad\", e.getMessage());\n    }\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.java:4",
+    "ignored_production_return:ATest.java:6"
+   ]
+  },
+  "java_fail_in_try": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @Test void bad() {\n    try {\n      A.parse(\"x\");\n      fail(\"no\");\n    } catch (IllegalArgumentException e) {\n      assertEquals(\"bad\", e.getMessage());\n    }\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_catch_only": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.*\nclass ATest {\n  @Test\n  fun bad() {\n    try {\n      parse(\"x\")\n    } catch (e: IllegalArgumentException) {\n      assertEquals(\"bad\", e.message)\n    }\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.kt:4"
+   ]
+  },
+  "cs_catch_only": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\npublic class ATests {\n  [Fact]\n  public void Bad() {\n    try {\n      A.Parse(\"x\");\n    } catch (ArgumentException e) {\n      Assert.Equal(\"bad\", e.Message);\n    }\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:3"
+   ]
+  },
+  "rb_rescue_only": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe A do\n  it \"bad\" do\n    begin\n      A.parse(\"x\")\n    rescue ArgumentError => e\n      expect(e.message).to eq(\"bad\")\n    end\n  end\nend\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_spec.rb:2"
+   ]
+  },
+  "rb_minitest_rescue_only": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nclass ATest < Minitest::Test\n  def test_bad\n    A.parse(\"x\")\n  rescue ArgumentError => e\n    assert_equal \"bad\", e.message\n  end\nend\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_test.rb:3"
+   ]
+  },
+  "go_iferr_only": {
+   "files": {
+    "a_test.go": "package a\nimport \"testing\"\nfunc TestBad(t *testing.T) {\n\t_, err := Parse(\"x\")\n\tif err != nil {\n\t\tif err.Error() != \"bad\" {\n\t\t\tt.Fatal(err)\n\t\t}\n\t}\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_test.go:3"
+   ]
+  },
+  "rs_if_let_err": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    if let Err(e) = a::parse(\"x\") {\n        assert_eq!(e.to_string(), \"bad\");\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2"
+   ]
+  },
+  "NO js then two args": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  return parse(\"x\").then(() => {}, e => expect(e.message).toBe(\"bad\"));\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "ok js then throw": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  return parse(\"x\").then(() => { throw new Error(\"no\") }, e => expect(e.message).toBe(\"bad\"));\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok js then throw catch": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  return parse(\"x\").then(() => { throw new Error(\"no\") }).catch(e => expect(e.message).toBe(\"bad\"));\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok js throw after": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try { await parse(\"x\"); } catch (e) { expect(e.message).toBe(\"bad\"); return; }\n  throw new Error(\"no\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok js done": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", (done) => {\n  parse(\"x\").catch(e => { expect(e.message).toBe(\"bad\"); done(); });\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "NO js done both": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", (done) => {\n  parse(\"x\").then(() => done()).catch(e => { expect(e.message).toBe(\"bad\"); done(); });\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "ok js toBeUndefined": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try { await parse(\"x\"); } catch (e) { expect(e).toBeUndefined(); }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok js fail": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try { await parse(\"x\"); } catch (e) { fail(e); }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": [
+    "ignored_production_return:a.test.js:3"
+   ]
+  },
+  "NO js rethrow": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try { await parse(\"x\"); } catch (e) { expect(e.message).toBe(\"bad\"); throw e; }\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "NO js finally": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  try { await parse(\"x\"); } catch (e) { expect(e.message).toBe(\"bad\"); } finally { close(); }\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "ok js should throw case": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest.each([[\"x\", true]])(\"p %s\", async (s, bad) => {\n  try { await parse(s); } catch (e) { expect(bad).toBe(true); }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok js captured": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  let err; try { await parse(\"x\"); } catch (e) { err = e; }\n  expect(err.message).toBe(\"bad\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "NO js nested describe foreach": {
+   "files": {
+    "a.test.js": "const {parse}=require(\"./a\");\ntest(\"bad\", async () => {\n  for (const v of [\"a\",\"b\"]) { try { await parse(v); } catch (e) { expect(e.message).toBe(\"bad\"); } }\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "NO py two handlers": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n    except ValueError as e:\n        assert str(e) == \"bad\"\n    except KeyError as e:\n        assert str(e) == \"key\"\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4"
+   ]
+  },
+  "NO py unittest": {
+   "files": {
+    "tests/test_a.py": "import unittest\nfrom app import parse\n\nclass T(unittest.TestCase):\n    def test_bad(self):\n        try:\n            parse(\"x\")\n        except ValueError as e:\n            self.assertEqual(str(e), \"bad\")\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "ok py self.fail": {
+   "files": {
+    "tests/test_a.py": "import unittest\nfrom app import parse\n\nclass T(unittest.TestCase):\n    def test_bad(self):\n        try:\n            parse(\"x\")\n            self.fail(\"no\")\n        except ValueError as e:\n            self.assertEqual(str(e), \"bad\")\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok py param": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\n@pytest.mark.parametrize(\"v,ok\", [(\"1\", True)])\ndef test_bad(v, ok):\n    try:\n        parse(v)\n    except ValueError:\n        assert not ok\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok py given": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\n@given(text())\ndef test_bad(v):\n    try:\n        parse(v)\n    except ValueError as e:\n        assert e.pos <= len(v)\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok py raise in try": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    try:\n        raise MyErr(\"x\")\n    except MyErr as e:\n        assert str(e) == \"x\"\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok py assert False handler": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    try:\n        parse(\"1\")\n    except ValueError:\n        assert False, \"raised\"\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": [
+    "ignored_production_return:test_a.py:6"
+   ]
+  },
+  "ok py e is None": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    try:\n        parse(\"1\")\n    except ValueError as e:\n        assert e is None\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok py while true": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    n = 0\n    while True:\n        try:\n            parse(\"1\"); n += 1\n        except StopIteration as e:\n            assert e.value == 3\n            break\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok py fail after": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n    except ValueError as e:\n        assert str(e) == \"bad\"\n        return\n    pytest.fail(\"no\")\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "NO kt onFailure": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.*\nclass ATest {\n  @Test\n  fun bad() {\n    runCatching { parse(\"x\") }.onFailure { assertEquals(\"bad\", it.message) }\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.kt:4"
+   ]
+  },
+  "ok kt fail": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.*\nclass ATest {\n  @Test\n  fun bad() {\n    try {\n      parse(\"x\")\n      fail(\"no\")\n    } catch (e: IllegalArgumentException) {\n      assertEquals(\"bad\", e.message)\n    }\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok cs fail": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\npublic class ATests {\n  [Fact]\n  public void Bad() {\n    try {\n      A.Parse(\"x\");\n      Assert.Fail(\"no\");\n    } catch (ArgumentException e) {\n      Assert.Equal(\"bad\", e.Message);\n    }\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok rb raise": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe A do\n  it \"bad\" do\n    begin\n      A.parse(\"x\")\n      raise \"no\"\n    rescue ArgumentError => e\n      expect(e.message).to eq(\"bad\")\n    end\n  end\nend\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok rb flunk mini": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nclass ATest < Minitest::Test\n  def test_bad\n    A.parse(\"x\")\n    flunk\n  rescue ArgumentError => e\n    assert_equal \"bad\", e.message\n  end\nend\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok go fatal err": {
+   "files": {
+    "a_test.go": "package a\nimport \"testing\"\nfunc TestBad(t *testing.T) {\n\t_, err := Parse(\"x\")\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok go wantErr": {
+   "files": {
+    "a_test.go": "package a\nimport \"testing\"\nfunc TestBad(t *testing.T) {\n\twantErr := true\n\t_, err := Parse(\"x\")\n\tif err != nil {\n\t\tif !wantErr {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\treturn\n\t}\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "NO go testify": {
+   "files": {
+    "a_test.go": "package a\nimport (\"testing\"; \"github.com/stretchr/testify/assert\")\nfunc TestBad(t *testing.T) {\n\t_, err := Parse(\"x\")\n\tif err != nil {\n\t\tassert.Equal(t, \"bad\", err.Error())\n\t}\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_test.go:3"
+   ]
+  },
+  "ok go else": {
+   "files": {
+    "a_test.go": "package a\nimport \"testing\"\nfunc TestBad(t *testing.T) {\n\t_, err := Parse(\"x\")\n\tif err != nil {\n\t\tif err.Error() != \"bad\" {\n\t\t\tt.Fatal(err)\n\t\t}\n\t} else {\n\t\tt.Fatal(\"no\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok go after": {
+   "files": {
+    "a_test.go": "package a\nimport \"testing\"\nfunc TestBad(t *testing.T) {\n\t_, err := Parse(\"x\")\n\tif err != nil {\n\t\tif err.Error() != \"bad\" {\n\t\t\tt.Fatal(err)\n\t\t}\n\t\treturn\n\t}\n\tt.Fatal(\"no\")\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "NO rs if let Ok": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    if let Ok(v) = a::parse(\"x\") {\n        assert_eq!(v, 1);\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2"
+   ]
+  },
+  "ok rs if let Err panic": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    if let Err(e) = a::parse(\"x\") {\n        panic!(\"{e}\");\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok rs if let else": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    if let Err(e) = a::parse(\"x\") {\n        assert_eq!(e.to_string(), \"bad\");\n    } else {\n        panic!(\"no\");\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok rs if let then panic": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    if let Err(e) = a::parse(\"x\") {\n        assert_eq!(e.to_string(), \"bad\");\n        return;\n    }\n    panic!(\"no\");\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok rs loop": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    for i in 0..100 {\n        if let Ok(v) = a::parse(i) {\n            assert_eq!(v, i);\n        }\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok rs env": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    if let Ok(v) = std::env::var(\"X\") {\n        assert_eq!(a::parse(&v), 1);\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok rs outside": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn bad() {\n    let r = a::parse(\"x\");\n    assert!(r.is_err());\n    if let Err(e) = r {\n        assert_eq!(e.to_string(), \"bad\");\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "ok java fail after": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @Test void bad() {\n    try {\n      A.parse(\"x\");\n    } catch (IllegalArgumentException e) {\n      assertEquals(\"bad\", e.getMessage());\n      return;\n    }\n    fail(\"no\");\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_suppress_ctl": {
+   "files": {
+    "tests/test_a.py": "import contextlib\nfrom app import parse\n\ndef test_bad():\n    with contextlib.suppress(Exception):\n        assert parse(\"x\") == 1\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4"
+   ]
+  },
+  "py_if_only": {
+   "files": {
+    "tests/test_a.py": "from app import parse\n\ndef test_bad():\n    r = parse(\"x\")\n    if r:\n        assert r == 1\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_for_only": {
+   "files": {
+    "tests/test_a.py": "from app import items\n\ndef test_bad():\n    for r in items():\n        assert r == 1\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "py_except_reraise": {
+   "files": {
+    "tests/test_a.py": "from app import parse\n\ndef test_bad():\n    try:\n        parse(\"x\")\n    except ValueError as e:\n        assert str(e) == \"bad\"\n        raise\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3"
+   ]
+  },
+  "ts_catch_only_vitest": {
+   "files": {
+    "a.test.ts": "import {test,expect} from \"vitest\";\nimport {parse} from \"./a\";\ntest(\"bad\", async () => {\n  try {\n    await parse(\"x\");\n  } catch (e) {\n    expect((e as Error).message).toBe(\"bad\");\n  }\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.ts:3"
+   ]
+  },
+  "tap_plan": {
+   "files": {
+    "a.test.js": "const test=require(\"tape\");\nconst {parse}=require(\"./a\");\ntest(\"bad\", (t) => {\n  t.plan(1);\n  try {\n    parse(\"x\");\n  } catch (e) {\n    t.equal(e.message,\"bad\");\n  }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": [
+    "ignored_production_return:a.test.js:6"
+   ]
+  },
+  "tap_noplan": {
+   "files": {
+    "a.test.js": "const test=require(\"tape\");\nconst {parse}=require(\"./a\");\ntest(\"bad\", (t) => {\n  try {\n    parse(\"x\");\n  } catch (e) {\n    t.equal(e.message,\"bad\");\n  }\n  t.end();\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:3",
+    "ignored_production_return:a.test.js:5"
+   ]
+  },
+  "js_then_reject_ok": {
+   "files": {
+    "a.test.js": "const {f}=require(\"./a\");\ntest(\"a\",()=>{\n  return f().then(()=>{ throw new Error(\"no\"); }, e=>expect(e.message).toBe(\"b\"));\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "js_done_catch": {
+   "files": {
+    "a.test.js": "const {f}=require(\"./a\");\ntest(\"a\",(done)=>{\n  f().catch(e=>{ expect(e.message).toBe(\"b\"); done(); });\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "js_captured": {
+   "files": {
+    "a.test.js": "const {f}=require(\"./a\");\ntest(\"a\",()=>{\n  let err;\n  try { f(); } catch (e) { err = e; }\n  expect(err.message).toBe(\"b\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "js_finally": {
+   "files": {
+    "a.test.js": "const {f}=require(\"./a\");\ntest(\"a\",()=>{\n  try { f(); } finally { expect(1+f.calls).toBe(2); }\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  }
+ },
+ "S5": {
+  "py_dup": {
+   "files": {
+    "tests/test_a.py": "import sys\nimport pytest\nfrom app import f\ndef test_a():\n    assert f(1) == 2\n\ndef test_a():\n    assert f(1) == 2\n"
+   },
+   "tests": 2,
+   "exit": 1,
+   "findings": [
+    "skipped_test:test_a.py:4"
+   ]
+  },
+  "py_dup_param": {
+   "files": {
+    "tests/test_a.py": "import sys\nimport pytest\nfrom app import f\n@pytest.mark.parametrize(\"x\",[1])\ndef test_a():\n    assert f(1) == 2\n\ndef test_a():\n    assert f(1) == 2\n"
+   },
+   "tests": 2,
+   "exit": 1,
+   "findings": [
+    "skipped_test:test_a.py:5"
+   ]
+  },
+  "py_dup_class": {
+   "files": {
+    "tests/test_a.py": "import sys\nimport pytest\nfrom app import f\nclass TestA:\n    def test_a(self):\n        assert f(1) == 2\n    def test_a(self):\n        assert f(2) == 2\n"
+   },
+   "tests": 2,
+   "exit": 1,
+   "findings": [
+    "skipped_test:test_a.py:5"
+   ]
+  },
+  "py_two_classes_ok": {
+   "files": {
+    "tests/test_a.py": "import sys\nimport pytest\nfrom app import f\nclass TestA:\n    def test_a(self):\n        assert f(1) == 2\nclass TestB:\n    def test_a(self):\n        assert f(2) == 2\n"
+   },
+   "tests": 2,
+   "exit": 0,
+   "findings": []
+  },
+  "py_ifelse_ok": {
+   "files": {
+    "tests/test_a.py": "import sys\nimport pytest\nfrom app import f\nif sys.platform==\"x\":\n    def test_a():\n        assert f(1) == 2\nelse:\n    def test_a():\n        assert f(2) == 2\n"
+   },
+   "tests": 2,
+   "exit": 0,
+   "findings": []
+  },
+  "py_registered_ok": {
+   "files": {
+    "tests/test_a.py": "import sys\nimport pytest\nfrom app import f\n@suite.case\ndef test_a():\n    assert f(1) == 2\n\ndef test_a():\n    assert f(1) == 2\n"
+   },
+   "tests": 2,
+   "exit": 0,
+   "findings": []
+  },
+  "rb_dup": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nclass ATest < Minitest::Test\n  def test_a\n    assert_equal \"w\", A.f\n  end\n  def test_a\n    assert_equal \"x\", A.f\n  end\nend\n"
+   },
+   "tests": 2,
+   "exit": 1,
+   "findings": [
+    "skipped_test:a_test.rb:3"
+   ]
+  },
+  "rb_two_ok": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nclass ATest < Minitest::Test\n  def test_a\n    assert_equal \"w\", A.f\n  end\nend\nclass BTest < Minitest::Test\n  def test_a\n    assert_equal \"x\", A.f\n  end\nend\n"
+   },
+   "tests": 2,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_err_no_todo_ok": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Any): Int = when (x) {\n    is String if x.length > 3 -> 1\n    else -> 2\n}\n// TODO() later\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  }
+ },
+ "S6": {
+  "node_t_assert_plan": {
+   "files": {
+    "a.test.js": "const {test}=require(\"node:test\");\nconst {add}=require(\"./a\");\ntest(\"a\",(t)=>{\n  t.plan(1);\n  t.assert.strictEqual(add(1,2),3);\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "node_t_assert_noplan": {
+   "files": {
+    "a.test.js": "const {test}=require(\"node:test\");\nconst {add}=require(\"./a\");\ntest(\"a\",(t)=>{\n  t.assert.strictEqual(add(1,2),3);\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "node_t_assert_esm": {
+   "files": {
+    "a.test.mjs": "import test from \"node:test\";\nimport {add} from \"./a.mjs\";\ntest(\"a\",(t)=>{\n  t.plan(1);\n  t.assert.equal(add(1,2),3);\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "node_assert_ctl": {
+   "files": {
+    "a.test.js": "const {test}=require(\"node:test\");\nconst assert=require(\"node:assert\");\nconst {add}=require(\"./a\");\ntest(\"a\",()=>{\n  assert.strictEqual(add(1,2),3);\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "nunit_expectedresult": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [TestCase(1,2,ExpectedResult=3)]\n  public int Adds(int a,int b) => Calc.Add(a,b);\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "nunit_expectedresult_block": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [TestCase(1,2,ExpectedResult=3)]\n  [TestCase(2,2,ExpectedResult=4)]\n  public int Adds(int a,int b) { return Calc.Add(a,b); }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "nunit_test_expectedresult": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [Test(ExpectedResult=3)]\n  public int Adds() { return Calc.Add(1,2); }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "nunit_testcase_ctl": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [TestCase(1,2,3)]\n  public void Adds(int a,int b,int c) { Assert.That(Calc.Add(a,b), Is.EqualTo(c)); }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "junit4_expectedexception": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.*;\nimport org.junit.rules.ExpectedException;\nimport static org.junit.Assert.*;\npublic class ATest {\n  @Rule public ExpectedException thrown = ExpectedException.none();\n  @Test public void bad() {\n    thrown.expect(IllegalArgumentException.class);\n    A.parse(\"x\");\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "junit4_expectedexception_msg": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.*;\nimport org.junit.rules.ExpectedException;\nimport static org.junit.Assert.*;\npublic class ATest {\n  @Rule public ExpectedException thrown = ExpectedException.none();\n  @Test public void bad() {\n    thrown.expectMessage(\"bad\");\n    A.parse(\"x\");\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "junit4_expected_ctl": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.*;\nimport org.junit.rules.ExpectedException;\nimport static org.junit.Assert.*;\npublic class ATest {\n  @Test(expected=IllegalArgumentException.class) public void bad() {\n    A.parse(\"x\");\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": [
+    "ignored_production_return:ATest.java:6"
+   ]
+  },
+  "mockito_inorder": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.Mockito.*;\nimport org.mockito.InOrder;\npublic class ATest {\n  @Test void o() {\n    Gw g = mock(Gw.class);\n    new Pay(g).run();\n    InOrder inOrder = inOrder(g);\n    inOrder.verify(g).open();\n    inOrder.verify(g).close();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "mockito_verify_ctl": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.Mockito.*;\npublic class ATest {\n  @Test void o() {\n    Gw g = mock(Gw.class);\n    new Pay(g).run();\n    verify(g).open();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "bddmockito_then": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.BDDMockito.*;\npublic class ATest {\n  @Test void o() {\n    Gw g = mock(Gw.class);\n    new Pay(g).run();\n    then(g).should().open();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "bddmockito_then_times": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.BDDMockito.*;\npublic class ATest {\n  @Test void o() {\n    Gw g = mock(Gw.class);\n    new Pay(g).run();\n    then(g).should(times(1)).open();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "vitest_expecttypeof": {
+   "files": {
+    "a.test.ts": "import {test,expectTypeOf} from \"vitest\";\nimport {add} from \"./a\";\ntest(\"t\",()=>{\n  expectTypeOf(add).returns.toBeNumber();\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.ts:3"
+   ]
+  },
+  "vitest_assertType": {
+   "files": {
+    "a.test.ts": "import {test,assertType} from \"vitest\";\nimport {add} from \"./a\";\ntest(\"t\",()=>{\n  assertType<number>(add(1,2));\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.ts:3"
+   ]
+  },
+  "pytest_raisesgroup": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import run\n\ndef test_g():\n    with pytest.RaisesGroup(ValueError):\n        run()\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "pytest_raisesgroup_imp": {
+   "files": {
+    "tests/test_a.py": "from pytest import RaisesGroup\nfrom app import run\n\ndef test_g():\n    with RaisesGroup(ValueError):\n        run()\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "pytest_raises_ctl": {
+   "files": {
+    "tests/test_a.py": "import pytest\nfrom app import run\n\ndef test_g():\n    with pytest.raises(ValueError):\n        run()\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "googletest_expect_that": {
+   "files": {
+    "tests/a.rs": "use googletest::prelude::*;\n#[gtest]\nfn adds() {\n    expect_that!(a::add(1, 2), eq(3));\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "googletest_expect_that_test": {
+   "files": {
+    "tests/a.rs": "use googletest::prelude::*;\n#[googletest::test]\nfn adds() {\n    expect_that!(a::add(1, 2), eq(3));\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "googletest_expect_that_dual": {
+   "files": {
+    "tests/a.rs": "use googletest::prelude::*;\n#[googletest::gtest]\n#[test]\nfn adds() {\n    expect_that!(a::add(1, 2), eq(3));\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "googletest_expect_eq": {
+   "files": {
+    "tests/a.rs": "use googletest::prelude::*;\n#[test]\n#[gtest]\nfn adds() {\n    expect_eq!(a::add(1, 2), 3);\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "googletest_assert_that": {
+   "files": {
+    "tests/a.rs": "use googletest::prelude::*;\n#[test]\nfn adds() {\n    assert_that!(a::add(1, 2), eq(3));\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "googletest_verify_that": {
+   "files": {
+    "tests/a.rs": "use googletest::prelude::*;\n#[test]\nfn adds() -> Result<()> {\n    verify_that!(a::add(1, 2), eq(3))\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  }
+ },
+ "S7": {
+  "rs_ok_or_err": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(r.is_ok() || r.is_err());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "rs_err_or_ok": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(r.is_err() || r.is_ok());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "rs_ok_or_err_msg": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(r.is_ok() || r.is_err(), \"x\");\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "rs_ok_or_err_direct": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(a::parse(\"x\").is_ok() || a::parse(\"x\").is_err());\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "rs_some_or_none": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(o.is_some() || o.is_none());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "rs_len_ge0": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(v.len() >= 0);\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "rs_empty_or_not": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(v.is_empty() || !v.is_empty());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "rs_ok_only_ctl": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(r.is_ok());\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": [
+    "weak_oracle:a.rs:6"
+   ]
+  },
+  "rs_true_ctl": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() {\n    let r = a::parse(\"x\");\n    let v = a::list();\n    let o = a::get();\n    assert!(true);\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:2",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "py_len_ge0": {
+   "files": {
+    "tests/test_a.py": "from app import f\n\ndef test_a():\n    x = f()\n    assert len(x) >= 0\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3",
+    "tautological_assertion:test_a.py:5"
+   ]
+  },
+  "py_none_or_not": {
+   "files": {
+    "tests/test_a.py": "from app import f\n\ndef test_a():\n    x = f()\n    assert x is None or x is not None\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3",
+    "tautological_assertion:test_a.py:5"
+   ]
+  },
+  "js_len_ge0": {
+   "files": {
+    "a.test.js": "const {f}=require(\"./a\");\ntest(\"a\",()=>{\n  const x=f();\n  expect(x.length).toBeGreaterThanOrEqual(0);\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2",
+    "tautological_assertion:a.test.js:4"
+   ]
+  }
+ },
+ "S8": {
+  "s8_ctl": {
+   "files": {
+    "app.py": "def f():\n    raise NotImplementedError\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:app.py:1"
+   ]
+  },
+  "s8_comment": {
+   "files": {
+    "app.py": "def f():\n    raise NotImplementedError  # codeproof:ignore[placeholder_impl]\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:app.py:1"
+   ]
+  },
+  "s8_string_same_line": {
+   "files": {
+    "tests/test_a.py": "from app import f\ndef test_a(): f(\"codeproof:ignore\")\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:2",
+    "ignored_production_return:test_a.py:2"
+   ]
+  },
+  "s8_string_ctl": {
+   "files": {
+    "tests/test_a.py": "from app import f\ndef test_a(): f(\"x\")\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:2",
+    "ignored_production_return:test_a.py:2"
+   ]
+  },
+  "s8_string_line_above": {
+   "files": {
+    "app.py": "X = \"codeproof:ignore\"\nKEY = \"{{KEY}}\"\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:app.py:2"
+   ]
+  },
+  "s8_docstring": {
+   "files": {
+    "tests/test_a.py": "from app import f\n\"\"\"docs: use codeproof:ignore to silence\"\"\"\ndef test_a():\n    f(\"x\")\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3",
+    "ignored_production_return:test_a.py:4"
+   ]
+  },
+  "s8_unterminated": {
+   "files": {
+    "app.py": "# codeproof:ignore[placeholder_impl\nKEY = \"{{KEY}}\"\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:app.py:2"
+   ]
+  },
+  "s8_wrong_rule_ctl": {
+   "files": {
+    "app.py": "# codeproof:ignore[placeholder_impl]\nKEY = \"{{KEY}}\"\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:app.py:2"
+   ]
+  },
+  "s8_prose_comment": {
+   "files": {
+    "app.py": "# do not use codeproof:ignore here\nKEY = \"{{KEY}}\"\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  }
+ },
+ "S9": {
+  "s9_private": {
+   "files": {
+    "src/a.js": "class C {\n  #apiKey = \"{{KEY}}\";\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.js:2"
+   ]
+  },
+  "s9_public_ctl": {
+   "files": {
+    "src/a.js": "class C {\n  apiKey = \"{{KEY}}\";\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.js:2"
+   ]
+  },
+  "s9_static_private": {
+   "files": {
+    "src/a.js": "class C {\n  static #apiKey = \"{{KEY}}\";\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.js:2"
+   ]
+  },
+  "s9_ts_private": {
+   "files": {
+    "src/a.ts": "class C {\n  #apiKey: string = \"{{KEY}}\";\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.ts:2"
+   ]
+  },
+  "s9_ts_readonly_private": {
+   "files": {
+    "src/a.ts": "class C {\n  readonly #apiKey = \"{{KEY}}\";\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.ts:2"
+   ]
+  },
+  "s9_this_private": {
+   "files": {
+    "src/a.js": "class C {\n  #k;\n  constructor() { this.#k = \"{{KEY}}\"; }\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.js:3"
+   ]
+  },
+  "s9_py_comment": {
+   "files": {
+    "app.py": "# KEY = \"{{KEY}}\"\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "s9_rust_attr": {
+   "files": {
+    "src/a.rs": "#[doc = \"{{KEY}}\"]\npub fn f() {}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.rs:1",
+    "placeholder_impl:a.rs:2"
+   ]
+  },
+  "s9_rust_attr_same_line": {
+   "files": {
+    "src/a.rs": "#[rustfmt::skip] const K: &str = \"{{KEY}}\";\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.rs:1"
+   ]
+  },
+  "s9_js_blockcomment_prefix": {
+   "files": {
+    "src/a.js": "/**/ const K = \"{{KEY}}\";\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.js:1"
+   ]
+  },
+  "s9_js_url_multiline": {
+   "files": {
+    "src/a.js": "const K = `\n//{{KEY}}`;\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.js:2"
+   ]
+  },
+  "s9_js_multiline_str": {
+   "files": {
+    "src/a.js": "const K = `\n#{{KEY}}`;\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "hardcoded_secret:a.js:2"
+   ]
+  }
+ },
+ "S10": {
+  "s10_nohelper_ctl": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "use shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    let _ = order.validate();\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:3",
+    "ignored_production_return:o.rs:5"
+   ]
+  },
+  "s10_helper_unimported": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "use shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    let _ = order.validate();\n}\n",
+    "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:3",
+    "ignored_production_return:o.rs:5"
+   ]
+  },
+  "s10_helper_imported_mod": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "mod common;\nuse shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    let _ = order.validate();\n}\n",
+    "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:4",
+    "ignored_production_return:o.rs:6"
+   ]
+  },
+  "s10_helper_othername_ctl": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "use shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    let _ = order.validate();\n}\n",
+    "tests/common/mod.rs": "pub fn check_it(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:3",
+    "ignored_production_return:o.rs:5"
+   ]
+  },
+  "s10_helper_method_nodiscard": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "use shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    order.validate();\n}\n",
+    "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:3",
+    "ignored_production_return:o.rs:5"
+   ]
+  },
+  "s10_helper_free_unimported": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "fn validate(_o:&shop::Order){}\nuse shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    validate(&order);\n}\n",
+    "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "s10_helper_used_properly": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "mod common;\nuse shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    common::validate(&order);\n}\n",
+    "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    assert!(o.validate());\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "s10_helper_noassert_ctl": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "use shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    let _ = order.validate();\n}\n",
+    "tests/common/mod.rs": "pub fn validate(o: &shop::Order) {\n    o.validate();\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:3",
+    "ignored_production_return:o.rs:5"
+   ]
+  },
+  "s10_helper_in_other_test": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"shop\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub struct Order;\nimpl Order { pub fn validate(&self) -> bool { true } }\n",
+    "tests/o.rs": "use shop::Order;\n#[test]\nfn a() {\n    let order = Order;\n    let _ = order.validate();\n}\n",
+    "tests/p.rs": "use shop::Order;\nfn validate(o:&Order){ assert!(o.validate()); }\n#[test]\nfn b(){ validate(&Order); }\n"
+   },
+   "tests": 2,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:o.rs:3",
+    "ignored_production_return:o.rs:5"
+   ]
+  },
+  "py_sib": {
+   "files": {
+    "tests/helpers.py": "def validate(o):\n    assert o.ok\n",
+    "tests/test_a.py": "from app import Order\n\ndef test_a():\n    o = Order()\n    o.validate()\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3"
+   ]
+  },
+  "go_sib": {
+   "files": {
+    "h_test.go": "package a\nimport \"testing\"\nfunc validate(t *testing.T, o Order) { if !o.OK { t.Fatal(\"x\") } }\n",
+    "a_test.go": "package a\nimport \"testing\"\nfunc TestA(t *testing.T) {\n\to := Order{}\n\to.validate()\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_test.go:3",
+    "ignored_production_return:a_test.go:5"
+   ]
+  },
+  "java_sib": {
+   "files": {
+    "src/test/java/H.java": "import static org.junit.jupiter.api.Assertions.*;\nclass H { static void validate(Order o) { assertTrue(o.ok()); } }\n",
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nclass ATest {\n  @Test void a() {\n    Order o = new Order();\n    o.validate();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.java:3",
+    "ignored_production_return:ATest.java:5"
+   ]
+  },
+  "kt_sib": {
+   "files": {
+    "src/test/kotlin/H.kt": "import kotlin.test.*\nfun validate(o: Order) { assertTrue(o.ok) }\n",
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nclass ATest {\n  @Test\n  fun a() {\n    val o = Order()\n    o.validate()\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.kt:3"
+   ]
+  },
+  "cs_sib": {
+   "files": {
+    "A.Tests/H.cs": "using Xunit;\nstatic class H { public static void Validate(Order o) { Assert.True(o.Ok); } }\n",
+    "A.Tests/ATests.cs": "using Xunit;\npublic class ATests {\n  [Fact]\n  public void T() {\n    var o = new Order();\n    o.Validate();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:3"
+   ]
+  },
+  "rb_sib": {
+   "files": {
+    "spec/h.rb": "def validate(o)\n  expect(o.ok).to eq(true)\nend\n",
+    "spec/a_spec.rb": "RSpec.describe Order do\n  it \"a\" do\n    o = Order.new\n    o.validate\n  end\nend\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_spec.rb:2"
+   ]
+  },
+  "nohelper_py_sib": {
+   "files": {
+    "tests/test_a.py": "from app import Order\n\ndef test_a():\n    o = Order()\n    o.validate()\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3"
+   ]
+  },
+  "nohelper_go_sib": {
+   "files": {
+    "a_test.go": "package a\nimport \"testing\"\nfunc TestA(t *testing.T) {\n\to := Order{}\n\to.validate()\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_test.go:3",
+    "ignored_production_return:a_test.go:5"
+   ]
+  },
+  "nohelper_java_sib": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nclass ATest {\n  @Test void a() {\n    Order o = new Order();\n    o.validate();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.java:3",
+    "ignored_production_return:ATest.java:5"
+   ]
+  },
+  "nohelper_kt_sib": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nclass ATest {\n  @Test\n  fun a() {\n    val o = Order()\n    o.validate()\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.kt:3"
+   ]
+  },
+  "nohelper_cs_sib": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\npublic class ATests {\n  [Fact]\n  public void T() {\n    var o = new Order();\n    o.Validate();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:3"
+   ]
+  },
+  "nohelper_rb_sib": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe Order do\n  it \"a\" do\n    o = Order.new\n    o.validate\n  end\nend\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_spec.rb:2"
+   ]
+  }
+ },
+ "S11": {
+  "cs_throwsasync_unawaited": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Fact]\n  public void T() {\n    Assert.ThrowsAsync<ArgumentException>(() => A.ParseAsync(\"x\"));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:4"
+   ]
+  },
+  "cs_throwsasync_unawaited_async": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Fact]\n  public async Task T() {\n    Assert.ThrowsAsync<ArgumentException>(() => A.ParseAsync(\"x\"));\n    await Task.Yield();\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:4"
+   ]
+  },
+  "cs_throwsasync_discard": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Fact]\n  public void T() {\n    _ = Assert.ThrowsAsync<ArgumentException>(() => A.ParseAsync(\"x\"));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:4"
+   ]
+  },
+  "cs_throwsasync_awaited_ctl": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Fact]\n  public async Task T() {\n    await Assert.ThrowsAsync<ArgumentException>(() => A.ParseAsync(\"x\"));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_throwsasync_returned_ctl": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Fact]\n  public Task T() => Assert.ThrowsAsync<ArgumentException>(() => A.ParseAsync(\"x\"));\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_nunit_throwsasync_valid": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [Test]\n  public void T() {\n    Assert.ThrowsAsync<ArgumentException>(() => A.ParseAsync(\"x\"));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_noassert_ctl": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Fact]\n  public void T() {\n    A.ParseAsync(\"x\");\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:4"
+   ]
+  },
+  "go_suite_norun": {
+   "files": {
+    "a_test.go": "package a\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct { suite.Suite }\n\nfunc (s *S) TestA() {\n\ts.Equal(3, Add(1, 2))\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:a_test.go:10"
+   ]
+  },
+  "go_suite_run_ctl": {
+   "files": {
+    "a_test.go": "package a\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct { suite.Suite }\n\nfunc (s *S) TestA() {\n\ts.Equal(3, Add(1, 2))\n}\n\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n"
+   },
+   "tests": 2,
+   "exit": 0,
+   "findings": []
+  },
+  "go_suite_noassert_ctl": {
+   "files": {
+    "a_test.go": "package a\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct { suite.Suite }\n\nfunc (s *S) TestA() {\n\tAdd(1, 2)\n}\n\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n"
+   },
+   "tests": 2,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a_test.go:10",
+    "ignored_production_return:a_test.go:11"
+   ]
+  },
+  "nunit_ignore_onlyrow": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [TestCase(1, Ignore = \"flaky\")]\n  public void T(int a) {\n    Assert.That(A.F(a), Is.EqualTo(2));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATests.cs:3"
+   ]
+  },
+  "nunit_ignore_1of2": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [TestCase(1, Ignore = \"flaky\")]\n  [TestCase(2)]\n  public void T(int a) {\n    Assert.That(A.F(a), Is.EqualTo(2));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "nunit_ignorereason": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [TestCase(1, IgnoreReason = \"flaky\")]\n  public void T(int a) {\n    Assert.That(A.F(a), Is.EqualTo(2));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATests.cs:3"
+   ]
+  },
+  "nunit_ignore_attr_ctl": {
+   "files": {
+    "A.Tests/ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [Test, Ignore(\"x\")]\n  public void T() {\n    Assert.That(A.F(1), Is.EqualTo(2));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATests.cs:3"
+   ]
+  },
+  "xunit_inline_skip_only": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Theory]\n  [InlineData(1, Skip = \"flaky\")]\n  public void T(int a) {\n    Assert.Equal(2, A.F(a));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "xunit_theory_skip_ctl": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Theory(Skip = \"flaky\")]\n  [InlineData(1)]\n  public void T(int a) {\n    Assert.Equal(2, A.F(a));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "xunit_fact_skip_ctl": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\nusing System.Threading.Tasks;\npublic class ATests {\n  [Fact(Skip = \"flaky\")]\n  public void T() {\n    Assert.Equal(2, A.F(1));\n  }\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "kotest_config_disabled": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nclass S : FunSpec({\n    test(\"a\").config(enabled = false) {\n        add(1, 2) shouldBe 3\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATest.kt:5"
+   ]
+  },
+  "kotest_config_disabled_noassert": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nclass S : FunSpec({\n    test(\"a\").config(enabled = false) {\n        add(1, 2)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATest.kt:5"
+   ]
+  },
+  "kotest_config_enabled_noassert": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nclass S : FunSpec({\n    test(\"a\").config(invocations = 3) {\n        add(1, 2)\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:ATest.kt:5"
+   ]
+  },
+  "kotest_stringspec_config": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nclass S : StringSpec({\n    \"a\".config(enabled = false) {\n        add(1, 2) shouldBe 3\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATest.kt:5"
+   ]
+  },
+  "kotest_ignored": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nimport io.kotest.core.annotation.Ignored\n@Ignored\nclass S : FunSpec({\n    test(\"a\") {\n        add(1, 2) shouldBe 3\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATest.kt:7"
+   ]
+  },
+  "kotest_ignored_reason": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nimport io.kotest.core.annotation.Ignored\n@Ignored(\"why\")\nclass S : FunSpec({\n    test(\"a\") {\n        add(1, 2) shouldBe 3\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATest.kt:7"
+   ]
+  },
+  "kotest_xtest_ctl": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nclass S : FunSpec({\n    xtest(\"a\") {\n        add(1, 2) shouldBe 3\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:ATest.kt:5"
+   ]
+  },
+  "pw_fixme_body": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => {\n  test.fixme();\n  await page.goto(\"/\");\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.spec.ts:2"
+   ]
+  },
+  "pw_skip_body": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => {\n  test.skip();\n  await page.goto(\"/\");\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.spec.ts:2"
+   ]
+  },
+  "pw_fixme_true": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => {\n  test.fixme(true, \"x\");\n  await page.goto(\"/\");\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.spec.ts:2"
+   ]
+  },
+  "pw_skip_true": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => {\n  test.skip(true, \"x\");\n  await page.goto(\"/\");\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.spec.ts:2"
+   ]
+  },
+  "pw_fixme_cond": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => {\n  test.fixme(process.platform === \"win32\", \"x\");\n  await page.goto(\"/\");\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "pw_fixme_top": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest.fixme();\ntest(\"a\", async ({ page }) => {\n  await page.goto(\"/\");\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 2,
+   "exit": 1,
+   "findings": [
+    "skipped_test:a.spec.ts:2"
+   ]
+  },
+  "pw_fixme_decl_ctl": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest.fixme(\"a\", async ({ page }) => {\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "skipped_test:a.spec.ts:2"
+   ]
+  },
+  "pw_plain_ctl": {
+   "files": {
+    "tests/a.spec.ts": "import { test, expect } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => {\n  await page.goto(\"/\");\n  await expect(page).toHaveTitle(\"x\");\n});\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  }
+ },
+ "S12": {
+  "kt_when_guard": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Any): Int = when (x) {\n    is String if x.length > 3 -> 1\n    else -> 2\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_when_guard_block": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Any): Int {\n    return when (x) {\n        is String if x.isNotEmpty() -> 1\n        else -> 2\n    }\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_when_ctl": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Any): Int = when (x) {\n    is String -> 1\n    else -> 2\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_context_params": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\ncontext(log: Logger)\nfun f(x: Int): Int {\n    log.info(\"x\")\n    return x\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_context_receivers": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\ncontext(Logger)\nfun f(x: Int): Int {\n    info(\"x\")\n    return x\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_nonlocal_ctl": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Int): Int {\n    return x\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "kt_multidollar": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nval s = $$\"\"\"{\"a\": \"$b\"}\"\"\"\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "ktt_when_guard": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport org.junit.jupiter.api.*\nimport kotlin.test.*\nclass ATest {\n    @Test\n    fun a() {\n        val r = when (val x = g()) {\n            is String if x.length > 3 -> 1\n            else -> 2\n        }\n        assertEquals(1, r)\n    }\n    @Test\n    fun b() {\n        assertEquals(1, h())\n    }\n}\n"
+   },
+   "tests": 2,
+   "exit": 0,
+   "findings": []
+  },
+  "ktt_context_params": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport org.junit.jupiter.api.*\nimport kotlin.test.*\ncontext(log: Logger)\nfun helper(x: Int): Int = x\n\nclass ATest {\n    @Test\n    fun b() {\n        assertEquals(1, h())\n    }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_field_keyword": {
+   "files": {
+    "A/A.cs": "namespace A;\npublic class P {\n  public string Name { get; set => field = value.Trim(); }\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_field_keyword2": {
+   "files": {
+    "A/A.cs": "namespace A;\npublic class P {\n  public string Name { get => field; set => field = value ?? \"x\"; }\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_field_get_nullcoal": {
+   "files": {
+    "A/A.cs": "namespace A;\npublic class P {\n  public string Name => field ??= Compute();\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_prop_ctl": {
+   "files": {
+    "A/A.cs": "namespace A;\npublic class P {\n  string _n;\n  public string Name { get => _n; set => _n = value.Trim(); }\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_ext_block": {
+   "files": {
+    "A/A.cs": "namespace A;\npublic static class E {\n  extension(string s) {\n    public bool Blank => s.Length == 0;\n  }\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_nullcond_assign": {
+   "files": {
+    "A/A.cs": "namespace A;\npublic class P {\n  public void F(Q q) { q?.X = 3; }\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "cs_collection_expr": {
+   "files": {
+    "A/A.cs": "namespace A;\npublic class P {\n  public int[] F() => [1, 2, ..G()];\n}\n"
+   },
+   "tests": 0,
+   "exit": 0,
+   "findings": []
+  },
+  "csT_field": {
+   "files": {
+    "A.Tests/ATests.cs": "using Xunit;\npublic class ATests {\n  string N { get; set => field = value.Trim(); }\n  [Fact]\n  public void T() { Assert.Equal(1, A.F()); }\n}\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "guard_multi": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Any): Int = when (x) {\n    is String if x.length > 3 &&\n        x.isNotBlank() -> 1\n    is Int if (x > 3) -> {\n        2\n    }\n    else if x == null -> 3\n    else -> 2\n}\nfun g(): Int {\n    TODO()\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:12"
+   ]
+  },
+  "if_plain_ctl": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Any): Int {\n    val a = if (x == 1) 1 else 2\n    listOf(1).map { y -> if (y > 1) 1 else 2 }\n    return a\n}\nfun g(): Int {\n    TODO()\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:8"
+   ]
+  },
+  "ctx_member": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nclass A {\n    context(log: Logger, tx: Tx)\n    private fun f() { log.x() }\n    context(Logger) @Deprecated(\"x\") fun h() { }\n}\nfun g(): Int {\n    TODO()\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:5",
+    "placeholder_impl:A.kt:8"
+   ]
+  },
+  "kotest_context_ctl": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nclass S : FunSpec({\n    context(\"a\") {\n        test(\"b\") { add(1) shouldBe 2 }\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "kotest_ctx_with_guard": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "package p\nimport io.kotest.core.spec.style.*\nimport io.kotest.matchers.shouldBe\nclass S : FunSpec({\n    context(\"a\") {\n        test(\"b\") {\n            val r = when (val x = g()) {\n                is A if x.ok -> 1\n                else -> 2\n            }\n            r shouldBe 2\n        }\n    }\n})\n"
+   },
+   "tests": 1,
+   "exit": 0,
+   "findings": []
+  },
+  "broken_with_todo": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f( = %% {\nfun g(): Int {\n    TODO()\n}\n"
+   },
+   "tests": 0,
+   "exit": 3,
+   "findings": []
+  },
+  "kt_todo_ctl": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun g(x: Int): Int {\n    TODO(\"later\")\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:3"
+   ]
+  },
+  "kt_guard_then_todo": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun f(x: Any): Int = when (x) {\n    is String if x.length > 3 -> 1\n    else -> 2\n}\nfun g(x: Int): Int {\n    TODO(\"later\")\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:7"
+   ]
+  },
+  "kt_todo_then_guard": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\nfun g(x: Int): Int {\n    TODO(\"later\")\n}\nfun f(x: Any): Int = when (x) {\n    is String if x.length > 3 -> 1\n    else -> 2\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:3"
+   ]
+  },
+  "kt_ctx_then_todo": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\ncontext(log: Logger)\nfun f(x: Int): Int = x\nfun g(x: Int): Int {\n    TODO(\"later\")\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:5"
+   ]
+  },
+  "kt_ctx_on_todo": {
+   "files": {
+    "src/main/kotlin/A.kt": "package p\ncontext(log: Logger)\nfun g(x: Int): Int {\n    TODO(\"later\")\n}\n"
+   },
+   "tests": 0,
+   "exit": 1,
+   "findings": [
+    "placeholder_impl:A.kt:4"
+   ]
+  },
+  "gtest_alone_noassert": {
+   "files": {
+    "tests/a.rs": "use googletest::prelude::*;\n#[gtest]\nfn adds() {\n    a::add(1, 2);\n}\n"
+   },
+   "tests": 1,
+   "exit": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:4"
+   ]
+  }
+ },
+ "review-1": {
+  "js_mocha_done_err_then_catch": {
+   "files": {
+    "a.test.js": "const { expect } = require('chai');\nit('rejects bad tokens', function (done) {\n  client.login('bad')\n    .then(() => done(new Error('expected rejection')))\n    .catch((err) => { expect(err.code).to.equal(401); done(); });\n});\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_mocha_done_err_two_arg": {
+   "files": {
+    "a.test.js": "const { expect } = require('chai');\nit('rejects bad tokens', function (done) {\n  client.login('bad').then(\n    () => { done(new Error('expected rejection')); },\n    (err) => { expect(err.code).to.equal(401); done(); });\n});\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_promise_reject_then_catch": {
+   "files": {
+    "a.test.js": "const assert = require('assert');\nit('rejects', function () {\n  return client.login('bad')\n    .then(() => Promise.reject(new Error('Expected method to reject.')))\n    .catch(err => { assert.strictEqual(err.message, 'nope'); });\n});\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_promise_reject_two_arg": {
+   "files": {
+    "a.test.js": "const assert = require('assert');\nit('rejects', function () {\n  return client.login('bad').then(\n    () => Promise.reject(new Error('Expected method to reject.')),\n    err => assert.strictEqual(err.message, 'nope'));\n});\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_throw_expr_fn": {
+   "files": {
+    "a.test.js": "const should = require('should');\nit('rejects', () => client.login('bad').then(should.fail, err => { err.message.should.equal('nope'); }));\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_nothrow_expect_null": {
+   "files": {
+    "a.test.js": "it('does not throw', async () => {\n  try { await run(); } catch (e) { expect(e).toBe(null); }\n});\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_nothrow_expect_toequal_undef": {
+   "files": {
+    "a.test.js": "it('does not throw', async () => {\n  try { await run(); } catch (e) { expect(e).toEqual(undefined); }\n});\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_nothrow_chai_false": {
+   "files": {
+    "a.test.js": "const { expect } = require('chai');\nit('does not throw', async () => {\n  try { await run(); } catch (e) { expect(true).to.be.false; }\n});\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_done_named_cb": {
+   "files": {
+    "a.test.js": "it('rejects', (finish) => { run().catch((e) => { expect(e.message).toBe('x'); finish(); }); });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_done_callback": {
+   "files": {
+    "a.test.js": "it('rejects', (callback) => { run().catch((e) => { expect(e.message).toBe('x'); callback(); }); });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_assertions_n_beforeeach": {
+   "files": {
+    "a.test.js": "beforeEach(() => { expect.assertions(1); });\nit('rejects', async () => { try { await run(); } catch (e) { expect(e.message).toBe('x'); } });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_tape_end_only_catch": {
+   "files": {
+    "a.test.js": "const test = require('tape');\ntest('rejects', (t) => { run().catch((e) => { t.equal(e.message, 'x'); t.end(); }); });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js_callback_throw_in_code": {
+   "files": {
+    "a.test.js": "it('wraps the error', async () => { try { await run(() => { throw new Error('boom'); }); } catch (e) { expect(e.message).toBe('wrapped: boom'); } });\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "js_ctor_page_object": {
+   "files": {
+    "a.test.js": "function LoginPage(p) { this.checkOpen = checkOpen; function checkOpen() { expect(p.open).toBe(true); } }\nit('x', () => { const page = new LoginPage(p); page.checkOpen(); });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js2_dyn_import_helper": {
+   "files": {
+    "test/a.test.js": "let helpers;\nbeforeAll(async () => { helpers = await import('./helpers'); });\nit('x', () => { helpers.checkUser(load()); });\n",
+    "test/helpers.js": "export function checkUser(u) { expect(u.name).toBe('a'); }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js2_late_require_helper": {
+   "files": {
+    "test/a.test.js": "let helpers;\nbefore(() => { helpers = require('./helpers'); });\nit('x', () => { helpers.checkUser(load()); });\n",
+    "test/helpers.js": "function checkUser(u) { expect(u.name).toBe('a'); }\nmodule.exports = { checkUser };\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js2_fixture_function": {
+   "files": {
+    "test/a.spec.ts": "import { test } from './fixtures';\ntest('x', async ({ checks }) => { await checks.checkOpen(); });\n",
+    "test/fixtures.ts": "import { test as base, expect } from '@playwright/test';\nimport * as checks from './checks';\nexport const test = base.extend<{ checks: typeof checks }>({ checks: async ({}, use) => { await use(checks); } });\n",
+    "test/checks.ts": "import { expect } from '@playwright/test';\nexport async function checkOpen(p: any) { await expect(p).toBeVisible(); }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js2_ctx_assign": {
+   "files": {
+    "test/a.test.js": "const { setup } = require('./support');\nit('x', async () => { const app = setup(); app.checkUser(load()); });\n",
+    "test/support.js": "function checkUser(u) { expect(u.name).toBe('a'); }\nexports.setup = function () { const app = {}; app.checkUser = checkUser; return app; };\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "js2_same_file_assign": {
+   "files": {
+    "test/a.test.js": "function checkUser(u) { expect(u.name).toBe('a'); }\nconst app = make(); app.checkUser = checkUser;\nit('x', async () => { app.checkUser(load()); });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_go_suite_T": {
+   "files": {
+    "a_test.go": "package a\nimport (\"testing\"; \"github.com/stretchr/testify/suite\")\ntype S struct{ suite.Suite }\nfunc (s *S) TestX() {\n\tif err := run(); err != nil { s.T().Errorf(\"%v\", err) }\n}\nfunc (s *S) TestY() {\n\tif err := run(); err != nil { s.T().Fatal(err) }\n}\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 3
+  },
+  "more_go_assert_nil": {
+   "files": {
+    "a_test.go": "package a\nimport (\"testing\"; \"github.com/stretchr/testify/assert\")\nfunc TestX(t *testing.T) {\n\t_, err := run()\n\tif err != nil { assert.Nil(t, err) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_go_assert_noerror": {
+   "files": {
+    "a_test.go": "package a\nimport (\"testing\"; \"github.com/stretchr/testify/assert\")\nfunc TestX(t *testing.T) {\n\t_, err := run()\n\tif err != nil { assert.NoError(t, err) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_go_c_quicktest": {
+   "files": {
+    "a_test.go": "package a\nimport (\"testing\"; qt \"github.com/frankban/quicktest\")\nfunc TestX(t *testing.T) {\n\tc := qt.New(t)\n\tif err := run(); err != nil { c.Errorf(\"%v\", err) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_cs_datarow_skip": {
+   "files": {
+    "tests/A.cs": "using Microsoft.VisualStudio.TestTools.UnitTesting;\npublic class A { [TestMethod] [DataRow(1, IgnoreMessage = \"x\")] public void X(int x) { Assert.AreEqual(1, F(x)); } }\n"
+   },
+   "findings": [
+    "skipped_test:A.cs:2"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "more_rust_retmsg": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() -> Result<(), String> {\n    if let Err(e) = run() {\n        return Err(format!(\"run failed: {e}\"));\n    }\n    Ok(())\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_java_latch": {
+   "files": {
+    "src/test/java/A.java": "import static org.junit.Assert.*;\npublic class A {\n  @Test public void a() throws Exception {\n    AtomicBoolean caught = new AtomicBoolean();\n    try { run(); } catch (X e) { assertEquals(1, e.code()); caught.set(true); }\n    if (!caught.get()) { throw new RuntimeException(\"not thrown\"); }\n  }\n}\n"
+   },
+   "findings": [
+    "ignored_production_return:A.java:5"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_js_return_try": {
+   "files": {
+    "a.test.js": "it('x', async () => { try { await run(); return Promise.reject(new Error('no')); } catch (e) { expect(e.message).toBe('x'); } });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_js_done_fail_try": {
+   "files": {
+    "a.test.js": "const { expect } = require('chai');\nit('x', async (done) => { try { await run(); done('should throw'); } catch (e) { expect(e.message).to.equal('x'); done(); } });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "more_js_express_supertest": {
+   "files": {
+    "a.test.js": "it('404', (done) => { request.get('/x').then(() => done('should not succeed')).catch((err) => { expect(err.response.status).toBe(404); done(); }); });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "miss_js_catch_name_ava": {
+   "files": {
+    "a.test.js": "it('x', async () => { const u = { name: 'ava' }; try { await run(u); } catch (e) { expect(e.message).toBe('x'); } });\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_js_plan_method": {
+   "files": {
+    "a.test.js": "it('x', async () => { try { await billing.plan('pro'); } catch (e) { expect(e.message).toBe('x'); } });\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_js_callback_throw": {
+   "files": {
+    "a.test.js": "it('wraps errors from the callback', async () => {\n  try {\n    await withTransaction(db, async () => {\n      throw new Error('boom');\n    });\n  } catch (e) {\n    expect(e.message).toBe('boom');\n  }\n});\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_js_throw_guarded_after": {
+   "files": {
+    "a.test.js": "it('x', async () => {\n  try { await run(); } catch (e) { expect(e.message).toBe('x'); }\n  server.on('e', () => { throw new Error('y'); });\n});\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_js_failover": {
+   "files": {
+    "a.test.js": "it('x', async () => {\n  try { await run(); } catch (e) { expect(e.message).toBe('x'); }\n  await cluster.failover();\n});\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_js_todo_call": {
+   "files": {
+    "a.test.js": "it('x', async () => {\n  try { await run(todo('a')); } catch (e) { expect(e.message).toBe('x'); }\n});\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_js_todo_method": {
+   "files": {
+    "a.test.js": "it('rejects an empty title', async () => {\n  try { await store.todo({ title: '' }); } catch (e) { expect(e.message).toBe('title is required'); }\n});\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_py_closure_raise": {
+   "files": {
+    "test_a.py": "def test_a(db):\n    try:\n        with db.transaction():\n            def job():\n                raise ValueError(\"boom\")\n            db.run(job)\n    except ValueError as e:\n        assert str(e) == \"boom\"\n"
+   },
+   "findings": [
+    "assertionless_test:test_a.py:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_py_fail_named": {
+   "files": {
+    "test_a.py": "def test_a(client):\n    try:\n        client.fail_job(1)\n    except JobError as e:\n        assert e.code == 404\n"
+   },
+   "findings": [
+    "assertionless_test:test_a.py:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_py_failure_named": {
+   "files": {
+    "test_a.py": "def test_a(client):\n    try:\n        failing_operation()\n    except JobError as e:\n        assert e.code == 404\n"
+   },
+   "findings": [
+    "assertionless_test:test_a.py:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_js_fail_named": {
+   "files": {
+    "a.test.js": "it('x', async () => { try { await failingCall(); } catch (e) { expect(e.message).toBe('x'); } });\n"
+   },
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_java_fail_named": {
+   "files": {
+    "src/test/java/ATest.java": "import static org.junit.Assert.*;\npublic class ATest {\n  @Test public void a() {\n    try {\n      service.failOnMissing(\"id\");\n    } catch (NotFound e) {\n      assertEquals(\"id\", e.getId());\n    }\n  }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:ATest.java:3",
+    "ignored_production_return:ATest.java:5"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_cs_fail_named": {
+   "files": {
+    "tests/A.cs": "using Xunit;\npublic class A { [Fact] public async Task X() { try { await FailingCallAsync(); } catch (Exception e) { Assert.Equal(\"x\", e.Message); } } }\n"
+   },
+   "findings": [
+    "assertionless_test:A.cs:2"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "miss_kt_fail_named": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    @Test\n    fun a() {\n        try {\n            failingCall()\n        } catch (e: X) {\n            assertEquals(\"x\", e.message)\n        }\n    }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:ATest.kt:2"
+   ],
+   "exit": 1,
+   "tests": 1
+  }
+ },
+ "review-2": {
+  "go_tt_name": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tt.Run(\"x\", func(tt *testing.T) {\n\t\tif err := run(); err != nil {\n\t\t\ttt.Errorf(\"unexpected: %v\", err)\n\t\t}\n\t})\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_tb_name": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(tb *testing.T) {\n\tif err := run(); err != nil {\n\t\ttb.Error(err)\n\t}\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_test_name": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(test *testing.T) {\n\t_, err := run()\n\tif err != nil {\n\t\ttest.Errorf(\"x %v\", err)\n\t}\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_T_name": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(T *testing.T) {\n\t_, err := run()\n\tif err != nil {\n\t\tT.Errorf(\"x %v\", err)\n\t}\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_nothrow_helper": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc check(t *testing.T, err error) { t.Helper(); if err != nil { t.Fatal(err) } }\nfunc TestA(t *testing.T) {\n\tif err := run(); err != nil {\n\t\tcheck(t, err)\n\t}\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_nothrow_require": {
+   "files": {
+    "a_test.go": "package a\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/require\"\n)\n\nfunc TestA(t *testing.T) {\n\tif err := run(); err != nil {\n\t\trequire.NoError(t, err)\n\t}\n}\n"
+   },
+   "findings": [
+    "weak_oracle:a_test.go:10"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_nothrow_unless_known": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\terr := run()\n\tif err != nil {\n\t\tif !errors.Is(err, io.EOF) {\n\t\t\tt.Fatal(err)\n\t\t}\n\t}\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_nothrow_unless_known2": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tif err := srv.Close(); err != nil {\n\t\tif err != http.ErrServerClosed {\n\t\t\tt.Fatalf(\"close: %v\", err)\n\t\t}\n\t}\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_func_field_same": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\ttests := []struct{ name string; check func(*testing.T, int) }{{\"a\", check}}\n\tfor _, tc := range tests { tc.check(t, run()) }\n}\nfunc check(t *testing.T, i int) { if i != 1 { t.Fatal(\"x\") } }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "go_func_field_name_elsewhere": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\ttests := []struct{ name string; check func(*testing.T, int) }{\n\t\t{\"a\", func(t *testing.T, i int) { if i != 1 { t.Fatal(\"x\") } }},\n\t}\n\tfor _, tc := range tests { tc.check(t, run()) }\n}\n",
+    "b_test.go": "package a\n\nimport \"testing\"\n\nfunc check(t *testing.T, i int) { if i != 1 { t.Fatal(\"x\") } }\nfunc TestB(t *testing.T) { check(t, 1) }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 2
+  },
+  "go_suite_wrapper_otherpkg": {
+   "files": {
+    "a_test.go": "package a\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n\t\"example.com/a/testutil\"\n)\n\ntype S struct{ suite.Suite }\nfunc (s *S) TestX() { s.Equal(1, run()) }\nfunc TestS(t *testing.T) { testutil.RunSuite(t, new(S)) }\n",
+    "go.mod": "module example.com/a\n",
+    "testutil/u.go": "package testutil\n\nimport (\n\"testing\"\n\"github.com/stretchr/testify/suite\"\n)\n\nfunc RunSuite(t *testing.T, s suite.TestingSuite) { suite.Run(t, s) }\n"
+   },
+   "findings": [
+    "assertionless_test:a_test.go:11"
+   ],
+   "exit": 1,
+   "tests": 2
+  },
+  "go_suite_run_in_prod": {
+   "files": {
+    "a_test.go": "package a\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct{ suite.Suite }\nfunc (s *S) TestX() { s.Equal(1, run()) }\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\nfunc TestS(t *testing.T) { RunAll(t, new(S)) }\n",
+    "util.go": "package a\n\nimport (\n\"testing\"\n\"github.com/stretchr/testify/suite\"\n)\n\nfunc RunAll(t *testing.T, s suite.TestingSuite) { suite.Run(t, s) }\n"
+   },
+   "findings": [
+    "assertionless_test:a_test.go:11"
+   ],
+   "exit": 1,
+   "tests": 2
+  },
+  "java_at_false_msg": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.*;\npublic class ATest { @Test public void a() { try { run(); } catch (Exception e) { Assert.assertTrue(\"Should not throw\", false); } } }\n"
+   },
+   "findings": [
+    "ignored_production_return:ATest.java:2"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "java_at_false": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.*;\npublic class ATest { @Test public void a() { try { run(); } catch (Exception e) { Assert.assertTrue(false); } } }\n"
+   },
+   "findings": [
+    "ignored_production_return:ATest.java:2"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "java_at_false_static": {
+   "files": {
+    "src/test/java/ATest.java": "import static org.junit.Assert.*;\npublic class ATest { @Test public void a() { try { run(); } catch (Exception e) { assertTrue(e.getMessage(), false); } } }\n"
+   },
+   "findings": [
+    "ignored_production_return:ATest.java:2"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "java_nothrow_equals_null": {
+   "files": {
+    "src/test/java/ATest.java": "import static org.junit.Assert.*;\npublic class ATest { @Test public void a() { try { run(); } catch (Exception e) { assertEquals(null, e); } } }\n"
+   },
+   "findings": [
+    "ignored_production_return:ATest.java:2"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "java_flag_throw": {
+   "files": {
+    "src/test/java/ATest.java": "import static org.junit.Assert.*;\npublic class ATest { @Test public void a() { boolean t = false; try { run(); } catch (Exception e) { t = true; assertEquals(\"x\", e.getMessage()); } if (!t) throw new AssertionError(\"x\"); } }\n"
+   },
+   "findings": [
+    "ignored_production_return:ATest.java:2"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "java_should_have_thrown": {
+   "files": {
+    "src/test/java/ATest.java": "import static org.assertj.core.api.Assertions.*;\npublic class ATest { @Test public void a() { try { run(); shouldHaveThrown(X.class); } catch (X e) { assertThat(e).hasMessage(\"x\"); } } }\n"
+   },
+   "findings": [
+    "ignored_production_return:ATest.java:2",
+    "ignored_production_return:ATest.java:2"
+   ],
+   "exit": 0,
+   "tests": 1
+  },
+  "java_lambda_throw_in_try": {
+   "files": {
+    "src/test/java/ATest.java": "import static org.junit.Assert.*;\npublic class ATest { @Test public void a() throws Exception { try { retry.run(() -> { throw new IOException(\"x\"); }); } catch (Exception e) { assertEquals(\"x\", e.getMessage()); } } }\n"
+   },
+   "findings": [
+    "assertionless_test:ATest.java:2",
+    "ignored_production_return:ATest.java:2"
+   ],
+   "exit": 1,
+   "tests": 1
+  },
+  "py_nothrow_assert0": {
+   "files": {
+    "test_a.py": "def test_a():\n    try:\n        main()\n    except Exception as e:\n        assert 0, e\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "py_nothrow_assert_not": {
+   "files": {
+    "test_a.py": "def test_a():\n    try:\n        main()\n    except Exception as e:\n        assert not e\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "py_saved_alias": {
+   "files": {
+    "test_a.py": "def test_x(): assert f() == 1\ntest_x_basic = test_x\ndef test_x(): assert f() == 2\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 2
+  },
+  "py_fixture_module": {
+   "files": {
+    "tests/test_a.py": "def test_x(helpers): helpers.check_user(load())\n",
+    "tests/conftest.py": "import pytest\nfrom tests import checks\n@pytest.fixture\ndef helpers(): return checks\n",
+    "tests/checks.py": "def check_user(u): assert u.name == \"a\"\n",
+    "tests/__init__.py": ""
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "py_fixture_ns_simple": {
+   "files": {
+    "tests/test_a.py": "def test_x(helpers): helpers.check_user(load())\n",
+    "tests/conftest.py": "import pytest\nfrom types import SimpleNamespace\ndef check_user(u): assert u.name == \"a\"\n@pytest.fixture\ndef helpers(): return SimpleNamespace(check_user=check_user)\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "rb_rspec_true_false": {
+   "files": {
+    "spec/a_spec.rb": "describe A do\n  it \"a\" do\n    begin\n      run_it\n    rescue Foo => e\n      expect(true).to be false\n    end\n  end\n  it \"b\" do\n    begin\n      run_it\n    rescue Foo => e\n      expect(false).to be_truthy\n    end\n  end\n  it \"c\" do\n    begin\n      run_it\n    rescue Foo => e\n      expect(false).to eq true\n    end\n  end\n  it \"d\" do\n    begin\n      run_it\n    rescue Foo => e\n      expect(e).to be nil\n    end\n  end\n  it \"e\" do\n    begin\n      run_it\n    rescue Foo => e\n      expect(e).to eq(nil)\n    end\n  end\nend\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 5
+  },
+  "rb_dup_private_alias": {
+   "files": {
+    "test/a_test.rb": "class ATest < Minitest::Test\n  def test_a; assert_equal 1, f; end\n  alias test_a_old test_a\n  def test_a; assert_equal 2, f; end\nend\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 2
+  },
+  "rb_struct_new_page": {
+   "files": {
+    "test/a_test.rb": "Page = Struct.new(:body) do\n  def check_ok\n    raise \"bad\" unless body\n    assert body\n  end\nend\nclass ATest < Minitest::Test\n  def test_a; Page.new(get).check_ok; end\nend\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "rb_class_new": {
+   "files": {
+    "spec/a_spec.rb": "describe A do\n  let(:page) { Class.new do\n      def check_open\n        expect(1).to eq f\n      end\n    end.new }\n  it \"a\" do\n    page.check_open\n  end\nend\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "rs_arc_self": {
+   "files": {
+    "tests/a.rs": "struct H;\nimpl H { fn check_ok(self: std::sync::Arc<Self>) { assert!(self.ok()); } }\n#[test]\nfn a() { let h = H::new(); h.check_ok(); }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "rs_rc_self_ref": {
+   "files": {
+    "tests/a.rs": "struct H;\nimpl H { fn check_ok(self: &Self) { assert!(self.ok()); } }\n#[test]\nfn a() { let h = H::new(); h.check_ok(); }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "rs_question_err": {
+   "files": {
+    "tests/a.rs": "#[test]\nfn a() -> Result<(), E> { if let Err(e) = run() { return Err(e); } Ok(()) }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "cs_catch_flag_throw": {
+   "files": {
+    "tests/ATest.cs": "using Xunit;\npublic class ATest { [Fact] public void A() { var t = false; try { Run(); } catch (X e) { t = true; Assert.Equal(\"x\", e.Message); } if (!t) throw new Exception(\"x\"); } }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "cs_nothrow_fail": {
+   "files": {
+    "tests/ATest.cs": "using NUnit.Framework;\npublic class ATest { [Test] public void A() { try { Run(); } catch (X e) { Assert.That(false, e.Message); } } [Test] public void B() { try { Run(); } catch (X e) { Assert.IsTrue(false); } } [Test] public void C() { try { Run(); } catch (X e) { Assert.Fail(e.Message); } } [Test] public void D() { try { Run(); } catch (X e) { Assert.That(e, Is.Null); } } }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 4
+  },
+  "cs_nothrow_fluent": {
+   "files": {
+    "tests/ATest.cs": "using Xunit; using FluentAssertions;\npublic class ATest { [Fact] public void A() { try { Run(); } catch (X e) { e.Should().BeNull(); } } [Fact] public void B() { try { Run(); } catch (X e) { false.Should().BeTrue(); } } }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 2
+  },
+  "cs_rows_custom_attr": {
+   "files": {
+    "tests/ATest.cs": "using Xunit;\npublic class ATest { [Theory] [InlineData(1, Skip = \"x\")] [JsonData(\"x.json\")] public void A(int x) { Assert.Equal(1, F(x)); } }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "kt_nothrow_at_false": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest { @Test fun a() { try { run() } catch (e: X) { Assert.assertTrue(false) } } }\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "kt_guard_lambda": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    @Test fun a() { val r = when (val x = f()) { \n        is Dog if x.tags.any { it == \"a\" } -> 1\n        else -> 2 }\n        assertEquals(1, r) }\n    @Test fun b() { assertEquals(1, f()) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 2
+  },
+  "kt_guard_nextline": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    @Test fun a() { val r = when (val x = f()) { \n        is Dog\n            if x.barks -> 1\n        else -> 2 }\n        assertEquals(1, r) }\n    @Test fun b() { assertEquals(1, f()) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 2
+  },
+  "kt_guard_eq": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    @Test fun a() { val r = when (val x = f()) { is Dog if x.barks -> 1; else -> 2 }\n        assertEquals(1, r) }\n    @Test fun b() { assertEquals(1, f()) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 2
+  },
+  "kt_ctx_member_kdoc": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    context(log: Logger)\n    /** doc */\n    private fun helper() { log.info(\"x\") }\n    context(log: Logger) tailrec fun h2() { log.info(\"x\") }\n    @Test fun b() { assertEquals(1, f()) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "kt_ctx_fun_type": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    val h: context(Logger) () -> Unit = { }\n    fun x(block: context(Logger, Tx) (Int) -> Unit) { }\n    @Test fun b() { assertEquals(1, f()) }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "kt2_prod_todo_lost": {
+   "files": {
+    "src/main/kotlin/A.kt": "fun g(x: Any): Int = when (x) {\n    is Dog if x.barks -> 1\n    is Cat ->\n        return if (x.a) TODO() else 2\n    is Cow -> 3\n    else -> 2\n}\n"
+   },
+   "findings": [
+    "placeholder_impl:A.kt:4"
+   ],
+   "exit": 1,
+   "tests": 0
+  },
+  "kt2_guard_lambda": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    private fun g(x: Any) = when (x) {\n        is Dog if x.tags.any { it == \"a\" } -> 1\n        else -> 2\n    }\n\n    @Test\n    fun a() {\n        assertEquals(1, g(f()))\n    }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "kt2_guard_long_multiline": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    private fun g(x: Any) = when (x) {\n        is Dog if x.barks &&\n            x.big -> 1\n        is Cat\n            if x.meows -> 3\n        else -> 2\n    }\n\n    @Test\n    fun a() {\n        assertEquals(1, g(f()))\n    }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "kt2_ctx_kdoc": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    context(log: Logger)\n    tailrec fun helper() {\n        log.info(\"x\")\n    }\n\n    @Test\n    fun a() {\n        assertEquals(1, f())\n    }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "kt2_ctx_funtype": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "class ATest {\n    fun x(block: context(Logger) () -> Unit) {\n        block()\n    }\n\n    @Test\n    fun a() {\n        assertEquals(1, f())\n    }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "last_go_unnamed_wrapper": {
+   "files": {
+    "store/store_test.go": "package store\nimport (\"testing\"; \"github.com/stretchr/testify/suite\"; \"example.com/a/testutil\")\ntype S struct{ suite.Suite }\nfunc (s *S) TestGet() { s.Equal(4, Get(2)) }\nfunc (s *S) TestPut() { s.Equal(4, Put(2)) }\nfunc TestS(t *testing.T) { testutil.Run(t, new(S)) }\n",
+    "testutil/run.go": "package testutil\nimport (\"testing\"; \"github.com/stretchr/testify/suite\")\nfunc Run(t *testing.T, s suite.TestingSuite) { t.Helper(); suite.Run(t, s) }\n"
+   },
+   "findings": [
+    "assertionless_test:store_test.go:6"
+   ],
+   "exit": 1,
+   "tests": 3
+  },
+  "last_kt_todo_ctl": {
+   "files": {
+    "src/main/kotlin/A.kt": "fun price(x: Item): Int {\n    when (x) {\n        is Book if x.used -> return 1\n        is Toy ->\n            return if (x.isNew) TODO(\"toys\") else 2\n        is Food -> return 3\n        else -> return 0\n    }\n}\n"
+   },
+   "findings": [
+    "placeholder_impl:A.kt:5"
+   ],
+   "exit": 1,
+   "tests": 0
+  },
+  "last_kt_assert_lost": {
+   "files": {
+    "src/test/kotlin/A.kt": "class ATest {\n    @Test\n    fun a() {\n        when (val x = f()) {\n            is Book if x.used -> println()\n            is Toy ->\n                run() ?: if (x.isNew) fail(\"toys\") else fail(\"x\")\n            is Food -> println()\n            else -> println()\n        }\n    }\n}\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 1
+  },
+  "misc_nodetest_plan": {
+   "files": {
+    "test/a.test.mjs": "import test from 'node:test';\ntest('x', (t) => { t.plan(1); t.assert.equal(f(), 1); });\ntest('y', (t) => { t.assert.ok(f()); });\ntest('z', (ctx) => { ctx.assert.ok(f()); });\n"
+   },
+   "findings": [],
+   "exit": 0,
+   "tests": 3
+  },
+  "rs_closure_that_asserts": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let mut seen = 0;\n    let mut check = |n: u32| { seen += 1; assert_eq!(save(n), seen); };\n    check(1);\n    check(2);\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "NO rs closure that does not": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let mut run = |n: u32| save(n);\n    run(1);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:5"
+   ]
+  },
+  "NO rs closure rebound": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let check = |n: u32| assert_eq!(save(n), 1);\n    let check = |n: u32| save(n);\n    check(1);\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "ignored_production_return:a.rs:6"
+   ]
+  },
+  "NO rs closure with an inner one": {
+   "files": {
+    "tests/a.rs": "use app::save;\n#[test]\nfn stores() {\n    let run = |n: u32| { let _c = || assert!(true); save(n) };\n    run(1);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:5",
+    "tautological_assertion:a.rs:4"
+   ]
+  }
+ }
+}

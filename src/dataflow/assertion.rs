@@ -683,6 +683,9 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         _ => (&["&&"], &["||"]),
     };
     if let Some((l, r)) = split_top(e, or_op) {
+        if has_complement(family, l, r, or_op) {
+            return Some(true);
+        }
         return match (truth(family, l), truth(family, r)) {
             (Some(true), _) | (_, Some(true)) => Some(true),
             (Some(false), Some(false)) => Some(false),
@@ -690,6 +693,9 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         };
     }
     if let Some((l, r)) = split_top(e, and_op) {
+        if has_complement(family, l, r, and_op) {
+            return Some(false);
+        }
         return match (truth(family, l), truth(family, r)) {
             (Some(false), _) | (_, Some(false)) => Some(false),
             (Some(true), Some(true)) => Some(true),
@@ -722,6 +728,87 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         return truth(family, rest).map(|t| !t);
     }
     literal_truth(family, e)
+}
+
+/// Whether an operand of `l op r` is the exact opposite of another one, so
+/// that one of them always holds: `r.is_ok() || r.is_err()`,
+/// `x is None or x is not None`, `v || !v`.
+fn has_complement(family: Family, l: &str, r: &str, op: &[&str]) -> bool {
+    let mut seen: Vec<(String, bool)> = Vec::new();
+    let mut rest = Some(r);
+    let mut part = l;
+    // More operands than anyone writes by hand are not compared.
+    for _ in 0..32 {
+        if let Some((key, holds)) = condition_key(family, part) {
+            if seen.iter().any(|(k, h)| *k == key && *h != holds) {
+                return true;
+            }
+            seen.push((key, holds));
+        }
+        let Some(next) = rest else { break };
+        (part, rest) = match split_top(next, op) {
+            Some((a, b)) => (a, Some(b)),
+            None => (next, None),
+        };
+    }
+    false
+}
+
+/// A condition as what it asks and the answer it wants: `!r.is_err()` and
+/// `r.is_ok()` ask the same with the same answer. `None` for one that may
+/// change between two evaluations (`next() || !next()`).
+fn condition_key(family: Family, e: &str) -> Option<(String, bool)> {
+    const OPPOSITES: [(&str, &str); 6] = [
+        (".is_ok()", ".is_err()"),
+        (".is_some()", ".is_none()"),
+        (".isPresent()", ".isEmpty()"),
+        (".isSuccess", ".isFailure"),
+        (".present?", ".blank?"),
+        (".any?", ".none?"),
+    ];
+    // A Ruby call needs no parentheses (`stack.pop`).
+    let pure = |o: &str| {
+        crate::analyzer::is_pure_repeat(o) && !(family == Family::Ruby && ruby_sends_message(o))
+    };
+    let mut e = strip_parens(e.trim());
+    let mut holds = true;
+    loop {
+        let inner = match family {
+            Family::Python => e
+                .strip_prefix("not ")
+                .or_else(|| e.starts_with("not(").then(|| &e[3..])),
+            _ => e.strip_prefix('!').filter(|r| !r.starts_with('=')),
+        };
+        // `!a == b` negates `a` in the languages with `!`, but the whole
+        // comparison in Python.
+        let Some(inner) =
+            inner.filter(|_| family == Family::Python || split_comparison(family, e).is_none())
+        else {
+            break;
+        };
+        e = strip_parens(inner.trim());
+        holds = !holds;
+    }
+    if let Some((l, equal, r)) = split_comparison(family, e) {
+        let (l, r) = (strip_parens(l), strip_parens(r));
+        let pure = |o: &str| pure(o) || literal_truth(family, o).is_some();
+        return (pure(l) && pure(r)).then(|| (format!("{}=={}", norm(l), norm(r)), holds == equal));
+    }
+    for (yes, no) in OPPOSITES {
+        for (suffix, answer) in [(yes, true), (no, false)] {
+            if let Some(on) = e.strip_suffix(suffix)
+                && pure(on)
+            {
+                return Some((format!("{}{yes}", norm(on)), holds == answer));
+            }
+        }
+    }
+    // A question asked without arguments (`v.is_empty()`, `list.empty?`).
+    let on = match e.strip_suffix("()").unwrap_or(e).rsplit_once('.') {
+        Some((on, q)) if q.starts_with("is") || q.ends_with('?') => on,
+        _ => e,
+    };
+    pure(on).then(|| (norm(e), holds))
 }
 
 /// `len(x) >= 0` and `x.length >= 0` always hold, and `len(x) < 0` never

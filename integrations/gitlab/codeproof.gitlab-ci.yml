@@ -1,7 +1,7 @@
 # CodeProof for GitLab CI. Include it from .gitlab-ci.yml:
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/Marioiubas/codeproof/v0.32.0/integrations/gitlab/codeproof.gitlab-ci.yml
+#     - remote: https://raw.githubusercontent.com/Marioiubas/codeproof/v0.39.0/integrations/gitlab/codeproof.gitlab-ci.yml
 #
 # and set CODEPROOF_VERSION to the release you pin. The scan job reports
 # findings as a Code Quality report (shown in merge requests) and fails on
@@ -14,9 +14,11 @@ variables:
   CODEPROOF_VERIFY: "false"
 
 .codeproof-install: &codeproof-install
-  - export CODEPROOF_INSTALL_DIR="$CI_PROJECT_DIR/.codeproof-bin"
-  - curl -fsSL "https://raw.githubusercontent.com/Marioiubas/codeproof/${CODEPROOF_VERSION}/scripts/install.sh" -o /tmp/codeproof-install.sh
-  - sh /tmp/codeproof-install.sh "$CODEPROOF_VERSION"
+  # A new directory outside the checkout: it goes first on PATH, so a file
+  # the repository commits there (a `git`, say) would run in this job.
+  - export CODEPROOF_INSTALL_DIR="$(mktemp -d)"
+  - curl -fsSL "https://raw.githubusercontent.com/Marioiubas/codeproof/${CODEPROOF_VERSION}/scripts/install.sh" -o "$CODEPROOF_INSTALL_DIR/install.sh"
+  - sh "$CODEPROOF_INSTALL_DIR/install.sh" "$CODEPROOF_VERSION"
   - export PATH="$CODEPROOF_INSTALL_DIR:$PATH"
 
 codeproof-scan:
@@ -30,8 +32,8 @@ codeproof-scan:
         git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
         diff=(--diff "$base")
       fi
-      codeproof scan . "${diff[@]}" --format gitlab --output gl-code-quality-report.json --fail-on none || true
-      codeproof scan . "${diff[@]}" --fail-on "$CODEPROOF_FAIL_ON"
+      codeproof scan . ${diff[@]+"${diff[@]}"} --format gitlab --output gl-code-quality-report.json --fail-on none || true
+      codeproof scan . ${diff[@]+"${diff[@]}"} --fail-on "$CODEPROOF_FAIL_ON"
   artifacts:
     when: always
     reports:

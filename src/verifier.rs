@@ -387,12 +387,21 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let trust_score =
         compute_trust_score(&findings, &requirements, runtime_status, mutation.as_ref());
 
-    let limitations = build_report_limitations(
+    let mut limitations = build_report_limitations(
         &manifest,
         runtime_status,
         mutation.as_ref(),
         runtime_evidence.as_ref(),
     );
+    limitations.extend(crate::analyzer::excluded_sources_note(&root, &config)?);
+    limitations.extend(crate::analyzer::build_output_note(
+        findings.iter().map(|f| f.file.as_str()),
+    ));
+    if let crate::git::Tracked::Unknown(why) = crate::git::tracked_files(&root) {
+        limitations.push(format!(
+            "git could not list the files it tracks ({why}): the input tree digest does not cover data files an ignore pattern matches."
+        ));
+    }
     let git_commit = manifest.git_commit.clone();
 
     let mut report = VerificationReport {
@@ -1066,7 +1075,7 @@ fn evaluate_single_requirement(
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
                 for t in &active_tests {
-                    match obs.observe_at(&t.name, &t.file) {
+                    match obs.observe_test(t) {
                         Observation::Passed => {}
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ignored | Observation::NotObserved => {
@@ -1091,7 +1100,7 @@ fn evaluate_single_requirement(
                     force_not_tested = true;
                 } else if !missing.is_empty() {
                     reasons.push(format!(
-                        "Runner output was truncated; could not confirm that these mapped test(s) ran: {}",
+                        "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}",
                         missing.join(", ")
                     ));
                     force_inconclusive = true;
@@ -1616,7 +1625,7 @@ fn build_report_limitations(
         ));
     }
     if manifest.environment.execution_mode == ExecutionMode::Brokered {
-        notes.push("ExecutionMode::Brokered ran commands through the Sandbox broker (`broker.exec/v1`): OS sandbox on the shared host kernel, egress only to the broker's named grants, a copy of the tree without `.git`; see the broker's audit log for the session. It is not a boundary for hostile multi-tenant code.".to_string());
+        notes.push("ExecutionMode::Brokered ran commands through the Sandbox broker (`broker.exec/v1`): OS sandbox on the shared host kernel, egress only to the broker's named grants, a copy of the tree without `.git` and without `target` directories that git ignores; see the broker's audit log for the session. It is not a boundary for hostile multi-tenant code.".to_string());
     }
 
     if runtime_status != RuntimeEvidenceStatus::Passed {

@@ -96,8 +96,15 @@ struct GateParams {
     policy_digest: Option<String>,
     #[serde(default)]
     changed_paths: Option<Vec<String>>,
+    /// The policy's path in the repository, whose change is protected.
+    /// Worked out from `policy` and `repo_root`; needed only for a copy of
+    /// the policy kept outside the repository. One that contradicts what
+    /// was worked out is refused (1.0.0-rc.4)
     #[serde(default)]
     policy_repo_path: Option<String>,
+    /// Changed paths that are, or were, submodules (1.0.0-rc.4)
+    #[serde(default)]
+    changed_submodules: Vec<String>,
     #[serde(default)]
     approval: Option<PathBuf>,
     #[serde(default)]
@@ -117,6 +124,12 @@ struct GateParams {
 }
 
 fn params<T: for<'de> Deserialize<'de>>(v: &Value) -> std::result::Result<T, ApiError> {
+    if !v.is_object() && !v.is_null() {
+        return Err(ApiError {
+            code: "invalid_request",
+            message: "invalid params: `params` must be an object".to_string(),
+        });
+    }
     serde_json::from_value(v.clone()).map_err(|e| ApiError {
         code: "invalid_request",
         message: format!("invalid params: {e}"),
@@ -218,6 +231,38 @@ fn dispatch(req: &ApiRequest, cfg: &ApiConfig) -> std::result::Result<Value, Api
     }
 }
 
+/// Where the policy lies in the repository, as `codeproof gate` works it
+/// out: a caller that leaves the path out, or gets it wrong, must not end up
+/// with a policy the change itself may rewrite (1.0.0-rc.3 audit).
+fn protected_policy_path(p: &GateParams) -> Result<Option<String>> {
+    // git names changed paths from the top of the work tree. Below it, the
+    // policy's path would never be among them.
+    if let Some(root) = &p.repo_root
+        && let Ok(top) = gate::repo_toplevel(root)
+        && let (Ok(root), Ok(top)) = (root.canonicalize(), top.canonicalize())
+        && root != top
+    {
+        anyhow::bail!(
+            "repo_root must be the top directory of the repository, which changed_paths are relative to; this is a directory below it"
+        );
+    }
+    // Without a root: the repository the policy file is in, if any.
+    let own_top = || {
+        let file = p.policy.canonicalize().ok()?;
+        gate::repo_toplevel(file.parent()?).ok()
+    };
+    let found = match p.repo_root.clone().or_else(own_top) {
+        Some(root) => gate::policy_repo_path(&root, &p.policy)?,
+        None => None,
+    };
+    match (found, p.policy_repo_path.clone()) {
+        (Some(found), Some(given)) if given.trim_start_matches("./") != found => anyhow::bail!(
+            "policy_repo_path is {given:?}, but the policy lies at {found:?} in its repository (for a copy kept in another repository, pass repo_root too)"
+        ),
+        (found, given) => Ok(found.or(given)),
+    }
+}
+
 fn run_gate(p: GateParams) -> Result<gate::Decision> {
     let policy = Policy::load(&p.policy)?;
     let mut reports = Vec::with_capacity(p.reports.len());
@@ -234,6 +279,7 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
         Some(a) => Some(read_approval(a)?),
         None => None,
     };
+    let policy_repo_path = protected_policy_path(&p)?;
     gate::decide(
         &policy,
         &reports,
@@ -241,8 +287,8 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
             expected_policy_digest: p.policy_digest,
             changed_paths: p.changed_paths,
             changed_paths_from: None,
-            changed_submodules: Vec::new(),
-            policy_repo_path: p.policy_repo_path,
+            changed_submodules: p.changed_submodules,
+            policy_repo_path,
             approval,
             approver_key: p.approver_key,
             repo_root: p.repo_root,
@@ -254,9 +300,10 @@ fn run_gate(p: GateParams) -> Result<gate::Decision> {
 }
 
 pub fn read_approval(path: &std::path::Path) -> Result<Approval> {
-    let raw = std::fs::read_to_string(path)
+    let raw = std::fs::read(path)
         .with_context(|| format!("Failed to read approval {}", path.display()))?;
-    serde_json::from_str(&raw).with_context(|| format!("Invalid approval {}", path.display()))
+    crate::schemas::read_signed("approval", &raw)
+        .with_context(|| format!("Invalid approval {}", path.display()))
 }
 
 /// Serves JSON Lines requests until end of input.

@@ -130,11 +130,50 @@ pub fn md_text(s: &str) -> String {
     out
 }
 
-fn push_visible(out: &mut String, c: char) {
+/// JSON text for the terminal: the characters [`neutralize`] would show as
+/// `\u{..}` can only be inside JSON strings, where `\uXXXX` is the same
+/// character, so the output stays valid JSON with the same content.
+pub fn json_visible(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if unsafe_char(c) {
+            let mut units = [0u16; 2];
+            for u in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{u:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What a command writes to standard output: JSON by [`json_visible`],
+/// anything else by [`paint`].
+pub fn for_stdout(content: &str) -> String {
+    if content.starts_with(['{', '[']) {
+        json_visible(content)
+    } else {
+        paint(content)
+    }
+}
+
+/// At most the first `n` characters of a digest.
+pub fn short(digest: &str, n: usize) -> &str {
+    digest
+        .char_indices()
+        .nth(n)
+        .map_or(digest, |(i, _)| &digest[..i])
+}
+
+fn unsafe_char(c: char) -> bool {
     let control = c.is_control() && c != '\n' && c != '\t';
     // Bidirectional overrides can reorder what a reviewer reads.
-    let bidi = matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    if control || bidi {
+    control || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn push_visible(out: &mut String, c: char) {
+    if unsafe_char(c) {
         out.push_str(&format!("\\u{{{:x}}}", c as u32));
     } else {
         out.push(c);

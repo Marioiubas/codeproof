@@ -76,6 +76,253 @@ pub fn parse_guarded(
         Language::Ruby => ruby_heredoc_guard(source)?,
         _ => {}
     }
+    let tree = parse_text(language, source)?;
+    // Syntax newer than the grammar: a second reading without it.
+    if language == Language::Kotlin
+        && tree.root_node().has_error()
+        && let Some(older) = kotlin_without_newer_syntax(source)
+        && let Ok(second) = parse_text(language, &older)
+        && unparsed_bytes(second.root_node()) < unparsed_bytes(tree.root_node())
+    {
+        return Ok(second);
+    }
+    Ok(tree)
+}
+
+/// Bytes of a file its grammar gave up on.
+fn unparsed_bytes(root: Node<'_>) -> usize {
+    let mut bytes = 0;
+    crate::walk::preorder(root, |n, _| {
+        if n.is_error() {
+            bytes += n.end_byte() - n.start_byte();
+            return crate::walk::Visit::Skip;
+        }
+        if n.has_error() {
+            crate::walk::Visit::Descend
+        } else {
+            crate::walk::Visit::Skip
+        }
+    });
+    bytes
+}
+
+/// Kotlin's guards in `when` (`is Dog if it.barks ->`) and context
+/// parameters (`context(log: Logger)`) are newer than the grammar, which
+/// loses the rest of the file after one. The same text with spaces in their
+/// place, so that every other byte stays where it was; `None` without any.
+fn kotlin_without_newer_syntax(source: &str) -> Option<String> {
+    // How far a guard or a context clause is followed, and its line back.
+    const LOOK: usize = 1000;
+    let mut code = blank_kotlin_text(source);
+    let mut out = source.as_bytes().to_vec();
+    let mut found = false;
+    let mut blank = |out: &mut Vec<u8>, code: &mut Vec<u8>, from: usize, to: usize| {
+        for b in out[from..to].iter_mut().chain(code[from..to].iter_mut()) {
+            if !matches!(*b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+        found = true;
+    };
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let mut i = 0;
+    while i < code.len() {
+        let starts = i == 0 || !word(code[i - 1]);
+        if starts && code[i..].starts_with(b"context(") {
+            let before = code[..i].iter().rev().find(|b| !matches!(b, b' ' | b'\t'));
+            let first =
+                before.is_none_or(|b| matches!(b, b'\n' | b'\r' | b'{' | b'}' | b';' | b')'));
+            let mut depth = 0i32;
+            let end = (i + 7..code.len().min(i + LOOK)).find(|&k| {
+                match code[k] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            if let Some(end) = end.filter(|_| first) {
+                let next: Vec<u8> = code[end + 1..]
+                    .iter()
+                    .copied()
+                    .skip_while(u8::is_ascii_whitespace)
+                    .take_while(|b| b.is_ascii_lowercase() || *b == b'@')
+                    .take(12)
+                    .collect();
+                // A declaration follows; Kotest's `context("…") { }` is a
+                // call.
+                const DECLARES: &[&[u8]] = &[
+                    b"fun",
+                    b"val",
+                    b"var",
+                    b"private",
+                    b"internal",
+                    b"public",
+                    b"protected",
+                    b"override",
+                    b"suspend",
+                    b"inline",
+                    b"tailrec",
+                    b"external",
+                    b"open",
+                    b"abstract",
+                    b"final",
+                    b"sealed",
+                    b"data",
+                    b"operator",
+                    b"infix",
+                    b"expect",
+                    b"actual",
+                    b"class",
+                    b"interface",
+                    b"object",
+                    b"context",
+                ];
+                if next.starts_with(b"@") || DECLARES.contains(&next.as_slice()) {
+                    blank(&mut out, &mut code, i, end + 1);
+                }
+                i = end + 1;
+                continue;
+            }
+            // `block: context(Logger) () -> Unit`.
+            let after = end.and_then(|e| {
+                code[e + 1..]
+                    .iter()
+                    .copied()
+                    .find(|b| !matches!(b, b' ' | b'\t'))
+            });
+            if let Some(end) = end
+                && matches!(before, Some(b':' | b'>' | b'=' | b'('))
+                && after == Some(b'(')
+            {
+                blank(&mut out, &mut code, i, end + 1);
+                i = end + 1;
+                continue;
+            }
+        }
+        if starts && code[i..].starts_with(b"if") && code.get(i + 2).is_none_or(|b| !word(*b)) {
+            // A condition comes before the guard, on its line or the one
+            // above, and the branch's arrow after it.
+            let from = i.saturating_sub(LOOK);
+            let before = &source.as_bytes()[from..i];
+            let before = before.trim_ascii_end();
+            let start = before
+                .iter()
+                .rposition(|b| matches!(b, b'\n' | b'{' | b'}' | b';'))
+                .map_or(0, |n| n + 1);
+            if is_when_condition(before[start..].trim_ascii())
+                && let Some(arrow) = guard_end(&code, i, LOOK)
+            {
+                blank(&mut out, &mut code, i, arrow);
+                i = arrow;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    found.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+/// `is Dog`, `!in 1..3`, `else`, `Color.RED`, `"a"`: what a branch of a
+/// `when` begins with.
+fn is_when_condition(text: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return false;
+    };
+    let operand = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_alphanumeric() || "_.<>*,?`()\"'- ".contains(c))
+    };
+    let kind = text.strip_prefix('!').unwrap_or(text);
+    if let Some(rest) = kind
+        .strip_prefix("is ")
+        .or_else(|| kind.strip_prefix("in "))
+    {
+        return operand(rest) && !rest.contains("->");
+    }
+    text == "else"
+        || (text.starts_with('"') && text.len() > 1 && text.ends_with('"'))
+        || (text.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+            && !matches!(
+                text,
+                "return" | "throw" | "do" | "try" | "yield" | "in" | "is" | "as"
+            ))
+}
+
+/// Where the guard that begins at `start` ends: at the branch's `->`, across
+/// lines only where an operator carries it on.
+fn guard_end(code: &[u8], start: usize, look: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for k in start..code.len().min(start + look) {
+        match code[k] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b';' if depth == 0 => return None,
+            b'-' if depth == 0 && code.get(k + 1) == Some(&b'>') => return Some(k),
+            b'\n' if depth == 0 => {
+                let line = code[start..k].trim_ascii_end();
+                let next = code[k..].trim_ascii_start();
+                let carried = [b"&&".as_slice(), b"||", b"==", b"!=", b"->", b".", b"?."];
+                if !carried
+                    .iter()
+                    .any(|o| line.ends_with(o) || next.starts_with(o))
+                {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    None
+}
+
+/// Kotlin source with every byte of a comment or a literal's text replaced
+/// by a space, except line breaks.
+fn blank_kotlin_text(source: &str) -> Vec<u8> {
+    let src = source.as_bytes();
+    let mut out = src.to_vec();
+    let mut i = 0;
+    while i < src.len() {
+        let rest = &src[i..];
+        let find = |end: &[u8], from: usize| {
+            rest.get(from..)
+                .and_then(|r| r.windows(end.len()).position(|w| w == end))
+                .map_or(rest.len(), |p| from + p + end.len())
+        };
+        let len = if rest.starts_with(b"//") {
+            rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            find(b"*/", 2)
+        } else if rest.starts_with(b"\"\"\"") {
+            find(b"\"\"\"", 3)
+        } else if matches!(rest[0], b'"' | b'\'') {
+            let mut k = 1;
+            while k < rest.len() && rest[k] != rest[0] && rest[k] != b'\n' {
+                k += if rest[k] == b'\\' { 2 } else { 1 };
+            }
+            (k + 1).min(rest.len())
+        } else {
+            0
+        };
+        for b in &mut out[i..i + len] {
+            if !matches!(*b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
+        i += len.max(1);
+    }
+    out
+}
+
+/// One parse of `source`, within its budget of time and depth.
+fn parse_text(language: Language, source: &str) -> std::result::Result<tree_sitter::Tree, String> {
     let mut parser = Parser::new();
     parser
         .set_language(&language.ts_language())
@@ -389,6 +636,47 @@ pub fn collect_source_files(root: &Path, config: &CodeProofConfig) -> Result<Vec
     Ok(collect_source_files_reporting(root, config)?.0)
 }
 
+/// The source files git tracks that `[project].exclude` leaves out. That is
+/// the project's decision, and a reader of the result is told of it.
+pub fn excluded_tracked_sources(root: &Path, config: &CodeProofConfig) -> Result<Vec<String>> {
+    if config.project.exclude == crate::config::default_excludes() {
+        return Ok(Vec::new());
+    }
+    let excludes = build_exclude_globset(&config.project.exclude)?;
+    let mut out: Vec<String> = crate::git::tracked_files(root)
+        .files()
+        .iter()
+        .filter(|p| Language::from_path(p).is_some())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|p| excludes.is_match(p))
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// One sentence on [`excluded_tracked_sources`], or `None` without any.
+pub fn excluded_sources_note(root: &Path, config: &CodeProofConfig) -> Result<Option<String>> {
+    let left_out = excluded_tracked_sources(root, config)?;
+    Ok(left_out.first().map(|first| {
+        format!(
+            "[project].exclude leaves out {} source file(s) that git tracks, so nothing here covers them (first: {first}).",
+            left_out.len()
+        )
+    }))
+}
+
+/// Where to look when findings lie in committed build output or vendored
+/// packages, which are scanned since 1.0.0-rc.4: `None` without any.
+pub fn build_output_note<'a>(files: impl Iterator<Item = &'a str>) -> Option<String> {
+    let built_in = build_exclude_globset(&crate::config::default_excludes()).ok()?;
+    let files: Vec<&str> = files.filter(|f| built_in.is_match(f)).collect();
+    let first = files.first()?;
+    Some(format!(
+        "{} finding(s) are in build output or packages that git tracks (first: {first}). If that code is generated or not yours, list it in [project].exclude.",
+        files.len()
+    ))
+}
+
 /// A supported source file that the walk found but could not read: its
 /// relative path, language, and why. Such a file is reported unanalysed
 /// (CP100), never dropped silently.
@@ -397,6 +685,168 @@ pub struct UnreadableFile {
     pub rel_path: String,
     pub language: Language,
     pub reason: String,
+}
+
+/// Why a production file's placeholders are not all known: a stretch of it
+/// that the grammar could not parse holds one (`TODO()`, `todo!()`,
+/// `NotImplementedException`) outside every function that was read.
+fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<String> {
+    if !root.has_error() {
+        return None;
+    }
+    let mut lost = None;
+    crate::walk::preorder(root, |n, _| {
+        let function = matches!(
+            n.kind(),
+            "function_declaration"
+                | "function_item"
+                | "function_definition"
+                | "method_declaration"
+                | "method_definition"
+                | "method"
+                | "singleton_method"
+        );
+        if lost.is_some() || function || !n.has_error() {
+            return crate::walk::Visit::Skip;
+        }
+        if !n.is_error() {
+            return crate::walk::Visit::Descend;
+        }
+        // The parser may drop the text it gave up on, so it is read as text.
+        for (i, line) in node_text(n, source).lines().enumerate() {
+            let at = [
+                "TODO(",
+                "todo!(",
+                "unimplemented!(",
+                "throw new NotImplementedException(",
+                "throw NotImplementedError(",
+                "raise NotImplementedError",
+            ]
+            .iter()
+            .find_map(|m| line.find(m));
+            // Not in a comment, a string or a longer name.
+            if let Some(at) = at
+                && !line[..at].contains("//")
+                && !line[..at].contains('#')
+                && !line.trim_start().starts_with('*')
+                && line[..at].matches('"').count() % 2 == 0
+                && !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            {
+                lost = Some(format!(
+                    "the grammar could not parse the code around the placeholder at line {}, so that function was not checked",
+                    n.start_position().row + 1 + i
+                ));
+                break;
+            }
+        }
+        crate::walk::Visit::Skip
+    });
+    lost
+}
+
+/// Marks each Python or Ruby test that a later definition of the same name
+/// in the same class or module replaces: only the last one ever runs.
+/// Alternatives (`if`/`else`, `try`/`except`) are blocks of their own.
+fn mark_redefined_tests(
+    root: Node<'_>,
+    source: &str,
+    file: &str,
+    analysis: &mut crate::model::FileAnalysis,
+) {
+    // The line of each replaced definition, and of the one that replaces it.
+    let mut replaced = std::collections::BTreeMap::new();
+    crate::walk::preorder(root, |n, _| {
+        if matches!(n.kind(), "module" | "program" | "block" | "body_statement") {
+            let mut last: std::collections::HashMap<&str, usize> = Default::default();
+            let mut w = n.walk();
+            for c in n.named_children(&mut w) {
+                let (def, plain) = if c.kind() == "decorated_definition" {
+                    let mut w = c.walk();
+                    // Another library's decorator may keep the function.
+                    let plain = c
+                        .named_children(&mut w)
+                        .filter(|d| d.kind() == "decorator")
+                        .all(|d| {
+                            let d = node_text(d, source).trim_start_matches('@').trim_start();
+                            let root = d.split(['.', '(']).next().unwrap_or(d).trim();
+                            matches!(
+                                root,
+                                "pytest"
+                                    | "mock"
+                                    | "patch"
+                                    | "unittest"
+                                    | "given"
+                                    | "settings"
+                                    | "hypothesis"
+                            )
+                        });
+                    (c.child_by_field_name("definition"), plain)
+                } else {
+                    (Some(c), true)
+                };
+                let Some(def) =
+                    def.filter(|d| matches!(d.kind(), "function_definition" | "method"))
+                else {
+                    // `test_x_basic = test_x`, `alias test_a_old test_a`: the
+                    // first one still runs, under that name.
+                    let read = match c.kind() {
+                        _ if last.is_empty() => 0,
+                        "expression_statement" => usize::MAX,
+                        // In Ruby these may hold a block, whose statements
+                        // are read in turn: only their beginning is.
+                        "assignment" | "alias" | "call" => 400,
+                        _ => 0,
+                    };
+                    if read > 0 {
+                        let text = node_text(c, source);
+                        let end = (read.min(text.len())..=text.len())
+                            .find(|&i| text.is_char_boundary(i))
+                            .unwrap_or(text.len());
+                        for word in text[..end].split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        {
+                            last.remove(word);
+                        }
+                    }
+                    continue;
+                };
+                let Some(name) = def.child_by_field_name("name") else {
+                    continue;
+                };
+                let line = def.start_position().row + 1;
+                if let Some(first) = last.remove(node_text(name, source)) {
+                    replaced.insert(first, line);
+                }
+                if plain {
+                    last.insert(node_text(name, source), line);
+                }
+            }
+        }
+        crate::walk::Visit::Descend
+    });
+    if replaced.is_empty() {
+        return;
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    for t in &mut analysis.tests {
+        let Some(by) = replaced.get(&t.line).filter(|_| !t.skipped) else {
+            continue;
+        };
+        t.skipped = true;
+        analysis.findings.push(Finding {
+            kind: FindingKind::SkippedTest,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            file: file.to_string(),
+            line: t.line,
+            column: 1,
+            symbol: t.name.clone(),
+            message: format!(
+                "Test `{}` never runs: the definition at line {by} replaces it",
+                t.name
+            ),
+            snippet: clip_snippet(lines.get(t.line - 1).unwrap_or(&"").trim()),
+        });
+    }
 }
 
 /// Why a file's tests are not all known: a stretch of it that the grammar
@@ -559,13 +1009,18 @@ pub fn read_source_lossy(path: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
-/// [`collect_source_files`], also returning the supported files that could
-/// not be read.
+/// The project's source files: every one git tracks, and every untracked
+/// one that no ignore pattern and no built-in exclude covers. Only an
+/// exclude the project wrote itself leaves a tracked file out
+/// ([`excluded_tracked_sources`]). Also returned: the files that could not
+/// be read, or that may have been left out wrongly.
 pub fn collect_source_files_reporting(
     root: &Path,
     config: &CodeProofConfig,
 ) -> Result<(Vec<ScannedFile>, Vec<UnreadableFile>)> {
     let mut unreadable = Vec::new();
+    // The built-in list names where builds and caches put their output.
+    let built_in = config.project.exclude == crate::config::default_excludes();
     let excludes = build_exclude_globset(&config.project.exclude)?;
     let mut files = Vec::new();
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -573,22 +1028,30 @@ pub fn collect_source_files_reporting(
     // `.gitignore` keeps build output out of a scan, but only git's own
     // patterns count (an `.ignore` file is a search tool's setting), and a
     // tracked file is part of the project whatever pattern matches it.
-    let walker = WalkBuilder::new(root)
-        .hidden(false)
-        .ignore(false)
-        .git_ignore(true)
-        .git_global(false)
-        .git_exclude(true)
-        .build();
-    let walked = walker.filter_map(|entry| entry.ok().map(|e| e.into_path()));
-    let tracked = crate::git::tracked_but_ignored(root)
-        .into_iter()
-        .map(|rel| root.join(rel));
+    let walk = |honour_ignores: bool| {
+        WalkBuilder::new(root)
+            .hidden(false)
+            .ignore(false)
+            .git_ignore(honour_ignores)
+            .git_global(false)
+            .git_exclude(honour_ignores)
+            .build()
+            .filter_map(|entry| entry.ok().map(|e| e.into_path()))
+    };
+    let tracked = crate::git::tracked_files(root);
+    let tracked_paths: std::collections::HashSet<PathBuf> =
+        tracked.files().iter().map(|rel| root.join(rel)).collect();
+    let relative = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
     let mut seen = std::collections::HashSet::new();
     let mut read = std::collections::HashSet::new();
     let mut links = Vec::new();
 
-    for path in walked.chain(tracked) {
+    for path in walk(true).chain(tracked_paths.iter().cloned()) {
         crate::deadline::check()?;
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
@@ -596,17 +1059,13 @@ pub fn collect_source_files_reporting(
         if meta.is_dir() || !seen.insert(path.clone()) {
             continue;
         }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if excludes.is_match(&rel) {
-            continue;
-        }
+        let rel = relative(&path);
         let Some(language) = Language::from_path(&path) else {
             continue;
         };
+        if excludes.is_match(&rel) && !(built_in && tracked_paths.contains(&path)) {
+            continue;
+        }
         // The go tool ignores `testdata/` directories: Go files there are
         // fixtures (often deliberately broken), never built or tested.
         if language == Language::Go && rel.split('/').any(|seg| seg == "testdata") {
@@ -672,6 +1131,31 @@ pub fn collect_source_files_reporting(
         if !target.is_dir() && !read.contains(&target) {
             link.reason = "it is a symbolic link to a file that this scan leaves out, and links are not followed".to_string();
             unreadable.push(link);
+        }
+    }
+    // Git cannot say which files it tracks, so a source file that was left
+    // out may be part of the project: say so once, not for each of them.
+    if let crate::git::Tracked::Unknown(why) = &tracked {
+        let left_out = walk(false).find_map(|path| {
+            let language = Language::from_path(&path)?;
+            let rel = relative(&path);
+            let by_exclude = excludes.is_match(&rel);
+            let left_out = if by_exclude {
+                built_in && !rel.starts_with(".git/")
+            } else {
+                !seen.contains(&path)
+            };
+            let is_file = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+            (left_out && is_file).then_some((rel, language))
+        });
+        if let Some((rel_path, language)) = left_out {
+            unreadable.push(UnreadableFile {
+                rel_path,
+                language,
+                reason: format!(
+                    "an ignore pattern or a built-in exclude covers it, and git could not say whether it is tracked ({why}); other files may be left out in the same way. Install git, or list this directory in git's safe.directory"
+                ),
+            });
         }
     }
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -980,7 +1464,13 @@ pub fn analyze_repo_with(
             if let Err(e) = crate::deadline::check() {
                 return (Err(e), false);
             }
-            let package = packages.for_file(file);
+            // The only file of a Go package is all of it.
+            let package = packages.for_file(file).or_else(|| {
+                (file.language == Language::Go).then(|| crate::dataflow::helpers::FileHelpers {
+                    in_package: true,
+                    ..Default::default()
+                })
+            });
             let package = package.as_ref();
             let declared_test = declared_tests.contains(&file.rel_path);
             let key = cache.as_ref().map(|_| {
@@ -1644,21 +2134,74 @@ fn analyze_source_with_helpers(
         }
     }
     // What was read is still reported; what was lost makes the file partial.
-    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests);
+    analysis.unanalyzed = tests_lost_to_syntax_errors(language, root, source, &analysis.tests)
+        .or_else(|| {
+            (!is_test_file)
+                .then(|| placeholder_lost_to_syntax_errors(root, source))
+                .flatten()
+        });
+    if matches!(language, Language::Python | Language::Ruby) {
+        mark_redefined_tests(root, source, rel_path, &mut analysis);
+    }
 
+    let comments = CommentSpans::new(root, source);
     if !is_test_file {
-        detect_hardcoded_secrets(source, rel_path, &mut analysis);
+        detect_hardcoded_secrets(source, rel_path, &comments, &mut analysis);
     }
     detect_weak_oracles(source, rel_path, &mut analysis);
 
-    apply_inline_suppressions(source, &mut analysis);
+    apply_inline_suppressions(source, &comments, &mut analysis);
 
     Ok(analysis)
 }
 
+/// Where a file's comments are, for the rules that read its text by line: a
+/// `//` or `#` inside a string starts no comment, and `#key` in a JavaScript
+/// class is a private field.
+struct CommentSpans {
+    /// In source order.
+    spans: Vec<(usize, usize)>,
+    /// The first byte of each line.
+    lines: Vec<usize>,
+}
+
+impl CommentSpans {
+    fn new(root: Node<'_>, source: &str) -> Self {
+        let mut spans = Vec::new();
+        crate::walk::preorder(root, |n, _| {
+            if n.kind().contains("comment") {
+                spans.push((n.start_byte(), n.end_byte()));
+                return crate::walk::Visit::Skip;
+            }
+            crate::walk::Visit::Descend
+        });
+        spans.sort_unstable();
+        let mut at = 0;
+        let lines = source
+            .split_inclusive('\n')
+            .map(|l| {
+                let start = at;
+                at += l.len();
+                start
+            })
+            .collect();
+        Self { spans, lines }
+    }
+
+    /// Whether the byte at `column` of the line numbered `line` from 0 is in
+    /// a comment.
+    fn holds(&self, line: usize, column: usize) -> bool {
+        let Some(at) = self.lines.get(line).map(|l| l + column) else {
+            return false;
+        };
+        let i = self.spans.partition_point(|s| s.0 <= at);
+        i > 0 && at < self.spans[i - 1].1
+    }
+}
+
 /// Filters findings suppressed via `codeproof:ignore` or `codeproof:ignore[<kind>]`
-/// on the finding line or the line immediately preceding it.
-fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
+/// in a comment on the finding line or the line immediately preceding it.
+fn apply_inline_suppressions(source: &str, comments: &CommentSpans, analysis: &mut FileAnalysis) {
     let lines: Vec<&str> = source.lines().collect();
     // What follows `codeproof:ignore` on each line, read once per line
     // however many findings it has (all of them, in a file written on one
@@ -1669,7 +2212,7 @@ fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
             return false;
         };
         markers[i]
-            .get_or_insert_with(|| suppression_marker(lines[i]))
+            .get_or_insert_with(|| suppression_marker(lines[i], |c| comments.holds(i, c)))
             .as_deref()
             .is_some_and(|rest| marker_suppresses(rest, kind))
     };
@@ -1689,10 +2232,14 @@ fn apply_inline_suppressions(source: &str, analysis: &mut FileAnalysis) {
     analysis.findings = kept;
 }
 
-/// What follows `codeproof:ignore` on `line` (lowercased), if it has one.
-fn suppression_marker(line: &str) -> Option<String> {
+/// What follows `codeproof:ignore` on `line` (lowercased), if a comment has
+/// one.
+fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<String> {
     let lower = line.to_ascii_lowercase();
-    let pos = lower.find("codeproof:ignore")?;
+    let pos = lower
+        .match_indices("codeproof:ignore")
+        .map(|(at, _)| at)
+        .find(|at| in_comment(*at))?;
     Some(
         lower[pos + "codeproof:ignore".len()..]
             .trim_start()
@@ -1701,11 +2248,13 @@ fn suppression_marker(line: &str) -> Option<String> {
 }
 
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
-/// no list of rules, or one that names it.
+/// no list of rules, or one that names it. A list that is never closed names
+/// no rule.
 fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
-    if let Some(after_bracket) = rest.strip_prefix('[')
-        && let Some(end) = after_bracket.find(']')
-    {
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        let Some(end) = after_bracket.find(']') else {
+            return false;
+        };
         let scoped = after_bracket[..end].trim();
         return scoped.split(',').any(|tag| {
             tag.trim() == kind.slug() || tag.trim() == kind.rule_id().to_ascii_lowercase()
@@ -1715,7 +2264,12 @@ fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
 }
 
 /// Scans production files for high-confidence hardcoded secret patterns.
-fn detect_hardcoded_secrets(source: &str, file: &str, out: &mut FileAnalysis) {
+fn detect_hardcoded_secrets(
+    source: &str,
+    file: &str,
+    comments: &CommentSpans,
+    out: &mut FileAnalysis,
+) {
     let sk_prefix = concat!("sk", "-");
     let ghp_prefix = concat!("ghp", "_");
     let akia_prefix = concat!("AK", "IA");
@@ -1725,7 +2279,8 @@ fn detect_hardcoded_secrets(source: &str, file: &str, out: &mut FileAnalysis) {
     for (idx, raw_line) in lines.iter().enumerate() {
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with('#') {
+        let indent = raw_line.len() - raw_line.trim_start().len();
+        if (trimmed.starts_with("//") || trimmed.starts_with('#')) && comments.holds(idx, indent) {
             continue;
         }
 
@@ -1851,8 +2406,10 @@ fn has_prefixed_token(
                 .next_back()
                 .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
         let tail = &line[abs + prefix.len()..];
-        let tail_len = tail.chars().take_while(|&c| valid_char(c)).count();
-        if before_ok && tail_len >= min_tail_len {
+        let key: Vec<char> = tail.chars().take_while(|&c| valid_char(c)).collect();
+        // `ghp_XXXXXXXXXXXXXXXXXXXX` stands for a token.
+        let placeholder = key.iter().collect::<std::collections::HashSet<_>>().len() < 3;
+        if before_ok && key.len() >= min_tail_len && !placeholder {
             return true;
         }
         start = abs + prefix.len();

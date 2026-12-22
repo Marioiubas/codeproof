@@ -104,6 +104,51 @@ fn count_before(s: &str, word: &str) -> Option<f64> {
         .find_map(|w| w[0].trim_end_matches(',').replace(',', "").parse().ok())
 }
 
+/// The first line that says a run in the log ended early or was cut off.
+/// A result printed before it does not cover what was not reached.
+fn broken_run<'a>(text: &'a str, signs: &[&str]) -> Option<&'a str> {
+    const ANY_TOOL: &[&str] = &[
+        "segmentation fault",
+        "core dumped",
+        "out of memory",
+        "outofmemoryerror",
+        "unhandled exception",
+        "exception in thread",
+        "could not compile",
+        "aborting due to",
+        "unexpectedly panicked",
+        "failed to open file",
+        "unable to access jarfile",
+        "fatal error",
+    ];
+    // What a shell says of a process that a signal ended: the word alone, or
+    // `run.sh: line 3: 4242 Killed   cargo kani`.
+    let signalled = |l: &str| {
+        ["Killed", "Terminated", "Aborted", "Hangup"]
+            .iter()
+            .any(|w| l == *w || l.contains(": line ") && l.split_whitespace().any(|t| t == *w))
+    };
+    text.lines()
+        .map(str::trim)
+        // Kani quotes the program's own messages here.
+        .filter(|l| !l.starts_with("- Description:"))
+        .find(|l| {
+            let low = l.to_lowercase();
+            signalled(l) || ANY_TOOL.iter().chain(signs).any(|s| low.contains(s))
+        })
+}
+
+/// Takes back every "proven" of a log that also shows a broken run.
+fn withdraw(checks: &mut [Check], why: &str) {
+    for c in checks {
+        if c.verdict == CheckVerdict::Pass {
+            c.verdict = CheckVerdict::Inconclusive;
+            c.attributes.remove("claim");
+            c.reasons.push(why.to_string());
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 
 fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
@@ -131,10 +176,17 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
         if let Some(v) = version {
             c = c.attr("tool_version", v);
         }
-        let result = body
+        let results: Vec<&str> = body
             .iter()
-            .find_map(|l| l.trim().strip_prefix("VERIFICATION:- "))
-            .map(str::trim);
+            .filter_map(|l| l.trim().strip_prefix("VERIFICATION:- "))
+            .map(str::trim)
+            .collect();
+        // Two results in one section: the worse one counts.
+        let result = results
+            .iter()
+            .find(|r| !r.starts_with("SUCCESSFUL"))
+            .or(results.first())
+            .copied();
         let mut failures = Vec::new();
         // Vacuity: an assertion Kani never reached, or a `kani::cover!`
         // it could not satisfy, means the harness may admit no execution
@@ -282,6 +334,27 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
         };
         checks.push(c);
     }
+    let failed = text.lines().find(|l| {
+        l.contains("successfully verified harnesses")
+            && count_before(l, "failures").is_some_and(|n| n > 0.0)
+    });
+    let any_failed = checks.iter().any(|c| c.verdict == CheckVerdict::Fail);
+    // Kani also lists, once for the crate, the constructs it cannot model.
+    // That takes nothing back: a harness that reaches one fails.
+    if let Some(l) = broken_run(text, &[]) {
+        withdraw(
+            &mut checks,
+            &format!("the log shows a run that did not finish: {l}"),
+        );
+    } else if let Some(l) = failed.filter(|_| !any_failed) {
+        withdraw(
+            &mut checks,
+            &format!(
+                "the summary reports a failed harness the log does not show: {}",
+                l.trim()
+            ),
+        );
+    }
     Ok(checks)
 }
 
@@ -350,7 +423,54 @@ fn prusti(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
                 .reason("no successful verification was reported"),
         }
     };
-    Ok(vec![c])
+    let mut checks = vec![c];
+    let started = text
+        .lines()
+        .filter(|l| l.trim().starts_with("Verification of "));
+    let finished = text
+        .lines()
+        .filter(|l| l.trim().starts_with("Successful verification of "));
+    if let Some(l) = broken_run(text, &[]) {
+        withdraw(
+            &mut checks,
+            &format!("the log shows a run that did not finish: {l}"),
+        );
+    } else if started.count() > finished.count() {
+        withdraw(&mut checks, "the log shows a run that did not finish");
+    }
+    Ok(checks)
+}
+
+/// A Dafny warning that takes nothing away from a proof: style, and hints
+/// for the solver. Any other one (a lemma without a body, `{:verify false}`,
+/// `{:only}`, an unverified library, and what later versions add) says that
+/// something was assumed or not checked.
+fn harmless_dafny_warning(text: &str) -> bool {
+    // Names and paths of the program are quoted; they do not count.
+    let mut plain = String::new();
+    let mut quote = None;
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '\'' | '`' | '"') => quote = Some(c),
+            None => plain.push(c.to_ascii_lowercase()),
+        }
+    }
+    let t = plain.trim();
+    t.starts_with("could not find a trigger")
+        || t.starts_with("/!\\ no trigger")
+        || t.starts_with("/!\\ no terms found to trigger on")
+        || t.starts_with("shadowed ")
+        || t.starts_with("unusual indentation")
+        || t.starts_with("this branch is redundant")
+        || t.starts_with("file contains no code")
+        || (t.starts_with("argument to") && t.contains("does not dereference the mutable heap"))
+        || (t.starts_with("comparison with") && t.contains("will always return"))
+        || t.starts_with("deprecated")
+        || ["is deprecated", "are deprecated", "has been deprecated"]
+            .iter()
+            .any(|d| t.contains(d) && !t.contains("library") && !t.contains("assum"))
 }
 
 fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
@@ -404,6 +524,25 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
                 && (l.contains("contradictory assumptions") || l.contains("vacuous"))
         })
         .collect();
+    let doubtful: Vec<&str> = text
+        .lines()
+        .filter_map(|l| {
+            let (_, w) = l
+                .split_once("Warning: ")
+                .or_else(|| l.split_once("warning: "))?;
+            (!harmless_dafny_warning(w)).then_some(l.trim())
+        })
+        .collect();
+    let broken = broken_run(
+        text,
+        &[
+            "compilation failed because warnings were found",
+            "resolution/type errors detected",
+            "parse errors detected",
+            "did not attempt verification",
+            "proverexception",
+        ],
+    );
     c = if errors > 0.0 {
         let mut c = c.verdict(CheckVerdict::Fail);
         for l in error_lines.iter().take(5) {
@@ -428,6 +567,18 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
         c.verdict(CheckVerdict::Inconclusive).reason(format!(
             "{assumes} assume statement warning(s): the proof rests on unproven assumptions"
         ))
+    } else if !doubtful.is_empty() {
+        let mut c = c.verdict(CheckVerdict::Inconclusive).reason(format!(
+            "{} warning(s) not known to be harmless: something may have been assumed or not verified",
+            doubtful.len()
+        ));
+        for l in doubtful.iter().take(3) {
+            c = c.reason((*l).to_string());
+        }
+        c
+    } else if let Some(l) = broken.or(error_lines.first().copied()) {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason(format!("the log shows a run that did not finish: {l}"))
     } else {
         proven(c)
     };
@@ -448,20 +599,74 @@ fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     if let Some(v) = version {
         c = c.attr("tool_version", v);
     }
+    // Each run starts with its version line. A run that finished does not
+    // answer for one that did not.
+    let mut runs: Vec<String> = vec![String::new()];
+    for l in text.lines() {
+        if l.contains("TLC2 Version") && runs.last().is_some_and(|r| r.contains("TLC2 Version")) {
+            runs.push(String::new());
+        }
+        if let Some(r) = runs.last_mut() {
+            r.push_str(l);
+            r.push('\n');
+        }
+    }
+    let results: Vec<TlcRun> = runs.iter().map(|r| tlc_run(r)).collect();
+    let mut measures: std::collections::BTreeMap<&str, f64> = Default::default();
+    for (k, v) in results.iter().flat_map(|r| &r.measures) {
+        let m = measures.entry(k).or_insert(0.0);
+        // Counts add up; a depth or a probability is that of the worst run.
+        *m = if k.contains("states") {
+            *m + v
+        } else {
+            m.max(*v)
+        };
+    }
+    for (k, v) in measures {
+        c = c.measure(k, v);
+    }
+    if results.len() > 1 {
+        c = c.measure("runs", results.len() as f64);
+    }
+    let worst = results
+        .iter()
+        .find(|r| r.verdict == CheckVerdict::Fail)
+        .or_else(|| results.iter().find(|r| r.verdict != CheckVerdict::Pass));
+    c = match worst {
+        Some(r) => {
+            let mut c = c.verdict(r.verdict);
+            for why in &r.reasons {
+                c = c.reason(why.clone());
+            }
+            c
+        }
+        None => proven(c),
+    };
+    Ok(vec![c])
+}
+
+/// One TLC run in a log.
+struct TlcRun {
+    verdict: CheckVerdict,
+    reasons: Vec<String>,
+    measures: Vec<(&'static str, f64)>,
+}
+
+fn tlc_run(text: &str) -> TlcRun {
     let mut left_on_queue = None;
     let mut distinct_states = None;
+    let mut generated = None;
+    let mut measures = Vec::new();
     for l in text.lines() {
+        // `… 5,000 distinct states found (900 ds/min), 40 states left on queue.`
         if l.contains("distinct states found") {
-            if let Some(n) = count_before(l, "distinct") {
-                c = c.measure("distinct_states", n);
-                distinct_states = Some(n);
-            }
-            if let Some(n) = count_before(l, "states") {
-                c = c.measure("states_generated", n);
-            }
+            distinct_states = count_before(l, "distinct").or(distinct_states);
+            generated = count_before(l, "states").or(generated);
             left_on_queue = l
-                .split("distinct states found,")
-                .nth(1)
+                .split("states left on queue")
+                .next()
+                .filter(|head| head.len() < l.len())
+                .and_then(|head| head.split_whitespace().next_back())
                 .and_then(first_number);
         }
         if l.contains("calculated (optimistic)")
@@ -470,51 +675,60 @@ fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
                 .nth(1)
                 .and_then(|v| v.trim().parse::<f64>().ok())
         {
-            c = c.measure("fingerprint_collision_probability", p);
+            measures.push(("fingerprint_collision_probability", p));
         }
         if let Some(rest) = l
             .split("depth of the complete state graph search is")
             .nth(1)
             && let Some(d) = first_number(rest)
         {
-            c = c.measure("depth", d);
+            measures.push(("depth", d));
         }
     }
+    measures.extend(distinct_states.map(|n| ("distinct_states", n)));
+    measures.extend(generated.map(|n| ("states_generated", n)));
     let errors: Vec<&str> = text
         .lines()
         .map(str::trim)
+        .filter(|l| l.starts_with("Error:"))
+        .collect();
+    let violations: Vec<String> = errors
+        .iter()
         .filter(|l| {
-            l.starts_with("Error:")
-                && (l.contains("violated")
-                    || l.contains("Deadlock")
-                    || l.contains("is false")
-                    || l.contains("Assumption"))
+            l.contains("violated")
+                || l.contains("Deadlock")
+                || l.contains("is false")
+                || l.contains("Assumption")
         })
+        .take(5)
+        .map(|l| (*l).to_string())
         .collect();
     let completed = text.contains("Model checking completed. No error has been found.");
-    c = if !errors.is_empty() {
-        let mut c = c.verdict(CheckVerdict::Fail);
-        for e in errors.iter().take(5) {
-            c = c.reason(e.to_string());
-        }
-        c
+    let inconclusive = |why: &str| (CheckVerdict::Inconclusive, vec![why.to_string()]);
+    let (verdict, reasons) = if !violations.is_empty() {
+        (CheckVerdict::Fail, violations)
     } else if !completed {
-        c.verdict(CheckVerdict::Inconclusive)
-            .reason("TLC did not report a completed check (stopped, simulation mode, or an error in the spec)")
+        inconclusive(
+            "TLC did not report a completed check (stopped, simulation mode, or an error in the spec)",
+        )
+    } else if let Some(l) = errors.first().copied().or_else(|| broken_run(text, &[])) {
+        inconclusive(&format!("the log shows a run that did not finish: {l}"))
     } else if left_on_queue.is_some_and(|n| n > 0.0) {
-        c.verdict(CheckVerdict::Inconclusive)
-            .reason("states were left on the queue: the state space was not exhausted")
+        inconclusive("states were left on the queue: the state space was not exhausted")
     } else if distinct_states.is_some_and(|n| n <= 1.0) {
-        c.verdict(CheckVerdict::Inconclusive).reason(
+        inconclusive(
             "possibly vacuous: the model has at most one reachable state, so no behaviour was explored",
         )
     } else if distinct_states.is_none() {
-        c.verdict(CheckVerdict::Inconclusive)
-            .reason("TLC did not report how many states it explored")
+        inconclusive("TLC did not report how many states it explored")
     } else {
-        proven(c)
+        (CheckVerdict::Pass, Vec::new())
     };
-    Ok(vec![c])
+    TlcRun {
+        verdict,
+        reasons,
+        measures,
+    }
 }
 
 fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
@@ -586,6 +800,28 @@ fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     }
     if checks.is_empty() {
         bail!("no sat/unsat/unknown answers found: is this solver output?");
+    }
+    // After an error the solver goes on without the command it refused, an
+    // assertion perhaps. Asking for a model or core there is none of is fine.
+    let refused = text.lines().map(str::trim).find(|l| {
+        l.starts_with("(error")
+            && ![
+                "model is not available",
+                "unsat core",
+                "get-model",
+                "cannot get",
+            ]
+            .iter()
+            .any(|fine| l.to_lowercase().contains(fine))
+    });
+    if let Some(l) = refused {
+        withdraw(&mut checks, &format!("the solver refused a command: {l}"));
+    }
+    if let Some(l) = broken_run(text, &["interrupted by"]) {
+        withdraw(
+            &mut checks,
+            &format!("the log shows a run that did not finish: {l}"),
+        );
     }
     Ok(checks)
 }
@@ -663,6 +899,11 @@ pub fn import(output: &Path, opts: &FormalOptions) -> Result<AcceptanceReport> {
         "A formal result holds within its stated scope (see each check's `scope`); it says nothing outside it".into(),
         "The tool's output is trusted as printed; CodeProof does not re-run the tool".into(),
     ];
+    if opts.tool == Tool::Dafny {
+        report.limitations.push(
+            "Dafny prints no warning for what `{:axiom}` marks as assumed, nor when warnings are turned off: such assumptions are not seen here".into(),
+        );
+    }
     report.refresh_verdict();
     Ok(report)
 }

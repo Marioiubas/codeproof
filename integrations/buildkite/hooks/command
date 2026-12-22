@@ -3,21 +3,57 @@
 # release and runs it. Exit codes are CodeProof's (0 pass, 1 fail,
 # 3 inconclusive), so the step fails unless the verdict is PASS.
 set -euo pipefail
-version="${BUILDKITE_PLUGIN_CODEPROOF_VERSION:-latest}"
-mode="${BUILDKITE_PLUGIN_CODEPROOF_MODE:-scan}"
-fail_on="${BUILDKITE_PLUGIN_CODEPROOF_FAIL_ON:-high}"
-base="${BUILDKITE_PLUGIN_CODEPROOF_BASE:-${BUILDKITE_PULL_REQUEST_BASE_BRANCH:-}}"
-export CODEPROOF_INSTALL_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH:-$PWD}/.codeproof-bin"
+
+# The agent names the settings after the last part of the plugin's
+# reference, which is `buildkite` when the plugin is used from this
+# repository and `codeproof` from a repository of its own.
+prefixes="BUILDKITE_PLUGIN_CODEPROOF_ BUILDKITE_PLUGIN_BUILDKITE_"
+if [ -n "${BUILDKITE_PLUGIN_NAME:-}" ]; then
+  prefixes="BUILDKITE_PLUGIN_${BUILDKITE_PLUGIN_NAME}_ $prefixes"
+fi
+setting() {
+  local prefix name
+  for prefix in $prefixes; do
+    name="$prefix$1"
+    if [ -n "${!name:-}" ]; then
+      printf '%s' "${!name}"
+      return
+    fi
+  done
+  printf '%s' "$2"
+}
+# A setting that is not understood must not be ignored: a step with
+# `mode: verify` would quietly run a scan.
+for prefix in $prefixes; do
+  while IFS= read -r name; do
+    case "${name#"$prefix"}" in
+      VERSION | MODE | FAIL_ON | BASE) ;;
+      *) echo "unknown plugin setting: $name" >&2; exit 2 ;;
+    esac
+  done < <(compgen -e | grep "^$prefix" || true)
+done
+version="$(setting VERSION latest)"
+mode="$(setting MODE scan)"
+fail_on="$(setting FAIL_ON high)"
+base="$(setting BASE "${BUILDKITE_PULL_REQUEST_BASE_BRANCH:-}")"
+
+# A new directory outside the checkout: it goes first on PATH, so a file the
+# repository commits there (a `git`, say) would run in this step.
+CODEPROOF_INSTALL_DIR="$(mktemp -d)"
+export CODEPROOF_INSTALL_DIR
+trap 'rm -rf "$CODEPROOF_INSTALL_DIR"' EXIT
 plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 sh "$plugin_dir/scripts/install.sh" "$version"
 export PATH="$CODEPROOF_INSTALL_DIR:$PATH"
+# Written `${diff[@]+…}` below: to bash 3.2, which macOS has, an empty array is
+# an unset variable.
 diff=()
 if [ -n "$base" ]; then
   git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
   diff=(--diff "origin/$base")
 fi
 case "$mode" in
-  scan) codeproof scan . "${diff[@]}" --fail-on "$fail_on" ;;
-  verify) codeproof verify . "${diff[@]}" ;;
+  scan) codeproof scan . ${diff[@]+"${diff[@]}"} --fail-on "$fail_on" ;;
+  verify) codeproof verify . ${diff[@]+"${diff[@]}"} ;;
   *) echo "mode must be scan or verify, not $mode" >&2; exit 2 ;;
 esac

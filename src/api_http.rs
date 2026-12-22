@@ -442,9 +442,17 @@ fn loopback_host(host: &str) -> bool {
 
 /// Rewrites every path param to its resolved form inside `root`.
 fn confine(params: &mut Value, root: &std::path::Path) -> Result<()> {
-    let Some(obj) = params.as_object_mut() else {
-        return Ok(());
+    // A list is no way around this: the method would read its items as the
+    // fields of the params, in order (1.0.0-rc.3 audit).
+    let obj = match params {
+        Value::Object(obj) => obj,
+        Value::Null => return Ok(()),
+        _ => bail!("`params` must be an object"),
     };
+    // Resolving the path below would hide the link from the gate.
+    if let Some(Value::String(policy)) = obj.get("policy") {
+        crate::accept::gate::refuse_linked_policy(&root.join(policy), crate::output::in_work_tree)?;
+    }
     for key in PATH_KEYS {
         let Some(v) = obj.get_mut(*key) else { continue };
         let fix = |s: &str| -> Result<Value> {

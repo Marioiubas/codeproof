@@ -6,14 +6,9 @@ test_command = "npm test"
 # coverage_path = "coverage/coverage-final.json"
 # Optional container image for `codeproof verify --exec-mode isolated`:
 # container_image = "node:24-alpine"
-exclude = [
-    "target/**",
-    "node_modules/**",
-    ".git/**",
-    ".codeproof/**",
-    "dist/**",
-    "build/**",
-]
+# Build output that git does not track is left out without being named. What you
+# list here is left out even when git tracks it, and the scan says how many files:
+# exclude = ["third_party/**"]
 
 [thresholds]
 min_mutation_score = 75.0

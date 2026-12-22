@@ -75,6 +75,11 @@ fn walk<'t>(
                 }
                 let mut skipped = false;
                 let mut assertions = 0;
+                let suite_type = suite_receiver
+                    .as_ref()
+                    .and_then(|_| node.child_by_field_name("receiver")?.named_child(0))
+                    .and_then(|r| r.child_by_field_name("type"))
+                    .map(|t| node_text(t, source).trim().trim_start_matches('*').trim());
 
                 if let Some(body) = node.child_by_field_name("body") {
                     for id in extract_requirement_ids(node_text(body, source)) {
@@ -99,6 +104,29 @@ fn walk<'t>(
                             source,
                         ));
                     }
+                    // A suite no `suite.Run` of the package names never runs.
+                    // One file alone does not say.
+                    let never_run = suite_type.filter(|t| {
+                        !skipped
+                            && h.in_package
+                            && file.ends_with("_test.go")
+                            && !h.go_suites_run.contains(*t)
+                            && !h.go_suites_run.contains("*")
+                    });
+                    if let Some(suite) = never_run {
+                        skipped = true;
+                        out.findings.push(make_finding(
+                            FindingKind::SkippedTest,
+                            Severity::High,
+                            file,
+                            node,
+                            &fn_name,
+                            format!(
+                                "Go test `{fn_name}` never runs: no `suite.Run` of the package is given `{suite}`"
+                            ),
+                            source,
+                        ));
+                    }
                     let names = go_names.of(node, source, suite_receiver.clone(), h);
                     assertions = count_go_assertions(body, source, file, &fn_name, h, &names, out);
                 }
@@ -116,6 +144,9 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    reported_as: suite_type
+                        .map(|t| h.go_suite_test_names(t, &fn_name))
+                        .unwrap_or_default(),
                     name: fn_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,
@@ -238,6 +269,44 @@ fn go_test_handles(func: Node<'_>, source: &str) -> Vec<String> {
     let mut names = go_param_names(func, source);
     if let Some(body) = func.child_by_field_name("body") {
         collect_go_handles(body, source, &mut names);
+    }
+    names
+}
+
+/// The names a test fails through: its handles, what another library makes
+/// of one (`c := qt.New(t)`), and a suite's receiver.
+pub(crate) fn failing_handles(func: Node<'_>, source: &str) -> Vec<String> {
+    let mut names = go_test_handles(func, source);
+    if let Some(r) = func
+        .child_by_field_name("receiver")
+        .and_then(|r| r.named_child(0))
+        .and_then(|d| d.child_by_field_name("name"))
+    {
+        names.push(node_text(r, source).trim().to_string());
+    }
+    if let Some(body) = func.child_by_field_name("body") {
+        preorder(body, |n, _| {
+            if n.kind() == "short_var_declaration"
+                && let (Some(l), Some(r)) = (
+                    n.child_by_field_name("left"),
+                    n.child_by_field_name("right"),
+                )
+            {
+                let made: String = node_text(r, source)
+                    .chars()
+                    .take(80)
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                let from_handle = made
+                    .split_once(".New(")
+                    .and_then(|(_, a)| a.strip_suffix(')'))
+                    .is_some_and(|a| names.iter().any(|n| n == a));
+                if from_handle {
+                    names.push(node_text(l, source).trim().to_string());
+                }
+            }
+            Visit::Descend
+        });
     }
     names
 }

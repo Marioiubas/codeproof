@@ -227,14 +227,15 @@ pub fn interpret_result(result: &Value) -> Result<Outcome> {
 
 /// Copies `root` into `dst` for a broker workspace, leaving out `.git`
 /// (the broker refuses a workspace inside a repository, so hooks and git
-/// config stay out of the sandbox's writable root) and `target`.
+/// config stay out of the sandbox's writable root) and build output in
+/// directories named `target`.
 /// Symlinks are recreated as links; the sandbox still decides what they
 /// may reach.
 pub fn stage_workspace(root: &Path, dst: &Path) -> Result<()> {
     for entry in std::fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".git" || name == "target" {
+        if name == ".git" || is_build_output(root, &name) {
             continue;
         }
         let from = entry.path();
@@ -251,6 +252,16 @@ pub fn stage_workspace(root: &Path, dst: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `name` in `parent` is a `target` directory of build output: git
+/// ignores everything in it, or Cargo marked it. A package named `target`
+/// is source, and leaving it out would run other tests than the project has
+/// (1.0.0-rc.3 audit).
+fn is_build_output(parent: &Path, name: &std::ffi::OsStr) -> bool {
+    name == "target"
+        && crate::git::holds_only_ignored(parent, name)
+            .unwrap_or_else(|| parent.join(name).join("CACHEDIR.TAG").is_file())
 }
 
 #[cfg(test)]

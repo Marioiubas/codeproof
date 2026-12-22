@@ -19,9 +19,8 @@ pub fn analyze_java_dataflow_with_package(
     out: &mut FileAnalysis,
 ) {
     let resolved = helpers::java_file_helpers(root, source).with_package(package);
-    let mut asserting = BTreeSet::new();
-    collect_java_assertion_helpers(root, source, &mut asserting);
-    asserting.extend(resolved.asserting.iter().cloned());
+    let mut asserting = resolved.clone();
+    collect_java_assertion_helpers(root, source, &mut asserting.asserting);
     let void_methods: BTreeSet<String> = resolved
         .no_return
         .iter()
@@ -69,7 +68,7 @@ pub(super) fn collect_java_assertion_helpers(
 pub(super) fn is_java_assertion_call(
     call: Node<'_>,
     source: &str,
-    helpers: &BTreeSet<String>,
+    helpers: &helpers::FileHelpers,
 ) -> bool {
     let mut cur = Some(call);
     while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
@@ -84,6 +83,21 @@ pub(super) fn is_java_assertion_call(
                 Some(o) if o.kind() == "method_invocation" => true,
                 Some(o) => is_java_assertion_library(node_text(o, source).trim()),
             };
+            // `thrown.expect(E.class)`, `inOrder.verify(mock).call()`.
+            let on_checker = (name.starts_with("verify") || name.starts_with("expect"))
+                && c.child_by_field_name("object").is_some_and(|o| {
+                    let o = node_text(o, source).trim();
+                    helpers
+                        .checkers
+                        .contains(o.strip_prefix("this.").unwrap_or(o))
+                });
+            // BDDMockito's `then(mock).should().call()` and AssertJ's
+            // `then(x).isEqualTo(y)`: not `then(x)` alone.
+            let bdd = c.id() != call.id()
+                && ((name == "should" && is_java_call_after(c, source, &["then"]))
+                    || (name == "then"
+                        && c.child_by_field_name("object").is_none()
+                        && helpers.checkers.contains("then(")));
             // Truth's `Expect` rule: `expect.that(x).isTrue()`,
             // `expect.withMessage(m).that(x)...`.
             let on_expect_rule = matches!(name, "that" | "withMessage" | "about")
@@ -92,15 +106,35 @@ pub(super) fn is_java_assertion_call(
                 });
             if is_java_assertion_name(name)
                 || on_expect_rule
+                || on_checker
+                || bdd
                 || name.starts_with("assert")
                 || name == "fail"
                 || ((name.starts_with("verify") || name.starts_with("expect"))
                     && receiver_is_library)
-                || helpers.contains(name)
+                || (helpers.asserting.contains(name)
+                    && c.child_by_field_name("object").is_none_or(|o| {
+                        helpers.reaches(&format!("{}.{name}", node_text(o, source).trim()))
+                    }))
                 || is_java_library_check(name, c, source)
             {
                 return true;
             }
+        }
+        cur = c.child_by_field_name("object");
+    }
+    false
+}
+
+/// Whether `call` is made on what one of `starts` returned, however far down
+/// the chain.
+fn is_java_call_after(call: Node<'_>, source: &str, starts: &[&str]) -> bool {
+    let mut cur = call.child_by_field_name("object");
+    while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
+        if c.child_by_field_name("name")
+            .is_some_and(|n| starts.contains(&node_text(n, source).trim()))
+        {
+            return true;
         }
         cur = c.child_by_field_name("object");
     }
@@ -112,19 +146,11 @@ pub(super) fn is_java_assertion_call(
 /// Awaitility's `await().until(…)` and ArchUnit's `should()….check(classes)`.
 /// Each needs the library's own call earlier in the chain.
 fn is_java_library_check(name: &str, call: Node<'_>, source: &str) -> bool {
-    let after = |starts: &[&str]| {
-        let mut cur = call.child_by_field_name("object");
-        while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
-            if c.child_by_field_name("name")
-                .is_some_and(|n| starts.contains(&node_text(n, source).trim()))
-            {
-                return true;
-            }
-            cur = c.child_by_field_name("object");
-        }
-        false
-    };
+    let after = |starts: &[&str]| is_java_call_after(call, source, starts);
     match name {
+        "shouldHaveNoInteractions"
+        | "shouldHaveNoMoreInteractions"
+        | "shouldHaveZeroInteractions" => after(&["then"]),
         "andExpect" | "andExpectAll" => after(&["perform"]),
         "statusCode" | "body" | "header" | "contentType" | "time" => after(&["then"]),
         "until" | "untilAsserted" | "untilTrue" | "untilFalse" => {
@@ -137,7 +163,7 @@ fn is_java_library_check(name: &str, call: Node<'_>, source: &str) -> bool {
 
 /// True if a lambda passed to this call (or to any call of its chain)
 /// asserts.
-fn java_lambda_asserts(call: Node<'_>, source: &str, helpers: &BTreeSet<String>) -> bool {
+fn java_lambda_asserts(call: Node<'_>, source: &str, helpers: &helpers::FileHelpers) -> bool {
     let mut stack = vec![call];
     while let Some(n) = stack.pop() {
         if n.kind() == "lambda_expression" {
@@ -180,7 +206,7 @@ fn is_java_assertion_library(receiver: &str) -> bool {
 pub(super) fn collect_java_escaped_locals(
     node: Node<'_>,
     source: &str,
-    helpers: &BTreeSet<String>,
+    helpers: &helpers::FileHelpers,
     out: &mut BTreeSet<String>,
 ) {
     let mark_ids = |n: Node<'_>, out: &mut BTreeSet<String>| {
@@ -300,7 +326,7 @@ pub(super) fn visit_java_tests(
     source: &str,
     file: &str,
     in_interface: bool,
-    helpers: &BTreeSet<String>,
+    helpers: &helpers::FileHelpers,
     void_methods: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {
@@ -372,7 +398,7 @@ pub(super) fn collect_java_method_annotations(method: Node<'_>, source: &str) ->
 }
 
 pub(super) struct JavaTestState<'a> {
-    helpers: &'a BTreeSet<String>,
+    helpers: &'a helpers::FileHelpers,
     /// Locals that are mutated in place or handed to other code, so their
     /// final value may come from production code even if initialised from a
     /// literal (`count++`, `list.add(x)`, `new Writer(buffer)`, lambdas).
@@ -389,7 +415,7 @@ pub(super) fn analyze_java_test_body<'a>(
     source: &'a str,
     file: &str,
     method_name: &str,
-    helpers: &'a BTreeSet<String>,
+    helpers: &'a helpers::FileHelpers,
     void_methods: &BTreeSet<String>,
     out: &mut FileAnalysis,
 ) {

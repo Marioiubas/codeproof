@@ -127,6 +127,7 @@ pub(crate) fn record_test(
         ));
     }
     out.tests.push(TestCase {
+        reported_as: Vec::new(),
         name,
         file: file.to_string(),
         line: t.node.start_position().row + 1,

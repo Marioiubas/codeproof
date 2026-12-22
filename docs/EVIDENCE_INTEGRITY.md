@@ -13,7 +13,7 @@ A digest shows that bytes did not change after it was taken. A signature shows *
 | `source_tree_hash` | Every *scanned* source file (every supported language: Python, JavaScript, TypeScript, TSX, Rust, Go, Java, Kotlin, C# and Ruby, minus excludes). | Test data, fixtures, shell drivers, build configuration, files in other languages. |
 | `manifest.config_digest` | The active `codeproof.toml`. | |
 | `manifest.dependency_digest` | Fourteen manifest and lock file names at the root. | Nested workspaces, `.cargo/config.toml`, tool configs. |
-| `manifest.input_tree_digest` | Every non-ignored file under the root, taken before the tests run. `.gitignore` applies inside a git work tree; `.git/` and the default excludes are skipped. | Ignored files, files outside the root, the network, the environment. |
+| `manifest.input_tree_digest` | Every file under the root that git tracks or does not ignore, whatever its name (names that are not UTF-8 since 1.0.0-rc.4), taken before the tests run. `.git/` and `.codeproof/` are skipped, and so are directories of the default excludes (`target/`, `build/`, `node_modules/`, …) except for the files git tracks there. | Ignored files, files outside the root, the network, the environment. |
 
 `check-proof` compares each digest with the live tree and labels them by coverage. "Source Tree Fresh" covers scanned source only; "Input Tree Fresh" covers everything else the tests could read, and a mismatch there makes `check-proof` exit 1.
 
@@ -23,6 +23,15 @@ An acceptance report (`schema_version` 1.0) carries no integrity by default: any
 
 - `seal.digest`: SHA-256 of the report serialised with `seal` removed;
 - `seal.signature` (optional): Ed25519 over the digest.
+
+### Fields the format does not define (1.0.0-rc.4)
+
+A digest is computed from the fields this release knows. A field added by hand (`"approved_by": "CISO"`) was dropped on reading, so digest and signature still held, although a person or another tool reading the file saw it. Such a file is now refused, by the path of the field:
+
+- a verification report with a `proof_hash` and a sealed acceptance report are graded `broken`, and `check-proof` says the digest does not hold;
+- a decision record or an approval is not read at all.
+
+An acceptance report without a seal promises nothing about its fields, and may have others. Attestations and log entries always refused them.
 
 ## How a gate grades evidence
 
@@ -74,6 +83,8 @@ A report about code cannot be compared when:
 - there is no repository to compare with: `--repo` is not a git work tree, git refuses it (its "dubious ownership" check, in some containers), or the API was given no `repo_root`;
 - it is a verification report that records no commit, about a directory outside the repository;
 - it is an AegisQ scan, policy check or diff that names no commit.
+
+Strict acceptance does not take an empty `--changed-files` list either (1.0.0-rc.4): a `git diff` that failed leaves one behind.
 
 So a strict gate does not take evidence about a second repository, nor an acceptance report about a submodule's commit. Gate each repository on its own.
 
@@ -153,7 +164,10 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 
 - requirements present in the baseline and missing from the current report (`removed_requirements`);
 - an overall verdict that got worse (`verdict_downgrade`, for example `PASS -> INCONCLUSIVE`);
-- a changed `codeproof.toml` (`config_changed`): the current report was judged by a different bar.
+- a changed `codeproof.toml` (`config_changed`): the current report was judged by a different bar;
+- weaker evidence: a suite that no longer passes, a gate that now fails or is undecided, missing mutation or coverage evidence, and since 1.0.0-rc.4 a requirement whose evidence level dropped (`tested` to `traced`) or that lost both tests and assertions, a mutation run without a score (unless a diff left nothing to mutate), and a project whose tests are no longer found.
+
+A comparison of reports with different scopes says so in a note and is no regression by itself: a current report limited by `--diff` against a full baseline, or a requirement whose assertions are now in fewer tests. Such a report says nothing about findings outside its diff, so those are not listed as resolved.
 
 ## Configuration
 

@@ -295,11 +295,8 @@ pub fn flush() -> anyhow::Result<()> {
     // interleave within a line.
     static WRITE: Mutex<()> = Mutex::new(());
     let _g = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| anyhow::anyhow!("cannot open {} for spans: {e}", path.display()))?;
+    let mut f = crate::output::open_append(&path)
+        .map_err(|e| anyhow::anyhow!("cannot open {} for spans: {e:#}", path.display()))?;
     f.write_all(format!("{line}\n").as_bytes())?;
     Ok(())
 }

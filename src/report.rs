@@ -15,7 +15,7 @@ pub fn render_terminal(report: &VerificationReport) -> String {
         Verdict::Fail => "FAIL".red().bold().to_string(),
         Verdict::Inconclusive => "INCONCLUSIVE".yellow().bold().to_string(),
     };
-    let short_hash = &report.proof_hash[..report.proof_hash.len().min(12)];
+    let short_hash = crate::term::short(&report.proof_hash, 12);
     out.push_str(&format!(
         "║ {}  ·  {}  ·  Verdict: {}\n",
         "CodeProof Verification Report".bold(),
@@ -382,11 +382,11 @@ pub fn render_markdown(report: &VerificationReport) -> String {
             "**Artifact Digest (signature by {} `key_id={}`, not verified here):** `{}`",
             crate::term::md_text(&sig.algorithm),
             crate::term::md_inline(&sig.key_id),
-            &report.proof_hash[..report.proof_hash.len().min(16)]
+            crate::term::short(&report.proof_hash, 16)
         ),
         None => format!(
             "**Artifact Digest (unsigned):** `{}`",
-            &report.proof_hash[..report.proof_hash.len().min(16)]
+            crate::term::short(&report.proof_hash, 16)
         ),
     };
     out.push_str(&format!(
@@ -394,7 +394,7 @@ pub fn render_markdown(report: &VerificationReport) -> String {
         evidence_summary(report),
         report.trust_score,
         digest_md,
-        &report.source_tree_hash[..report.source_tree_hash.len().min(16)],
+        crate::term::short(&report.source_tree_hash, 16),
         report.manifest.environment.execution_mode.label()
     ));
     if let Some(ref tr) = report.test_run {
@@ -419,23 +419,6 @@ pub fn render_markdown(report: &VerificationReport) -> String {
             ));
         }
     }
-    if !report.contract_results.is_empty() {
-        out.push_str("### Behavioral Contracts\n\n");
-        out.push_str("| Contract | Requirement | Outcome | Target | Message |\n");
-        out.push_str("| --- | --- | --- | --- | --- |\n");
-        for cr in &report.contract_results {
-            out.push_str(&format!(
-                "| {} | `{}` | **{}** | `{}` | {} |\n",
-                crate::term::md_text(&cr.name),
-                crate::term::md_inline(&cr.requirement_id),
-                cr.outcome.label(),
-                crate::term::md_inline(&cr.target),
-                crate::term::md_text(&cr.message)
-            ));
-        }
-        out.push('\n');
-    }
-
     if let Some(ref m) = report.mutation {
         let score_txt = m
             .conclusive_score_pct

@@ -100,12 +100,18 @@ fn staging_leaves_out_git_and_target() {
     }
     std::fs::write(src.path().join(".git/hooks/pre-commit"), "x").unwrap();
     std::fs::write(src.path().join("target/debug/bin"), "x").unwrap();
+    // As Cargo does.
+    std::fs::write(src.path().join("target/CACHEDIR.TAG"), "").unwrap();
+    std::fs::create_dir_all(src.path().join("app/target")).unwrap();
+    std::fs::write(src.path().join("app/target/test_x.py"), "x").unwrap();
     std::fs::write(src.path().join("src/lib.rs"), "fn f() {}").unwrap();
     let dst = tempfile::tempdir().unwrap();
     stage_workspace(src.path(), dst.path()).unwrap();
     assert!(dst.path().join("src/lib.rs").is_file());
     assert!(!dst.path().join(".git").exists());
     assert!(!dst.path().join("target").exists());
+    // A package that is only named `target` is source.
+    assert!(dst.path().join("app/target/test_x.py").is_file());
 }
 
 #[test]

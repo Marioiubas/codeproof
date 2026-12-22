@@ -126,6 +126,9 @@ pub(super) struct RustTestState<'a> {
     /// Locals that code outside the test's straight-line flow can change:
     /// borrowed `&mut`, or assigned inside a closure.
     escaped: BTreeSet<String>,
+    /// Closures the test keeps in a local and that assert
+    /// (`let check = |x| assert_eq!(f(x), 1);`): calling one is a check.
+    checks: BTreeSet<String>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
@@ -147,6 +150,7 @@ pub(super) fn analyze_rust_test_body<'a>(
         helpers,
         env: BTreeMap::new(),
         escaped,
+        checks: BTreeSet::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
@@ -249,7 +253,13 @@ pub(super) fn analyze_rust_block<'a>(
                     .unwrap_or(ValueOrigin::LocalPure);
                 let mut bound = Vec::new();
                 collect_rust_identifiers(pat, source, &mut bound);
+                let checks = val_node.is_some_and(|v| is_asserting_closure(v, source, state));
                 for id in bound {
+                    if checks {
+                        state.checks.insert(id.clone());
+                    } else {
+                        state.checks.remove(&id);
+                    }
                     if id != "_" {
                         state.env.insert(id, origin);
                     }
@@ -270,6 +280,33 @@ pub(super) fn analyze_rust_block<'a>(
             _ => {}
         }
     }
+}
+
+/// A closure with an assertion of its own, outside closures within it.
+fn is_asserting_closure(value: Node<'_>, source: &str, state: &RustTestState<'_>) -> bool {
+    if value.kind() != "closure_expression" {
+        return false;
+    }
+    let mut found = false;
+    crate::walk::preorder(value, |n, depth| {
+        let name = |field: &str| {
+            n.child_by_field_name(field)
+                .map_or("", |m| node_text(m, source).trim())
+        };
+        found = match n.kind() {
+            "closure_expression" | "function_item" if depth > 0 => return Visit::Skip,
+            "macro_invocation" => {
+                let m = name("macro");
+                m.starts_with("assert")
+                    || m.starts_with("debug_assert")
+                    || state.helpers.asserting_macros.contains(m)
+            }
+            "call_expression" => state.helpers.is_asserting_call(name("function")),
+            _ => false,
+        };
+        if found { Visit::Stop } else { Visit::Descend }
+    });
+    found
 }
 
 pub(super) fn handle_rust_expr_stmt<'a>(
@@ -320,12 +357,11 @@ pub(super) fn handle_rust_expr_stmt<'a>(
     taint_rust_mutated_vars(expr, source, state);
     if expr.kind() == "call_expression"
         && let Some(func) = expr.child_by_field_name("function")
-        && state
-            .helpers
-            .is_asserting_call(node_text(func, source).trim())
+        && let name = node_text(func, source).trim()
+        && (state.checks.contains(name) || state.helpers.is_asserting_call(name))
     {
-        // A same-file helper that asserts (`assert_paths(&dir, ..)`): an
-        // assertion whose relation to production values is unknown.
+        // A same-file helper that asserts (`assert_paths(&dir, ..)`), or a
+        // closure of the test that does: an assertion whose relation to production values is unknown.
         let mut ids = Vec::new();
         collect_rust_identifiers(expr, source, &mut ids);
         state.asserted_identifiers.extend(ids);

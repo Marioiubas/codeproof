@@ -84,7 +84,7 @@ IDs are new. They are unrelated to the same IDs in
 | S8 | medium | A test file that is a symbolic link was dropped without a word. | Fixed: a link to a file inside the project is covered by its target; one that leaves it is reported as not analysed. |
 | S9 | medium | Assertions of common libraries were not recognised, which blocked valid tests: `pytest.warns`, `numpy.testing`, MockMvc, REST Assured, Awaitility, `assert_cmd`, mockall, gomock, quicktest, Vitest `expect.poll`, Cypress `.should`. | Fixed. |
 | S10 | medium | JavaScript helpers in a package's `test/` directory were judged as production code. | Fixed. |
-| S11 | medium | Comparisons that always hold, such as `len(x) >= 0`, were not CP004. | Fixed for lengths, `is_ok() \|\| is_err()` and the like; see below. |
+| S11 | medium | Comparisons that always hold, such as `len(x) >= 0`, were not CP004. | Fixed for lengths; see below. (Corrected by the [rc.3 audit](AUDIT_1.0_RC3.md): this line also named `is_ok() \|\| is_err()`, which was not reported until rc.4.) |
 | S12 | low | An added source line `++ b/other.py` made the hunks after it count for another file. | Fixed: hunks are read by the lengths they state. |
 
 Closing the audit turned up one more defect: `eval dataset` passed the

@@ -210,6 +210,31 @@ impl ObservedTests {
         self.lookup(test_name, Some(file))
     }
 
+    /// Looks up a test, by the names its runner reports it under when those
+    /// are not its own.
+    pub fn observe_test(&self, test: &crate::model::TestCase) -> Observation {
+        if test.reported_as.is_empty() {
+            return self.observe_at(&test.name, &test.file);
+        }
+        let ran = |set: &[String], outcome: &str| {
+            test.reported_as.iter().any(|name| {
+                set.contains(name)
+                    || self.located.iter().any(|r| {
+                        r.outcome == outcome && r.name == *name && same_file(&r.file, &test.file)
+                    })
+            })
+        };
+        if ran(&self.failed, "failed") {
+            Observation::Failed
+        } else if ran(&self.ignored, "ignored") {
+            Observation::Ignored
+        } else if ran(&self.passed, "passed") {
+            Observation::Passed
+        } else {
+            Observation::NotObserved
+        }
+    }
+
     fn lookup(&self, test_name: &str, file: Option<&str>) -> Observation {
         let named = |full: &str| full == test_name || leaf_name(full) == test_name;
         let hit = |set: &[String], outcome: &str| {

@@ -21,7 +21,10 @@ CODEPROOF_BROKER=/opt/broker/bin/broker CODEPROOF_BROKER_NETWORK=crates-io \
 1. `broker capabilities --json` must report `broker.exec/v1`, the `broker`
    isolation tier, every required sandbox layer up, and a policy digest.
 2. The project tree is copied to a fresh private directory, leaving out
-   `.git` (hooks and git config never enter the writable root) and `target`.
+   `.git` (hooks and git config never enter the writable root) and
+   directories named `target` that git does not track. Tracked files below a
+   `target` directory are copied (since 1.0.0-rc.4; before, a test there was
+   silently missing from the run).
 3. A request is written: `argv = ["sh", "-c", <command>]`, the copy as the
    workspace, the named egress ids and nothing else (no credentials, no MCP
    servers), `wall_secs` = the CodeProof timeout, the host's policy digest.
@@ -62,6 +65,10 @@ Every command is a broker session in the broker's hash-chained audit log
   (`NODE_V8_COVERAGE`, which needs a host directory) is refused in this
   mode; use `[project].coverage_command` output in another mode or
   `--coverage <file>` ingestion.
+- A command sees no `.git`, so a test that asks git about its repository
+  fails or skips.
+- Give `CODEPROOF_BROKER` an absolute path: the broker is started from the
+  copy.
 - Copying the tree costs time on large repositories, and a Rust project
   rebuilds without `target` (it also needs a registry egress grant or a
   vendored tree).

@@ -54,6 +54,12 @@ pub(crate) fn analyze_with<'t>(
                     "ExpectedException" | "ExpectedExceptionAttribute"
                 )
             });
+            // NUnit compares what the method returns with `ExpectedResult`.
+            let returns = n
+                .child_by_field_name("returns")
+                .is_some_and(|r| !matches!(node_text(r, source).trim(), "void" | "Task"));
+            let expects_result =
+                returns && attrs.iter().any(|a| named_argument(a, &["ExpectedResult"]));
             extra.extend(attrs);
             let t = FoundTest {
                 name,
@@ -62,7 +68,7 @@ pub(crate) fn analyze_with<'t>(
                 kind,
                 via,
                 extra_text: extra,
-                hook_asserts: expects_throw,
+                hook_asserts: expects_throw || expects_result,
             };
             if let (Some(body), TestKind::Normal | TestKind::Parameterised | TestKind::Focused) =
                 (t.body, t.kind)
@@ -80,7 +86,12 @@ pub(crate) fn analyze_with<'t>(
                 source,
                 file,
                 Family::CSharp,
-                &|x| assertion_in(x, source, &memo),
+                &|x| {
+                    if unawaited(x, links, source, h.records_failures) {
+                        return Assertion::No;
+                    }
+                    assertion_in(x, source, &memo)
+                },
                 h,
                 &|x| written_callee(x, source),
                 out,
@@ -168,6 +179,99 @@ fn attribute_name(a: &str) -> &str {
     last.strip_suffix("Attribute").unwrap_or(last)
 }
 
+/// Whether an attribute gives one of the named arguments `names`
+/// (`TestCase(1, Ignore = "flaky")`), other than inside a string.
+fn named_argument(a: &str, names: &[&str]) -> bool {
+    let mut code = String::new();
+    let mut chars = a.chars().filter(|c| !c.is_whitespace());
+    while let Some(c) = chars.next() {
+        code.push(c);
+        if c == '"' {
+            while let Some(d) = chars.next() {
+                match d {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '"' => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    names
+        .iter()
+        .any(|n| code.contains(&format!("({n}=")) || code.contains(&format!(",{n}=")))
+}
+
+/// Whether a test runs only for the rows given here, and each of them is
+/// skipped.
+fn every_row_skipped(attrs: &[String]) -> bool {
+    let mut rows = 0;
+    for a in attrs {
+        match attribute_name(a) {
+            "TestCase" | "InlineData" | "DataRow" => {
+                if !named_argument(a, &["Ignore", "IgnoreReason", "Skip", "IgnoreMessage"])
+                    && !named_argument(a, &["Explicit"])
+                {
+                    return false;
+                }
+                rows += 1;
+            }
+            // These give no rows. Any other attribute may (xUnit's
+            // `DataAttribute` is made to be derived from).
+            "Test" | "Fact" | "Theory" | "TestMethod" | "DataTestMethod" | "Category"
+            | "TestCategory" | "Trait" | "Description" | "Author" | "Property" | "TestProperty"
+            | "Order" | "Timeout" | "MaxTime" | "Retry" | "Repeat" | "Parallelizable"
+            | "NonParallelizable" | "DoNotParallelize" | "DisplayName" | "TestOf" | "Obsolete"
+            | "SuppressMessage" | "Platform" | "Apartment" | "Culture" | "SetCulture"
+            | "Priority" | "Owner" | "WorkItem" => {}
+            _ => return false,
+        }
+    }
+    rows > 0
+}
+
+/// An assertion that returns a task, as a statement of its own: the test
+/// ends before the task does. NUnit's `Assert.ThrowsAsync` waits by itself.
+fn unawaited<'t>(
+    call: Node<'t>,
+    links: &crate::walk::Links<'t>,
+    source: &str,
+    nunit: bool,
+) -> bool {
+    if call.kind() != "invocation_expression" {
+        return false;
+    }
+    let Some(f) = call
+        .child_by_field_name("function")
+        .filter(|f| f.kind() == "member_access_expression")
+    else {
+        return false;
+    };
+    let part = |field: &str| {
+        f.child_by_field_name(field)
+            .map(|x| node_text(x, source))
+            .unwrap_or("")
+    };
+    let name = part("name");
+    if !name
+        .split('<')
+        .next()
+        .is_some_and(|n| n.trim().ends_with("Async"))
+        || (nunit && part("expression").rsplit('.').next() == Some("Assert"))
+    {
+        return false;
+    }
+    match links.parent(call) {
+        Some(p) if p.kind() == "expression_statement" => true,
+        // `_ = Assert.ThrowsAsync(…);`
+        Some(p) if p.kind() == "assignment_expression" => p
+            .child_by_field_name("left")
+            .is_some_and(|l| node_text(l, source).trim() == "_"),
+        _ => false,
+    }
+}
+
 /// The test kind from the method's attributes, and the attribute that
 /// decides it.
 fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
@@ -189,6 +293,9 @@ fn test_attribute(n: Node<'_>, source: &str) -> Option<(TestKind, String)> {
         }
     }
     let kind = kind?;
+    if every_row_skipped(&attrs) {
+        return Some((TestKind::Skipped, via));
+    }
     for a in &attrs {
         let name = attribute_name(a);
         // xUnit `[Fact(Skip = "…")]`; NUnit/MSTest `[Ignore]`, NUnit
@@ -492,5 +599,6 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             h.record_calls(&name, callees);
         }
     }
+    crate::dataflow::helpers::note_receivers(&mut h, root, source);
     h
 }

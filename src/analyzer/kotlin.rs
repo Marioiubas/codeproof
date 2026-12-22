@@ -234,6 +234,7 @@ fn annotations(fun: Node<'_>, source: &str) -> Vec<String> {
             }
         }
     }
+    out.extend(super::decl::kotlin_detached_annotations(fun, source));
     out
 }
 
@@ -276,8 +277,9 @@ fn junit_test(fun: Node<'_>, source: &str) -> Option<(TestKind, String)> {
 }
 
 /// Kotest: `test("…") { }` and friends, `"…" { }` (StringSpec, FreeSpec).
-fn kotest_leaf<'t>(call: Node<'t>, source: &str) -> Option<(String, String, Node<'t>)> {
-    let inner = call.child(0)?;
+/// The last is whether its `.config(enabled = false)` disables it.
+fn kotest_leaf<'t>(call: Node<'t>, source: &str) -> Option<(String, String, Node<'t>, bool)> {
+    let (inner, disabled) = kotest_config(call.child(0)?, source);
     let lambda = {
         let mut w = call.walk();
         call.children(&mut w)
@@ -286,7 +288,7 @@ fn kotest_leaf<'t>(call: Node<'t>, source: &str) -> Option<(String, String, Node
     let body = lambda.named_child(0).unwrap_or(lambda);
     if inner.kind() == "string_literal" {
         let name = node_text(inner, source).trim_matches('"').to_string();
-        return Some((name, "string".into(), body));
+        return Some((name, "string".into(), body, disabled));
     }
     if inner.kind() != "call_expression" {
         return None;
@@ -326,7 +328,29 @@ fn kotest_leaf<'t>(call: Node<'t>, source: &str) -> Option<(String, String, Node
         .trim()
         .trim_matches('"')
         .to_string();
-    Some((name, fname.to_string(), body))
+    Some((name, fname.to_string(), body, disabled))
+}
+
+/// What `.config(…)` is called on (`test("…").config(enabled = false)`), and
+/// whether it disables the test; `inner` itself without one.
+fn kotest_config<'t>(inner: Node<'t>, source: &str) -> (Node<'t>, bool) {
+    if call_parts(inner, source).is_some_and(|(f, r)| f == "config" && r.is_some())
+        && let Some(on) = inner.child(0).and_then(|n| n.child(0))
+    {
+        let mut w = inner.walk();
+        let disabled = inner
+            .children(&mut w)
+            .filter(|c| c.kind() == "value_arguments")
+            .any(|a| {
+                let a: String = node_text(a, source)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                a.contains("enabled=false")
+            });
+        return (on, disabled);
+    }
+    (inner, false)
 }
 
 fn kotest_kind(callee: &str, name: &str) -> TestKind {
@@ -341,12 +365,17 @@ fn kotest_kind(callee: &str, name: &str) -> TestKind {
 
 /// Kotest containers (`context`, `describe`, `xcontext`…).
 fn kotest_container(call: Node<'_>, source: &str) -> Option<&'static str> {
-    let inner = call.child(0)?;
+    let (inner, disabled) = kotest_config(call.child(0)?, source);
     let (fname, recv) = call_parts(inner, source)?;
     if recv.is_some() {
         return None;
     }
     match fname {
+        "context" | "describe" | "given" | "Given" | "when" | "When" | "feature" | "and"
+            if disabled =>
+        {
+            Some("skip")
+        }
         "context" | "describe" | "given" | "Given" | "when" | "When" | "feature" | "and" => {
             Some("normal")
         }
@@ -393,11 +422,21 @@ fn walk<'t>(
                         .next()
                         .is_some_and(|t| t.trim().ends_with("Spec"))
             });
+            ctx.spec_skipped |= ctx.in_spec
+                && annotations(node, source).iter().any(|a| {
+                    let name = a
+                        .trim_start_matches('@')
+                        .split('(')
+                        .next()
+                        .unwrap_or(a)
+                        .trim();
+                    name.rsplit('.').next() == Some("Ignored")
+                });
         }
         "call_expression" if ctx.in_spec => {
-            if let Some((name, callee, body)) = kotest_leaf(node, source) {
+            if let Some((name, callee, body, disabled)) = kotest_leaf(node, source) {
                 let mut kind = kotest_kind(&callee, &name);
-                if ctx.spec_skipped && kind != TestKind::Focused {
+                if disabled || (ctx.spec_skipped && kind != TestKind::Focused) {
                     kind = TestKind::Skipped;
                 } else if ctx.spec_focused && kind == TestKind::Normal {
                     kind = TestKind::Normal; // the focus is reported on the container
@@ -694,6 +733,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             h.record_calls(&name, s.callees.clone());
         }
     }
+    crate::dataflow::helpers::note_receivers(&mut h, root, source);
     h
 }
 

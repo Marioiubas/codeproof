@@ -239,6 +239,15 @@ pub fn monitor(
                     ));
                 }
             }
+            // A drop within the margin can still cross the check's own
+            // threshold: what passed and fails now is a regression.
+            if b.verdict == CheckVerdict::Pass && c.verdict == CheckVerdict::Fail {
+                k.verdict = CheckVerdict::Fail;
+                k = k.reason("passed in the baseline, fails now");
+                for r in c.reasons.iter().take(3) {
+                    k = k.reason(r.clone());
+                }
+            }
             checks.push(k);
             continue;
         }
