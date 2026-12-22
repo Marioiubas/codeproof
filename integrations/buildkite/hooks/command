@@ -45,13 +45,15 @@ trap 'rm -rf "$CODEPROOF_INSTALL_DIR"' EXIT
 plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 sh "$plugin_dir/scripts/install.sh" "$version"
 export PATH="$CODEPROOF_INSTALL_DIR:$PATH"
+# Written `${diff[@]+…}` below: to bash 3.2, which macOS has, an empty array is
+# an unset variable.
 diff=()
 if [ -n "$base" ]; then
   git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
   diff=(--diff "origin/$base")
 fi
 case "$mode" in
-  scan) codeproof scan . "${diff[@]}" --fail-on "$fail_on" ;;
-  verify) codeproof verify . "${diff[@]}" ;;
+  scan) codeproof scan . ${diff[@]+"${diff[@]}"} --fail-on "$fail_on" ;;
+  verify) codeproof verify . ${diff[@]+"${diff[@]}"} ;;
   *) echo "mode must be scan or verify, not $mode" >&2; exit 2 ;;
 esac

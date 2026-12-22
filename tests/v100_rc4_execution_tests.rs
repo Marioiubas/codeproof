@@ -158,7 +158,9 @@ fn a_scan_git_cannot_support_is_inconclusive_only_when_it_left_something_out() {
         let mut c = r.command(&["scan", "."]);
         // What git says when it does not trust the directory.
         c.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-            .env("GIT_CONFIG_GLOBAL", r.dir.path().join("none"));
+            .env("GIT_CONFIG_GLOBAL", r.dir.path().join("none"))
+            // GitHub's runners trust every directory there.
+            .env("GIT_CONFIG_NOSYSTEM", "1");
         finish(c)
     };
     let r = Repo::new();
@@ -558,6 +560,8 @@ fn the_integrations_install_outside_the_checkout() {
     ] {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
         assert!(!text.contains(".codeproof-bin"), "{file}");
+        // An empty array is an unset variable to bash 3.2.
+        assert!(!text.contains(" \"${diff[@]}\""), "{file}");
         assert!(
             text.contains("CODEPROOF_INSTALL_DIR=\"$(mktemp -d)\""),
             "{file}"

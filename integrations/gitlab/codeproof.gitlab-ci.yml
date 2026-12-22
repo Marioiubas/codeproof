@@ -32,8 +32,8 @@ codeproof-scan:
         git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
         diff=(--diff "$base")
       fi
-      codeproof scan . "${diff[@]}" --format gitlab --output gl-code-quality-report.json --fail-on none || true
-      codeproof scan . "${diff[@]}" --fail-on "$CODEPROOF_FAIL_ON"
+      codeproof scan . ${diff[@]+"${diff[@]}"} --format gitlab --output gl-code-quality-report.json --fail-on none || true
+      codeproof scan . ${diff[@]+"${diff[@]}"} --fail-on "$CODEPROOF_FAIL_ON"
   artifacts:
     when: always
     reports:
