@@ -449,6 +449,10 @@ fn confine(params: &mut Value, root: &std::path::Path) -> Result<()> {
         Value::Null => return Ok(()),
         _ => bail!("`params` must be an object"),
     };
+    // Resolving the path below would hide the link from the gate.
+    if let Some(Value::String(policy)) = obj.get("policy") {
+        crate::accept::gate::refuse_linked_policy(&root.join(policy), crate::output::in_work_tree)?;
+    }
     for key in PATH_KEYS {
         let Some(v) = obj.get_mut(*key) else { continue };
         let fix = |s: &str| -> Result<Value> {

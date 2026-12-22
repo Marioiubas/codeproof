@@ -375,6 +375,7 @@ fn extract_js_test<'t>(
     }
 
     TestCase {
+        reported_as: Vec::new(),
         name: test_name,
         file: file.to_string(),
         line: node.start_position().row + 1,

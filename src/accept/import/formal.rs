@@ -113,12 +113,29 @@ fn broken_run<'a>(text: &'a str, signs: &[&str]) -> Option<&'a str> {
         "out of memory",
         "outofmemoryerror",
         "unhandled exception",
+        "exception in thread",
         "could not compile",
+        "aborting due to",
+        "unexpectedly panicked",
+        "failed to open file",
+        "unable to access jarfile",
+        "fatal error",
     ];
-    text.lines().map(str::trim).find(|l| {
-        let l = l.to_lowercase();
-        ANY_TOOL.iter().chain(signs).any(|s| l.contains(s))
-    })
+    // What a shell says of a process that a signal ended: the word alone, or
+    // `run.sh: line 3: 4242 Killed   cargo kani`.
+    let signalled = |l: &str| {
+        ["Killed", "Terminated", "Aborted", "Hangup"]
+            .iter()
+            .any(|w| l == *w || l.contains(": line ") && l.split_whitespace().any(|t| t == *w))
+    };
+    text.lines()
+        .map(str::trim)
+        // Kani quotes the program's own messages here.
+        .filter(|l| !l.starts_with("- Description:"))
+        .find(|l| {
+            let low = l.to_lowercase();
+            signalled(l) || ANY_TOOL.iter().chain(signs).any(|s| low.contains(s))
+        })
 }
 
 /// Takes back every "proven" of a log that also shows a broken run.
@@ -322,11 +339,8 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
             && count_before(l, "failures").is_some_and(|n| n > 0.0)
     });
     let any_failed = checks.iter().any(|c| c.verdict == CheckVerdict::Fail);
-    // Printed once for the crate, before the harnesses.
-    let unsupported = text
-        .lines()
-        .take_while(|l| !l.contains("Checking harness "))
-        .find(|l| l.to_lowercase().contains("unsupported construct"));
+    // Kani also lists, once for the crate, the constructs it cannot model.
+    // That takes nothing back: a harness that reaches one fails.
     if let Some(l) = broken_run(text, &[]) {
         withdraw(
             &mut checks,
@@ -337,14 +351,6 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
             &mut checks,
             &format!(
                 "the summary reports a failed harness the log does not show: {}",
-                l.trim()
-            ),
-        );
-    } else if let Some(l) = unsupported {
-        withdraw(
-            &mut checks,
-            &format!(
-                "Kani warned of constructs it does not support: {}",
                 l.trim()
             ),
         );
@@ -457,6 +463,10 @@ fn harmless_dafny_warning(text: &str) -> bool {
         || t.starts_with("/!\\ no terms found to trigger on")
         || t.starts_with("shadowed ")
         || t.starts_with("unusual indentation")
+        || t.starts_with("this branch is redundant")
+        || t.starts_with("file contains no code")
+        || (t.starts_with("argument to") && t.contains("does not dereference the mutable heap"))
+        || (t.starts_with("comparison with") && t.contains("will always return"))
         || t.starts_with("deprecated")
         || ["is deprecated", "are deprecated", "has been deprecated"]
             .iter()
@@ -529,6 +539,8 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
             "compilation failed because warnings were found",
             "resolution/type errors detected",
             "parse errors detected",
+            "did not attempt verification",
+            "proverexception",
         ],
     );
     c = if errors > 0.0 {
@@ -557,7 +569,7 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
         ))
     } else if !doubtful.is_empty() {
         let mut c = c.verdict(CheckVerdict::Inconclusive).reason(format!(
-            "{} warning(s) say that something was assumed or not verified",
+            "{} warning(s) not known to be harmless: something may have been assumed or not verified",
             doubtful.len()
         ));
         for l in doubtful.iter().take(3) {

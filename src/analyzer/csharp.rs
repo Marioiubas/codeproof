@@ -209,16 +209,23 @@ fn every_row_skipped(attrs: &[String]) -> bool {
     let mut rows = 0;
     for a in attrs {
         match attribute_name(a) {
-            "TestCase" | "InlineData" => {
-                if !named_argument(a, &["Ignore", "IgnoreReason", "Skip"])
+            "TestCase" | "InlineData" | "DataRow" => {
+                if !named_argument(a, &["Ignore", "IgnoreReason", "Skip", "IgnoreMessage"])
                     && !named_argument(a, &["Explicit"])
                 {
                     return false;
                 }
                 rows += 1;
             }
-            "TestCaseSource" | "MemberData" | "ClassData" => return false,
-            _ => {}
+            // These give no rows. Any other attribute may (xUnit's
+            // `DataAttribute` is made to be derived from).
+            "Test" | "Fact" | "Theory" | "TestMethod" | "DataTestMethod" | "Category"
+            | "TestCategory" | "Trait" | "Description" | "Author" | "Property" | "TestProperty"
+            | "Order" | "Timeout" | "MaxTime" | "Retry" | "Repeat" | "Parallelizable"
+            | "NonParallelizable" | "DoNotParallelize" | "DisplayName" | "TestOf" | "Obsolete"
+            | "SuppressMessage" | "Platform" | "Apartment" | "Culture" | "SetCulture"
+            | "Priority" | "Owner" | "WorkItem" => {}
+            _ => return false,
         }
     }
     rows > 0

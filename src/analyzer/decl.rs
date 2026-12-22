@@ -1151,49 +1151,99 @@ pub fn go_suite_types(root: Node<'_>, source: &str) -> std::collections::BTreeSe
     out
 }
 
-/// The types a Go file gives testify's `suite.Run`, and those it embeds in
-/// another struct, whose methods that one's run then includes. `*` for an
-/// argument whose type its text does not say.
-pub fn go_suites_run(root: Node<'_>, source: &str) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
-    let run = go_testify_suite_alias(root, source).map(|a| format!("{a}.Run"));
+/// Records the types a Go test file gives testify's `suite.Run`, those it
+/// embeds in another struct, whose methods that one's run then includes, and
+/// those it builds, which a helper may run. `*` for an argument of
+/// `suite.Run` whose type its text does not say.
+pub(crate) fn note_go_suites_run(
+    h: &mut crate::dataflow::helpers::FileHelpers,
+    root: Node<'_>,
+    source: &str,
+) {
+    let Some(alias) = go_testify_suite_alias(root, source) else {
+        // A suite's type may be embedded or run where `suite` is not named.
+        note_go_suites(h, root, source, None);
+        return;
+    };
+    note_go_suites(h, root, source, Some(&format!("{alias}.Run")));
+}
+
+fn note_go_suites(
+    h: &mut crate::dataflow::helpers::FileHelpers,
+    root: Node<'_>,
+    source: &str,
+    run: Option<&str>,
+) {
     let compact = |n: Node<'_>| -> String {
         node_text(n, source)
             .chars()
+            .take(200)
             .filter(|c| !c.is_whitespace())
             .collect()
     };
-    crate::walk::preorder(root, |n, _| {
+    let name_of = |n: Node<'_>| {
+        n.child_by_field_name("name")
+            .map(|x| node_text(x, source).trim().to_string())
+    };
+    // The type or the test a node is in.
+    crate::walk::preorder_with(root, None::<String>, |n, within: &Option<String>| {
+        let mut built = None;
         match n.kind() {
+            "type_spec" => return Some(name_of(n)),
+            "function_declaration" => {
+                return Some(name_of(n).filter(|n| n.starts_with("Test")));
+            }
             "field_declaration" if n.child_by_field_name("name").is_none() => {
                 if let Some(t) = n.child_by_field_name("type") {
-                    out.insert(compact(t).trim_start_matches('*').to_string());
+                    let t = compact(t).trim_start_matches('*').to_string();
+                    if let Some(outer) = within {
+                        h.go_embedded_in
+                            .entry(t.clone())
+                            .or_default()
+                            .insert(outer.clone());
+                    }
+                    h.go_suites_run.insert(t);
                 }
             }
-            "call_expression"
-                if n.child_by_field_name("function")
-                    .is_some_and(|f| run.as_deref() == Some(node_text(f, source).trim())) =>
-            {
-                let suite = n
-                    .child_by_field_name("arguments")
-                    .and_then(|a| a.named_child(1))
+            "composite_literal" => built = n.child_by_field_name("type").map(compact),
+            "call_expression" => {
+                let f = n
+                    .child_by_field_name("function")
                     .map(compact)
                     .unwrap_or_default();
-                let ty = match suite.strip_prefix("new(") {
-                    Some(t) => t.strip_suffix(')'),
-                    None => suite
-                        .strip_prefix('&')
-                        .and_then(|t| t.split_once('{'))
-                        .map(|(t, _)| t),
+                let arg = |i: usize| {
+                    n.child_by_field_name("arguments")
+                        .and_then(|a| a.named_child(i))
+                        .map(compact)
+                        .unwrap_or_default()
                 };
-                let ty = ty.filter(|t| t.chars().all(|c| c.is_alphanumeric() || c == '_'));
-                out.insert(ty.unwrap_or("*").to_string());
+                if f == "new" {
+                    built = Some(arg(0));
+                } else if run == Some(f.as_str()) {
+                    let given = arg(1);
+                    // The type itself is read where it is built.
+                    if !given.starts_with("new(") && !given.starts_with('&') {
+                        built = Some("*".to_string());
+                    }
+                }
             }
             _ => {}
         }
-        crate::walk::Visit::Descend
+        // An external test package builds `a.S`.
+        let built = built.map(|t| t.rsplit('.').next().unwrap_or(&t).to_string());
+        if let Some(t) = built.filter(|t| {
+            t == "*" || (!t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        }) {
+            if let Some(test) = within {
+                h.go_suite_entries
+                    .entry(t.clone())
+                    .or_default()
+                    .insert(test.clone());
+            }
+            h.go_suites_run.insert(t);
+        }
+        Some(within.clone())
     });
-    out
 }
 
 /// For a testify suite test, `func (s *MySuite) TestX()` on one of

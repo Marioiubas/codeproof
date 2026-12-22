@@ -175,6 +175,10 @@ pub struct TestCase {
     /// How the test was declared. Only non-`normal` kinds are serialised.
     #[serde(default, skip_serializing_if = "TestKind::is_normal")]
     pub kind: TestKind,
+    /// The names the runner reports the test under, where they are not its
+    /// own: a method of a testify suite is `TestStore/TestGet`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_as: Vec<String>,
 }
 
 /// How a test is declared: plainly, over a table of cases, focused so its

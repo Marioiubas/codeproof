@@ -3,7 +3,7 @@
 //! refusal is checked beside a control.
 
 use codeproof::accept::gate::{Decision, render_decision};
-use codeproof::compare::compare_reports;
+use codeproof::compare::{compare_reports, render_diff_markdown, render_diff_terminal};
 use codeproof::exec::redact_secrets;
 use codeproof::model::VerificationReport;
 use codeproof::observed::Observation;
@@ -148,6 +148,35 @@ fn a_results_file_that_ends_early_or_contradicts_itself_passes_nothing() {
             "",
         ),
         ("out.xml", suite(one, case).replace('"', "'"), Passed, ""),
+        // libtest writes a document for each test binary.
+        (
+            "out.xml",
+            format!(
+                "{}\n{}",
+                suite(one, case),
+                suite("", "").replace("name=\"t\"", "name=\"u\"")
+            ),
+            Passed,
+            "",
+        ),
+        (
+            "out.xml",
+            format!("{}\n{}", suite(one, case), cut("", "")),
+            NotObserved,
+            "ends before",
+        ),
+        (
+            "out.xml",
+            suite(one, case).replace("?>", "?><!DOCTYPE testsuites>"),
+            Passed,
+            "",
+        ),
+        (
+            "out.xml",
+            suite(one, case).replace("?>", "?><!DOCTYPE testsuites [<!ENTITY x 'y'>]>"),
+            NotObserved,
+            "document type of its own",
+        ),
         (
             "out.xml",
             suite(one, &body("<flakyFailure message='x'/>")),
@@ -317,6 +346,7 @@ fn report_with(change: impl Fn(&mut Value)) -> VerificationReport {
     let r = &mut v["requirements"][0];
     r["evidence_level"] = json!("confirmed");
     r["matched_tests"] = json!(["a::one", "a::two"]);
+    r["total_assertions"] = json!(4);
     change(&mut v);
     serde_json::from_value(v).unwrap()
 }
@@ -336,14 +366,17 @@ fn a_comparison_notices_weaker_evidence() {
     };
     assert_eq!(regressions(&renamed), "");
     type Change = &'static dyn Fn(&mut Value);
-    let weaker: [(Change, &str); 5] = [
+    let weaker: [(Change, &str); 4] = [
         (
             &|v| v["requirements"][0]["evidence_level"] = json!("traced"),
             "evidence was `confirmed` and is now `traced`",
         ),
         (
-            &|v| v["requirements"][0]["matched_tests"] = json!(["a::one"]),
-            "2 tests were mapped to it and now 1",
+            &|v| {
+                v["requirements"][0]["matched_tests"] = json!(["a::one"]);
+                v["requirements"][0]["total_assertions"] = json!(2);
+            },
+            "2 tests with 4 assertions were mapped to it and now 1 with 2",
         ),
         (
             &|v| v["test_cases_found"] = json!(0),
@@ -353,15 +386,41 @@ fn a_comparison_notices_weaker_evidence() {
             &|v| v["mutation"]["conclusive_score_pct"] = Value::Null,
             "no longer gives a score",
         ),
-        (
-            &|v| v["diff_base"] = json!("main"),
-            "only the changes since main",
-        ),
     ];
     for (change, why) in weaker {
         let got = regressions(change);
         assert!(got.contains(why), "{why}: {got}");
     }
+    // What a pull request may do without losing anything is noted: a run
+    // limited to its changes, which may leave nothing to mutate, and two
+    // tests made into one.
+    let harmless: [(Change, &str); 3] = [
+        (
+            &|v| v["diff_base"] = json!("main"),
+            "only the changes since main",
+        ),
+        (
+            &|v| {
+                v["diff_base"] = json!("main");
+                v["mutation"]["eligible_candidates"] = json!(0);
+                v["mutation"]["conclusive_score_pct"] = Value::Null;
+            },
+            "only the changes since main",
+        ),
+        (
+            &|v| v["requirements"][0]["matched_tests"] = json!(["a::one"]),
+            "no fewer assertions",
+        ),
+    ];
+    for (change, note) in harmless {
+        let d = compare_reports(&base, &report_with(change));
+        assert!(!d.has_regressions, "{d:?}");
+        for text in [render_diff_terminal(&d), render_diff_markdown(&d)] {
+            assert!(text.contains(note), "{note}: {text}");
+        }
+    }
+    let d = compare_reports(&base, &report_with(|_| {}));
+    assert!(serde_json::to_value(&d).unwrap().get("notes").is_none());
     // Without mutation testing, a report limited to a diff shows nothing
     // less; what lies outside the diff is not called resolved.
     let finding = json!({"kind": "placeholder_impl", "severity": "critical", "file": "a.py",
@@ -572,11 +631,32 @@ fn tokens_of_known_shapes_are_redacted() {
         "https://example.com/?m=a:b@c",
         "git@github.com:a/b.git",
         "the bearer of news",
+        "FAILED: no Bearer authentication-required header",
         "npm_config_cache",
         "task-1",
         "",
     ] {
         assert_eq!(redact_secrets(plain), plain);
+    }
+}
+
+/// Test output that repeats a prefix, or never ends a key's header, is read
+/// once and not again from each repetition.
+// @req(CP-72)
+#[test]
+fn redaction_takes_time_in_proportion_to_the_output() {
+    let n = 300_000;
+    let marker = ["-----BEG", "IN "].concat();
+    for text in [
+        format!("a{}", ["ey", "J"].concat().repeat(n)),
+        format!("a{}", ["sk", "-"].concat().repeat(n)),
+        marker.repeat(n / 4),
+        "a://b".repeat(n),
+    ] {
+        let start = std::time::Instant::now();
+        assert!(!redact_secrets(&text).is_empty());
+        // Reading it again each time would take minutes.
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", &text[..20]);
     }
 }
 

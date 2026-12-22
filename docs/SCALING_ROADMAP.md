@@ -949,8 +949,9 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 **Status: shipped.** Deviations:
 - **rc.3 did not meet criterion 1.** 52 findings were confirmed: 19 high, 22 medium and 11 low. 51 are fixed; S4 (a test that returns early under a real condition) is a documented limitation.
 - **The number of highs rose** from audit to audit: 7, 11, 19. Most of the 19 are older than rc.1, so each audit has found what the ones before it missed. That says as much about the audits as about the code, and is a reason to expect more, not fewer, from the next.
+- **The fixes had defects of their own.** Three reviewers found 35, 10 of them high, about half only on the release branch. They are fixed or documented in the record. The corrected code has been tested and the reviewers' reproductions re-run, but no reviewer has looked at it again.
 - **Behaviour that is stricter than in rc.3** is listed under "Changed" in the changelog. The one most likely to need action: committed files in `build/`, `dist/` or `node_modules/` are now scanned.
-- **No frozen format changed.** Unknown fields in sealed files are refused by checking them against the published schemas, which stay as they are. The API's `gate` params gained `changed_submodules`.
+- **No frozen format changed.** Unknown fields in sealed files are refused by checking them against the published schemas, which stay as they are. The API's `gate` params gained `changed_submodules`, and `compare --format json` an optional `notes` list.
 - **Follow-up audit of rc.4, soak and external review:** not started.
 
 ### 1.0 criterion → version

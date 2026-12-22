@@ -466,7 +466,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     // floor cannot be checked, since a layer is known by its name.
     let logged_layers: std::collections::BTreeSet<String> =
         logged_serial.keys().map(|(n, _)| n.clone()).collect();
-    let mut missing_layers: Vec<String> = Vec::new();
+    let missing_layers: Vec<String>;
     if !a.base_policies.is_empty() {
         if a.layer_key.is_none() && a.layer_keys.is_empty() {
             anyhow::bail!("--base-policy needs --layer-key or --layer-key-for NAME=PATH");
@@ -491,6 +491,8 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         protect_layer_files(&mut policy.policy, &repo_top, &a.base_policies)?;
     } else if !a.layer_keys.is_empty() || !a.min_layer_versions.is_empty() {
         anyhow::bail!("--layer-key-for and --min-layer-version apply to --base-policy layers");
+    } else {
+        missing_layers = logged_layers.into_iter().collect();
     }
     let mut reports = Vec::with_capacity(a.reports.len());
     let mut evidence = Vec::with_capacity(a.reports.len());
@@ -511,7 +513,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
         (None, Some(f)) => Some(gate::parse_changed_files(
             &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
-        )),
+        )?),
         (None, None) => None,
     };
     let changed_submodules = match &a.diff {

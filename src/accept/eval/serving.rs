@@ -80,15 +80,25 @@ pub struct EndpointRun {
 impl EndpointRun {
     /// Whether every response named the requested model (or a dated
     /// variant of it, as hosted APIs do: `gpt-x` → `gpt-x-2026-01-01`).
-    /// Any other ending names another model: `m1-mini` is not `m1`.
+    /// Any other ending names another model: `m1-mini` is not `m1`, and
+    /// neither is `m1-5-20260101`, a later version.
     pub fn model_matches(&self, requested: &str) -> bool {
+        // `20260101`, `2026-01-01`, `01-01`, `2601`, `0613` or a build, `001`.
+        let is_release = |v: &str| {
+            let digits: Vec<usize> = v.split('-').map(str::len).collect();
+            v.chars().all(|c| c.is_ascii_digit() || c == '-')
+                && match digits[..] {
+                    [4 | 6 | 8] | [4, 2, 2] | [2, 2] => true,
+                    [3] => v.starts_with('0'),
+                    _ => false,
+                }
+        };
+        // An alias for the latest release is answered by that release.
+        let base = requested.strip_suffix("-latest").unwrap_or(requested);
         let dated = |m: &str| {
-            m.strip_prefix(requested)
+            m.strip_prefix(base)
                 .and_then(|rest| rest.strip_prefix(['-', '@']))
-                .is_some_and(|v| {
-                    v.chars().all(|c| c.is_ascii_digit() || c == '-')
-                        && v.chars().filter(char::is_ascii_digit).count() >= 3
-                })
+                .is_some_and(is_release)
         };
         self.unnamed == 0
             && !self.served_models.is_empty()

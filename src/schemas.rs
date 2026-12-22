@@ -480,7 +480,7 @@ pub fn write_all(dir: &std::path::Path, check: bool) -> anyhow::Result<Vec<Strin
         let path = dir.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             if !check {
-                std::fs::write(&path, text)?;
+                crate::output::write_file(&path, text)?;
             }
             stale.push(name.clone());
         }

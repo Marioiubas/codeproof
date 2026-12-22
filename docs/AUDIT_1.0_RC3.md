@@ -36,7 +36,7 @@ project, not an external review. The external review has not started.
 - **Close.** Each finding is fixed with a regression test tagged
   `@req(CP-72)`, or listed as a limitation. The tests are in
   `tests/v100_rc4_{execution,acceptance,outputs,static}_tests.rs`; the static
-  cases, 283 of them with controls, are in `fixtures/static/rc4_cases.json`.
+  cases, 376 of them with controls and those of the review, are in `fixtures/static/rc4_cases.json`.
   The verifiers' reproductions were re-run against the fixed build.
 
 IDs are new. They are unrelated to the same IDs in the records of
@@ -71,7 +71,7 @@ IDs are new. They are unrelated to the same IDs in the records of
 | A5 | high (borderline) | A Terraform port open to `0.0.0.0/1` and `128.0.0.0/1`, or to `2000::/3`, passed as closed. | Fixed: the ranges are added up, over rules and resources of one group. |
 | A6 | medium | An ordinary closed `aws_security_group` was inconclusive in every real plan. | Fixed. |
 | A7 | high | `eval model --endpoint`: an answer from another model, or from an unnamed one, still counted for the requested model. | Fixed: inconclusive. |
-| A8 | medium | A log with one finished and one crashed model-checker run was imported as proven. | Fixed, for TLC, Kani, Prusti and SMT logs. |
+| A8 | medium | A log with one finished and one crashed model-checker run was imported as proven. | Fixed, for TLC, Kani, Prusti, SMT and Dafny logs. The signs of a crash are a list of known messages. |
 | A9 | medium | In agent contracts, a glob in `argument_scope` or `tool_order` matched nothing, and nothing said so. | Fixed: globs apply; a scope that tested nothing says so. |
 | A10 | medium | A trace without `tool_calls` passed every contract that forbids calls. | Fixed: inconclusive. |
 | A11 | medium | `pack install` deleted and wrote through links in the project. | Fixed. |
@@ -88,7 +88,7 @@ IDs are new. They are unrelated to the same IDs in the records of
 | --- | --- | --- | --- |
 | O1 | high | A changed file whose name is not valid UTF-8 did not change the input digest: `check-proof` called the tree fresh, a strict gate accepted, and a cached mutation result was reused, giving a wrong PASS. | Fixed: names are bytes. |
 | O2 | medium | A results file (JUnit, TRX, CTRF, RSpec) that was cut short, or counted failures it did not list, still gave its tests as passed. | Fixed: from such a file only failures are read. |
-| O3 | medium | `compare` saw no regression when evidence got weaker: per-test results gone, no mutation score, fewer mapped tests. | Fixed. |
+| O3 | medium | `compare` saw no regression when evidence got weaker: per-test results gone, no mutation score, fewer mapped tests. | Fixed; what a narrower scope explains is a note (see the review). |
 | O4 | medium | `gate`, `approve`, `attest` and other commands printed names raw, so a file name with a line break could forge a line. | Fixed: one line per statement, control characters shown. |
 | O5 | medium | JSON on standard output was invalid when a name held a bidirectional or C1 control character. | Fixed: JSON's own escapes. |
 | O6 | medium | Common token formats (GitHub `gho_`, `ghs_`, `github_pat_`; GitLab, Slack, Stripe, npm; passwords in URLs) were not redacted from captured output. | Fixed; [the list](THREAT_MODEL.md#2-subprocess--container-hardening). |
@@ -109,15 +109,127 @@ IDs are new. They are unrelated to the same IDs in the records of
 | S7 | medium | `assert!(r.is_ok() \|\| r.is_err())` was not CP004, although the rc.2 record said it was. | Fixed, and that record corrected. |
 | S8 | low | A suppression marker counted when it stood in a string. | Fixed: only in a comment. |
 | S9 | medium | A secret in a JavaScript private field (`#apiKey = "sk-…"`) was missed. | Fixed. |
-| S10 | medium | A helper with assertions lent its credit to any method of the same name, imported or not. | Fixed. |
+| S10 | medium | A helper with assertions lent its credit to any method of the same name, imported or not. | Fixed for functions and imported modules. A test-side *method* still lends it; see the limits. |
 | S11 | medium | Tests that never run got credit: an `Assert.ThrowsAsync` nobody awaits, a testify suite nobody runs, a skipped only data row, Kotest `enabled = false`, Playwright `test.fixme()` in a body. | Fixed. |
 | S12 | medium | One Kotlin `when` guard or `context(…)` made the file unanalysable. | Fixed. |
 | X1 | medium | After such a construct, a `TODO()` further down in Kotlin production code was lost without a word. | Fixed. |
 | X2 | medium | A requirement mapped to a testify suite method could never be verified. | Fixed. |
 | X3 | low | Rust `#[gtest]` alone was not taken for a test. | Fixed. |
 
+## Review of the fixes
+
+Before release, three independent reviewers (agents, like the auditors)
+attacked the fixes above, with the same definitions of severity and rc.3 for
+comparison. They found 35 more defects: 10 high, 19 medium and 6 low. About
+half existed only on the release branch: valid work that a fix now refused, or
+a fix that opened something new. The others are the audited defect in a form
+the fix had missed. The highs and mediums are fixed with regression tests, in
+the files named above, except for the two marked as limits below. The
+reviewers' reproductions were re-run against the corrected build.
+
+terraform, dafny, kani, z3 and cvc5 were not available. Plans and logs in this
+part were written by hand in the form those tools are known to print.
+
+**High**
+
+- *`remote`* wrote its two scripts through a link the change had committed
+  (`cp-command.sh -> ~/.bash_profile`), so the change chose a file on the local
+  machine and what it said.
+- *The API's gate* still followed a linked policy when asked over HTTP, and did
+  not protect the policy when `repo_root` was a directory below the top of the
+  repository. The second is now refused.
+- *`--otel-file` and `audit append`* wrote through committed links.
+- *`--changed-files` in UTF-16*, as Windows PowerShell writes it, was read as a
+  list of single letters, so no protected change was seen, also under
+  `--strict`. A byte order mark hid the first name. Both are read now.
+- *Prefix lists.* A Terraform rule that names an AWS prefix list open to the
+  internet passed. The list is read when the plan holds it; otherwise the rule
+  is inconclusive.
+- *Corpora in Latin-1, Shift-JIS and other encodings* still counted as clean.
+- *Go.* A test that was skipped, or never compiled, showed as verified when
+  another test had a subtest of its name. This came with the fix of X2. A suite
+  method is now matched only under the test that runs its suite.
+- *Rejection tests called assertionless.* `done(new Error())`,
+  `Promise.reject()`, a flag set in the handler and tested after it, and
+  similar forms do fail when nothing is thrown.
+- *Any call whose name begins with `fail`*, and a `throw` inside a callback,
+  gave a test that asserts only in its handler full credit.
+
+**Medium and low, execution and outputs**
+
+- Redaction took time in the square of the output, so a test's output could
+  hold up `verify` far past its timeout.
+- `compare` called an ordinary pull request a regression: one tested with
+  `--diff` against a full report, one that leaves nothing to mutate, and two
+  tests made into one. These are notes now.
+- `--output` failed on a file mounted into a container, and did not keep a
+  replaced file's owner and mode. A committed link to a device was followed.
+- Findings in committed build output did not say how to leave it out.
+- JUnit files with one document per test binary, or with a plain `<!DOCTYPE>`,
+  were refused. `Bearer authentication-required` was redacted.
+
+**Medium and low, acceptance**
+
+- Kani's warning about unsupported constructs, printed for a whole crate,
+  withdrew every proof in it. More kinds of crashed run are recognised, also in
+  Dafny logs, and four harmless Dafny warnings.
+- A Google firewall rule for a service account made in the same plan failed as
+  open to all. Rules for outgoing traffic could be inconclusive.
+- `agent.injection.*` passed on traces that record no tool calls, and the
+  OpenTelemetry import wrote "none" for calls it did not recognise. It now
+  reads OpenLLMetry, Vercel AI SDK and MCP spans too.
+- `tool_order` failed when one call matched both globs.
+- `claude-opus-4-1-20250805` counted as a dated `claude-opus-4`.
+- IPv6 in pieces was measured against all addresses, not those handed out.
+- `gate --log` did not warn when no base layer was given at all.
+
+**Medium and low, static analysis**
+
+- "Must not fail" tests lost credit when the handler fails in another way than
+  `fail()`: `tt.Errorf`, `require.NoError(t, err)`, `return Err(…)`,
+  `assertTrue(false)`, `expect(e).toBe(null)`.
+- Helpers reached through a late `import()`, a fixture, a member assignment, a
+  `Struct.new` block or `self: Arc<Self>` lost credit.
+- Testify suites run through a wrapper, or judged one file at a time (MCP),
+  were CP002.
+- Kotlin guards with a lambda or on a line of their own, and `context(…)`
+  in more places, were not parsed; a `TODO()` after a guard could still be
+  lost.
+- C# rows from a custom data attribute, and a test kept under another name
+  before its redefinition, were CP002. A skipped `DataRow` was credited.
+
+The corrections had a defect too, which the existing scaling tests found before
+release: two of them took time in the square of the nesting (Kotlin lambdas,
+Ruby blocks; 4,000 levels took 13 s instead of 0.6 s in a debug build). Reading
+the corrections for the same pattern found five more places. All are linear
+now, with scaling tests for them.
+
+One form was judged otherwise than the reviewer proposed: a handler that
+asserts and then rethrows (`except E: assert …; raise`) earns no credit. Such a
+test passes exactly when the plain call would.
+
 ## Known limitations
 
+- **S10.** A *method* of a test-side class that asserts still lends its credit
+  to a production method of the same name: with a `Page.validate()` in the
+  tests, `order.validate()` counts as an assertion. Telling them apart takes
+  types. Helper methods a Rust macro generates earn no credit.
+- **A6.** A new AWS or Azure group whose rules are resources of their own is
+  inconclusive in the plan that creates it. The plan marks its inline rules as
+  not known, and does so for a `dynamic` block that is really open as well.
+- **A6.** A prefix list that the plan neither makes nor reads with
+  `data "aws_ec2_managed_prefix_list"` makes its rule inconclusive.
+- **X2.** A testify suite run by a helper in another package, or from inside
+  `t.Run`, is not matched to its results: not tested, never verified.
+- **S11.** pytest's `pytest.param(…, marks=pytest.mark.skip)` as the only row is
+  still credited.
+- **S2.** A handler that can only run because of the line itself (`1 / 0`,
+  `int("x")`) earns no credit, so such a test is CP003.
+- **O2.** From a results file that counts an inconclusive test as an error, as
+  the NUnit stylesheet for JUnit does, only failures are read.
+- **E7.** A `.codeproof` directory, or an output directory below the current
+  one, that the user has linked elsewhere is refused as well.
+- 20,000 tests in one Python file take minutes, in every release.
 - **S4.** A test that ends early under a real condition (`if (!process.env.DB) return;`)
   is credited: whether the condition held in the run is not in the source.
   Use the runner's own skip, which shows in its output.
@@ -142,3 +254,6 @@ IDs are new. They are unrelated to the same IDs in the records of
 | Outputs (O) | 10 | 1 | 6 | 3 | 10 | 0 |
 | Static (S, X) | 14 | 2 | 10 | 2 | 13 | 1 |
 | **Total** | **52** | **19** | **22** | **11** | **51** | **1** |
+
+The review of the fixes adds 35 (10 high, 19 medium, 6 low), counted apart
+because most were never in a release.

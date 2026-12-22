@@ -114,6 +114,7 @@ mod tests {
 
     fn tc(name: &str, file: &str, ids: &[&str]) -> TestCase {
         TestCase {
+            reported_as: Vec::new(),
             name: name.into(),
             file: file.into(),
             line: 1,

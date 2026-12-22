@@ -36,6 +36,11 @@ pub struct ReportDiff {
     /// overall verdict hides these when the baseline was not a PASS.
     #[serde(default)]
     pub evidence_regressions: Vec<String>,
+    /// Differences in what the reports cover, which are no regressions by
+    /// themselves (1.0.0-rc.4): a run with `--diff` against a full one, a
+    /// requirement whose assertions are now in fewer tests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub has_regressions: bool,
 }
 
@@ -94,15 +99,11 @@ fn evidence_regressions(
         }
     }
     if let (Some(b), Some(c)) = (&baseline.mutation, &current.mutation) {
-        if b.conclusive_score_pct.is_some() && c.conclusive_score_pct.is_none() {
-            out.push("mutation testing no longer gives a score".to_string());
-        }
-        if baseline.diff_base.is_none()
-            && let Some(base) = &current.diff_base
+        // A change to a README leaves nothing to mutate.
+        let nothing_to_test = current.diff_base.is_some() && c.eligible_candidates == 0;
+        if b.conclusive_score_pct.is_some() && c.conclusive_score_pct.is_none() && !nothing_to_test
         {
-            out.push(format!(
-                "mutation testing covered the whole project and now only the changes since {base}"
-            ));
+            out.push("mutation testing no longer gives a score".to_string());
         }
     }
     if baseline.test_cases_found > 0 && current.test_cases_found == 0 {
@@ -128,12 +129,12 @@ fn evidence_regressions(
                 c.evidence_level.label()
             ));
         }
-        // A renamed test still counts; one that is gone does not.
+        // With its assertions kept, see `scope_notes`.
         let (was, is) = (b.matched_tests.len(), c.matched_tests.len());
-        if is < was {
+        if is < was && c.total_assertions < b.total_assertions {
             out.push(format!(
-                "{}: {was} tests were mapped to it and now {is}",
-                c.id
+                "{}: {was} tests with {} assertions were mapped to it and now {is} with {}",
+                c.id, b.total_assertions, c.total_assertions
             ));
         }
     }
@@ -164,6 +165,32 @@ fn evidence_regressions(
         if !undecided.contains(&gate_key(g)) && !failed.contains(&gate_key(g)) {
             out.push(format!("a gate is now undecided: {g}"));
         }
+    }
+    out
+}
+
+/// See [`ReportDiff::notes`].
+fn scope_notes(baseline: &VerificationReport, current: &VerificationReport) -> Vec<String> {
+    let mut out = Vec::new();
+    // Two tests made into one keep their assertions.
+    for c in &current.requirements {
+        let Some(b) = baseline.requirements.iter().find(|b| b.id == c.id) else {
+            continue;
+        };
+        let (was, is) = (b.matched_tests.len(), c.matched_tests.len());
+        if is < was && c.total_assertions >= b.total_assertions {
+            out.push(format!(
+                "{}: {was} tests were mapped to it and now {is}, with no fewer assertions",
+                c.id
+            ));
+        }
+    }
+    if baseline.diff_base.is_none()
+        && let Some(base) = &current.diff_base
+    {
+        out.push(format!(
+            "the baseline covers the whole project and the current report only the changes since {base}: what lies outside them was not compared"
+        ));
     }
     out
 }
@@ -321,6 +348,7 @@ pub fn compare_reports(baseline: &VerificationReport, current: &VerificationRepo
         verdict_downgrade,
         config_changed,
         evidence_regressions,
+        notes: scope_notes(baseline, current),
         has_regressions,
     }
 }
@@ -368,6 +396,13 @@ pub fn render_diff_terminal(diff: &ReportDiff) -> String {
         out.push_str(&format!(
             "{} the current report was judged under a different codeproof.toml\n\n",
             "Configuration Changed:".yellow().bold()
+        ));
+    }
+    for n in &diff.notes {
+        out.push_str(&format!(
+            "{} {}\n\n",
+            "Note:".bold(),
+            crate::term::sanitize(n)
         ));
     }
     if !diff.evidence_regressions.is_empty() {
@@ -458,6 +493,9 @@ pub fn render_diff_markdown(diff: &ReportDiff) -> String {
     }
     if diff.config_changed {
         out.push_str("**Configuration changed:** the current report was judged under a different `codeproof.toml`.\n\n");
+    }
+    for n in &diff.notes {
+        out.push_str(&format!("**Note:** {}\n\n", crate::term::md_text(n)));
     }
     if !diff.evidence_regressions.is_empty() {
         out.push_str("### Evidence Regressions\n");

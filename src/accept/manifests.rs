@@ -397,9 +397,10 @@ fn is_anywhere(s: &str) -> bool {
 }
 
 /// Whether ranges that are each narrower together admit a good part of the
-/// internet: an eighth of IPv4, or as much as an IPv6 `/8`.
+/// internet: an eighth of IPv4, or eight IPv6 `/16`s, of which little more
+/// than a hundred are in use.
 fn together_anywhere(nets: &[Net]) -> bool {
-    [(false, 1u128 << 29), (true, 1u128 << 120)]
+    [(false, 1u128 << 29), (true, 1u128 << 115)]
         .into_iter()
         .any(|(v6, limit)| {
             let mut of: Vec<&Net> = nets
@@ -529,10 +530,161 @@ fn joined_rules(rules: &[OpenRule]) -> Vec<OpenRule> {
         .collect()
 }
 
-/// The rules in a planned resource state that admit traffic, whatever the
-/// source, or None when the resource is not a firewall this checker knows.
-fn ingress_rules(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
+/// The AWS prefix lists a plan describes: named sets of ranges, which a rule
+/// refers to by id.
+#[derive(Default)]
+struct PrefixLists {
+    /// By id; `None` when the entries are not known before apply.
+    known: std::collections::BTreeMap<String, Option<Vec<String>>>,
+    /// Lists whose id is not known before apply, taken together.
+    planned: Vec<Option<Vec<String>>>,
+}
+
+impl PrefixLists {
+    fn of(plan: &Value) -> Self {
+        let mut out = Self::default();
+        let mut modules: Vec<&Value> = plan
+            .pointer("/prior_state/values/root_module")
+            .into_iter()
+            .collect();
+        while let Some(m) = modules.pop() {
+            modules.extend(items(m, "child_modules"));
+            for r in items(m, "resources") {
+                let v = r.get("values").unwrap_or(&Value::Null);
+                if let (Some(ranges), Some(id)) = (
+                    Self::entries(r, v, &Value::Null),
+                    v.get("id").and_then(Value::as_str),
+                ) {
+                    out.known.insert(id.to_string(), ranges);
+                }
+            }
+        }
+        let changes = || items(plan, "resource_changes");
+        let part = |rc: &Value, k: &str| rc.pointer(k).cloned().unwrap_or(Value::Null);
+        for rc in changes() {
+            let after = part(rc, "/change/after");
+            if after.is_null() {
+                continue;
+            }
+            let Some(ranges) = Self::entries(rc, &after, &part(rc, "/change/after_unknown")) else {
+                continue;
+            };
+            match after.get("id").and_then(Value::as_str) {
+                Some(id) => {
+                    out.known.insert(id.to_string(), ranges);
+                }
+                None => out.planned.push(ranges),
+            }
+        }
+        // Entries kept as resources of their own add to their list.
+        for rc in changes() {
+            let after = part(rc, "/change/after");
+            if after.is_null()
+                || rc.get("type").and_then(Value::as_str)
+                    != Some("aws_ec2_managed_prefix_list_entry")
+            {
+                continue;
+            }
+            let cidr = after.get("cidr").and_then(Value::as_str);
+            let entry = cidr.map(|c| vec![c.to_string()]);
+            let list = after.get("prefix_list_id").and_then(Value::as_str);
+            match list {
+                None => out.planned.push(entry),
+                Some(id) => {
+                    if let Some(ranges) = out.known.get_mut(id) {
+                        *ranges = ranges.take().zip(entry).map(|(a, b)| [a, b].concat());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The ranges of `v` if it is a prefix list; the inner `None` when they
+    /// are not known.
+    #[allow(clippy::option_option)]
+    fn entries(r: &Value, v: &Value, unknown: &Value) -> Option<Option<Vec<String>>> {
+        let keys: &[&str] = match r.get("type").and_then(Value::as_str)? {
+            "aws_ec2_managed_prefix_list" => &["entry", "entries"],
+            "aws_prefix_list" => &["cidr_blocks"],
+            _ => return None,
+        };
+        if keys.iter().any(|k| unknown.get(*k).is_some_and(any_true)) {
+            return Some(None);
+        }
+        let mut out = Vec::new();
+        for k in keys {
+            for e in items(v, k) {
+                let cidr = e.as_str().or_else(|| e.get("cidr").and_then(Value::as_str));
+                out.push(cidr?.to_string());
+            }
+        }
+        Some((!out.is_empty()).then_some(out))
+    }
+
+    /// The ranges behind a rule's prefix lists, or why they are not known.
+    fn ranges(&self, rule: &Value) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for id in [
+            strings(rule.get("prefix_list_ids")),
+            strings(rule.get("prefix_list_id")),
+        ]
+        .concat()
+        {
+            match self.known.get(&id) {
+                Some(Some(ranges)) => out.extend(ranges.iter().cloned()),
+                Some(None) => {
+                    return Err(format!(
+                        "the entries of prefix list {id} are only known after apply"
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "the plan does not say which addresses prefix list {id} holds (reading it with the data source `aws_ec2_managed_prefix_list` does)"
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Why a rule whose prefix list has no id yet cannot be judged: it is
+    /// one of those this plan makes, and not all of them are closed.
+    fn undecided(&self) -> Option<String> {
+        if self.planned.is_empty() {
+            return Some("its prefix list is only known after apply".into());
+        }
+        let mut nets = Vec::new();
+        for list in &self.planned {
+            let Some(ranges) = list else {
+                return Some("the entries of its prefix list are only known after apply".into());
+            };
+            if ranges.iter().any(|r| is_anywhere(r)) {
+                return Some(
+                    "it may use a prefix list of this plan that is open to the internet".into(),
+                );
+            }
+            nets.extend(ranges.iter().filter_map(|r| Some(parse_net(r)?.0)));
+        }
+        together_anywhere(&nets).then(|| {
+            "it may use prefix lists of this plan that together cover much of the internet".into()
+        })
+    }
+}
+
+/// What a firewall resource admits, whatever the source.
+#[derive(Default)]
+struct Ingress {
+    rules: Vec<OpenRule>,
+    /// Sources the plan does not spell out as addresses.
+    undecided: Vec<String>,
+}
+
+/// The rules in a planned resource state that admit traffic, or None when
+/// the resource is not a firewall this checker knows.
+fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingress> {
     let mut out = Vec::new();
+    let mut undecided = Vec::new();
     let mut add = |sources: Vec<String>, ports: &[Ports]| {
         for source in sources {
             out.extend(ports.iter().map(|p| OpenRule {
@@ -543,11 +695,6 @@ fn ingress_rules(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
     };
     let many = |v: &Value, keys: &[&str]| -> Vec<String> {
         keys.iter().flat_map(|k| strings(v.get(*k))).collect()
-    };
-    let is = |v: &Value, key: &str, want: &str| {
-        v.get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|d| d.eq_ignore_ascii_case(want))
     };
     let ranges = |ports: Vec<String>| -> Vec<Ports> {
         if ports.is_empty() {
@@ -566,7 +713,12 @@ fn ingress_rules(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
                     r.get("to_port"),
                     r.get("protocol").or_else(|| r.get("ip_protocol")),
                 );
-                add(many(r, source_keys(rtype)), &[port]);
+                let mut sources = many(r, source_keys(rtype));
+                match lists.ranges(r) {
+                    Ok(more) => sources.extend(more),
+                    Err(why) => undecided.push(why),
+                }
+                add(sources, &[port]);
             }
         }
         "google_compute_firewall" => {
@@ -596,7 +748,10 @@ fn ingress_rules(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
             }
         }
         t if t.starts_with("google_compute_") && t.ends_with("firewall_policy_rule") => {
-            if is(after, "direction", "INGRESS") && is(after, "action", "allow") {
+            // A security profile inspects the traffic it lets in.
+            let admits =
+                is(after, "action", "allow") || is(after, "action", "apply_security_profile_group");
+            if is(after, "direction", "INGRESS") && admits {
                 for m in blocks(rtype, after) {
                     let mut ports = Vec::new();
                     for l4 in items(m, "layer4_configs") {
@@ -605,7 +760,23 @@ fn ingress_rules(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
                     if ports.is_empty() {
                         ports.push(None);
                     }
-                    add(many(m, source_keys(rtype)), &ports);
+                    let mut sources = many(m, source_keys(rtype));
+                    if [
+                        "src_network_type",
+                        "src_network_scope",
+                        "src_network_context",
+                    ]
+                    .iter()
+                    .any(|k| is(m, k, "INTERNET"))
+                    {
+                        sources.push("internet".into());
+                    }
+                    for k in ["src_region_codes", "src_address_groups"] {
+                        if !strings(m.get(k)).is_empty() && sources.is_empty() {
+                            undecided.push(format!("this check does not judge `{k}`"));
+                        }
+                    }
+                    add(sources, &ports);
                 }
             }
         }
@@ -630,7 +801,16 @@ fn ingress_rules(rtype: &str, after: &Value) -> Option<Vec<OpenRule>> {
         }
         _ => return None,
     }
-    Some(out)
+    Some(Ingress {
+        rules: out,
+        undecided,
+    })
+}
+
+fn is(v: &Value, key: &str, want: &str) -> bool {
+    v.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|d| d.eq_ignore_ascii_case(want))
 }
 
 fn items<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
@@ -671,18 +851,19 @@ fn source_keys(rtype: &str) -> &'static [&'static str] {
     }
 }
 
+fn any_true(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Array(a) => a.iter().any(any_true),
+        Value::Object(m) => m.values().any(any_true),
+        _ => false,
+    }
+}
+
 /// Whether a source is only known after apply. `after_unknown` mirrors the
 /// resource with `true` for each value not known yet; Terraform writes out
 /// the known ones as `false`, or as empty lists and objects.
 fn unknown_source(rtype: &str, unknown: &Value) -> bool {
-    fn any_true(v: &Value) -> bool {
-        match v {
-            Value::Bool(b) => *b,
-            Value::Array(a) => a.iter().any(any_true),
-            Value::Object(m) => m.values().any(any_true),
-            _ => false,
-        }
-    }
     if let Some(k) = block_key(rtype)
         && unknown.get(k) == Some(&Value::Bool(true))
     {
@@ -697,7 +878,8 @@ fn unknown_source(rtype: &str, unknown: &Value) -> bool {
 }
 
 /// What a rule kept in its own resource belongs to, when the plan knows.
-fn rule_group(rtype: &str, after: &Value) -> Option<String> {
+/// The flag says whether it does.
+fn rule_group(rtype: &str, after: &Value) -> Option<(String, bool)> {
     let key = match rtype {
         "aws_security_group_rule" | "aws_vpc_security_group_ingress_rule" => "security_group_id",
         "azurerm_network_security_rule" => "network_security_group_name",
@@ -706,7 +888,10 @@ fn rule_group(rtype: &str, after: &Value) -> Option<String> {
         _ => return None,
     };
     let of = after.get(key).and_then(Value::as_str);
-    Some(format!("{rtype} {}", of.unwrap_or("(known after apply)")))
+    Some((
+        format!("{rtype} {}", of.unwrap_or("(known after apply)")),
+        of.is_some(),
+    ))
 }
 
 pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
@@ -715,7 +900,8 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
     let mut destroyed = Vec::new();
     let mut not_judged = 0usize;
     // Narrow rules in resources of their own, by what they belong to.
-    let mut groups: std::collections::BTreeMap<String, Vec<OpenRule>> = Default::default();
+    let mut groups: std::collections::BTreeMap<(String, bool), Vec<OpenRule>> = Default::default();
+    let lists = PrefixLists::of(plan);
     let changes = plan
         .get("resource_changes")
         .and_then(Value::as_array)
@@ -749,16 +935,46 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         let Some(after) = rc.pointer("/change/after") else {
             continue;
         };
-        let Some(rules) = ingress_rules(rtype, after) else {
+        let Some(Ingress {
+            rules,
+            mut undecided,
+        }) = ingress_rules(rtype, after, &lists)
+        else {
             continue;
         };
-        let unknown = rc
+        // A rule for outgoing traffic lets nothing in, whatever its addresses.
+        let outgoing = is(after, "type", "egress")
+            || is(after, "direction", "EGRESS")
+            || is(after, "direction", "Outbound");
+        let to_come = rc
             .pointer("/change/after_unknown")
-            .is_some_and(|u| unknown_source(rtype, u));
+            .filter(|_| !outgoing)
+            .unwrap_or(&Value::Null);
+        if let Some(k) = block_key(rtype).filter(|k| to_come.get(*k) == Some(&Value::Bool(true))) {
+            // A new group without rules of its own looks like this, and so
+            // does one whose `dynamic` block waits for a value: the plan
+            // leaves `dynamic` blocks out of its configuration too.
+            undecided.push(format!(
+                "the plan does not say whether this resource has `{k}` blocks: they are only known after apply"
+            ));
+        } else if unknown_source(rtype, to_come) {
+            undecided.push("the source ranges are only known after apply".into());
+        }
+        if blocks(rtype, to_come).iter().any(|b| {
+            ["prefix_list_ids", "prefix_list_id"]
+                .iter()
+                .any(|k| b.get(*k).is_some_and(any_true))
+        }) {
+            undecided.extend(lists.undecided());
+        }
+        // Google's rule for all: not when a tag or account is to come.
+        let named = ["source_ranges", "source_tags", "source_service_accounts"]
+            .iter()
+            .any(|k| to_come.get(*k).is_some_and(any_true));
         let (mut open, narrow): (Vec<OpenRule>, Vec<OpenRule>) = rules
             .into_iter()
             // A source to come is not a missing one.
-            .filter(|r| !(unknown && r.source == "any"))
+            .filter(|r| !(named && r.source == "any"))
             .partition(|r| is_anywhere(&r.source));
         let joined = joined_rules(&narrow);
         if joined.is_empty()
@@ -780,10 +996,12 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             for r in blocked.iter().take(5) {
                 c = c.reason(r.describe());
             }
-        } else if unknown {
-            c = c
-                .verdict(CheckVerdict::Inconclusive)
-                .reason("the source ranges are only known after apply");
+        } else if !undecided.is_empty() {
+            c = c.verdict(CheckVerdict::Inconclusive);
+            undecided.dedup();
+            for why in undecided.iter().take(5) {
+                c = c.reason(why.clone());
+            }
         } else {
             c = c.verdict(CheckVerdict::Pass);
             if !open.is_empty() {
@@ -795,7 +1013,7 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         }
         checks.push(c);
     }
-    for (group, narrow) in &groups {
+    for ((group, known), narrow) in &groups {
         let blocked: Vec<OpenRule> = joined_rules(narrow)
             .into_iter()
             .filter(|r| r.blocked(opts))
@@ -808,9 +1026,16 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             format!("{group}: no ingress open to the internet by several rules together"),
             EvidenceKind::Static,
         )
-        .verdict(CheckVerdict::Fail);
+        .verdict(if *known {
+            CheckVerdict::Fail
+        } else {
+            CheckVerdict::Inconclusive
+        });
         for r in blocked.iter().take(5) {
             c = c.reason(r.describe());
+        }
+        if !known {
+            c = c.reason("which rules belong together is only known after apply");
         }
         checks.push(c);
     }

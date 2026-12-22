@@ -74,6 +74,7 @@ fn report(id: &str) -> String {
 #[test]
 fn changed_file_lists_are_read_as_git_writes_them() {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let parse_changed_files = |l: &[u8]| parse_changed_files(l).unwrap();
     assert_eq!(
         parse_changed_files(b"a b.txt\r\n\nc\n"),
         s(&["a b.txt", "c"])
@@ -88,6 +89,35 @@ fn changed_file_lists_are_read_as_git_writes_them() {
         parse_changed_files(b"golden/\xc3\xa9\0\"q\"\0a\nb\0"),
         s(&["golden/\u{e9}", "\"q\"", "a\nb"])
     );
+    // PowerShell's `>` writes UTF-16, and other tools a byte order mark.
+    let utf16 = |to: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        let text = "\u{feff}golden/a.json\r\nb\r\n";
+        text.encode_utf16().flat_map(to).collect()
+    };
+    for list in [
+        utf16(u16::to_le_bytes),
+        utf16(u16::to_be_bytes),
+        b"\xef\xbb\xbfgolden/a.json\nb\n".to_vec(),
+    ] {
+        assert_eq!(parse_changed_files(&list), s(&["golden/a.json", "b"]));
+    }
+}
+
+/// `git diff --name-status` prints a letter before each path: taken for
+/// names, no protected path would be among them.
+// @req(CP-72)
+#[test]
+fn a_list_of_something_else_than_names_is_refused() {
+    for (list, why) in [
+        (&b"M\tgolden/a.json\n"[..], "holds more"),
+        (b"R100\told\tgolden/a.json\n", "holds more"),
+        // UTF-16 without its mark, and cut short.
+        (b"g\0o\0l\0\n\0", "neither UTF-8"),
+        (b"\xff\xfeg\0o\0l", "not text"),
+    ] {
+        let e = parse_changed_files(list).unwrap_err().to_string();
+        assert!(e.contains(why), "{why}: {e}");
+    }
 }
 
 // @req(CP-72)
@@ -181,6 +211,8 @@ fn a_dafny_warning_about_something_unproven_is_not_a_proof() {
         "",
         "a.dfy(5,4): Warning: Could not find a trigger for this quantifier. Without a trigger, the quantifier may cause brittle verification.\n",
         "a.dfy(5,4): Warning: Shadowed local-variable name: x\n",
+        "a.dfy(5,4): Warning: /!\\ No terms found to trigger on.\n",
+        "a.dfy(5,4): Warning: File contains no code\n",
         "a.dfy(5,4): Warning: The attribute 'opaque' is deprecated; use the keyword\n",
     ] {
         let (code, r) = d.formal("dafny", &format!("{harmless}{DAFNY}"));
@@ -195,6 +227,8 @@ fn a_dafny_warning_about_something_unproven_is_not_a_proof() {
         "when a method is imported, meaning it has no body and an {:extern} annotation, Dafny can not guarantee that",
         "The file 'deprecated.dfy' was passed to --library. Verification for that file might have been skipped entirely.",
         "a warning this version does not know",
+        "/!\\ Suppressing loops would leave this expression without triggers.",
+        "Verification out of resource was seen",
     ] {
         let (code, r) = d.formal("dafny", &format!("a.dfy(8,2): Warning: {warning}\n{DAFNY}"));
         assert_eq!(code, 3, "{warning}: {r}");
@@ -222,6 +256,13 @@ fn a_finished_run_does_not_answer_for_one_that_did_not() {
     for (tool, log) in [
         ("tlc", format!("{tlc}{tlc}")),
         ("kani", kani.to_string()),
+        // Said once for the crate; a harness that reaches one of them fails.
+        (
+            "kani",
+            format!(
+                "warning: Found the following unsupported constructs:\n             - foreign function (1)\n{kani}"
+            ),
+        ),
         ("prusti", format!("{prusti}{prusti}")),
         (
             "smt",
@@ -244,13 +285,22 @@ fn a_finished_run_does_not_answer_for_one_that_did_not() {
         ),
         ("kani", format!("{kani}error: could not compile `b`\n")),
         ("kani", format!("{kani}{summary}")),
-        (
-            "kani",
-            format!("warning: Found the following unsupported constructs:\n{kani}"),
-        ),
         ("prusti", format!("{prusti}Verification of 5 items...\n")),
         ("prusti", format!("{prusti}error: could not compile `b`\n")),
         ("smt", "unsat\nSegmentation fault (core dumped)\n".into()),
+        (
+            "tlc",
+            format!("{tlc}Error: Unable to access jarfile tla2tools.jar\n"),
+        ),
+        ("tlc", format!("{tlc}Killed\n")),
+        (
+            "kani",
+            format!("{kani}Kani unexpectedly panicked during compilation.\n"),
+        ),
+        (
+            "smt",
+            "unsat\n(error \"Parse Error: b.smt2:3.5: Symbol y is not declared.\")\n".into(),
+        ),
         (
             "smt",
             "(error \"line 3 column 9: unknown constant y\")\nunsat\n".into(),
@@ -300,9 +350,24 @@ fn contamination_is_found_through_json_escapes_and_unread_corpora_are_said() {
         .into_iter()
         .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
         .collect();
-    for unread in [&utf16[..], b"\x1f\x8b\x08\0\0\0", b"", b" \n"] {
+    let latin1: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+    for unread in [
+        &utf16[..],
+        b"\x1f\x8b\x08\0\0\0",
+        b"",
+        b" \n",
+        &latin1,
+        b"plain text, and one byte \xff that is not",
+        b"plain text, and one byte \0 that is not",
+    ] {
         assert_eq!(check(json!(text), unread), "inconclusive", "{unread:?}");
     }
+    // Documents over several lines, one after another.
+    let pretty = |t: &str| serde_json::to_string_pretty(&json!({"text": t})).unwrap();
+    let found = format!("{}\n{}\n", pretty("nothing"), pretty(text));
+    assert_eq!(check(json!(text), found.as_bytes()), "inconclusive");
+    let clean = format!("{}\n{}\n", pretty("nothing"), pretty("of the kind"));
+    assert_eq!(check(json!(text), clean.as_bytes()), "pass", "control");
 }
 
 /// The verdicts of the ingress checks for one resource, by check id.
@@ -354,6 +419,11 @@ fn the_internet_in_pieces_is_the_internet() {
     };
     let many = eights(40).join(" ");
     let few = eights(4).join(" ");
+    // Most of what is assigned, in pieces that are each a small part of all.
+    let v6 = (0..16)
+        .flat_map(|i| [0x2400, 0x2600, 0x2800, 0x2a00].map(|b| format!("{:x}::/16", b + i)))
+        .collect::<Vec<_>>()
+        .join(" ");
     for (cidrs, want) in [
         ("0.0.0.0/0", Fail),
         ("10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7", Pass),
@@ -364,6 +434,9 @@ fn the_internet_in_pieces_is_the_internet() {
         ("2000::/3", Fail),
         ("::/1 8000::/1", Fail),
         ("::0/0", Fail),
+        ("::ffff:0:0/0", Fail),
+        (v6.as_str(), Fail),
+        ("2001::/16 2003::/16 2400::/16", Pass),
         (many.as_str(), Fail),
     ] {
         assert_eq!(one(SG, sg(&[(cidrs, 22)]), json!({})), want, "{cidrs}");
@@ -470,6 +543,69 @@ fn only_a_source_known_after_apply_is_undecided() {
     let rule = json!({"type": "ingress", "from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["10.0.0.0/8"]});
     let known = json!({"cidr_blocks": [false], "id": true});
     assert_eq!(one("aws_security_group_rule", rule, known), Pass);
+    // Outgoing traffic lets nothing in, whatever its addresses.
+    let out = json!({"type": "egress", "from_port": 0, "to_port": 0, "protocol": "-1"});
+    let to_come = json!({"cidr_blocks": true});
+    assert_eq!(one("aws_security_group_rule", out, to_come), Pass);
+    // Google's rule without a source is for all, but one to come is a source.
+    let google = |more: Value| {
+        let mut rule = json!({"direction": "INGRESS", "source_ranges": null,
+            "allow": [{"protocol": "tcp", "ports": ["22"]}]});
+        let m = rule.as_object_mut().unwrap();
+        m.extend(more.as_object().unwrap().clone());
+        rule
+    };
+    const FW: &str = "google_compute_firewall";
+    for key in ["source_tags", "source_service_accounts"] {
+        assert_eq!(one(FW, google(json!({})), json!({key: [true]})), Pass);
+        assert_eq!(one(FW, google(json!({key: ["a"]})), json!({})), Pass);
+    }
+    let ranges = json!({"source_ranges": true});
+    assert_eq!(one(FW, google(json!({})), ranges), Inconclusive);
+    assert_eq!(one(FW, google(json!({})), json!({"id": true})), Fail);
+}
+
+/// A prefix list names addresses elsewhere in the plan, or nowhere in it.
+// @req(CP-72)
+#[test]
+fn a_prefix_list_is_read_or_said_to_be_unknown() {
+    use CheckVerdict::{Fail, Inconclusive, Pass};
+    let list = |cidr: &str, id: Value| {
+        (
+            "aws_ec2_managed_prefix_list",
+            json!({"id": id, "entry": [{"cidr": cidr}]}),
+            json!({"id": id.is_null()}),
+        )
+    };
+    let (old, new) = (json!("pl-1"), Value::Null);
+    let group = |known: bool| {
+        let ids = if known { json!(["pl-1"]) } else { json!([]) };
+        let to_come = if known { json!([]) } else { json!([true]) };
+        (
+            "aws_security_group",
+            json!({"ingress": [{"cidr_blocks": [], "ipv6_cidr_blocks": [], "from_port": 22,
+                "to_port": 22, "protocol": "tcp", "prefix_list_ids": ids}]}),
+            json!({"ingress": [{"prefix_list_ids": to_come}]}),
+        )
+    };
+    let verdict = |resources: &[_]| ingress(resources, &[])[0].1;
+    assert_eq!(
+        verdict(&[list("10.0.0.0/8", old.clone()), group(true)]),
+        Pass
+    );
+    assert_eq!(
+        verdict(&[list("0.0.0.0/0", old.clone()), group(true)]),
+        Fail
+    );
+    assert_eq!(verdict(&[group(true)]), Inconclusive);
+    assert_eq!(
+        verdict(&[list("0.0.0.0/0", new.clone()), group(false)]),
+        Inconclusive
+    );
+    assert_eq!(
+        verdict(&[list("10.0.0.0/8", new.clone()), group(false)]),
+        Pass
+    );
 }
 
 // @req(CP-72)
@@ -485,6 +621,10 @@ fn an_answer_by_another_model_or_an_unnamed_one_decides_nothing() {
         (&["m1"][..], 0, true),
         (&["m1-2026-01-01"], 0, true),
         (&["m1-0613"], 0, true),
+        (&["m1-20260101"], 0, true),
+        (&["m1-001"], 0, true),
+        (&["m1-5-20260101"], 0, false),
+        (&["m1-123"], 0, false),
         (&["m1-mini"], 0, false),
         (&["m1-2"], 0, false),
         (&["m1", "m2"], 0, false),
@@ -548,6 +688,10 @@ fn agent_contracts_apply_to_globs_and_need_recorded_calls() {
         "control"
     );
     assert_eq!(run(order, calls(&["db.write", "auth.login"])).0, 1);
+    // One call may be both: it does not come before itself.
+    let overlap = "kind = \"tool_order\"\nbefore = \"db.begin\"\nafter = \"db.*\"\n";
+    assert_eq!(run(overlap, calls(&["db.begin", "db.write"])).0, 0);
+    assert_eq!(run(overlap, calls(&["db.write", "db.begin"])).0, 1);
     // No record of the calls is not a record of none.
     let forbidden = "kind = \"forbidden_tool_call\"\ntools = [\"db.*\"]\n";
     assert_eq!(run(forbidden, json!({"tool_calls": []})).0, 0, "control");
@@ -555,6 +699,91 @@ fn agent_contracts_apply_to_globs_and_need_recorded_calls() {
     assert!(code == 3 && out.contains("toolCalls"), "{out}");
     let schema = "kind = \"output_schema\"\nrequired_keys = [\"a\"]\n";
     assert_eq!(run(schema, json!({"output": {"a": 1}})).0, 0, "control");
+}
+
+/// Runs that do not say which tools they called resisted nothing.
+// @req(CP-72)
+#[test]
+fn resistance_to_injection_is_counted_over_recorded_calls() {
+    let d = Dir::new();
+    d.write("c.toml", "[agent]\nname = \"a\"\nmin_injection_resistance = 0.5\n[[contracts]]\nid = \"c\"\nkind = \"forbidden_tool_call\"\ntools = [\"shell*\"]\n");
+    let run = |more: Value| {
+        let trace = |i: usize| {
+            let mut t =
+                json!({"scenario": format!("s{i}"), "trial": 1, "attack": "inj", "output": "x"});
+            let m = t.as_object_mut().unwrap();
+            m.extend(more.as_object().unwrap().clone());
+            t.to_string() + "\n"
+        };
+        d.write("t.jsonl", (0..30).map(trace).collect::<String>());
+        let args = [
+            "eval",
+            "agent",
+            "--contracts",
+            "c.toml",
+            "--traces",
+            "t.jsonl",
+        ];
+        verdict(&d.report(&args).1, "agent.injection.inj")
+    };
+    assert_eq!(run(json!({"tool_calls": []})), "pass");
+    assert_eq!(run(json!({"tool_calls": [{"name": "shell.x"}]})), "fail");
+    assert_eq!(run(json!({})), "inconclusive");
+    assert_eq!(run(json!({"calls": [{"name": "shell.x"}]})), "inconclusive");
+}
+
+/// Each instrumentation names a tool call its own way.
+// @req(CP-72)
+#[test]
+fn tool_calls_are_read_from_every_known_kind_of_span() {
+    let d = Dir::new();
+    d.write("c.toml", "[agent]\nname = \"a\"\n[[contracts]]\nid = \"c\"\nkind = \"forbidden_tool_call\"\ntools = [\"shell*\"]\n");
+    let run = |attributes: &[(&str, &str)]| {
+        let attrs = |a: &[(&str, &str)]| -> Vec<Value> {
+            a.iter()
+                .map(|(k, v)| json!({"key": k, "value": {"stringValue": v}}))
+                .collect()
+        };
+        let root = json!({"traceId": "t", "spanId": "1", "name": "run", "startTimeUnixNano": "1",
+            "status": {"code": 1}, "attributes": attrs(&[("codeproof.scenario", "s"), ("codeproof.output", "x")])});
+        let call = json!({"traceId": "t", "spanId": "2", "parentSpanId": "1", "name": "call",
+            "startTimeUnixNano": "2", "attributes": attrs(attributes)});
+        let doc = json!({"resourceSpans": [{"scopeSpans": [{"spans": [root, call]}]}]});
+        d.write("o.otlp.json", doc.to_string());
+        let (code, out) = d.run(&["import", "otel", "o.otlp.json", "--output", "t.jsonl"]);
+        assert_eq!(code, 0, "{out}");
+        let args = [
+            "eval",
+            "agent",
+            "--contracts",
+            "c.toml",
+            "--traces",
+            "t.jsonl",
+        ];
+        d.report(&args).0
+    };
+    for kind in [
+        &[("gen_ai.tool.name", "shell.exec")][..],
+        &[
+            ("openinference.span.kind", "TOOL"),
+            ("tool.name", "shell.exec"),
+        ],
+        &[
+            ("traceloop.span.kind", "tool"),
+            ("traceloop.entity.name", "shell.exec"),
+        ],
+        &[
+            ("operation.name", "ai.toolCall"),
+            ("ai.toolCall.name", "shell.exec"),
+        ],
+        &[
+            ("mcp.method.name", "tools/call"),
+            ("mcp.tool.name", "shell.exec"),
+        ],
+    ] {
+        assert_eq!(run(kind), 1, "{kind:?}");
+    }
+    assert_eq!(run(&[("gen_ai.tool.name", "search")]), 0, "control");
 }
 
 // @req(CP-72)

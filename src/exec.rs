@@ -1111,7 +1111,12 @@ fn redact_pem_private_keys(input: &str) -> String {
     let mut rest = input;
     while let Some(pos) = rest.find(BEGIN) {
         let after = &rest[pos + BEGIN.len()..];
-        let header_end = after.find('\n').unwrap_or(after.len());
+        // A label is a few words. Looking no further keeps this linear.
+        let header_end = after
+            .char_indices()
+            .take_while(|(i, c)| *c != '\n' && *i < 128)
+            .last()
+            .map_or(0, |(i, c)| i + c.len_utf8());
         let header = &after[..header_end];
         let Some(label_end) = header.find(key_marker) else {
             out.push_str(&rest[..pos + BEGIN.len()]);
@@ -1142,11 +1147,22 @@ fn redact_prefixed(input: &str, prefix: &str, keep: &str, min_tail: usize, extra
         let before = rest[..i].chars().next_back();
         inside_word = before.map_or(inside_word, |c| c.is_ascii_alphanumeric());
         let tail = &rest[i + prefix.len()..];
-        let len = tail
-            .find(|c: char| !(c.is_ascii_alphanumeric() || extra.contains(c)))
-            .unwrap_or(tail.len());
+        // Not measured inside a word: output that repeats a prefix would be
+        // read again from each one to its end.
+        let len = if inside_word {
+            0
+        } else {
+            tail.find(|c: char| !(c.is_ascii_alphanumeric() || extra.contains(c)))
+                .unwrap_or(tail.len())
+        };
         out.push_str(&rest[..i]);
-        if !inside_word && len >= min_tail {
+        // `Bearer authentication-required` is a sentence, not a token.
+        let words = || {
+            tail[..len]
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || matches!(c, '-' | '_' | '.'))
+        };
+        if len >= min_tail && !(prefix.ends_with(' ') && words()) {
             out.push_str(keep);
             out.push_str("[REDACTED_SECRET]");
             rest = &tail[len..];

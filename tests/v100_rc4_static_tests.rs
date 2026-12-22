@@ -6,6 +6,8 @@
 //! Each defect is beside controls that keep their credit. `{{KEY}}` stands
 //! for a made-up token, assembled here so that no file holds one.
 
+use codeproof::analyzer::analyze_source;
+use codeproof::language::Language;
 use codeproof::observed::{Observation, parse_observed_tests};
 use serde_json::Value;
 use std::path::Path;
@@ -170,16 +172,78 @@ fn a_testify_suite_may_be_run_from_another_file_or_through_a_variable() {
     assert_eq!(run(other), never);
 }
 
+// What the review of the fixes found: valid tests they refused, and tests
+// that check nothing which still got credit.
+// @req(CP-72)
+#[test]
+fn a_test_is_known_by_how_it_can_fail() {
+    item("review-1", 43);
+}
+
+// @req(CP-72)
+#[test]
+fn helpers_suites_and_guards_are_read_in_their_other_forms() {
+    item("review-2", 50);
+}
+
+const STORE: &str = "package a\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct{ suite.Suite }\n\n// @req(REQ-1)\nfunc (s *S) TestGet() { s.Equal(1, run()) }\n\nfunc TestStore(t *testing.T) { suite.Run(t, new(S)) }\n\n// @req(REQ-2)\nfunc TestPut(t *testing.T) { if run() != 1 { t.Fatal(\"x\") } }\n";
+
+/// A suite's method is reported below the test that runs the suite. A
+/// subtest that only has a test's name says nothing about that test.
 // @req(CP-72)
 #[test]
 fn a_testify_suite_method_is_observed_under_the_test_that_runs_it() {
-    let out = "=== RUN   TestStore\n--- PASS: TestStore (0.00s)\n    --- PASS: TestStore/TestGet (0.00s)\n    --- FAIL: TestStore/TestPut (0.00s)\n    --- PASS: TestStore/plain (0.00s)\n";
-    let seen = parse_observed_tests(out, "", true).unwrap();
-    let at = |name: &str, file: &str| seen.observe_at(name, file);
-    assert_eq!(at("TestGet", "store_test.go"), Observation::Passed);
-    assert_eq!(at("TestPut", "store_test.go"), Observation::Failed);
-    assert_eq!(at("TestDelete", "store_test.go"), Observation::NotObserved);
-    // Only Go reports a suite's tests this way.
-    assert_eq!(at("TestGet", "tests/test_a.py"), Observation::NotObserved);
-    assert_eq!(at("plain", "store_test.go"), Observation::NotObserved);
+    let file = analyze_source("store_test.go", Language::Go, STORE).unwrap();
+    let seen = |name: &str, out: &str| {
+        let test = file.tests.iter().find(|t| t.name == name).unwrap();
+        parse_observed_tests(out, "", true)
+            .unwrap()
+            .observe_test(test)
+    };
+    use Observation::{Failed, Ignored, NotObserved, Passed};
+    for (name, out, expected) in [
+        ("TestGet", "--- PASS: TestStore/TestGet (0.00s)", Passed),
+        ("TestGet", "--- FAIL: TestStore/TestGet (0.00s)", Failed),
+        ("TestGet", "--- SKIP: TestStore/TestGet (0.00s)", Ignored),
+        (
+            "TestGet",
+            "--- PASS: TestCache/TestGet (0.00s)",
+            NotObserved,
+        ),
+        (
+            "TestGet",
+            "--- PASS: TestStore/a/TestGet (0.00s)",
+            NotObserved,
+        ),
+        ("TestGet", "--- PASS: TestGet (0.00s)", NotObserved),
+        ("TestPut", "--- PASS: TestPut (0.00s)", Passed),
+        // It was skipped, or never compiled; another test has such a case.
+        (
+            "TestPut",
+            "--- PASS: TestCache/TestPut (0.00s)",
+            NotObserved,
+        ),
+        (
+            "TestPut",
+            "--- SKIP: TestPut (0.00s)\n--- PASS: TestCache/TestPut (0.00s)",
+            Ignored,
+        ),
+    ] {
+        assert_eq!(seen(name, out), expected, "{name}: {out}");
+    }
+}
+
+/// One file of a package does not say which suites the package runs.
+// @req(CP-72)
+#[test]
+fn a_suite_is_not_judged_from_one_file() {
+    let alone = STORE.replace("suite.Run(t, new(S))", "t.Log(1)");
+    let file = analyze_source("store_test.go", Language::Go, &alone).unwrap();
+    assert!(file.tests.iter().all(|t| !t.skipped), "{:?}", file.findings);
+    // The whole package does.
+    let (_, found) = case(&[("store_test.go", &alone)]);
+    assert!(
+        found.iter().any(|f| f.starts_with("skipped_test")),
+        "{found:?}"
+    );
 }

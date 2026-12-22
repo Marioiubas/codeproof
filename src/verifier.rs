@@ -394,6 +394,9 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         runtime_evidence.as_ref(),
     );
     limitations.extend(crate::analyzer::excluded_sources_note(&root, &config)?);
+    limitations.extend(crate::analyzer::build_output_note(
+        findings.iter().map(|f| f.file.as_str()),
+    ));
     if let crate::git::Tracked::Unknown(why) = crate::git::tracked_files(&root) {
         limitations.push(format!(
             "git could not list the files it tracks ({why}): the input tree digest does not cover data files an ignore pattern matches."
@@ -1072,7 +1075,7 @@ fn evaluate_single_requirement(
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
                 for t in &active_tests {
-                    match obs.observe_at(&t.name, &t.file) {
+                    match obs.observe_test(t) {
                         Observation::Passed => {}
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ignored | Observation::NotObserved => {

@@ -12,6 +12,9 @@ pub(crate) enum Event<'a> {
     Close(&'a str),
 }
 
+/// Several documents one after another are read as one: `cargo test --
+/// --format junit` writes one for each test binary.
+///
 /// Calls `on` for each element of `text`, in order. Everything reported
 /// before an error was read from a document that turned out to be damaged.
 pub(crate) fn read<'a>(text: &'a str, on: &mut dyn FnMut(Event<'a>)) -> Result<(), String> {
@@ -35,9 +38,13 @@ pub(crate) fn read<'a>(text: &'a str, on: &mut dyn FnMut(Event<'a>)) -> Result<(
         } else if rest.starts_with("<?") {
             rest = skip("?>", "a processing instruction")?;
         } else if rest.starts_with("<!") {
-            // A results file has no use for a DTD, and entities could hide
-            // elements from this reader.
-            return Err("it declares a document type".into());
+            // Entities declared here could hide elements from this reader; a
+            // mere name for the format hides nothing.
+            let end = rest.find('>').ok_or("it ends inside a declaration")?;
+            if !rest.starts_with("<!DOCTYPE") || rest[..end].contains('[') {
+                return Err("it declares a document type of its own".into());
+            }
+            rest = &rest[end + 1..];
         } else if let Some(tag) = rest.strip_prefix("</") {
             let end = tag.find('>').ok_or("it ends inside a tag")?;
             let name = tag[..end].trim();
@@ -64,9 +71,6 @@ pub(crate) fn read<'a>(text: &'a str, on: &mut dyn FnMut(Event<'a>)) -> Result<(
             }
             if open.is_empty() {
                 roots += 1;
-                if roots > 1 {
-                    return Err("more than one root element".into());
-                }
             }
             on(Event::Open(local(name), attrs));
             if empty {
@@ -157,7 +161,6 @@ mod tests {
             "text",
             "<a>",
             "<a><b></a>",
-            "<a></a><b/>",
             "<a/>text",
             "<a",
             "<a k=\"",
@@ -166,9 +169,14 @@ mod tests {
             "</a>",
             "<a>1 < 2</a>",
             "<!DOCTYPE a [<!ENTITY e '<x/>'>]><a/>",
+            "<a/><b>",
+            "<a/>text<b/>",
+            "<!DOCTYPE a",
         ] {
             assert!(names(bad).is_err(), "{bad}");
         }
+        assert_eq!(names("<!DOCTYPE a>\n<a/>").unwrap(), ["a"]);
+        assert_eq!(names("<?xml?><a></a>\n<?xml?><b/>").unwrap(), ["a", "b"]);
     }
 
     #[test]

@@ -151,64 +151,68 @@ fn kotlin_without_newer_syntax(source: &str) -> Option<String> {
                     .collect();
                 // A declaration follows; Kotest's `context("…") { }` is a
                 // call.
-                if next.starts_with(b"@")
-                    || matches!(
-                        next.as_slice(),
-                        b"fun"
-                            | b"val"
-                            | b"var"
-                            | b"private"
-                            | b"internal"
-                            | b"public"
-                            | b"protected"
-                            | b"override"
-                            | b"suspend"
-                            | b"inline"
-                            | b"open"
-                            | b"abstract"
-                            | b"operator"
-                            | b"infix"
-                            | b"class"
-                            | b"context"
-                    )
-                {
+                const DECLARES: &[&[u8]] = &[
+                    b"fun",
+                    b"val",
+                    b"var",
+                    b"private",
+                    b"internal",
+                    b"public",
+                    b"protected",
+                    b"override",
+                    b"suspend",
+                    b"inline",
+                    b"tailrec",
+                    b"external",
+                    b"open",
+                    b"abstract",
+                    b"final",
+                    b"sealed",
+                    b"data",
+                    b"operator",
+                    b"infix",
+                    b"expect",
+                    b"actual",
+                    b"class",
+                    b"interface",
+                    b"object",
+                    b"context",
+                ];
+                if next.starts_with(b"@") || DECLARES.contains(&next.as_slice()) {
                     blank(&mut out, &mut code, i, end + 1);
                 }
                 i = end + 1;
                 continue;
             }
+            // `block: context(Logger) () -> Unit`.
+            let after = end.and_then(|e| {
+                code[e + 1..]
+                    .iter()
+                    .copied()
+                    .find(|b| !matches!(b, b' ' | b'\t'))
+            });
+            if let Some(end) = end
+                && matches!(before, Some(b':' | b'>' | b'=' | b'('))
+                && after == Some(b'(')
+            {
+                blank(&mut out, &mut code, i, end + 1);
+                i = end + 1;
+                continue;
+            }
         }
         if starts && code[i..].starts_with(b"if") && code.get(i + 2).is_none_or(|b| !word(*b)) {
-            // A condition comes before the guard on its line, and the
-            // branch's arrow after it.
+            // A condition comes before the guard, on its line or the one
+            // above, and the branch's arrow after it.
             let from = i.saturating_sub(LOOK);
-            let line = code[from..i]
+            let before = &source.as_bytes()[from..i];
+            let before = before.trim_ascii_end();
+            let start = before
                 .iter()
-                .rposition(|b| *b == b'\n')
-                .map_or(from, |n| from + n + 1);
-            let branch = code[line..i].trim_ascii();
-            let mut depth = 0i32;
-            let mut arrow = None;
-            for k in i..code.len().min(i + LOOK) {
-                match code[k] {
-                    b'(' | b'[' => depth += 1,
-                    b')' | b']' => depth -= 1,
-                    b'{' | b'}' | b';' if depth == 0 => break,
-                    b'-' if depth == 0 && code.get(k + 1) == Some(&b'>') => {
-                        arrow = Some(k);
-                        break;
-                    }
-                    _ => {}
-                }
-                if depth < 0 {
-                    break;
-                }
-            }
-            if let Some(arrow) = arrow.filter(|_| {
-                !branch.is_empty()
-                    && !branch.windows(2).any(|w| w == b"->")
-                    && !branch.contains(&b'=')
-            }) {
+                .rposition(|b| matches!(b, b'\n' | b'{' | b'}' | b';'))
+                .map_or(0, |n| n + 1);
+            if is_when_condition(before[start..].trim_ascii())
+                && let Some(arrow) = guard_end(&code, i, LOOK)
+            {
                 blank(&mut out, &mut code, i, arrow);
                 i = arrow;
                 continue;
@@ -217,6 +221,66 @@ fn kotlin_without_newer_syntax(source: &str) -> Option<String> {
         i += 1;
     }
     found.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+/// `is Dog`, `!in 1..3`, `else`, `Color.RED`, `"a"`: what a branch of a
+/// `when` begins with.
+fn is_when_condition(text: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return false;
+    };
+    let operand = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_alphanumeric() || "_.<>*,?`()\"'- ".contains(c))
+    };
+    let kind = text.strip_prefix('!').unwrap_or(text);
+    if let Some(rest) = kind
+        .strip_prefix("is ")
+        .or_else(|| kind.strip_prefix("in "))
+    {
+        return operand(rest) && !rest.contains("->");
+    }
+    text == "else"
+        || (text.starts_with('"') && text.len() > 1 && text.ends_with('"'))
+        || (text.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+            && !matches!(
+                text,
+                "return" | "throw" | "do" | "try" | "yield" | "in" | "is" | "as"
+            ))
+}
+
+/// Where the guard that begins at `start` ends: at the branch's `->`, across
+/// lines only where an operator carries it on.
+fn guard_end(code: &[u8], start: usize, look: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for k in start..code.len().min(start + look) {
+        match code[k] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b';' if depth == 0 => return None,
+            b'-' if depth == 0 && code.get(k + 1) == Some(&b'>') => return Some(k),
+            b'\n' if depth == 0 => {
+                let line = code[start..k].trim_ascii_end();
+                let next = code[k..].trim_ascii_start();
+                let carried = [b"&&".as_slice(), b"||", b"==", b"!=", b"->", b".", b"?."];
+                if !carried
+                    .iter()
+                    .any(|o| line.ends_with(o) || next.starts_with(o))
+                {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    None
 }
 
 /// Kotlin source with every byte of a comment or a literal's text replaced
@@ -601,6 +665,18 @@ pub fn excluded_sources_note(root: &Path, config: &CodeProofConfig) -> Result<Op
     }))
 }
 
+/// Where to look when findings lie in committed build output or vendored
+/// packages, which are scanned since 1.0.0-rc.4: `None` without any.
+pub fn build_output_note<'a>(files: impl Iterator<Item = &'a str>) -> Option<String> {
+    let built_in = build_exclude_globset(&crate::config::default_excludes()).ok()?;
+    let files: Vec<&str> = files.filter(|f| built_in.is_match(f)).collect();
+    let first = files.first()?;
+    Some(format!(
+        "{} finding(s) are in build output or packages that git tracks (first: {first}). If that code is generated or not yours, list it in [project].exclude.",
+        files.len()
+    ))
+}
+
 /// A supported source file that the walk found but could not read: its
 /// relative path, language, and why. Such a file is reported unanalysed
 /// (CP100), never dropped silently.
@@ -711,6 +787,26 @@ fn mark_redefined_tests(
                 let Some(def) =
                     def.filter(|d| matches!(d.kind(), "function_definition" | "method"))
                 else {
+                    // `test_x_basic = test_x`, `alias test_a_old test_a`: the
+                    // first one still runs, under that name.
+                    let read = match c.kind() {
+                        _ if last.is_empty() => 0,
+                        "expression_statement" => usize::MAX,
+                        // In Ruby these may hold a block, whose statements
+                        // are read in turn: only their beginning is.
+                        "assignment" | "alias" | "call" => 400,
+                        _ => 0,
+                    };
+                    if read > 0 {
+                        let text = node_text(c, source);
+                        let end = (read.min(text.len())..=text.len())
+                            .find(|&i| text.is_char_boundary(i))
+                            .unwrap_or(text.len());
+                        for word in text[..end].split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        {
+                            last.remove(word);
+                        }
+                    }
                     continue;
                 };
                 let Some(name) = def.child_by_field_name("name") else {
@@ -1368,7 +1464,13 @@ pub fn analyze_repo_with(
             if let Err(e) = crate::deadline::check() {
                 return (Err(e), false);
             }
-            let package = packages.for_file(file);
+            // The only file of a Go package is all of it.
+            let package = packages.for_file(file).or_else(|| {
+                (file.language == Language::Go).then(|| crate::dataflow::helpers::FileHelpers {
+                    in_package: true,
+                    ..Default::default()
+                })
+            });
             let package = package.as_ref();
             let declared_test = declared_tests.contains(&file.rel_path);
             let key = cache.as_ref().map(|_| {

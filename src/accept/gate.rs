@@ -1165,12 +1165,39 @@ pub fn changed_paths_since(root: &Path, base_ref: &str) -> Result<Vec<String>> {
 /// The paths in a list of changed files: separated by NUL if there is one
 /// (`git diff -z`), else one per line. A line git quoted, because the name
 /// is not plain ASCII, is decoded: `"golden/\\303\\251.jsonl"` is not a path
-/// under `golden/` (1.0.0-rc.3 audit).
-pub fn parse_changed_files(list: &[u8]) -> Vec<String> {
+/// under `golden/` (1.0.0-rc.3 audit). A UTF-16 list, as Windows PowerShell
+/// writes with `>`, is decoded; one that is neither is refused, because its
+/// protected paths would go unseen.
+pub fn parse_changed_files(list: &[u8]) -> Result<Vec<String>> {
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    if list.contains(&0) {
-        let parts = list.split(|b| *b == 0).filter(|p| !p.is_empty());
-        return parts.map(text).collect();
+    let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect();
+        String::from_utf16(&units)
+            .ok()
+            .filter(|s| b.len().is_multiple_of(2) && !s.contains('\0'))
+            .context("the list of changed files is not text; write it as UTF-8")
+    };
+    if let Some(rest) = list.strip_prefix(&[0xff, 0xfe]) {
+        return parse_changed_files(utf16(rest, u16::from_le_bytes)?.as_bytes());
+    }
+    if let Some(rest) = list.strip_prefix(&[0xfe, 0xff]) {
+        return parse_changed_files(utf16(rest, u16::from_be_bytes)?.as_bytes());
+    }
+    let list = list.strip_prefix("\u{feff}".as_bytes()).unwrap_or(list);
+    if let Some(records) = list
+        .strip_suffix(&[0])
+        .or(list.contains(&0).then_some(list))
+    {
+        let records: Vec<&[u8]> = records.split(|b| *b == 0).collect();
+        // git writes no empty name and none that is one line break. UTF-16
+        // and UTF-32 without a mark do, and names of one letter each.
+        let letters = records.len() > 1 && records.iter().all(|r| r.len() == 1);
+        if letters || records.iter().any(|r| matches!(r, [] | [b'\n'] | [b'\r'])) {
+            anyhow::bail!(
+                "the list of changed files is neither UTF-8 nor a list `git diff --name-only -z` writes; write it as UTF-8, or use --diff"
+            );
+        }
+        return Ok(records.into_iter().map(text).collect());
     }
     let mut out = Vec::new();
     for line in list.split(|b| *b == b'\n') {
@@ -1181,15 +1208,23 @@ pub fn parse_changed_files(list: &[u8]) -> Vec<String> {
         }
         if let Some(name) = unquote_path(trimmed) {
             out.push(text(&name));
+            continue;
         }
-        // A name may itself begin and end with a quote, or with a space.
+        // git quotes a name that holds a tab, so this is another format.
+        if trimmed.contains(&b'\t') {
+            anyhow::bail!(
+                "the list of changed files must hold one path per line, as `git diff --name-only` writes it; this line holds more: {:?}",
+                text(trimmed)
+            );
+        }
+        // A name may itself end with a space.
         out.push(text(trimmed));
         if trimmed.len() != line.len() {
             out.push(text(line));
         }
     }
     out.dedup();
-    out
+    Ok(out)
 }
 
 /// Undoes git's C-style quoting; `None` if `s` is not a quoted name.
@@ -1228,6 +1263,33 @@ fn unquote_path(s: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Refuses a policy reached through a symbolic link in a directory that
+/// `in_repository` holds for.
+pub(crate) fn refuse_linked_policy(
+    policy: &Path,
+    in_repository: impl Fn(&Path) -> bool,
+) -> Result<()> {
+    let absolute = std::path::absolute(policy)?;
+    let mut walked = PathBuf::new();
+    for part in absolute.components() {
+        walked.push(part);
+        let is_link = std::fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link
+            && walked
+                .parent()
+                .and_then(|p| p.canonical().ok())
+                .is_some_and(|p| in_repository(&p))
+        {
+            anyhow::bail!(
+                "the policy {} is reached through the symbolic link {} inside the repository, which a change could redirect; pass the real file",
+                policy.display(),
+                walked.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The policy file's path inside `repo` (`None` when it lies outside), so
 /// that changing it counts as a protected change.
 ///
@@ -1238,24 +1300,7 @@ pub fn policy_repo_path(repo: &Path, policy: &Path) -> Result<Option<String>> {
     let (Ok(repo), Ok(file)) = (repo.canonical(), policy.canonical()) else {
         return Ok(None);
     };
-    let absolute = std::path::absolute(policy)?;
-    let mut walked = PathBuf::new();
-    for part in absolute.components() {
-        walked.push(part);
-        let is_link = std::fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link
-            && walked
-                .parent()
-                .and_then(|p| p.canonical().ok())
-                .is_some_and(|p| p.starts_with(&repo))
-        {
-            anyhow::bail!(
-                "the policy {} is reached through the symbolic link {} inside the repository, which a change could redirect; pass the real file",
-                policy.display(),
-                walked.display()
-            );
-        }
-    }
+    refuse_linked_policy(policy, |dir| dir.starts_with(&repo))?;
     Ok(file
         .strip_prefix(&repo)
         .ok()

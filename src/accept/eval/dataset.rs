@@ -139,7 +139,11 @@ fn corpus_grams(bytes: &[u8], n: usize, grams: &mut HashSet<String>) -> Result<(
     if bytes.contains(&0) {
         return Err("holds NUL bytes, so it is not text".into());
     }
-    let text = String::from_utf8_lossy(bytes);
+    // In another encoding every word with an accent, or every word, would
+    // read as something else and match nothing.
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err("is not UTF-8 (convert it, for example with iconv)".into());
+    };
     let text = text.trim_start_matches('\u{feff}');
     let raw = words(text);
     if raw.is_empty() {
@@ -151,15 +155,49 @@ fn corpus_grams(bytes: &[u8], n: usize, grams: &mut HashSet<String>) -> Result<(
         leaves(v, &mut parts);
         grams.extend(ngrams(&words(&parts.join("\n")), n));
     };
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        add(&v);
-    } else {
-        text.lines()
-            .filter(|l| l.trim_start().starts_with(['{', '[', '"']))
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .for_each(|v| add(&v));
+    // One document, one per line, or several one after another.
+    let mut whole = true;
+    for v in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
+        match v {
+            Ok(v) => add(&v),
+            Err(_) => {
+                whole = false;
+                break;
+            }
+        }
+    }
+    if !whole {
+        for l in text.lines() {
+            if let Ok(v) = serde_json::from_str::<Value>(l) {
+                add(&v);
+            } else if l.contains('\\') {
+                // Not JSON as a whole (a comma too many, a comment, code),
+                // but its strings are written the same way.
+                add(&Value::Array(string_literals(l)));
+            }
+        }
     }
     Ok(())
+}
+
+/// The strings in double quotes on a line, with their escapes decoded.
+fn string_literals(line: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match (start, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some(_), '\\') => escaped = true,
+            (Some(s), '"') => {
+                out.extend(serde_json::from_str::<Value>(&line[s..=i]));
+                start = None;
+            }
+            (None, '"') => start = Some(i),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// One embedding line.

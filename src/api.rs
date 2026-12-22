@@ -235,6 +235,17 @@ fn dispatch(req: &ApiRequest, cfg: &ApiConfig) -> std::result::Result<Value, Api
 /// out: a caller that leaves the path out, or gets it wrong, must not end up
 /// with a policy the change itself may rewrite (1.0.0-rc.3 audit).
 fn protected_policy_path(p: &GateParams) -> Result<Option<String>> {
+    // git names changed paths from the top of the work tree. Below it, the
+    // policy's path would never be among them.
+    if let Some(root) = &p.repo_root
+        && let Ok(top) = gate::repo_toplevel(root)
+        && let (Ok(root), Ok(top)) = (root.canonicalize(), top.canonicalize())
+        && root != top
+    {
+        anyhow::bail!(
+            "repo_root must be the top directory of the repository, which changed_paths are relative to; this is a directory below it"
+        );
+    }
     // Without a root: the repository the policy file is in, if any.
     let own_top = || {
         let file = p.policy.canonicalize().ok()?;
@@ -246,7 +257,7 @@ fn protected_policy_path(p: &GateParams) -> Result<Option<String>> {
     };
     match (found, p.policy_repo_path.clone()) {
         (Some(found), Some(given)) if given.trim_start_matches("./") != found => anyhow::bail!(
-            "policy_repo_path is {given:?}, but the policy lies at {found:?} in the repository"
+            "policy_repo_path is {given:?}, but the policy lies at {found:?} in its repository (for a copy kept in another repository, pass repo_root too)"
         ),
         (found, given) => Ok(found.or(given)),
     }

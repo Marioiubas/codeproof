@@ -165,9 +165,9 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 - requirements present in the baseline and missing from the current report (`removed_requirements`);
 - an overall verdict that got worse (`verdict_downgrade`, for example `PASS -> INCONCLUSIVE`);
 - a changed `codeproof.toml` (`config_changed`): the current report was judged by a different bar;
-- weaker evidence: a suite that no longer passes, a gate that now fails or is undecided, missing mutation or coverage evidence, and since 1.0.0-rc.4 a requirement whose evidence level dropped (`tested` to `traced`) or that maps fewer tests, a mutation run without a score or limited to a diff, and a project whose tests are no longer found.
+- weaker evidence: a suite that no longer passes, a gate that now fails or is undecided, missing mutation or coverage evidence, and since 1.0.0-rc.4 a requirement whose evidence level dropped (`tested` to `traced`) or that lost both tests and assertions, a mutation run without a score (unless a diff left nothing to mutate), and a project whose tests are no longer found.
 
-Compare reports made over the same scope. A current report limited by `--diff` says nothing about findings outside it, so those are not listed as resolved.
+A comparison of reports with different scopes says so in a note and is no regression by itself: a current report limited by `--diff` against a full baseline, or a requirement whose assertions are now in fewer tests. Such a report says nothing about findings outside its diff, so those are not listed as resolved.
 
 ## Configuration
 

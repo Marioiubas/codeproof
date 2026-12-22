@@ -128,6 +128,10 @@ pub struct FileHelpers {
     /// tape, tap, AVA), where Vitest's throws. Per file.
     #[serde(default)]
     pub skip_returns: bool,
+    /// JavaScript: every test of the file fails when it makes no assertion
+    /// (`expect.hasAssertions()`, a count set in `beforeEach`, AVA).
+    #[serde(default)]
+    pub counts_assertions: bool,
     /// Helpers that are functions, not methods of an object: a function of
     /// a module, a static method. `order.validate()` calls none of these.
     #[serde(default)]
@@ -140,20 +144,44 @@ pub struct FileHelpers {
     /// AssertJ's `BDDAssertions.then`.
     #[serde(default)]
     pub checkers: BTreeSet<String>,
-    /// Go types passed to testify's `suite.Run`; `*` when it is given
-    /// something whose type is not read here.
+    /// Go types passed to testify's `suite.Run`, or built in a test file for
+    /// some helper to run; `*` when it is given something whose type is not
+    /// read here.
     #[serde(default)]
     pub go_suites_run: BTreeSet<String>,
+    /// For each suite type, the tests that build it (`*`: those that run one
+    /// of unknown type), under whose names its methods are reported.
+    #[serde(default)]
+    pub go_suite_entries: BTreeMap<String, BTreeSet<String>>,
+    /// Go types by the type they embed.
+    #[serde(default)]
+    pub go_embedded_in: BTreeMap<String, BTreeSet<String>>,
+    /// The package's other files were read too.
+    #[serde(default)]
+    pub in_package: bool,
+    /// Names under which a fixture hands a module of helpers to the tests of
+    /// the package.
+    #[serde(default)]
+    pub handed_modules: BTreeSet<String>,
     /// Names this file imports, through which it may call another module's
     /// functions (`helpers.check(x)`). Per file, like `foreign`.
     #[serde(default)]
     pub modules: BTreeSet<String>,
 }
 
+/// `require("./helpers")`, `await import("./helpers")`.
+fn loads_module(value: &str) -> bool {
+    ["require(", "await import(", "import("]
+        .iter()
+        .any(|c| value.starts_with(c))
+}
+
 /// Records which helpers are functions and which are methods, and what the
 /// file imports, for [`FileHelpers::reaches`].
 pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) {
     let text = |n: Node<'_>| node_text(n, source).trim();
+    // `module.exports = { … }`: its object.
+    let mut exported = None;
     crate::walk::preorder_with(root, (false, false), |n, &(in_class, importing)| {
         let kind = n.kind();
         if n.child_count() == 0 {
@@ -173,8 +201,9 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
         let params = n.child_by_field_name("parameters");
         let is_method = match kind {
             "function_item" => Some(params.is_some_and(|p| {
+                // `self: Arc<Self>` is an ordinary parameter to the grammar.
                 p.named_child(0)
-                    .is_some_and(|c| c.kind() == "self_parameter")
+                    .is_some_and(|c| c.kind() == "self_parameter" || text(c).starts_with("self:"))
             })),
             // Kotlin's extension functions name their receiver before the
             // name.
@@ -204,6 +233,95 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
                 h.free.insert(name);
             }
         }
+        // `app.check = check`, `self.check = check_user`: called through the
+        // object from then on. `helpers = require("./helpers")`: a module.
+        if matches!(kind, "assignment_expression" | "assignment")
+            && let (Some(l), Some(r)) = (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            )
+        {
+            if text(l).ends_with("exports") {
+                exported = Some(r.id());
+            }
+            let member = l
+                .child_by_field_name("property")
+                .or_else(|| l.child_by_field_name("attribute"));
+            if let Some(m) = member {
+                let function = r.kind() == "identifier" || js_function_body(r).is_some();
+                if function && !text(l).contains("exports") {
+                    h.methods.insert(text(m).to_string());
+                }
+            } else if l.child_count() == 0 && loads_module(text(r)) {
+                h.modules.insert(text(l).to_string());
+            }
+        }
+        // `SimpleNamespace(check_user=check_user)`.
+        if kind == "call"
+            && n.child_by_field_name("function")
+                .is_some_and(|f| text(f).ends_with("Namespace"))
+            && let Some(args) = n.child_by_field_name("arguments")
+        {
+            let mut w = args.walk();
+            for a in args.named_children(&mut w) {
+                if let (Some(k), Some(v)) = (
+                    a.child_by_field_name("name"),
+                    a.child_by_field_name("value"),
+                ) && v.kind() == "identifier"
+                {
+                    h.methods.insert(text(k).to_string());
+                }
+            }
+        }
+        // A table's `check func(*testing.T)`, a case's `check: fn(i32)`.
+        if kind == "field_declaration"
+            && let (Some(k), Some(t)) =
+                (n.child_by_field_name("name"), n.child_by_field_name("type"))
+            && (matches!(t.kind(), "function_type") || text(t).contains("Fn("))
+        {
+            h.methods.insert(text(k).to_string());
+        }
+        // Pytest's `@fixture def helpers(): return helper_module` and
+        // Playwright's `helpers: async ({}, use) => { await use(module); }`.
+        let hands_over = |body: Node<'_>, how: &[&str]| {
+            // It comes last, or before a few lines that clean up. One fixture
+            // may hold another, so each is read only so far back.
+            let t = text(body);
+            let from = (t.len().saturating_sub(2_000)..=t.len())
+                .find(|&i| t.is_char_boundary(i))
+                .unwrap_or(0);
+            let t = &t[from..];
+            how.iter().any(|w| {
+                t.rmatch_indices(w).next().is_some_and(|(i, _)| {
+                    let name: String = t[i + w.len()..]
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    h.modules.contains(&name)
+                })
+            })
+        };
+        let handed = match kind {
+            "decorated_definition"
+                if head(n.child_by_field_name("definition")).contains("fixture") =>
+            {
+                n.child_by_field_name("definition")
+                    .filter(|d| {
+                        d.child_by_field_name("body")
+                            .is_some_and(|b| hands_over(b, &["return ", "yield "]))
+                    })
+                    .and_then(|d| d.child_by_field_name("name"))
+            }
+            "pair" => n
+                .child_by_field_name("value")
+                .and_then(js_function_body)
+                .filter(|b| hands_over(*b, &["use("]))
+                .and_then(|_| n.child_by_field_name("key")),
+            _ => None,
+        };
+        if let Some(name) = handed {
+            h.handed_modules.insert(text(name).to_string());
+        }
         match kind {
             // `const f = () => {}`; `exports.f = …`.
             "variable_declarator" => {
@@ -216,9 +334,7 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
                 // `const helpers = require("./helpers")`.
                 if value.is_some_and(|v| {
                     matches!(v.kind(), "call_expression" | "await_expression")
-                        && ["require(", "await import(", "import("]
-                            .iter()
-                            .any(|c| text(v).starts_with(c))
+                        && loads_module(text(v))
                 }) && let Some(name) = n.child_by_field_name("name")
                 {
                     let mut names = vec![name];
@@ -234,13 +350,9 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
             // `{ check() {}, check: () => {} }`, `return { check }`: called
             // through the object. `module.exports = { check }` is a module.
             "object" => {
-                let exported = n.parent().is_some_and(|p| {
-                    p.kind() == "assignment_expression"
-                        && p.child_by_field_name("left")
-                            .is_some_and(|l| text(l).ends_with("exports"))
-                });
+                let is_module = exported == Some(n.id());
                 let mut w = n.walk();
-                for c in n.named_children(&mut w).filter(|_| !exported) {
+                for c in n.named_children(&mut w).filter(|_| !is_module) {
                     match c.kind() {
                         "shorthand_property_identifier" => {
                             h.methods.insert(text(c).to_string());
@@ -268,6 +380,15 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
         let in_class = match kind {
             "class_definition" | "class_declaration" | "object_declaration"
             | "companion_object" | "object_literal" | "class" => true,
+            // Ruby's `Page = Struct.new(:x) do … end`.
+            "call"
+                if n.child_by_field_name("block").is_some()
+                    && ["Struct.new", "Class.new", "Data.define", "Module.new"]
+                        .iter()
+                        .any(|c| text(n).starts_with(c)) =>
+            {
+                true
+            }
             // A Ruby module; Python's root node has the same name.
             "module" => n.id() != root.id(),
             "function_definition" | "function_declaration" | "method" => false,
@@ -297,6 +418,16 @@ impl FileHelpers {
         self.go_suites.extend(other.go_suites.iter().cloned());
         self.go_suites_run
             .extend(other.go_suites_run.iter().cloned());
+        for (own, theirs) in [
+            (&mut self.go_suite_entries, &other.go_suite_entries),
+            (&mut self.go_embedded_in, &other.go_embedded_in),
+        ] {
+            for (k, v) in theirs {
+                own.entry(k.clone()).or_default().extend(v.iter().cloned());
+            }
+        }
+        self.handed_modules
+            .extend(other.handed_modules.iter().cloned());
         self.checkers.extend(other.checkers.iter().cloned());
         self.go_methods.extend(other.go_methods.iter().cloned());
         self.returns_receiver
@@ -366,6 +497,7 @@ impl FileHelpers {
     pub fn with_package(mut self, package: Option<&FileHelpers>) -> FileHelpers {
         if let Some(p) = package {
             self.extend(p);
+            self.in_package = true;
         }
         self.resolve();
         self
@@ -382,6 +514,8 @@ impl FileHelpers {
             && self.shadowed.is_empty()
             && self.go_suites.is_empty()
             && self.go_suites_run.is_empty()
+            && self.go_embedded_in.is_empty()
+            && self.handed_modules.is_empty()
             && self.checkers.is_empty()
             && self.go_methods.is_empty()
             && self.returns_receiver.is_empty()
@@ -394,6 +528,27 @@ impl FileHelpers {
             && self.free.is_empty()
             && self.methods.is_empty()
             && !self.production_indexed
+    }
+
+    /// Go: the names `go test` reports the method `method` of the suite
+    /// `suite` under: `TestStore/TestGet`. One for no test at all when none
+    /// is known to run it.
+    pub fn go_suite_test_names(&self, suite: &str, method: &str) -> Vec<String> {
+        let mut tests: BTreeSet<&String> = BTreeSet::new();
+        let (mut types, mut seen) = (vec![suite.to_string()], BTreeSet::new());
+        while let Some(t) = types.pop() {
+            tests.extend(self.go_suite_entries.get(&t).into_iter().flatten());
+            types.extend(self.go_embedded_in.get(&t).into_iter().flatten().cloned());
+            types.retain(|t| !seen.contains(t));
+            seen.extend(types.iter().cloned());
+        }
+        if tests.is_empty() {
+            tests.extend(self.go_suite_entries.get("*").into_iter().flatten());
+        }
+        if tests.is_empty() {
+            return vec![format!("({suite})/{method}")];
+        }
+        tests.iter().map(|t| format!("{t}/{method}")).collect()
     }
 
     /// Go: the methods the package's test files declare on testify suite
@@ -456,7 +611,10 @@ impl FileHelpers {
                 .rsplit(['.', ':'])
                 .next()
                 .is_some_and(|r| r.starts_with(|c: char| c.is_uppercase()))
-            || receiver.split('.').any(|r| self.modules.contains(r.trim()))
+            || receiver.split('.').any(|r| {
+                let r = r.trim();
+                self.modules.contains(r) || self.handed_modules.contains(r)
+            })
     }
 
     /// A call to a test helper that returns its receiver (see
@@ -630,9 +788,9 @@ fn go_text_asserts(text: &str) -> bool {
 pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers {
         go_suites: crate::analyzer::decl::go_suite_types(root, source),
-        go_suites_run: crate::analyzer::decl::go_suites_run(root, source),
         ..FileHelpers::default()
     };
+    crate::analyzer::decl::note_go_suites_run(&mut h, root, source);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if matches!(n.kind(), "function_declaration" | "method_declaration")
@@ -1809,7 +1967,9 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
         || fn_text == "fail"
         || fn_text.starts_with("assert.")
         // node:test's assertions on the test's context.
-        || fn_text.starts_with("t.assert.")
+        || ["t.assert.", "ctx.assert.", "context.assert.", "tc.assert."]
+            .iter()
+            .any(|a| fn_text.starts_with(a))
         || fn_text.starts_with("expect.") && fn_text.contains("assertions")
         || fn_text.ends_with(".expect") && fn_text.contains(')')
         || fn_text.contains(".should.")
@@ -1861,6 +2021,20 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         skip_returns: ["node:test", "tape", "blue-tape", "tap", "libtap", "ava"]
             .iter()
             .any(|m| source.contains(&format!("'{m}'")) || source.contains(&format!("\"{m}\""))),
+        counts_assertions: [
+            "expect.hasAssertions(",
+            "from \"ava\"",
+            "from 'ava'",
+            "require(\"ava\")",
+            "require('ava')",
+        ]
+        .iter()
+        .any(|m| source.contains(m))
+            // `beforeEach(() => { expect.assertions(1); })`.
+            || source.match_indices("beforeEach(").take(16).any(|(i, _)| {
+                let ahead: String = source[i..].chars().take(200).collect();
+                ahead.contains("expect.assertions(")
+            }),
         ..FileHelpers::default()
     };
     // The named functions, in the order they are recorded.

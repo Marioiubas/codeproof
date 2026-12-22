@@ -978,6 +978,12 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             if let Some(note) = codeproof::analyzer::excluded_sources_note(&root, &scan.config)? {
                 note!("note: {}", term::sanitize(&note));
             }
+            let blocking = scan.findings.iter().filter(|f| fail_on.blocks(f.severity));
+            if let Some(note) =
+                codeproof::analyzer::build_output_note(blocking.map(|f| f.file.as_str()))
+            {
+                note!("note: {}", term::sanitize(&note));
+            }
             if scan.files.is_empty() && scan.unanalyzed.is_empty() {
                 note!(
                     "note: no source file in a supported language was found, so this scan checked nothing"

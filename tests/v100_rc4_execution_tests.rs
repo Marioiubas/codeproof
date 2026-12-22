@@ -292,6 +292,12 @@ fn reports_are_not_written_through_committed_links() {
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
     assert!(!r.dir.path().join("new").exists());
 
+    // A committed link to a device is no device the user chose.
+    symlink("/dev/null", r.path("void.json")).unwrap();
+    r.commit();
+    r.run(&["scan", ".", "--format", "json", "--output", "void.json"]);
+    assert!(std::fs::metadata(r.path("void.json")).unwrap().is_file());
+
     // Controls: a device, and a link the user keeps outside the repository.
     let o = r
         .command(&["scan", ".", "--format", "json", "--output", "/dev/stdout"])
@@ -317,9 +323,98 @@ fn written_files_keep_ordinary_permissions() {
     r.write("reference", "");
     r.run(&["scan", ".", "--output", "sub/new.txt"]);
     assert_eq!(mode(&r.path("sub/new.txt")), mode(&r.path("reference")));
-    std::fs::set_permissions(r.path("reference"), std::fs::Permissions::from_mode(0o640)).unwrap();
-    r.run(&["scan", ".", "--output", "reference"]);
-    assert_eq!(mode(&r.path("reference")), 0o640);
+    for m in [0o640, 0o666] {
+        std::fs::set_permissions(r.path("reference"), std::fs::Permissions::from_mode(m)).unwrap();
+        r.run(&["scan", ".", "--output", "reference"]);
+        assert_eq!(mode(&r.path("reference")), m);
+    }
+}
+
+/// Spans and log entries are appended to a file, which a committed link must
+/// not choose either.
+// @req(CP-72)
+#[cfg(unix)]
+#[test]
+fn nothing_is_appended_through_committed_links() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new();
+    let victim = r.dir.path().join("victim");
+    std::fs::write(&victim, "").unwrap();
+    symlink(&victim, r.path("spans.jsonl")).unwrap();
+    symlink(r.dir.path().join("new"), r.path("log.jsonl")).unwrap();
+    r.write("record.json", "{}");
+    r.commit();
+    let append = |to: &str| r.run(&["audit", "append", to, "--kind", "policy", "record.json"]);
+    let spans = |to: &str| r.run(&["--otel-file", to, "scan", "."]);
+    let (code, out) = spans("spans.jsonl");
+    assert!(code == 0 && out.contains("spans not written"), "{out}");
+    for to in ["log.jsonl", "spans.jsonl"] {
+        let (code, out) = append(to);
+        assert!(code == 2 && out.contains("symbolic link"), "{code} {out}");
+    }
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "");
+    assert!(!r.dir.path().join("new").exists());
+
+    // Controls: files of their own, and a link outside the repository.
+    let own = r.dir.path().join("own.jsonl");
+    symlink(&victim, &own).unwrap();
+    assert_eq!(append("fresh.jsonl").0, 0);
+    assert_eq!(append("fresh.jsonl").0, 0);
+    let log = std::fs::read_to_string(r.path("fresh.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    let (code, out) = spans(own.to_str().unwrap());
+    assert!(code == 0 && !out.contains("not written"), "{out}");
+    assert!(
+        std::fs::read_to_string(&victim)
+            .unwrap()
+            .contains("resourceSpans")
+    );
+}
+
+/// What is sent to a worker is written into a copy of the commit, never
+/// through a link the commit holds.
+// @req(CP-72)
+#[cfg(unix)]
+#[test]
+fn a_remote_run_writes_through_no_committed_link() {
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["cp-command.sh", "cp-task.sh"] {
+        let r = Repo::new();
+        let victim = r.dir.path().join("profile");
+        r.write(
+            "codeproof.toml",
+            "[project]\nname = \"p\"\ntest_command = \"echo planted\"\n",
+        );
+        std::os::unix::fs::symlink(&victim, r.path(name)).unwrap();
+        r.commit();
+        let cmesh = r.dir.path().join("cmesh");
+        std::fs::write(&cmesh, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&cmesh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = r.command(&["remote", ".", "--cmesh", cmesh.to_str().unwrap()]);
+        c.env("CMESH_COORDINATOR", "mesh.example.invalid:7070")
+            .env("CMESH_FINGERPRINT", "ab".repeat(32))
+            .env("CMESH_ADMIN_TOKEN", "a_00000000000000000000000000000000");
+        let (code, out) = finish(c);
+        assert!(code != 0 && out.contains(name), "{code} {out}");
+        assert!(!victim.exists(), "{name}");
+    }
+}
+
+/// Committed build output is scanned; whoever meets findings there is told
+/// how to leave it out.
+// @req(CP-72)
+#[test]
+fn findings_in_build_output_say_how_to_leave_it_out() {
+    let r = Repo::new();
+    r.write("dist/evil.py", PLACEHOLDER);
+    r.commit();
+    let (code, out) = r.scan();
+    assert!(code == 1 && out.contains("[project].exclude"), "{out}");
+    let r = Repo::new();
+    r.write("evil.py", PLACEHOLDER);
+    r.commit();
+    let (code, out) = r.scan();
+    assert!(code == 1 && !out.contains("[project].exclude"), "{out}");
 }
 
 // @req(CP-72)
@@ -403,6 +498,52 @@ fn the_api_gate_finds_the_policy_in_the_repository_itself() {
     }
     let wrong = ask(json!({"repo_root": r.path(""), "policy_repo_path": "other.toml"}));
     assert!(!wrong.ok);
+    // `changed_paths` are relative to the top, so the root must be it.
+    r.write("service/a.py", "x = 1\n");
+    let below = ask(json!({"repo_root": r.path("service")}));
+    let message = below.error.unwrap().message;
+    assert!(message.contains("top directory"), "{message}");
+}
+
+/// Over HTTP the policy path is made absolute first, which must not hide
+/// that a link of the repository leads to it.
+// @req(CP-72)
+#[cfg(unix)]
+#[test]
+fn the_http_api_follows_no_link_to_a_policy() {
+    use codeproof::api_http::{HttpConfig, serve};
+    use std::io::{Read, Write};
+    let r = Repo::new();
+    r.write(
+        "lax.toml",
+        "[policy]\nname = \"p\"\n[[rules]]\nid = \"r\"\nchecks = \"static.*\"\n",
+    );
+    std::os::unix::fs::symlink("lax.toml", r.path("linked.toml")).unwrap();
+    r.commit();
+    r.run(&["verify", ".", "--skip-tests"]);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let token = "tenant-a-0123456789abcdef";
+    let cfg = HttpConfig {
+        root: Some(r.path("").canonicalize().unwrap()),
+        token: Some(token.into()),
+        ..Default::default()
+    };
+    std::thread::spawn(move || serve(listener, &cfg, Some(2)).unwrap());
+    let ask = |policy: &str| -> Value {
+        let body = json!({"id": 1, "method": "gate", "params": {"policy": policy,
+            "reports": [".codeproof/report.json"], "changed_paths": [policy], "repo_root": "."}})
+        .to_string();
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        write!(s, "POST /v1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let control = ask("lax.toml");
+    assert_eq!(control["result"]["outcome"], "block", "{control}");
+    let linked = ask("linked.toml");
+    assert!(linked["result"].is_null(), "{linked}");
 }
 
 /// The integrations put the installed release first on PATH: never from a

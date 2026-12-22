@@ -127,6 +127,7 @@ fn walk<'t>(
                 }
 
                 out.tests.push(TestCase {
+                    reported_as: Vec::new(),
                     name: fn_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,

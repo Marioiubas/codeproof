@@ -288,13 +288,25 @@ fn build_bundle(root: &Path, staging: &Path, command: &str) -> Result<(String, b
         "find the commit to test",
     )?;
     export_tree(crate::git::hardened_git, root, &tree, staging, &bundle, 0)?;
-    for name in ["cp-task.sh", "cp-command.sh"] {
-        if bundle.join(name).exists() {
-            bail!("the repository already contains {name}; refusing to overwrite it");
-        }
+    // Created new, never through what the commit holds: a committed link
+    // `cp-command.sh -> ~/.profile` to a file that does not exist yet would
+    // otherwise have the repository write its command there.
+    for (name, text) in [
+        ("cp-task.sh", WRAPPER.to_string()),
+        ("cp-command.sh", format!("{command}\n")),
+    ] {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(bundle.join(name))
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => anyhow::anyhow!(
+                    "the repository already contains {name}; refusing to overwrite it"
+                ),
+                _ => anyhow::Error::new(e).context(format!("Failed to write {name}")),
+            })?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
     }
-    std::fs::write(bundle.join("cp-task.sh"), WRAPPER)?;
-    std::fs::write(bundle.join("cp-command.sh"), format!("{command}\n"))?;
     let dirty = crate::git::is_dirty(root).unwrap_or(true);
     Ok((tree, dirty))
 }

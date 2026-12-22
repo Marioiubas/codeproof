@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Writes `content` to `path`, creating its directory. A regular file is
 /// replaced as a whole, so a reader never sees half of it, and a link at
 /// `path` is replaced, not followed. Pipes and devices (`/dev/stdout`) are
-/// written to.
+/// written to, unless a link in the repository leads there.
 pub fn write_file(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
     write(path, content.as_ref()).with_context(|| format!("Failed to write {}", path.display()))
 }
@@ -23,15 +23,15 @@ fn write(path: &Path, content: &[u8]) -> Result<()> {
         _ => Path::new("."),
     };
     std::fs::create_dir_all(parent)?;
-    // Follows links: `/dev/stdout` is one.
-    let existing = std::fs::metadata(path).ok();
-    if existing.as_ref().is_some_and(|m| !m.is_file()) {
+    let is_link = is_link(path);
+    // A link outside the repository is the user's own arrangement, and
+    // `/dev/stdout` is one.
+    if is_link && !is_in_checkout(path) {
         std::fs::write(path, content)?;
         return Ok(());
     }
-    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    // A link outside the repository is the user's own arrangement.
-    if is_link && !is_in_checkout(path) {
+    let existing = std::fs::symlink_metadata(path).ok().filter(|_| !is_link);
+    if existing.as_ref().is_some_and(|m| !m.is_file()) {
         std::fs::write(path, content)?;
         return Ok(());
     }
@@ -42,20 +42,59 @@ fn write(path: &Path, content: &[u8]) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         // Of the file replaced; for a new one, what the umask leaves.
         let mode = existing
-            .filter(|_| !is_link)
+            .as_ref()
             .map_or(0o666, |m| m.permissions().mode() & 0o777);
         builder.permissions(std::fs::Permissions::from_mode(mode));
     }
     match builder.tempfile_in(parent) {
         Ok(mut tmp) => {
             tmp.write_all(content)?;
-            tmp.persist(path).map_err(|e| e.error)?;
+            #[cfg(unix)]
+            if let Some(m) = &existing {
+                use std::os::unix::fs::{MetadataExt, fchown};
+                // The umask took bits away; the owner may be another user's,
+                // when this runs as root in a container.
+                tmp.as_file().set_permissions(m.permissions())?;
+                let _ = fchown(tmp.as_file(), Some(m.uid()), Some(m.gid()));
+            }
+            // A file mounted on its own (`docker run -v r.json:/r.json`)
+            // cannot be replaced, only written.
+            if let Err(e) = tmp.persist(path) {
+                if existing.is_none() {
+                    return Err(e.error.into());
+                }
+                std::fs::write(path, content)?;
+            }
         }
         // The file may be writable although its directory is not.
-        Err(_) if !is_link && path.is_file() => std::fs::write(path, content)?,
+        Err(_) if existing.is_some() => std::fs::write(path, content)?,
         Err(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+/// Opens `path` to add to its end, creating it. In the repository, a link
+/// at `path` is refused: what is there already cannot be replaced.
+pub fn open_append(path: &Path) -> Result<std::fs::File> {
+    refuse_planted_links(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    if is_in_checkout(path) {
+        if is_link(path) {
+            anyhow::bail!(
+                "{} is a symbolic link inside the repository and is not followed; pass the real file",
+                path.display()
+            );
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+        .with_context(|| format!("Failed to open {}", path.display()))
+}
+
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// Refuses a path that a link inside the repository, or inside the current
@@ -66,8 +105,7 @@ pub fn refuse_planted_links(path: &Path) -> Result<()> {
     let mut walked = PathBuf::new();
     for part in absolute.parent().into_iter().flat_map(Path::components) {
         walked.push(part);
-        let is_link = std::fs::symlink_metadata(&walked).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link && is_in_checkout(&walked) {
+        if is_link(&walked) && is_in_checkout(&walked) {
             anyhow::bail!(
                 "{} is a symbolic link inside the repository and is not followed; pass the real directory",
                 walked.display()
@@ -90,8 +128,11 @@ fn is_in_checkout(path: &Path) -> bool {
     let below_current = std::env::current_dir()
         .and_then(|c| c.canonicalize())
         .is_ok_and(|c| c.parent().is_some() && dir.starts_with(&c));
-    below_current
-        || dir
-            .ancestors()
-            .any(|a| std::fs::symlink_metadata(a.join(".git")).is_ok())
+    below_current || in_work_tree(&dir)
+}
+
+/// Whether the directory `dir` lies in a git work tree.
+pub(crate) fn in_work_tree(dir: &Path) -> bool {
+    dir.ancestors()
+        .any(|a| std::fs::symlink_metadata(a.join(".git")).is_ok())
 }
