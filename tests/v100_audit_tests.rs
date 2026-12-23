@@ -154,7 +154,7 @@ fn coverage_cannot_name_a_file_outside_the_project() {
     let report = root.join("cov.json");
     let script = |url: &str| {
         serde_json::json!({"url": url, "functions": [{"functionName": "", "isBlockCoverage": false,
-            "ranges": [{"startOffset": 0, "endOffset": 12, "count": 1}]}]})
+            "ranges": [{"startOffset": 0, "endOffset": 34, "count": 1}]}]})
     };
     let escape = [
         "file://../secret.js".to_string(),

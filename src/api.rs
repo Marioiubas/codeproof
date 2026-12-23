@@ -28,12 +28,53 @@ use std::path::PathBuf;
 pub const API_VERSION: &str = "1";
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(from = "Envelope")]
 pub struct ApiRequest {
-    #[serde(default)]
     pub id: Value,
     pub method: String,
-    #[serde(default)]
     pub params: Value,
+}
+
+/// A request as it is written. A field that is not known is refused, as in
+/// `params`: `strict` beside them was ignored, and the gate then decided
+/// with less protection than was asked for (1.0.0-rc.6 audit).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    #[serde(default)]
+    id: Value,
+    method: String,
+    #[serde(default)]
+    params: Value,
+    /// Clients for JSON-RPC send their version with every request.
+    #[serde(default)]
+    #[allow(dead_code)]
+    jsonrpc: Option<serde::de::IgnoredAny>,
+    /// Every response carries it, so a client may send it back.
+    #[serde(default)]
+    #[allow(dead_code)]
+    api_version: Option<serde::de::IgnoredAny>,
+}
+
+impl From<Envelope> for ApiRequest {
+    fn from(e: Envelope) -> Self {
+        Self {
+            id: e.id,
+            method: e.method,
+            params: e.params,
+        }
+    }
+}
+
+/// Parses a request, or says what is wrong with it.
+pub(crate) fn parse_request(text: &[u8]) -> std::result::Result<ApiRequest, String> {
+    serde_json::from_slice(text).map_err(|e| {
+        if e.is_data() {
+            format!("invalid request: {e} (what a method takes goes into `params`)")
+        } else {
+            format!("request is not valid JSON: {e}")
+        }
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -324,16 +365,19 @@ pub fn serve<R: BufRead, W: Write>(input: R, mut output: W, cfg: &ApiConfig) -> 
         if line.trim_ascii().is_empty() {
             continue;
         }
-        let resp = match serde_json::from_slice::<ApiRequest>(&line) {
+        let resp = match parse_request(&line) {
             Ok(req) => handle(&req, cfg),
-            Err(e) => ApiResponse {
-                id: Value::Null,
+            Err(message) => ApiResponse {
+                id: serde_json::from_slice(&line)
+                    .ok()
+                    .and_then(|v: Value| v.get("id").cloned())
+                    .unwrap_or_default(),
                 api_version: API_VERSION,
                 ok: false,
                 result: None,
                 error: Some(ApiError {
                     code: "invalid_request",
-                    message: format!("request is not valid JSON: {e}"),
+                    message,
                 }),
             },
         };

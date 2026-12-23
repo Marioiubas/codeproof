@@ -19,7 +19,7 @@ inputs:
       requirements (executes the repository's test_command).
     default: scan
   base:
-    description: Git ref to diff against. Defaults to the pull request base SHA; on push events, or with "none", the whole repository is checked.
+    description: Commit to diff against, best as a full commit id. A name such as origin/main works if it can mean only one commit, and is refused if a tag or another branch has that name too. Defaults to the pull request base SHA; on push events, or with "none", the whole repository is checked.
     default: ""
   fail-on:
     description: >-

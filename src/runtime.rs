@@ -798,6 +798,8 @@ struct V8CoverageRange {
 
 #[derive(Debug, Deserialize)]
 struct V8FunctionCoverage {
+    #[serde(rename = "functionName", default)]
+    name: String,
     #[serde(default)]
     ranges: Vec<V8CoverageRange>,
 }
@@ -816,6 +818,40 @@ struct V8CoverageDocument {
     /// For each script with a source map, the map and the text that ran.
     #[serde(rename = "source-map-cache", default)]
     source_maps: BTreeMap<String, crate::source_map::Kept>,
+}
+
+/// Which text V8 counted in, where that is the file's own.
+enum Ran {
+    File,
+    /// `require` leaves the byte-order mark to V8.
+    WithMark,
+}
+
+/// Compares the length of the text that ran with that of the file (`units`).
+/// Node itself adds only a comment with the name of the script, when it takes
+/// the types out of a file. `None` if it is another text.
+fn text_that_ran(script: &V8ScriptCoverage, units: &[u16], mark: bool) -> Option<Ran> {
+    // The first function is the script as a whole; without it, nothing says
+    // how long it was.
+    let whole = script.functions.first().filter(|f| f.name.is_empty());
+    let Some(end) = whole
+        .and_then(|f| f.ranges.first())
+        .filter(|r| r.start_offset == 0)
+        .map(|r| r.end_offset)
+    else {
+        return Some(Ran::File);
+    };
+    let path = percent_decode_path(script.url.strip_prefix("file://").unwrap_or(&script.url));
+    let comment = |name: &str| "\n\n//# sourceURL=".len() + name.encode_utf16().count();
+    let added = [0, comment(&script.url), comment(file_url_path(&path))];
+    let is = |more: usize| added.iter().any(|a| units.len() + more + a == end);
+    if is(0) {
+        Some(Ran::File)
+    } else if mark && is(1) {
+        Some(Ran::WithMark)
+    } else {
+        None
+    }
 }
 
 /// Parses one or more Node.js `NODE_V8_COVERAGE` JSON documents into `RuntimeEvidenceSummary`.
@@ -861,17 +897,29 @@ pub fn parse_v8_coverage_json(
             };
 
             // V8 counts in UTF-16 units, of a text without its byte-order mark.
-            let units: Vec<u16> = source
-                .strip_prefix('\u{feff}')
-                .unwrap_or(&source)
-                .encode_utf16()
-                .collect();
-            let line_starts = compute_line_starts(&units);
+            let mark = source.strip_prefix('\u{feff}');
+            let mut units: Vec<u16> = mark.unwrap_or(&source).encode_utf16().collect();
             // A loader such as tsx gives V8 another text than the file's: the
             // offsets are of that one, and only its source map leads back.
             let kept = doc.source_maps.get(&script.url);
+            let unusable = |how: &str| {
+                anyhow::anyhow!(
+                    "{} measures {} as a loader rewrote it, {how}, so its lines cannot be told: use a tool that instruments the source itself, such as `nyc` or Vitest's `istanbul` provider (`c8` reads the same data as this)",
+                    report_path.display(),
+                    crate::term::sanitize(&rel)
+                )
+            };
             let mapped = match kept.filter(|k| !k.is_of(&units)) {
-                None => None,
+                // Not every loader leaves a map (jiti, @swc-node). Then the
+                // length of the text tells that it is not the file's.
+                None => match text_that_ran(&script, &units, mark.is_some()) {
+                    Some(Ran::File) => None,
+                    Some(Ran::WithMark) => {
+                        units.insert(0, 0xfeff);
+                        None
+                    }
+                    None => return Err(unusable("and left no source map")),
+                },
                 Some(k) => {
                     let name = rel.rsplit('/').next().unwrap_or(&rel);
                     // An empty map is of a text with nothing in it: not of
@@ -881,15 +929,12 @@ pub fn parse_v8_coverage_json(
                         ranges.clone().any(|r| r.count == 0)
                     };
                     let Some(s) = k.mapped(name).filter(|m| !m.is_empty() || !unrun()) else {
-                        anyhow::bail!(
-                            "{} measures {} as a loader rewrote it, without a usable source map, so its lines cannot be told: use a report in the lcov or Istanbul format (`c8 --reporter=lcov`)",
-                            report_path.display(),
-                            crate::term::sanitize(&rel)
-                        );
+                        return Err(unusable("without a usable source map"));
                     };
                     Some(s)
                 }
             };
+            let line_starts = compute_line_starts(&units);
             let ran = mapped.as_ref().map_or(units.len(), |m| m.len());
             let line_at = |offset: usize| match &mapped {
                 None => offset_to_line(&line_starts, offset),

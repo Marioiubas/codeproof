@@ -45,6 +45,7 @@ Secure defaults (re-audited in 0.39):
 
 - A connection must deliver its whole request within 30 seconds of connecting, however slowly it sends bytes.
 - Bodies are capped at 1 MiB and headers at 16 KiB.
+- A field beside `id`, `method` and `params` that is not known is refused (`jsonrpc` and `api_version` are allowed): `strict` belongs in `params`, and beside them it did nothing (1.0.0-rc.7). The MCP server refuses unknown arguments of a tool, and those of a wrong type, in the same way.
 - Analysis runs on the worker pool, never on the connection threads. A burst therefore cannot start unbounded work, and a slow client holds only a small reader thread.
 - Behind a load balancer, every client arrives from the balancer's address. Set `--per-ip` to at least `--max-connections` there, and enforce per-client limits at the balancer.
 
@@ -330,7 +331,7 @@ codeproof fleet report --repos repos.txt --format markdown
 | GitHub Actions | `uses: Marioiubas/codeproof@v0.39.0`. Annotates findings on the PR (`annotations: true`, the default). Also writes SARIF and a sticky comment. |
 | Any GitHub job | `codeproof scan . --format github` prints workflow commands. |
 | GitLab CI | `include` `integrations/gitlab/codeproof.gitlab-ci.yml`. It writes a Code Quality report (`--format gitlab`). |
-| Buildkite | the plugin in `integrations/buildkite`. Its settings are read under whatever name the agent derives from the plugin's reference, and an unknown setting stops the step (1.0.0-rc.4) |
+| Buildkite | the plugin in `integrations/buildkite`. Its settings are read under whatever name the agent derives from the plugin's reference, and an unknown setting stops the step (1.0.0-rc.4). `base` is a branch, a full ref or, best, a commit id. The hook asks the server which commit has exactly that name and fetches that commit; `refs/remotes/origin/X` is the server's branch `X`. A name that the server has as a branch and as a tag at different commits stops the step (1.0.0-rc.7). If only a tag has the name, it is that tag, as with `v1.2.0`: to insist on a branch, write `refs/heads/X` |
 | pre-commit | `.pre-commit-hooks.yaml`, hook `codeproof-scan` |
 | Editors | `codeproof lsp`: a language server over stdio that publishes scan findings as diagnostics on open, save and change. Edits in a burst are scanned once the editor is quiet for 200 ms (`CODEPROOF_LSP_DEBOUNCE_MS`, at most 5000); a malformed frame is answered with a JSON-RPC parse error (-32700) and the session continues |
 

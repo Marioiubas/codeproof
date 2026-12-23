@@ -292,6 +292,19 @@ pub fn tracked_files(root: &Path) -> Tracked {
     }
 }
 
+/// The symbolic links under `root` that git tracks, relative to it, those of
+/// checked-out submodules included.
+pub fn tracked_links(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut links = Vec::new();
+    let git = hardened_git(root);
+    list_entries(root, git, Path::new(""), 0, &mut |mode, path| {
+        if mode == b"120000" {
+            links.push(path);
+        }
+    })?;
+    Ok(links)
+}
+
 /// The files under `root` git neither tracks nor ignores. Empty when git
 /// cannot say, or outside a repository.
 pub fn unignored_files(root: &Path) -> Vec<PathBuf> {
@@ -343,10 +356,21 @@ pub fn holds_only_ignored(parent: &Path, name: &OsStr) -> Option<bool> {
 
 fn list_tracked(
     dir: &Path,
-    mut git: Command,
+    git: Command,
     prefix: &Path,
     depth: usize,
     files: &mut Vec<PathBuf>,
+) -> Result<()> {
+    list_entries(dir, git, prefix, depth, &mut |_, path| files.push(path))
+}
+
+/// Calls `each` with the mode and the path of every file that git tracks.
+fn list_entries(
+    dir: &Path,
+    mut git: Command,
+    prefix: &Path,
+    depth: usize,
+    each: &mut dyn FnMut(&[u8], PathBuf),
 ) -> Result<()> {
     let out = git
         .args(["ls-files", "-s", "-z", "--cached"])
@@ -364,8 +388,9 @@ fn list_tracked(
         let rel = exact_os_string(&entry[tab + 1..])
             .map(PathBuf::from)
             .context("a tracked file has a name this platform cannot hold")?;
-        if !entry.starts_with(b"160000") {
-            files.push(prefix.join(rel));
+        let mode = entry.split(|b| *b == b' ').next().unwrap_or_default();
+        if mode != b"160000" {
+            each(mode, prefix.join(rel));
             continue;
         }
         let sub = dir.join(&rel);
@@ -377,7 +402,7 @@ fn list_tracked(
             anyhow::bail!("the submodule {} could not be read", at.display());
         }
         let git = hardened_git_in_submodule(&sub);
-        list_tracked(&sub, git, &at, depth + 1, files)
+        list_entries(&sub, git, &at, depth + 1, each)
             .with_context(|| format!("in the submodule {}", at.display()))?;
     }
     Ok(())
@@ -582,7 +607,9 @@ pub fn top_and_prefix(root: &Path) -> Option<(PathBuf, String)> {
 /// Resolves a user- or agent-supplied ref to a full commit id.
 ///
 /// Refuses anything git could read as an option, so a value such as
-/// `--output=/path` can never reach `git diff` as a flag.
+/// `--output=/path` can never reach `git diff` as a flag, and a name that can
+/// mean refs at different commits, or that a tag or branch only borrows (a
+/// tag called `origin/main`): see `src/revision.rs`.
 pub fn resolve_commit(root: &Path, reference: &str) -> Result<String> {
     let reference = reference.trim();
     if reference.is_empty()
@@ -595,19 +622,7 @@ pub fn resolve_commit(root: &Path, reference: &str) -> Result<String> {
             "Invalid git ref {reference:?}: refs must not be empty, contain whitespace, or start with '-'"
         );
     }
-    let output = hardened_git(root)
-        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-        .arg(format!("{reference}^{{commit}}"))
-        .output()
-        .with_context(|| format!("Failed to invoke `git rev-parse {reference}`"))?;
-    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() || id.is_empty() {
-        anyhow::bail!("Git ref {reference:?} does not name a commit in this repository");
-    }
-    if !id.chars().all(|c| c.is_ascii_hexdigit()) {
-        anyhow::bail!("Unexpected output resolving git ref {reference:?}");
-    }
-    Ok(id)
+    crate::revision::resolve(root, reference)
 }
 
 /// What a change is compared with: the commit that `reference` names, or,

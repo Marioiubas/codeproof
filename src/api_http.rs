@@ -885,15 +885,9 @@ fn analysis_request(req: &Request, cfg: &HttpConfig) -> std::result::Result<ApiR
             "Content-Type must be application/json",
         ));
     }
-    let mut parsed: ApiRequest = match serde_json::from_slice(&req.body) {
+    let mut parsed = match api::parse_request(&req.body) {
         Ok(r) => r,
-        Err(e) => {
-            return Err(Reply::error(
-                400,
-                "invalid_request",
-                &format!("request is not valid JSON: {e}"),
-            ));
-        }
+        Err(message) => return Err(Reply::error(400, "invalid_request", &message)),
     };
     if let Some(root) = &cfg.root
         && let Err(e) = confine(&mut parsed.params, root)

@@ -647,15 +647,30 @@ fn run_baseline_tests(
     // Isolated and brokered modes run on a copy of the tree: results files are read
     // from the copy, as that is where the run wrote them.
     let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
+    // Whether the console says that a test ran, whatever the results files do.
+    let on_console = crate::zero_tests::said(Some(root), &exec.stdout, &exec.stderr).some_ran();
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
         crate::results_import::import_new(results_root, &config.project.results, started, &there);
-    // A results file knows better than what the console says of the run.
-    if let Some(o) = &imported.observed
-        && !(o.passed.is_empty() && o.failed.is_empty())
-    {
-        summary.zero_tests_detected = false;
+    // A results file knows better than what the console says of the run. And
+    // files without one test that ran say that none did, unless the console
+    // knows of others (1.0.0-rc.6 audit: they passed without a requirement).
+    let names_one = |o: &crate::model::ObservedTests| {
+        // Those with a file of their own are not among the names.
+        let placed = o.located.iter().any(|r| r.outcome != "ignored");
+        placed || !(o.passed.is_empty() && o.failed.is_empty())
+    };
+    if let Some(o) = &imported.observed {
+        if names_one(o) {
+            summary.zero_tests_detected = false;
+        } else if o.complete
+            && summary.passed
+            && !on_console
+            && !summary.observed_tests.as_ref().is_some_and(names_one)
+        {
+            summary.zero_tests_detected = true;
+        }
     }
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
