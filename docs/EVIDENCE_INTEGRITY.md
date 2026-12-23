@@ -26,6 +26,8 @@ An acceptance report (`schema_version` 1.1; 1.0 before 1.0.0-rc.6) carries no in
 - `seal.digest`: SHA-256 of the report serialised with `seal` removed;
 - `seal.signature` (optional): Ed25519 over the digest.
 
+`seal` may add a signature to a report that is sealed, or sign it anew. It refuses one whose seal does not hold (1.0.0-rc.7): a new seal would hide that the report was changed. Remove `seal` from the file to seal it on purpose.
+
 ### Fields the format does not define (1.0.0-rc.4)
 
 A digest is computed from the fields this release knows. A field added by hand (`"approved_by": "CISO"`) was dropped on reading, so digest and signature still held, although a person or another tool reading the file saw it. Such a file is now refused, by the path of the field:
@@ -47,6 +49,8 @@ Every report the gate loads gets one integrity grade, recorded in the decision's
 | `broken` | The seal does not match the content: the report was edited after it was sealed. Also stale evidence (below): its note starts with `stale:`. | Every passing or informational check becomes inconclusive with an `integrity:` reason. Failing checks stay failing. |
 
 A policy with `require_signed_evidence = true` (in `[policy]`) blocks unless every report is `signed`. Pass the CI key's public half with `gate --evidence-key ci.pub.pem` (or `evidence_key` in the API's `gate` params). The key is what a signature is checked against; it does not by itself make signatures mandatory: a report signed by another key, or not signed, is graded `sealed`, and only `require_signed_evidence` or strict acceptance (below) turns that into a block.
+
+When the gate has checked a signature, the decision records the key that the report names (`key_id`) and whether the signature is one of that key (`key_verified`, 1.0.0-rc.7). A name alone proves nothing, so `check-decision --keyring`, `--revoked` and `--log` refuse a decision with evidence whose named key did not verify.
 
 ### Strict acceptance (1.0.0-rc.3)
 
@@ -170,7 +174,7 @@ The API has no base to read from: it refuses a touched `evidence_key` or `approv
 `codeproof remediation` additionally requires that the fresh decision:
 
 - was made under the same policy bytes and the same organisation and team layers: every entry of `policy.layers` (name, digest, serial, signing key) must match the original's. A fresh decision that drops, adds or changes a base layer fails `same_policy`;
-- checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`, `strict`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it;
+- checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`, `strict`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it. Both must have compared the change with the same commit (`protection.changed_paths_base`, 1.0.0-rc.7): after `--diff main` for the change and `--diff HEAD` for the fix, the fix may hold a protected change that nobody saw, and the result is inconclusive. A branch such as `origin/main` that has moved on in the meantime is fine. Decisions from before 1.0.0-rc.7 do not record the commit; there the names after `--diff` must be the same;
 - judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix;
 - left no evidence out (1.0.0-rc.2): it judged at least as many different reports as the original, and every check that did not pass there was judged again, as often as before. A finding or resource that is simply gone counts as fixed only when the same kind of check ran again;
 - judged each report again when several share a subject and a check id (1.0.0-rc.6). The paths of their files have to show it: each fresh file has a word that only one of the original files had, alone or with a number added (`staging.json` and `prod.json`, then `staging2.json` and `prod2.json`). A word that all fresh files have, such as their directory, does not count. Otherwise the result is inconclusive. Better, give each its own subject name.
@@ -185,7 +189,11 @@ The API has no base to read from: it refuses a touched `evidence_key` or `approv
 
 `[protect] paths` are normalised when the policy loads: a leading `./` or `/` is dropped, and a pattern that ends in `/` or has no glob metacharacter also covers everything under it (`golden`, `golden/`, `./golden/**` and `/golden/**` all protect `golden/data.jsonl`; `golden.lock` still protects that file).
 
-A changed path that differs from a protected one only in the case of ASCII letters is protected too (1.0.0-rc.6): on Windows and macOS `Golden/data.jsonl` is written over `golden/data.jsonl`.
+A changed path that differs from a protected one only in upper and lower case is protected too (ASCII letters since 1.0.0-rc.6, any since 1.0.0-rc.7): on Windows and macOS `Golden/data.jsonl` is written over `golden/data.jsonl`. So is one that differs only in how an accented letter is written, as one character or as a letter with an accent after it (1.0.0-rc.7): macOS takes the two for one name. Which letter the two parts make is not worked out: another accented letter in the same place counts as the same, so at worst a path too many is protected.
+
+Since 1.0.0-rc.7 a pattern with brackets or braces is read both ways, as a glob and as the name it spells: `app/[id]/route.ts` protects the file of that name and, as before, `app/i/route.ts`. To mean the brackets only, write `app/[[]id[]]/route.ts`. The gate warns when a protected path matches no file of the repository and none of the change, as a misspelt one does.
+
+The list of `gate --changed-files` and the API's `changed_paths` and `changed_submodules` are read alike: one path per entry, from the top of the repository, as git prints it, quoted or not. An absolute path, one with `..` and a line of `git status` are refused.
 
 ## Compare
 
