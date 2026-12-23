@@ -326,13 +326,87 @@ fn a_changed_submodule_is_part_of_the_change() {
     let (got, notes) = scan("HEAD~1");
     assert!(!caused(&got) && !old(&got), "unrelated: {got:?}: {notes}");
 
-    // Without its history nothing is said to be old.
+    // Not checked out, it has files on neither side.
     std::fs::rename(main.join("test/shared"), repo.0.path().join("gone")).unwrap();
     let (got, notes) = scan("HEAD~1");
     assert!(
-        old(&got) && notes.contains("could not be read") && !notes.contains("were there before"),
+        got.is_empty() && notes.contains("not checked out"),
         "gone: {got:?}: {notes}"
     );
+}
+
+// A pull request that moved a submodule failed on every old finding in a clone
+// without submodules, and so did one that removed it.
+// @req(CP-74)
+#[test]
+fn a_submodule_that_cannot_be_compared_blames_only_what_uses_it() {
+    let test =
+        |name: &str, line: &str| format!("{line}\ntest('{name}', () => {{\n  log(1);\n}});\n");
+    let repo = Repo::with(&[
+        ("theme/style.js", "exports.a = 1;\n"),
+        ("main/src/pay.js", "exports.pay = (c) => c;\n"),
+        (
+            "main/test/legacy.test.js",
+            &test("legacy", "// Our theme: paying."),
+        ),
+        (
+            "main/test/uses.test.js",
+            &test("uses", "const { a } = require('../lib/theme/style');"),
+        ),
+    ]);
+    repo.git("theme", &["init", "-q"]);
+    repo.commit("theme");
+    repo.git("main", &["init", "-q"]);
+    let add = ["submodule", "--quiet", "add", "../theme", "lib/theme"];
+    repo.git("main", &add);
+    repo.commit("main");
+    repo.write("main/lib/theme/style.js", "exports.a = 2;\n");
+    repo.commit("main/lib/theme");
+    repo.commit("main");
+    let main = repo.0.path().join("main");
+    let scan = || {
+        let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["scan", ".", "--format", "json", "--no-cache", "--diff"])
+            .arg("HEAD~1")
+            .current_dir(&main)
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let notes = String::from_utf8_lossy(&o.stderr).into_owned();
+        (o.status.success(), found(&report), notes)
+    };
+
+    let (passed, got, notes) = scan();
+    assert!(passed && got.is_empty(), "control: {got:?}: {notes}");
+    assert!(!notes.contains("submodule"), "control: {notes}");
+
+    // A clone without submodules: an empty directory.
+    let theme = main.join("lib/theme");
+    std::fs::rename(&theme, repo.0.path().join("away")).unwrap();
+    std::fs::create_dir(&theme).unwrap();
+    let (passed, got, notes) = scan();
+    assert!(
+        passed && got.is_empty(),
+        "not checked out: {got:?}: {notes}"
+    );
+    assert!(notes.contains("lib/theme, which is not"), "{notes}");
+
+    // Checked out without the commit it was at before.
+    repo.write("main/lib/theme/style.js", "exports.a = 2;\n");
+    repo.git("main/lib/theme", &["init", "-q"]);
+    repo.commit("main/lib/theme");
+    let (_, got, notes) = scan();
+    assert_eq!(got, ["assertionless_test:uses"], "shallow: {notes}");
+    assert!(notes.contains("could not be read"), "{notes}");
+
+    // Removed by the change.
+    std::fs::remove_dir_all(&theme).unwrap();
+    repo.git("main", &["rm", "-q", "--cached", "lib/theme"]);
+    std::fs::remove_file(main.join(".gitmodules")).unwrap();
+    repo.git("main", &["add", "-A"]);
+    repo.commit("main");
+    let (_, got, notes) = scan();
+    assert_eq!(got, ["assertionless_test:uses"], "removed: {notes}");
 }
 
 // The findings of an untracked repository inside the project were said to
