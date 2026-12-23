@@ -316,12 +316,14 @@ pub fn protect_readings(pattern: &str) -> Result<Vec<String>> {
     };
     let mut out = Vec::new();
     let literal = crate::matcher::literal_brackets(pattern);
-    match Glob::new(pattern) {
-        Ok(_) => out.push(pattern.to_string()),
-        Err(_) if literal.is_some() && paired('[', ']') && paired('{', '}') => {}
-        Err(e) => {
-            return Err(e).with_context(|| format!("invalid [protect] path pattern `{pattern}`"));
-        }
+    // No glob, but a name whose brackets come in pairs: only its literal
+    // reading below stands for it.
+    let is_name = literal.is_some() && paired('[', ']') && paired('{', '}');
+    let glob = Glob::new(pattern);
+    if glob.is_ok() {
+        out.push(pattern.to_string());
+    } else if !is_name {
+        glob.with_context(|| format!("invalid [protect] path pattern `{pattern}`"))?;
     }
     if let Some(literal) = literal {
         if !pattern.contains(['*', '?']) {
