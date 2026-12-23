@@ -739,9 +739,6 @@ fn verdict_exit_code(verdict: Verdict) -> ExitCode {
     }
 }
 
-/// Sets how repositories are analysed for this process: `jobs` workers
-/// (0 = one per core) and the per-file cache in the user's cache directory,
-/// unless `no_cache` or `CODEPROOF_NO_CACHE` is set.
 /// Says which commit a name stands for, so a comparison with the wrong one
 /// can be seen. What cannot be resolved is an error where it is used.
 fn note_base(root: &Path, base: &str) {
@@ -752,6 +749,9 @@ fn note_base(root: &Path, base: &str) {
     }
 }
 
+/// Sets how repositories are analysed for this process: `jobs` workers
+/// (0 = one per core) and the per-file cache in the user's cache directory,
+/// unless `no_cache` or `CODEPROOF_NO_CACHE` is set.
 fn set_analysis_options(jobs: usize, no_cache: bool) {
     let disabled =
         no_cache || std::env::var_os("CODEPROOF_NO_CACHE").is_some_and(|v| !v.is_empty());

@@ -50,6 +50,10 @@ struct Envelope {
     #[serde(default)]
     #[allow(dead_code)]
     jsonrpc: Option<serde::de::IgnoredAny>,
+    /// Every response carries it, so a client may send it back.
+    #[serde(default)]
+    #[allow(dead_code)]
+    api_version: Option<serde::de::IgnoredAny>,
 }
 
 impl From<Envelope> for ApiRequest {

@@ -99,9 +99,12 @@ pub(crate) fn resolve(root: &Path, reference: &str) -> Result<String> {
         Some(found) => ask(root, &format!("{}{suffix}", found.object))?.with_context(missing),
         // Not a ref: an abbreviated id, `v1.2-3-gabc1234`, or one of the
         // names that git itself keeps, such as `FETCH_HEAD`.
-        None if abbreviated(name).is_some()
-            || name.ends_with("_HEAD")
-            || name.ends_with("/HEAD") && name.contains("worktree") =>
+        // Never a full name: git would take a tag `refs/tags/refs/heads/X_HEAD`
+        // for the branch `refs/heads/X_HEAD` that is not there.
+        None if !name.starts_with("refs/")
+            && (abbreviated(name).is_some()
+                || name.ends_with("_HEAD")
+                || name.ends_with("/HEAD") && name.contains("worktree")) =>
         {
             direct()
         }
