@@ -13,6 +13,8 @@ CodeProof separates **what evidence was collected** from **whether policy gates 
 | `NotTested` | No tests matched the requirement, or runtime test execution did not run (`--skip-tests` or missing `test_command`). |
 | `NotApplicable` | Configured requirement does not apply to the target policy. |
 
+**When 0 tests ran** (1.0.0-rc.6): when the runners say so, and nothing in the output says that some test ran. Known are Cargo and nextest, Go, pytest and unittest, Node's own runner, Mocha, Jest, Vitest, Deno, Bun and Playwright, Maven and Gradle, Minitest, test-unit and RSpec, PHPUnit, .NET, CTest and GoogleTest, XCTest and Swift Testing, and ScalaTest. A run in which every test was skipped counts as none. Only an explicit zero counts: many set-ups print no numbers (`mvn -q`, a silent reporter, a wrapper script), and then the exit code is the only evidence, which the report says with `traced`. A results file (`[project] results`) that lists a test that ran is believed over the console.
+
 ## 2. Three-State Policy Verdict (`Verdict`) & Exit Codes
 
 - `PASS` (**exit `0`**): `threshold_failures` is empty AND `inconclusive_gates` is empty.

@@ -11,7 +11,10 @@
 # The scan job has no `rules`, so by GitLab's default it runs in branch
 # pipelines, where it scans everything. To compare with the target branch, run
 # it in merge request pipelines: give `codeproof-scan` a rule in your own file
-# (`if: $CI_PIPELINE_SOURCE == "merge_request_event"`).
+# (`if: $CI_PIPELINE_SOURCE == "merge_request_event"`). It then compares with
+# the merge base that GitLab chose. Of branches that merged each other there
+# can be several, and one of them can hide what the merge request brings
+# back: rebase such a branch first.
 
 variables:
   CODEPROOF_VERSION: "v0.39.0"

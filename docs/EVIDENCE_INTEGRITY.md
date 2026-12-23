@@ -15,6 +15,8 @@ A digest shows that bytes did not change after it was taken. A signature shows *
 | `manifest.dependency_digest` | Fourteen manifest and lock file names at the root. | Nested workspaces, `.cargo/config.toml`, tool configs. |
 | `manifest.input_tree_digest` | Every file under the root that git tracks or does not ignore, whatever its name (names that are not UTF-8 since 1.0.0-rc.4), taken before the tests run. `.git/` and `.codeproof/` are skipped, and so are directories of the default excludes (`target/`, `build/`, `node_modules/`, …) except for the files git tracks there. | Ignored files, files outside the root, the network, the environment, permissions (a changed executable bit is not seen). |
 
+Of a symbolic link, `input_tree_digest` covers where it points, not what is there: a target outside the root can change without a mismatch.
+
 `check-proof` compares each digest with the live tree and labels them by coverage. "Source Tree Fresh" covers scanned source only; "Input Tree Fresh" covers everything else the tests could read, and a mismatch there makes `check-proof` exit 1.
 
 ## Acceptance reports

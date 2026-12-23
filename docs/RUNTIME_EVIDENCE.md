@@ -5,7 +5,7 @@
 ## Automated Collection (`--collect-coverage`)
 
 1. **Configured `[project].coverage_command`**: Executes the configured coverage generator under `ExecutionPolicy` and loads `[project].coverage_path` (or auto-discovers `coverage/lcov.info`, `coverage/coverage-final.json`, `lcov.info`, `coverage/`).
-   Only a report that the command wrote is used (1.0.0-rc.5). Those that were there before, committed or left by the test run, are set aside while it runs, and put back if it writes none or is interrupted. So the command must write its report itself: one that only converts the report of the test run does not find it, and the error says so.
+   Only a report that the command wrote is used (1.0.0-rc.5). Those that were there before, committed or left by the test run, are set aside while it runs, and put back if it writes none or is interrupted. They stay on disk as `.<name>.codeproof-aside`, so that the next run can put back what a killed one left (1.0.0-rc.6). Two such runs in one directory would mix their reports: the second ends with an error. So the command must write its report itself: one that only converts the report of the test run does not find it, and the error says so.
 2. **Native Node.js Per-Test `NODE_V8_COVERAGE` Collection**: When `[project].coverage_command` is omitted on a Node.js JS/TS project, CodeProof runs each active test individually with `node --test --test-name-pattern=^<test>$ <file>` and an isolated temporary `NODE_V8_COVERAGE` directory:
    - Emits genuine `CoverageAttribution::PerTest` (`runtime_per_test`) edges per `(requirement, test, target_file)` in `ExecutionGraph`.
    - Unions all raw V8 JSON spans through `parse_v8_coverage_json` for exact aggregate line and branch coverage (`source_format = "node_v8_per_test"`).
@@ -23,6 +23,8 @@ What a report counts for (1.0.0-rc.5):
 - **Files inside the project only.** An absolute path outside the verified directory is ignored, so a report of a whole monorepo can be used for one package. A relative path is taken to be relative to the project: do not concatenate the reports of several packages.
 - **Lines that exist.** A line beyond the end of its file that a report calls executed counts for nothing, with a warning: the report is about another version of the file. One it calls missed still counts as missed.
 - **V8 offsets** count UTF-16 units, as V8 does, so text outside ASCII moves nothing.
+- **A file that a loader rewrote** (1.0.0-rc.6): `tsx` and Node's `--experimental-transform-types` give V8 another text than the file's, and V8 counts in that one. Node keeps the lengths of its lines and its source map beside the coverage. Where the text differs, the counts are mapped back through the map, and without a usable map the report is an error. A loader that leaves no trace in the coverage at all cannot be noticed: use a report in the LCOV or Istanbul format there.
+- **A directory without a coverage document** (`coverage/` with an HTML report, say) is an error that asks for `coverage_path` (1.0.0-rc.6), not a measurement of 0 lines.
 
 ## Diff Invalidation Rule (`CP014`)
 

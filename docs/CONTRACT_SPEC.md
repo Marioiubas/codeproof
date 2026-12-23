@@ -49,7 +49,7 @@ active = 1
 ## Safety & Execution Guardrails
 
 1. **Opt-In Execution**: Contracts never run unless `--run-contracts` (CLI) or `run_contracts = true` (MCP) is explicitly passed. Otherwise configured contracts record `ContractOutcome::Skipped`.
-2. **Execution Policy Enforcement**: `ExecutionMode::StaticOnly` and `--read-only` MCP servers reject or skip contract execution.
-3. **HTTP Loopback Default**: `HttpContractAdapter` rejects non-loopback hosts (`127.0.0.1`, `localhost`, `::1`) **before DNS resolution or socket connection** unless `--allow-remote-contracts` is passed; reads are bounded to 1 MiB.
+2. **Execution Policy Enforcement**: `ExecutionMode::StaticOnly` and `--read-only` MCP servers reject or skip contract execution. HTTP and SQLite contracts run on the host, so `ExecutionMode::Isolated` skips them, and so does `ExecutionMode::Brokered` since 1.0.0-rc.6: before, they ran on the host past the broker. A skipped contract is no pass.
+3. **HTTP Loopback Default**: `HttpContractAdapter` rejects non-loopback hosts (`127.0.0.1`, `localhost`, `::1`) **before DNS resolution or socket connection** unless `--allow-remote-contracts` is passed; reads are bounded to 1 MiB. The answer ends where its headers say (`Content-Length`, the last chunk), and interim answers (`100`, `103`) are passed over (1.0.0-rc.6).
 4. **SQLite Workspace Confinement & Read-Only Mode**: `SqliteContractAdapter` canonicalizes `db_path`, refuses paths escaping the repository root, invokes `sqlite3 -readonly -json` directly without a shell, clears host env secrets, and enforces timeouts.
 5. **Policy Interaction**: Failing or errored contracts fail their linked requirement (`EvidenceStatus::Failed`) and fail the overall run (`Verdict::Fail`).

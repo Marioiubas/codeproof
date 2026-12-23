@@ -106,7 +106,13 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   (`git diff --name-only --no-renames` plus untracked files) and closes the
   set of affected members over dependents. Source files outside every
   member (with `--affected`, changed ones and the root config) make a
-  passing workspace INCONCLUSIVE.
+  passing workspace INCONCLUSIVE. Any other changed file outside the
+  members, such as shared data, a lock file or a runner's settings, also
+  one elsewhere in the repository, may be read by each of them: then all
+  are verified (1.0.0-rc.6). Documentation (`*.md`, `*.rst`, `*.adoc`,
+  `LICENSE` and the like) is left out of that. A test command, thresholds,
+  requirements, contracts or framework packs beside `[workspace]` would
+  apply to nothing and are an error.
 
 ## Symbol index (`index`)
 

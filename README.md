@@ -254,7 +254,7 @@ members = ["services/api", "libs/core"]
 "services/api" = ["libs/core"]
 ```
 
-`codeproof verify` at the root verifies every member and fails when any member fails; source files outside every member make it INCONCLUSIVE, since nothing verified them. `codeproof verify --affected origin/main` verifies only the members with a changed, added, deleted or untracked file, plus every member that depends on one of them.
+`codeproof verify` at the root verifies every member and fails when any member fails; source files outside every member make it INCONCLUSIVE, since nothing verified them. `codeproof verify --affected origin/main` verifies only the members with a changed, added, deleted or untracked file, plus every member that depends on one of them. A changed file that no member owns and that is not source or documentation (shared data, a lock file, `pytest.ini`) may be read by any of them, so all are verified. The root has no rules of its own: `test_command`, `[thresholds]`, `[[requirements]]` and the like beside `[workspace]` are an error; put them in the members.
 
 ### Exit codes
 
@@ -272,6 +272,8 @@ Treat `3` as a failure in CI unless you deliberately accept partial evidence. Ev
 Since v0.7.2 a requirement is only **Verified** when each mapped test was observed running and passing in the test runner's output, not just when the suite exited 0. CodeProof reads per-test lines from `cargo test` (libtest), `pytest -v` / `pytest -rA`, `go test -v`, and TAP (`node --test --test-reporter=tap`), and results files (JUnit XML, TRX, CTRF, RSpec JSON). A mapped test that never ran (for example a Rust file without its `mod` line) makes the requirement **NotTested**. When the runner names no test at all (plain `pytest`, Jest/Vitest default reporters), a requirement can still be Verified by a suite that passed, but only at the level `traced` (below), and the report says so; use a verbose reporter or a results file to reach `tested`.
 
 A results file counts only if it is whole and agrees with itself. From one that is cut short, or that counts failures it does not list, only the failures it does list are read.
+
+A result counts for the test that it names, never by counting (1.0.0-rc.6). When several tests have the same name, and the output does not say which of them ran, none is credited: two passes can be one test that ran twice. Name the file or class in the results (`file` or `classname` in JUnit XML), or give the tests different names. A test that passed although all its subtests were skipped is not credited either, unless it asserts something itself. Test output is written by the tests: one that prints a line in the form of its runner's results, with `pytest -s` say, can claim a pass for another. Results files are harder to forge by accident; review test changes for it.
 
 ### Evidence levels
 
