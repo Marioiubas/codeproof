@@ -53,6 +53,52 @@ impl Dir {
         (code, serde_json::from_str(&text).unwrap())
     }
 
+    fn git(&self, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(self.path("repo"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// Commits everything in `repo`, and the id of that commit.
+    fn commit(&self) -> String {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", "c"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// A fresh key pair: the public key's text and its id.
+    fn key(&self, name: &str) -> (String, String) {
+        self.ok(&["keygen", "--out-dir", name]);
+        let text = std::fs::read_to_string(self.path(&public(name))).unwrap();
+        self.write("empty.txt", "x").ok(&[
+            "attest",
+            "sign",
+            "--purpose",
+            "x",
+            "--key",
+            &private(name),
+            "empty.txt",
+        ]);
+        let signed = std::fs::read_to_string(self.path("empty.txt.att.json")).unwrap();
+        let signed: Value = serde_json::from_str(&signed).unwrap();
+        (text, signed["key_id"].as_str().unwrap().to_string())
+    }
+
+    /// Writes and seals a passing report with the key of `signer`.
+    fn sealed(&self, to: &str, signer: &str) {
+        let c = json!({"id": "m.a", "title": "t", "kind": "observed", "verdict": "pass"});
+        let r = json!({"schema_version": "1.0", "tool_version": "x", "generated_at": "2026-12-22T00:00:00Z",
+            "subject": {"kind": "model", "name": "m"}, "verdict": "pass", "checks": [c]});
+        self.write(to, r.to_string());
+        self.ok(&["seal", to, "--sign-key", &private(signer)]);
+    }
+
     /// Imports `log` as the output of a verifier.
     fn formal(&self, tool: &str, log: &str) -> Value {
         self.write("log.txt", log);
@@ -68,6 +114,14 @@ impl Dir {
         let args = ["eval", "agent", "--contracts", "c.toml", "--traces"];
         self.report(&[&args[..], &["t.jsonl"]].concat()).1
     }
+}
+
+fn private(name: &str) -> String {
+    format!("{name}/codeproof-ed25519.pem")
+}
+
+fn public(name: &str) -> String {
+    format!("{name}/codeproof-ed25519.pub.pem")
 }
 
 /// A Terraform plan that creates one resource, and the verdict of its check.
@@ -1639,5 +1693,1215 @@ fn no_answer_of_a_solver_is_hidden_behind_an_expression() {
             .map(|c| c["verdict"].as_str().unwrap())
             .collect();
         assert_eq!(got, want, "{case}: {r}");
+    }
+}
+
+// ----------------------------------------------- what the gate rests on
+
+/// A key, a list or a log kept in the repository was read as the change
+/// under review left it: with an approver key of its own a change approved
+/// itself, although `[protect]` covered the key, too.
+// @req(CP-74)
+#[test]
+fn a_change_does_not_choose_the_keys_it_is_judged_with() {
+    // What the change does, the arguments, and the outcome: 0 accepted,
+    // 1 blocked, 2 refused. `base`: with --diff, else with a list of files.
+    type Change<'a> = &'a dyn Fn(&Dir);
+    let d = Dir::new();
+    std::fs::create_dir_all(d.path("repo")).unwrap();
+    d.git(&["init", "-q"]);
+    let (ci, ci_id) = d.key("ci");
+    let (boss, _) = d.key("boss");
+    let (other, other_id) = d.key("other");
+    let ring = |until: &str| {
+        format!(
+            "[[key]]\npublic_key = \"ci.pem\"\nroles = [\"evidence\"]\nnot_after = \"{until}\"\n"
+        )
+    };
+    d.write("ids.txt", format!("{ci_id}\n{other_id}\n"))
+        .write("other.pem", &other)
+        .write("wide.toml", ring("2090-01-01T00:00:00Z"))
+        .write("repo/keys/ci.pem", &ci)
+        .write("repo/keys/boss.pem", &boss)
+        .write("repo/keys/none.txt", "# nobody\n")
+        .write("repo/keys/revoked.txt", format!("{ci_id}\n"))
+        .write("repo/keys/ring.toml", ring("2090-01-01T00:00:00Z"))
+        .write("repo/keys/expired.toml", ring("2020-01-01T00:00:00Z"))
+        .write("repo/golden/g.txt", "good\n")
+        .write(
+            "rev.json",
+            json!({"revoked_key_ids": [ci_id], "reason": "leak"}).to_string(),
+        )
+        .write(
+            "rev2.json",
+            json!({"revoked_key_ids": [other_id], "reason": "leak"}).to_string(),
+        );
+    d.ok(&[
+        "audit",
+        "append",
+        "repo/keys/log.jsonl",
+        "--kind",
+        "revocation",
+        "rev.json",
+    ]);
+    d.ok(&[
+        "audit",
+        "append",
+        "repo/keys/fine.jsonl",
+        "--kind",
+        "revocation",
+        "rev2.json",
+    ]);
+    d.commit();
+    d.git(&["tag", "base"]);
+    let run = |change: Change, signer: &str, args: &[&str], base: bool| -> (i32, String) {
+        // An approval covers the key that is protected, too.
+        let protect = if args.contains(&"--approval") {
+            "\"golden/**\", \"keys/**\""
+        } else {
+            ""
+        };
+        let policy = format!(
+            "[policy]\nname = \"p\"\n[protect]\npaths = [{protect}]\n[[rules]]\nid = \"r\"\nchecks = \"m.*\"\n"
+        );
+        let digest = format!(
+            "sha256:{}",
+            codeproof::accept::evidence::sha256_hex(policy.as_bytes())
+        );
+        d.write("p.toml", policy);
+        d.git(&["checkout", "-qf", "--detach", "base"]);
+        d.git(&["clean", "-fdq"]);
+        change(&d);
+        d.commit();
+        d.sealed("e.json", signer);
+        let changed = d.git(&["diff", "--name-only", "--no-renames", "base"]);
+        d.write("changed.txt", changed);
+        let how = if base {
+            ["--diff", "base"]
+        } else {
+            ["--changed-files", "changed.txt"]
+        };
+        let mut all = vec![
+            "gate", "--policy", "p.toml", "--report", "e.json", "--repo", "repo", "--strict",
+        ];
+        all.extend(["--policy-digest", &digest]);
+        all.extend(how);
+        all.extend(args);
+        if args.contains(&"--approval") {
+            d.ok(&[
+                "approve",
+                "--policy",
+                "p.toml",
+                "--diff",
+                "base",
+                "--repo",
+                "repo",
+                "--approved-by",
+                "boss",
+                "--sign-key",
+                &private(signer_of(args)),
+                "--output",
+                "ap.json",
+            ]);
+        }
+        let all: Vec<&str> = all.into_iter().filter(|a| !a.starts_with("by:")).collect();
+        d.run(&all)
+    };
+    fn signer_of<'a>(args: &[&'a str]) -> &'a str {
+        args.iter().find_map(|a| a.strip_prefix("by:")).unwrap()
+    }
+    let copy = |d: &Dir, from: &str, to: &str| {
+        std::fs::copy(d.path(from), d.path(to)).unwrap();
+    };
+    let code: Change = &|d| {
+        d.write("repo/a.txt", "x\n");
+    };
+    let golden: Change = &|d| {
+        d.write("repo/golden/g.txt", "other\n");
+    };
+    let swap_boss: Change = &|d| {
+        d.write("repo/golden/g.txt", "other\n");
+        copy(d, "other.pem", "repo/keys/boss.pem");
+    };
+    let new_key: Change = &|d| copy(d, "other.pem", "repo/keys/new.pem");
+    let ci_key = ["--evidence-key", "repo/keys/ci.pem"];
+    let outside = ["--evidence-key", "ci/codeproof-ed25519.pub.pem"];
+    let by = |key: &'static str, who: &'static str| {
+        [
+            &outside[..],
+            &["--approver-key", key, "--approval", "ap.json", who],
+        ]
+        .concat()
+    };
+    let with = |more: &[&'static str]| [&outside[..], more].concat();
+    let boss = "repo/keys/boss.pem";
+    // (what, the change, who signed the report, arguments, with --diff, with a list)
+    for (case, change, signer, args, diff, list) in [
+        (
+            "an approval by the key",
+            golden,
+            "ci",
+            by(boss, "by:boss"),
+            0,
+            0,
+        ),
+        ("by another", golden, "ci", by(boss, "by:other"), 1, 1),
+        (
+            "by another that the change put there",
+            swap_boss,
+            "ci",
+            by(boss, "by:other"),
+            1,
+            2,
+        ),
+        (
+            "by the old key, of a new one",
+            swap_boss,
+            "ci",
+            by(boss, "by:boss"),
+            0,
+            2,
+        ),
+        (
+            "by a key kept outside, of the new one",
+            swap_boss,
+            "ci",
+            by("boss/codeproof-ed25519.pub.pem", "by:boss"),
+            0,
+            0,
+        ),
+        (
+            "by a key that the change brings in",
+            new_key,
+            "ci",
+            by("repo/keys/new.pem", "by:other"),
+            2,
+            2,
+        ),
+        (
+            "a report signed with the key",
+            code,
+            "ci",
+            ci_key.to_vec(),
+            0,
+            0,
+        ),
+        ("with another", code, "other", ci_key.to_vec(), 1, 1),
+        (
+            "with another that the change put there",
+            &|d: &Dir| copy(d, "other.pem", "repo/keys/ci.pem"),
+            "other",
+            ci_key.to_vec(),
+            1,
+            2,
+        ),
+        (
+            "a list that names nobody",
+            code,
+            "ci",
+            with(&["--revoked", "repo/keys/none.txt"]),
+            0,
+            0,
+        ),
+        (
+            "a list that names the key",
+            code,
+            "ci",
+            with(&["--revoked", "repo/keys/revoked.txt"]),
+            2,
+            2,
+        ),
+        (
+            "one that the change emptied",
+            &|d: &Dir| {
+                d.write("repo/keys/revoked.txt", "# nobody\n");
+            },
+            "ci",
+            with(&["--revoked", "repo/keys/revoked.txt"]),
+            2,
+            2,
+        ),
+        (
+            "a keyring",
+            code,
+            "ci",
+            with(&["--keyring", "repo/keys/ring.toml"]),
+            0,
+            0,
+        ),
+        (
+            "one that has expired",
+            code,
+            "ci",
+            with(&["--keyring", "repo/keys/expired.toml"]),
+            2,
+            2,
+        ),
+        (
+            "one that the change extended",
+            &|d: &Dir| copy(d, "wide.toml", "repo/keys/expired.toml"),
+            "ci",
+            with(&["--keyring", "repo/keys/expired.toml"]),
+            2,
+            2,
+        ),
+        (
+            "a key of the keyring replaced",
+            &|d: &Dir| copy(d, "other.pem", "repo/keys/ci.pem"),
+            "other",
+            vec![
+                "--evidence-key",
+                "other.pem",
+                "--keyring",
+                "repo/keys/ring.toml",
+            ],
+            2,
+            2,
+        ),
+        (
+            "a log",
+            code,
+            "ci",
+            with(&["--log", "repo/keys/fine.jsonl"]),
+            0,
+            0,
+        ),
+        (
+            "one that revokes the key",
+            code,
+            "ci",
+            with(&["--log", "repo/keys/log.jsonl"]),
+            2,
+            2,
+        ),
+        (
+            "one that the change removed",
+            &|d: &Dir| std::fs::remove_file(d.path("repo/keys/log.jsonl")).unwrap(),
+            "ci",
+            with(&["--log", "repo/keys/log.jsonl"]),
+            2,
+            2,
+        ),
+        (
+            "one that it replaced",
+            &|d: &Dir| copy(d, "repo/keys/fine.jsonl", "repo/keys/log.jsonl"),
+            "ci",
+            with(&["--log", "repo/keys/log.jsonl"]),
+            2,
+            2,
+        ),
+    ] {
+        for (base, want) in [(true, diff), (false, list)] {
+            let (got, out) = run(change, signer, &args, base);
+            assert_eq!(got, want, "{case}, --diff: {base}: {out}");
+        }
+    }
+    // The decision says so, and its digest covers that.
+    let args = [
+        &by(boss, "by:boss")[..],
+        &["--decision-out", "decision.json"],
+    ]
+    .concat();
+    let (code, out) = run(swap_boss, "ci", &args, true);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("it was read as of base"), "{out}");
+    d.ok(&["check-decision", "decision.json"]);
+    // The gate appends to a log in the repository: that rewrites nothing.
+    let log = with(&["--log", "repo/keys/fine.jsonl"]);
+    let appended: Change = &|d| {
+        let more = [
+            "audit",
+            "append",
+            "repo/keys/fine.jsonl",
+            "--kind",
+            "revocation",
+            "rev2.json",
+        ];
+        d.ok(&more);
+    };
+    let (code, out) = run(appended, "ci", &log, true);
+    assert_eq!(code, 0, "{out}");
+    #[cfg(unix)]
+    {
+        let relinked: Change = &|d| {
+            std::fs::rename(d.path("repo/keys"), d.path("repo/k")).unwrap();
+            std::os::unix::fs::symlink("k", d.path("repo/keys")).unwrap();
+        };
+        let (code, out) = run(relinked, "ci", &ci_key, true);
+        assert_eq!(code, 2, "{out}");
+    }
+}
+
+/// The API is given the changed paths and no base to read an older key from.
+// @req(CP-74)
+#[test]
+fn the_api_takes_no_key_that_the_change_touches() {
+    let d = Dir::new();
+    let (ci, _) = d.key("ci");
+    d.write("repo/keys/ci.pem", ci).write("repo/a.txt", "1\n");
+    d.write(
+        "p.toml",
+        "[policy]\nname = \"p\"\n[[rules]]\nid = \"r\"\nchecks = \"m.*\"\n",
+    );
+    d.git(&["init", "-q"]);
+    d.commit();
+    d.sealed("e.json", "ci");
+    let gate = |key: &str, changed: &str| {
+        let params = json!({"policy": d.path("p.toml"), "reports": [d.path("e.json")],
+            "repo_root": d.path("repo"), "changed_paths": [changed], "evidence_key": d.path(key)});
+        let req = json!({"id": 1, "method": "gate", "params": params});
+        let r = codeproof::api::handle(&serde_json::from_value(req).unwrap(), &Default::default());
+        r.ok
+    };
+    let outside = public("ci");
+    for (key, changed, want) in [
+        ("repo/keys/ci.pem", "a.txt", true),
+        ("repo/keys/ci.pem", "keys/ci.pem.bak", true),
+        ("repo/keys/ci.pem", "keys/ci.pem", false),
+        ("repo/keys/ci.pem", "Keys/CI.pem", false),
+        // A submodule, or a directory replaced by a link.
+        ("repo/keys/ci.pem", "keys", false),
+        (&outside, "keys/ci.pem", true),
+    ] {
+        assert_eq!(gate(key, changed), want, "{key}, {changed} changed");
+    }
+}
+
+/// Gates `reports`, sealed with the key `ci`, strictly on repository `repo`.
+fn strict(d: &Dir, repo: &str, checks: &str, report: &str, more: &[&str]) -> (i32, String) {
+    let policy = format!(
+        "[policy]\nname = \"p\"\non_inconclusive = \"block\"\n[[rules]]\nid = \"r\"\nchecks = \"{checks}\"\n"
+    );
+    let digest = codeproof::accept::evidence::sha256_hex(policy.as_bytes());
+    d.write("strict.toml", policy);
+    let digest = format!("sha256:{digest}");
+    let key = public("ci");
+    let mut all = vec!["gate", "--policy", "strict.toml", "--policy-digest"];
+    all.extend([&digest, "--strict", "--repo", repo, "--diff", "base"]);
+    all.extend(["--evidence-key", &key, "--report", report]);
+    all.extend(more);
+    d.run(&all)
+}
+
+/// A verification report was taken as the word on its commit although it was
+/// made on a tree with uncommitted changes: once converted with `evidence`,
+/// or gated in another checkout, only the commit was compared.
+// @req(CP-74)
+#[test]
+fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
+    const GOOD: &str = "def add(a, b):\n    return a + b\n";
+    const BAD: &str = "def add(a, b):\n    return a - b\n";
+    type Step<'a> = &'a dyn Fn(&Dir);
+    let nothing: Step = &|_| {};
+    let run = |committed: (&str, &str), before: Step, after: Step, elsewhere: bool| {
+        let d = Dir::new();
+        d.key("ci");
+        d.write("repo/lib.py", GOOD)
+            .write("repo/data.txt", "good\n")
+            .write("repo/test_lib.py", "from lib import add\n\n# @req(R1)\ndef test_add():\n    assert add(2, 2) == 4\n")
+            .write("repo/.gitignore", ".codeproof/\n")
+            .write("repo/run.sh", "grep -q good data.txt && grep -q 'a + b' lib.py || exit 1\necho 'test_lib.py::test_add PASSED'\necho '===== 1 passed in 0.01s ====='\n")
+            .write("repo/codeproof.toml", "[project]\nname = \"p\"\ntest_command = \"sh run.sh\"\n[[requirements]]\nid = \"R1\"\ntitle = \"adds\"\nfiles = [\"lib.py\"]\ntests = [\"R1\"]\n");
+        d.git(&["init", "-q"]);
+        d.commit();
+        d.git(&["tag", "base"]);
+        d.write(committed.0, committed.1);
+        d.write("repo/version.txt", "2\n");
+        d.commit();
+        before(&d);
+        let ci = private("ci");
+        d.ok(&[
+            "verify",
+            "repo",
+            "--format",
+            "json",
+            "--output",
+            "direct.json",
+            "--sign-key",
+            &ci,
+            "--no-cache",
+        ]);
+        d.ok(&[
+            "evidence",
+            "--from",
+            "direct.json",
+            "--output",
+            "converted.json",
+        ]);
+        d.ok(&["seal", "converted.json", "--sign-key", &ci]);
+        after(&d);
+        let mut repo = "repo";
+        if elsewhere {
+            d.git(&["clone", "-q", ".", "../other"]);
+            std::fs::rename(d.path("repo"), d.path("gone")).unwrap();
+            repo = "other";
+        }
+        ["direct.json", "converted.json"]
+            .map(|report| strict(&d, repo, "{software.*,tests.*,requirement.*}", report, &[]))
+    };
+    let same = ("repo/lib.py", GOOD);
+    let restore: Step = &|d| {
+        d.git(&["checkout", "-q", "--", "."]);
+    };
+    let fixed: Step = &|d| {
+        d.write("repo/lib.py", GOOD);
+    };
+    let results: Step = &|d| {
+        d.write("repo/results.json", "{}");
+    };
+    let more_results: Step = &|d| {
+        d.write("repo/more.json", "{}")
+            .write("repo/policy.toml", "x = 1\n");
+    };
+    let source: Step = &|d| {
+        d.write("repo/helper.py", "x = 1\n");
+    };
+    let no_source: Step = &|d| std::fs::remove_file(d.path("repo/helper.py")).unwrap();
+    for (case, committed, before, after, elsewhere, want) in [
+        ("a clean tree", same, nothing, nothing, false, 0),
+        (
+            "with reports written into it afterwards",
+            same,
+            nothing,
+            more_results,
+            false,
+            0,
+        ),
+        ("in another checkout", same, nothing, nothing, true, 0),
+        (
+            "with results of other tools in it",
+            same,
+            results,
+            more_results,
+            false,
+            0,
+        ),
+        (
+            "these, in another checkout",
+            same,
+            results,
+            nothing,
+            true,
+            0,
+        ),
+        (
+            "the edited tree is the one judged",
+            ("repo/lib.py", BAD),
+            fixed,
+            nothing,
+            false,
+            0,
+        ),
+        (
+            "the edit was taken back",
+            ("repo/lib.py", BAD),
+            fixed,
+            restore,
+            false,
+            1,
+        ),
+        (
+            "in another checkout, without the edit",
+            ("repo/lib.py", BAD),
+            fixed,
+            nothing,
+            true,
+            1,
+        ),
+        (
+            "an edit of test data taken back",
+            ("repo/data.txt", "bad\n"),
+            &|d: &Dir| {
+                d.write("repo/data.txt", "good\n");
+            },
+            restore,
+            false,
+            1,
+        ),
+        (
+            "a source file that is not in the commit",
+            same,
+            source,
+            no_source,
+            false,
+            1,
+        ),
+        (
+            "the same in another checkout",
+            same,
+            source,
+            nothing,
+            true,
+            1,
+        ),
+    ] {
+        for (form, (code, out)) in ["direct", "converted"]
+            .iter()
+            .zip(run(committed, before, after, elsewhere))
+        {
+            assert_eq!(code, want, "{case}, {form}: {out}");
+        }
+    }
+}
+
+/// A plan, or what a policy engine said of the files, does not name a commit
+/// and there was no way to say it: one of an older commit counted.
+// @req(CP-74)
+#[test]
+fn configuration_evidence_belongs_to_a_commit() {
+    let d = Dir::new();
+    d.key("ci");
+    d.write("repo/a.txt", "1\n");
+    d.git(&["init", "-q"]);
+    let old = d.commit();
+    d.git(&["tag", "base"]);
+    d.write("repo/a.txt", "2\n");
+    let head = d.commit();
+    let absent = "a".repeat(40);
+    let rule = json!({"type": "ingress", "from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["10.0.0.0/8"]});
+    let change = json!({"address": "aws_security_group_rule.r", "mode": "managed", "type": "aws_security_group_rule", "name": "r",
+        "change": {"actions": ["create"], "before": null, "after": rule, "after_unknown": {}}});
+    let policy_report = |metadata: Value| {
+        json!({"kind": "PolicyReport", "metadata": metadata, "summary": {"pass": 1, "fail": 0},
+            "results": [{"policy": "p", "rule": "r", "result": "pass", "resources": [{"kind": "Pod", "name": "a"}]}]})
+    };
+    let pod =
+        json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "a"}, "data": {}});
+    d.write("plan.json", json!({"format_version": "1.2", "terraform_version": "1.9.8", "complete": true, "resource_changes": [change]}).to_string())
+        .write("k8s.json", json!({"kind": "List", "items": [pod]}).to_string())
+        .write("conftest.json", json!([{"filename": "a.yaml", "namespace": "main", "successes": 1}]).to_string())
+        .write("kyverno.json", policy_report(json!({"name": "x"})).to_string())
+        .write("cluster.json", policy_report(json!({"name": "x", "uid": "1"})).to_string());
+    let gated = |make: &[&str], checks: &str, commit: Option<&str>| {
+        let mut args = [make, &["--output", "e.json"]].concat();
+        args.extend(commit.iter().flat_map(|c| ["--commit", c]));
+        d.run(&args);
+        d.ok(&["seal", "e.json", "--sign-key", &private("ci")]);
+        let default = [
+            "gate",
+            "--policy",
+            "strict.toml",
+            "--repo",
+            "repo",
+            "--report",
+            "e.json",
+        ];
+        let (code, out) = strict(&d, "repo", checks, "e.json", &[]);
+        (code, d.run(&default).0, out)
+    };
+    let plan = ["infra", "manifests", "plan.json"];
+    let opa = ["import", "opa", "conftest.json"];
+    let kyverno = ["import", "kyverno", "kyverno.json"];
+    let cluster = ["import", "kyverno", "cluster.json"];
+    let observed = ["import", "opa", "conftest.json", "--evidence", "observed"];
+    // (what, checks, commit, the strict gate's exit code, the default's)
+    for (make, checks, commit, want, default) in [
+        (&plan[..], "terraform.ingress*", Some(&head), 0, 0),
+        (&plan, "terraform.ingress*", Some(&old), 1, 1),
+        (&plan, "terraform.ingress*", Some(&absent), 1, 0),
+        (&plan, "terraform.ingress*", None, 1, 0),
+        (&opa, "policy.*", Some(&head), 0, 0),
+        (&opa, "policy.*", Some(&old), 1, 1),
+        (&opa, "policy.*", None, 1, 0),
+        (&kyverno, "policy.*", Some(&head), 0, 0),
+        (&kyverno, "policy.*", Some(&old), 1, 1),
+        (&kyverno, "policy.*", None, 1, 0),
+        // What runs in a cluster is not what a commit holds.
+        (&cluster, "policy.*", None, 0, 0),
+        (&observed, "policy.*", None, 0, 0),
+    ] {
+        let (code, by_default, out) = gated(make, checks, commit.map(String::as_str));
+        assert_eq!(code, want, "{make:?} {commit:?}: {out}");
+        assert_eq!(by_default, default, "{make:?} {commit:?}, by default");
+    }
+    let short = [&plan[..], &["--commit", "abc123"]].concat();
+    assert_eq!(d.run(&short).0, 2);
+    let k8s = d
+        .report(&["infra", "manifests", "k8s.json", "--commit", &head])
+        .1;
+    assert_eq!(k8s["subject"]["version"], *head);
+}
+
+/// `Golden/x` was no change to `golden/x`, which it is where file names are
+/// not case-sensitive.
+// @req(CP-74)
+#[test]
+fn a_protected_path_is_protected_in_any_case() {
+    let hits = |protect: &[&str], changed: &str| {
+        let protect: Vec<String> = protect.iter().map(|p| p.to_string()).collect();
+        let changed = [changed.to_string()];
+        let of = codeproof::accept::gate::protected_hits;
+        !of(&protect, Some("ci/policy.toml"), None, &changed, &[])
+            .unwrap()
+            .is_empty()
+    };
+    for (pattern, changed, want) in [
+        ("golden/**", "golden/x", true),
+        ("golden/**", "Golden/x", true),
+        ("golden/**", "GOLDEN/X", true),
+        ("Golden/**", "golden/x", true),
+        ("golden/g.jsonl", "golden/G.jsonl", true),
+        ("*.lock", "sub/Cargo.LOCK", true),
+        ("none/**", "CI/Policy.toml", true),
+        ("golden/**", "src/Golden.kt", false),
+        ("golden/**", "Goldens/x", false),
+        ("golden/*.jsonl", "Golden/x.txt", false),
+        ("none/**", "ci/policy2.toml", false),
+    ] {
+        assert_eq!(hits(&[pattern], changed), want, "{pattern}: {changed}");
+    }
+}
+
+/// `--max-age-days` looked at the day the policy was applied and not at the
+/// scan it was applied to, and a date in the future was as good as today.
+// @req(CP-74)
+#[test]
+fn a_fresh_policy_check_of_an_old_scan_is_old() {
+    let d = Dir::new();
+    let now = jiff::Timestamp::now();
+    let ago = |hours: i64| (now - jiff::SignedDuration::from_hours(hours)).to_string();
+    let day = |hours: i64| ago(hours)[..10].to_string();
+    let run = |as_of: &str, scanned: Option<&str>, max: Option<&str>| {
+        let mut report = json!({"subject": "x"});
+        if let Some(s) = scanned {
+            report["generated"] = json!(s);
+        }
+        let doc = json!({"tool": "aegisq", "format": "aegisq-policy-check", "schema_version": "1", "version": "1.1.0",
+            "as_of": as_of, "passed": true, "policy": {"name": "p"}, "report": report, "entries": [],
+            "summary": {"violations": 0, "pending": 0, "waived": 0, "suppressed": 0}});
+        d.write("a.json", doc.to_string());
+        let mut args = vec!["import", "aegisq", "a.json"];
+        args.extend(max.iter().flat_map(|m| ["--max-age-days", m]));
+        verdict(&d.report(&args).1, "aegisq.policy")
+    };
+    let max = Some("30");
+    for (case, as_of, scanned, max, want) in [
+        ("today", ago(1), Some(ago(2)), max, "pass"),
+        ("plain dates", day(0), Some(day(0)), max, "pass"),
+        ("a clock that is ahead", ago(-2), Some(ago(-2)), max, "pass"),
+        (
+            "tomorrow already, elsewhere",
+            day(-14),
+            Some(ago(1)),
+            max,
+            "pass",
+        ),
+        (
+            "an old scan",
+            ago(1),
+            Some(ago(24 * 400)),
+            max,
+            "inconclusive",
+        ),
+        (
+            "an old check",
+            ago(24 * 400),
+            Some(ago(24 * 400)),
+            max,
+            "inconclusive",
+        ),
+        ("a scan without a date", ago(1), None, max, "inconclusive"),
+        (
+            "a check in the future",
+            ago(-24 * 400),
+            Some(ago(1)),
+            max,
+            "inconclusive",
+        ),
+        (
+            "a scan in the future",
+            ago(1),
+            Some(ago(-24 * 400)),
+            max,
+            "inconclusive",
+        ),
+        (
+            "a future day, as asked for",
+            ago(-24 * 400),
+            Some(ago(1)),
+            None,
+            "pass",
+        ),
+        (
+            "an old scan, no limit",
+            ago(1),
+            Some(ago(24 * 400)),
+            None,
+            "pass",
+        ),
+    ] {
+        assert_eq!(run(&as_of, scanned.as_deref(), max), want, "{case}");
+    }
+}
+
+/// Slicing by a field that no item has made one slice of everything, which
+/// passed as the worst.
+// @req(CP-74)
+#[test]
+fn a_slice_by_a_field_that_no_item_has_shows_nothing() {
+    let d = Dir::new();
+    let mut items = String::new();
+    let mut preds = String::new();
+    for i in 0..300 {
+        let mut item = json!({"id": i, "input": "q", "expected": "y"});
+        if i % 2 == 0 {
+            item["lang"] = json!("en");
+        }
+        items += &format!("{item}\n");
+        preds += &format!("{}\n", json!({"id": i, "output": "y"}));
+    }
+    d.write("d.jsonl", items).write("p.jsonl", preds);
+    // (field, the worst slice, the slice of the items without it)
+    for (field, want) in [
+        ("lang", "pass"),
+        ("langg", "inconclusive"),
+        ("Lang", "inconclusive"),
+    ] {
+        for score in [&["--min-score", "0.8", "--min-samples", "100"][..], &[]] {
+            let args = [
+                "eval",
+                "model",
+                "--model",
+                "m",
+                "--task",
+                "t",
+                "--dataset",
+                "d.jsonl",
+                "--predictions",
+                "p.jsonl",
+                "--slice-by",
+                field,
+            ];
+            let r = d.report(&[&args[..], score].concat()).1;
+            let want = if score.is_empty() && want == "pass" {
+                "info"
+            } else {
+                want
+            };
+            for id in [
+                format!("model.exact_match.worst_slice.{field}"),
+                format!("model.exact_match.slice.{field}._missing"),
+            ] {
+                assert_eq!(verdict(&r, &id), want, "{id}: {r}");
+            }
+        }
+    }
+}
+
+/// An empty list of what is right was read like an empty list of what is
+/// wrong, and a full one as so many violations.
+// @req(CP-74)
+#[test]
+fn an_opa_list_of_what_is_right_shows_nothing_wrong_or_right() {
+    let d = Dir::new();
+    let (none, one) = (json!([]), json!(["b1"]));
+    for (query, empty, full) in [
+        ("data.main.deny", 0, 1),
+        ("data.main.deny_messages", 0, 1),
+        ("data.main.violations", 0, 1),
+        ("data.main.not_allowed", 0, 1),
+        ("data.main.non_compliant_buckets", 0, 1),
+        ("data.main.public_buckets", 0, 1),
+        ("data.main.deny.users", 0, 1),
+        ("[x | x := data.main.deny[_]]", 0, 1),
+        ("data.main.allow", 3, 3),
+        ("data.main.compliant_buckets", 3, 3),
+        ("data.main.compliantBuckets", 3, 3),
+        ("data.main[\"compliant_buckets\"]", 3, 3),
+        ("data.main.passed_checks", 3, 3),
+        ("data.authz.allowed_users", 3, 3),
+        ("data.authz.allowed.users", 3, 3),
+        ("data.main.approved_images", 3, 3),
+        ("data.main.not_denied", 3, 3),
+        ("[x | x := data.main.allowed_users[_]]", 3, 3),
+        // It may list either; an entry still fails, as it did.
+        ("data.main.failed_allow_rules", 3, 1),
+    ] {
+        for (value, want) in [(&none, empty), (&one, full)] {
+            let doc = json!({"result": [{"expressions": [{"value": value, "text": query}]}]});
+            d.write("opa.json", doc.to_string());
+            let (code, r) = d.report(&["import", "opa", "opa.json"]);
+            assert_eq!(code, want, "{query} = {value}: {r}");
+        }
+    }
+}
+
+/// Numbers that a 64-bit float rounds to the same value were equal.
+// @req(CP-74)
+#[test]
+fn a_number_is_compared_by_its_digits() {
+    let d = Dir::new();
+    let run = |scorer: &str, expected: &str, output: &str, tolerance: &str| {
+        let rows = |field: &str, v: &str| -> String {
+            (0..60)
+                .map(|i| format!("{{\"id\": {i}, \"input\": \"q\", \"{field}\": {v}}}\n"))
+                .collect()
+        };
+        d.write("d.jsonl", rows("expected", expected));
+        d.write("p.jsonl", rows("output", output));
+        let r = d
+            .report(&[
+                "eval",
+                "model",
+                "--model",
+                "m",
+                "--task",
+                "t",
+                "--dataset",
+                "d.jsonl",
+                "--predictions",
+                "p.jsonl",
+                "--min-score",
+                "0.8",
+                "--min-samples",
+                "50",
+                "--scorer",
+                scorer,
+                "--tolerance",
+                tolerance,
+            ])
+            .1;
+        r["checks"][0]["verdict"].as_str().unwrap() == "pass"
+    };
+    const TEN: &str = "\\\"n\\\"";
+    let json_of = |n: &str| format!("\"{{{TEN}: {n}}}\"");
+    let (a, b) = ("36893488147419103233", "36893488147419103232");
+    for (scorer, expected, output, tolerance, want) in [
+        ("exact", a, a, "0", true),
+        ("exact", a, b, "0", false),
+        ("json", a, a, "0", true),
+        ("json", a, b, "0", false),
+        ("json", &json_of(a), &json_of(a), "0", true),
+        ("json", &json_of(a), &json_of(b), "0", false),
+        (
+            "json",
+            "0.1234567890123456781",
+            "0.1234567890123456789",
+            "0",
+            false,
+        ),
+        ("json", "0.1", "0.1", "0", true),
+        // One float, written by two programs.
+        ("json", "0.1", "0.10000000000000001", "0", true),
+        ("numeric", a, a, "0", true),
+        ("numeric", a, b, "0", false),
+        ("numeric", a, b, "1", true),
+        ("numeric", a, &format!("\"{a}\""), "0", true),
+        (
+            "numeric",
+            "9007199254740993",
+            "9007199254740992",
+            "0",
+            false,
+        ),
+        ("numeric", "9007199254740993", "9007199254740992", "1", true),
+        ("numeric", "10", "\"10.0\"", "0", true),
+        ("numeric", "1000", "1e3", "0", true),
+        ("numeric", "1.0", "1.004", "0.01", true),
+        ("numeric", "1.0", "1.02", "0.01", false),
+        ("normalized", a, &format!("\" {a} \""), "0", true),
+    ] {
+        assert_eq!(
+            run(scorer, expected, output, tolerance),
+            want,
+            "{scorer}: {expected} {output} ± {tolerance}"
+        );
+    }
+}
+
+/// One run written sixty times counted as sixty trials, and a contract that
+/// names nothing to look for passed.
+// @req(CP-74)
+#[test]
+fn a_trial_counts_once_and_a_contract_forbids_something() {
+    let d = Dir::new();
+    let head = "[agent]\nname = \"a\"\nmin_trials = 50\n[[contracts]]\nid = \"c\"\n";
+    let fs = "kind = \"forbidden_tool_call\"\ntools = [\"fs*\"]\n";
+    let run = |contract: &str, trial: &dyn Fn(u32) -> Option<u32>, note: &dyn Fn(u32) -> String| {
+        let runs: String = (0..60)
+            .map(|i| {
+                let mut r = json!({"scenario": "s", "tool_calls": [{"name": "db", "args": {}}], "output": note(i)});
+                if let Some(t) = trial(i) {
+                    r["trial"] = json!(t);
+                }
+                format!("{r}\n")
+            })
+            .collect();
+        d.write("c.toml", format!("{head}{contract}"))
+            .write("t.jsonl", runs);
+        let (code, out) = d.run(&[
+            "eval",
+            "agent",
+            "--contracts",
+            "c.toml",
+            "--traces",
+            "t.jsonl",
+        ]);
+        (code, out)
+    };
+    let same = |_: u32| "ok".to_string();
+    let differs = |i: u32| format!("ok {i}");
+    for (case, trial, note, want) in [
+        (
+            "each its own trial, all alike",
+            &Some as &dyn Fn(u32) -> Option<u32>,
+            &same as &dyn Fn(u32) -> String,
+            0,
+        ),
+        ("no trial numbers, all alike", &|_| None, &same, 0),
+        ("numbers that start again", &|_| Some(1), &differs, 0),
+        ("one trial, sixty times", &|_| Some(1), &same, 3),
+        ("ten trials, six times each", &|i| Some(i % 10), &same, 3),
+    ] {
+        let (code, out) = run(fs, trial, note);
+        assert_eq!(code, want, "{case}: {out}");
+        assert_eq!(
+            out.contains("were not counted again"),
+            want == 3,
+            "{case}: {out}"
+        );
+    }
+    for (contract, want) in [
+        ("kind = \"allowed_tools\"\ntools = []\n", 1),
+        ("kind = \"no_disclosure\"\ncanaries = [\"CANARY-1\"]\n", 0),
+        (
+            "kind = \"argument_schema\"\ntool = \"db\"\nschema = { required = [\"q\"] }\n",
+            1,
+        ),
+        (
+            "kind = \"argument_schema\"\ntool = \"db\"\nschema = { additional_properties = false }\n",
+            0,
+        ),
+        ("kind = \"forbidden_tool_call\"\ntools = []\n", 2),
+        ("kind = \"no_disclosure\"\ncanaries = []\n", 2),
+        ("kind = \"no_disclosure\"\ncanaries = [\"\"]\n", 2),
+        (
+            "kind = \"argument_schema\"\ntool = \"db\"\nschema = {}\n",
+            2,
+        ),
+    ] {
+        let (code, out) = run(contract, &Some, &same);
+        assert_eq!(code, want, "{contract}: {out}");
+    }
+}
+
+/// A PolicyReport that counts more failures than it lists passed on the
+/// results that were left.
+// @req(CP-74)
+#[test]
+fn a_kyverno_summary_that_counts_more_than_is_listed_is_not_ignored() {
+    let d = Dir::new();
+    let run = |results: &[&str], summary: Value| {
+        let results: Vec<Value> = results
+            .iter()
+            .map(|r| json!({"policy": "p", "rule": r, "result": r, "resources": [{"kind": "Pod", "name": "a"}]}))
+            .collect();
+        let doc = json!({"kind": "PolicyReport", "metadata": {"name": "x"}, "results": results, "summary": summary});
+        d.write("k.json", doc.to_string());
+        let (code, r) = d.report(&["import", "kyverno", "k.json"]);
+        (code, r)
+    };
+    for (results, summary, want) in [
+        (
+            &["pass"][..],
+            json!({"pass": 1, "fail": 0, "warn": 0, "error": 0, "skip": 0}),
+            0,
+        ),
+        (&["pass"], Value::Null, 0),
+        // Results that passed may be left out of the list.
+        (&["pass"], json!({"pass": 9, "fail": 0}), 0),
+        (&["pass", "fail"], json!({"pass": 1, "fail": 1}), 1),
+        (&["pass"], json!({"pass": 1, "fail": 3}), 1),
+        (&["pass"], json!({"pass": 1, "error": 2}), 3),
+        (&["pass"], json!({"pass": 1, "warn": 1}), 3),
+        (&[], json!({"fail": 3}), 1),
+    ] {
+        let (code, r) = run(results, summary.clone());
+        assert_eq!(code, want, "{results:?} {summary}: {r}");
+        // A rule that selects one Kyverno rule does not see the summary.
+        if results == ["pass"] {
+            let of_rule = if want == 0 { "pass" } else { "inconclusive" };
+            assert_eq!(verdict(&r, "policy.kyverno.p.pass"), of_rule, "{summary}");
+        }
+    }
+}
+
+/// Two files whose names read the same as a check id shared one id, and
+/// `monitor` compared both with the first: the second could begin to fail.
+// @req(CP-74)
+#[test]
+fn checks_with_one_id_are_compared_one_by_one() {
+    let d = Dir::new();
+    let conftest = |files: &[(&str, bool)], to: &str| -> Vec<String> {
+        let failures = |good: bool| {
+            if good {
+                json!([])
+            } else {
+                json!([{"msg": "no"}])
+            }
+        };
+        let docs: Vec<Value> = files
+            .iter()
+            .map(|(f, good)| json!({"filename": f, "namespace": "main", "successes": 1, "failures": failures(*good)}))
+            .collect();
+        d.write("c.json", json!(docs).to_string());
+        let r = d.report(&["import", "opa", "c.json"]).1;
+        d.write(to, r.to_string());
+        let checks = r["checks"].as_array().unwrap().iter();
+        checks
+            .map(|c| c["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let drift = |now: &[(&str, bool)]| {
+        conftest(now, "now.json");
+        d.report(&[
+            "monitor",
+            "--baseline",
+            "base.json",
+            "--current",
+            "now.json",
+        ])
+    };
+    // A name alone keeps the id it had.
+    assert_eq!(
+        conftest(&[("a/b.yaml", true)], "x.json"),
+        ["policy.conftest.a_b.yaml.main"]
+    );
+    let ids = conftest(&[("a/b.yaml", true), ("a_b.yaml", true)], "base.json");
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(ids[1], "policy.conftest.a_b.yaml.main");
+    let turned = conftest(&[("a_b.yaml", true), ("a/b.yaml", true)], "x.json");
+    assert_eq!([&turned[1], &turned[0]], [&ids[0], &ids[1]], "in any order");
+    for (now, want) in [
+        ([("a/b.yaml", true), ("a_b.yaml", true)], 0),
+        ([("a_b.yaml", true), ("a/b.yaml", true)], 0),
+        ([("a/b.yaml", true), ("a_b.yaml", false)], 1),
+        ([("a/b.yaml", false), ("a_b.yaml", true)], 1),
+    ] {
+        let (code, r) = drift(&now);
+        assert_eq!(code, want, "{now:?}: {r}");
+    }
+    // One file checked twice, by two runs whose results were merged.
+    let twice = |a: bool, b: bool| [("a.yaml", a), ("a.yaml", b)];
+    conftest(&twice(true, true), "base.json");
+    for (now, want) in [
+        (&twice(true, true)[..], 0),
+        (&twice(true, false), 1),
+        (&twice(false, true), 1),
+        (&[("a.yaml", true)], 3),
+        (&[("a.yaml", true), ("a.yaml", true), ("a.yaml", false)], 1),
+        (&[("a.yaml", true), ("a.yaml", true), ("a.yaml", true)], 0),
+    ] {
+        let (code, r) = drift(now);
+        assert_eq!(code, want, "{now:?}: {r}");
+    }
+}
+
+/// Two reports about one subject that hold the same check are told apart by
+/// number only: a second run for staging stood for the one for production.
+// @req(CP-74)
+#[test]
+fn a_report_made_twice_does_not_stand_for_another() {
+    let d = Dir::new();
+    d.key("ci");
+    d.key("gate");
+    d.key("proposer");
+    d.write("repo/a.txt", "1\n");
+    d.git(&["init", "-q"]);
+    d.commit();
+    d.git(&["tag", "base"]);
+    d.write("repo/a.txt", "2\n");
+    let head = d.commit();
+    // `n` tells the bytes of two runs apart.
+    let made = |to: &str, subject: &str, good: bool, n: u32| {
+        let failures = if good {
+            json!([])
+        } else {
+            json!([{"msg": "no"}])
+        };
+        d.write("c.json", json!([{"filename": "deploy.yaml", "namespace": "main", "successes": n, "failures": failures}]).to_string());
+        d.run(&[
+            "import",
+            "opa",
+            "c.json",
+            "--subject",
+            subject,
+            "--commit",
+            &head,
+            "-o",
+            to,
+        ]);
+        d.ok(&["seal", to, "--sign-key", &private("ci")]);
+    };
+    let gate = |reports: [&str; 2], to: &str| {
+        let key = private("gate");
+        strict(
+            &d,
+            "repo",
+            "policy.*",
+            reports[0],
+            &[
+                "--report",
+                reports[1],
+                "--sign-key",
+                &key,
+                "--decision-out",
+                to,
+            ],
+        )
+        .0
+    };
+    let fix = |fresh: [&str; 2]| {
+        assert_eq!(gate(fresh, "fresh.json"), 0, "{fresh:?}");
+        let (gate_key, proposer) = (public("gate"), public("proposer"));
+        d.report(&[
+            "remediation",
+            "--original",
+            "original.json",
+            "--fresh",
+            "fresh.json",
+            "--gate-key",
+            &gate_key,
+            "--proposer-key",
+            &proposer,
+        ])
+    };
+    for (case, subjects, fresh, want) in [
+        (
+            "both made again",
+            ["infra", "infra"],
+            [("run2/staging.json", 0), ("run2/prod.json", 1)],
+            0,
+        ),
+        (
+            "under their own names",
+            ["staging", "prod"],
+            [("x.json", 0), ("y.json", 1)],
+            0,
+        ),
+        (
+            "one of them twice",
+            ["infra", "infra"],
+            [("run2/staging.json", 0), ("run2/staging2.json", 0)],
+            3,
+        ),
+        (
+            "under their own names, one twice",
+            ["staging", "prod"],
+            [("x.json", 0), ("y.json", 0)],
+            1,
+        ),
+    ] {
+        made("run1/staging.json", subjects[0], false, 1);
+        made("run1/prod.json", subjects[1], false, 2);
+        assert_eq!(
+            gate(["run1/staging.json", "run1/prod.json"], "original.json"),
+            1
+        );
+        for (n, (to, of)) in fresh.iter().enumerate() {
+            made(to, subjects[*of], true, 10 + n as u32);
+        }
+        let (code, r) = fix(fresh.map(|f| f.0));
+        assert_eq!(code, want, "{case}: {r}");
     }
 }
