@@ -37,6 +37,16 @@
         },
         "source_tree_hash": {
           "type": "string"
+        },
+        "uncommitted": {
+          "description": "What of the scanned work tree is not in `git_commit`: tracked files\nthat were edited, and source files that git does not track (at most\n20). Absent when git could not say (1.0.0-rc.6).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

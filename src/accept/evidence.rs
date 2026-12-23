@@ -241,10 +241,30 @@ pub struct AcceptanceReport {
     pub sources: Vec<SourceRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
+    /// The work tree a converted verification report is about, so that the
+    /// gate can compare it as it does for the original (1.0.0-rc.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned: Option<ScannedTree>,
     /// Digest of the report as written, and optionally a signature over it
     /// (`codeproof seal`). Reports without one are unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seal: Option<ReportSeal>,
+}
+
+/// What a verification report records of the tree it scanned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ScannedTree {
+    pub root: String,
+    pub source_tree_hash: String,
+    pub config_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tree_digest: Option<String>,
+    /// Whether the tree had uncommitted changes of any kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dirty: Option<bool>,
+    /// The changes among them that bear on the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<Vec<String>>,
 }
 
 /// Seal of an acceptance report: `digest` covers the report with `seal`
@@ -312,6 +332,7 @@ impl AcceptanceReport {
             checks,
             sources: Vec::new(),
             limitations: Vec::new(),
+            scanned: None,
             seal: None,
         }
     }
@@ -731,6 +752,14 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
     // The overall verdict of a converted report is the verification verdict;
     // informational checks do not change it.
     acc.limitations = report.limitations.clone();
+    acc.scanned = Some(ScannedTree {
+        root: report.root_path.clone(),
+        source_tree_hash: report.source_tree_hash.clone(),
+        config_digest: report.manifest.config_digest.clone(),
+        input_tree_digest: report.manifest.input_tree_digest.clone(),
+        git_dirty: report.manifest.git_dirty,
+        uncommitted: report.manifest.uncommitted.clone(),
+    });
     // The verification's own time (covered by its proof hash), not the time
     // it was loaded: fleet ordering by signed time relies on it.
     acc.generated_at = report.generated_at;

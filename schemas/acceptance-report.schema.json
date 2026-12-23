@@ -181,6 +181,49 @@
       ],
       "type": "object"
     },
+    "ScannedTree": {
+      "description": "What a verification report records of the tree it scanned.",
+      "properties": {
+        "config_digest": {
+          "type": "string"
+        },
+        "git_dirty": {
+          "description": "Whether the tree had uncommitted changes of any kind.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "input_tree_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "source_tree_hash": {
+          "type": "string"
+        },
+        "uncommitted": {
+          "description": "The changes among them that bear on the result.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "root",
+        "source_tree_hash",
+        "config_digest"
+      ],
+      "type": "object"
+    },
     "SealSignature": {
       "properties": {
         "algorithm": {
@@ -279,6 +322,17 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "scanned": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScannedTree"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The work tree a converted verification report is about, so that the\ngate can compare it as it does for the original (1.0.0-rc.6)."
     },
     "schema_version": {
       "description": "Refused on read when it names a schema this release does not read.",

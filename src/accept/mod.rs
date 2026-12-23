@@ -24,6 +24,7 @@ pub mod remediation;
 pub mod remote;
 pub mod stats;
 pub mod translog;
+pub mod trust;
 
 pub use evidence::{
     ACCEPTANCE_SCHEMA_VERSION, AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind,

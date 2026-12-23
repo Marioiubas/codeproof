@@ -42,6 +42,9 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+/// The [`SourceRef::kind`]s of files written from one commit.
+pub(crate) const SOURCES: &[&str] = &["kubernetes", "terraform-plan"];
+
 /// Rule ids, in the order they are reported.
 pub const K8S_RULES: &[&str] = &[
     "run_as_non_root",

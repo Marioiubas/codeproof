@@ -31,6 +31,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// The [`SourceRef::kind`]s of results over files or a cluster.
+pub(crate) const SOURCES: &[&str] = &["conftest", "opa-eval", "kyverno"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Engine {
     /// `conftest test -o json` or `opa eval --format json`
@@ -66,6 +69,34 @@ fn id_part(s: &str) -> String {
     if t.is_empty() { "_".into() } else { t }
 }
 
+/// One check id for each of `keys`, the names an id is made of. Several keys
+/// can read the same as an id (`a/b.yaml` and `a_b.yaml`): one keeps it, the
+/// one that is spelled like it if there is one, and the others get a digest
+/// of the key appended, whatever order they come in.
+fn ids_of(engine: &str, keys: &[Vec<&str>]) -> Vec<String> {
+    let plain = |key: &[&str]| {
+        let parts: Vec<String> = key.iter().map(|k| id_part(k)).collect();
+        parts.join(".")
+    };
+    let mut owner: BTreeMap<String, (bool, &[&str])> = BTreeMap::new();
+    for key in keys {
+        let id = plain(key);
+        let claim = (id != key.join("."), key.as_slice());
+        let first = owner.entry(id).or_insert(claim);
+        *first = claim.min(*first);
+    }
+    let id_of = |key: &Vec<&str>| {
+        let id = plain(key);
+        let full = format!("policy.{engine}.{id}");
+        if owner.get(&id).is_some_and(|(_, k)| *k == key.as_slice()) {
+            return full;
+        }
+        let digest = crate::accept::evidence::sha256_hex(key.join("\0").as_bytes());
+        format!("{full}~{}", &digest[..12])
+    };
+    keys.iter().map(id_of).collect()
+}
+
 fn msgs(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|a| {
@@ -84,30 +115,28 @@ fn msgs(v: Option<&Value>) -> Vec<String> {
 
 fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
     let mut checks = Vec::new();
-    for file in v {
-        let name = file
-            .get("filename")
-            .and_then(Value::as_str)
-            .unwrap_or("input");
-        let ns = file
-            .get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("main");
+    let named = |file: &'_ Value, field: &str, or: &'static str| {
+        let given = file.get(field).and_then(Value::as_str);
+        given.unwrap_or(or).to_string()
+    };
+    let names: Vec<(String, String)> = v
+        .iter()
+        .map(|f| (named(f, "filename", "input"), named(f, "namespace", "main")))
+        .collect();
+    let keys: Vec<Vec<&str>> = names.iter().map(|(f, n)| vec![f.as_str(), n]).collect();
+    let ids = ids_of("conftest", &keys);
+    for ((file, (name, ns)), id) in v.iter().zip(&names).zip(ids) {
         let successes = file.get("successes").and_then(Value::as_u64).unwrap_or(0);
         let failures = msgs(file.get("failures"));
         let warnings = msgs(file.get("warnings"));
         let exceptions = msgs(file.get("exceptions"));
-        let mut c = Check::new(
-            format!("policy.conftest.{}.{}", id_part(name), id_part(ns)),
-            format!("Rego policies in `{ns}` over {name}"),
-            kind,
-        )
-        .measure("successes", successes as f64)
-        .measure("failures", failures.len() as f64)
-        .measure("warnings", warnings.len() as f64)
-        .measure("exceptions", exceptions.len() as f64)
-        .attr("engine", "conftest")
-        .attr("file", name.to_string());
+        let mut c = Check::new(id, format!("Rego policies in `{ns}` over {name}"), kind)
+            .measure("successes", successes as f64)
+            .measure("failures", failures.len() as f64)
+            .measure("warnings", warnings.len() as f64)
+            .measure("exceptions", exceptions.len() as f64)
+            .attr("engine", "conftest")
+            .attr("file", name.clone());
         for f in &failures {
             c = c.reason(format!("deny: {f}"));
         }
@@ -148,108 +177,165 @@ enum Sense {
     Unclear,
 }
 
-fn sense(query: &str) -> Sense {
-    const WRONG: &[&str] = &[
-        "deny",
-        "denied",
-        "denies",
-        "violation",
-        "violations",
-        "violated",
-        "violates",
-        "error",
-        "errors",
-        "fail",
-        "fails",
-        "failed",
-        "failure",
-        "failures",
-        "block",
-        "blocked",
-        "forbid",
-        "forbidden",
-        "reject",
-        "rejected",
-        "refuse",
-        "refused",
-        "insecure",
-        "unsafe",
-        "invalid",
-        "unauthorized",
-        "unauthorised",
-        "noncompliant",
-        "vulnerable",
-        "disallow",
-        "disallowed",
-        "issue",
-        "issues",
-        "finding",
-        "findings",
-        "warn",
-        "warning",
-        "warnings",
-        "bad",
-        "prohibit",
-        "prohibited",
-        "breach",
-        "breaches",
-        "breached",
-        "illegal",
-        "infraction",
-        "infractions",
-        "problem",
-        "problems",
-    ];
-    const RIGHT: &[&str] = &[
-        "allow",
-        "allowed",
-        "allows",
-        "pass",
-        "passed",
-        "passes",
-        "compliant",
-        "ok",
-        "valid",
-        "authorized",
-        "authorised",
-        "permit",
-        "permitted",
-        "secure",
-        "safe",
-        "approved",
-        "accept",
-        "accepted",
-        "success",
-        "successes",
-    ];
-    const NOT: &[&str] = &["no", "not", "non", "without", "un", "never"];
-    // Words that change nothing about the ones beside them.
-    const FILLER: &[&str] = &[
-        "is", "has", "have", "any", "all", "the", "are", "list", "set",
-    ];
-    let words_of = |name: &str| {
-        let mut words = vec![String::new()];
-        let mut before = ' ';
-        for c in name.chars() {
-            // camelCase too, but not each letter of `DENY`.
-            if !c.is_alphanumeric() || (c.is_uppercase() && before.is_lowercase()) {
-                words.push(String::new());
-            }
-            if c.is_alphanumeric() {
-                words
-                    .last_mut()
-                    .expect("one is always there")
-                    .extend(c.to_lowercase());
-            }
-            before = c;
+const WRONG: &[&str] = &[
+    "deny",
+    "denied",
+    "denies",
+    "violation",
+    "violations",
+    "violated",
+    "violates",
+    "error",
+    "errors",
+    "fail",
+    "fails",
+    "failed",
+    "failure",
+    "failures",
+    "block",
+    "blocked",
+    "forbid",
+    "forbidden",
+    "reject",
+    "rejected",
+    "refuse",
+    "refused",
+    "insecure",
+    "unsafe",
+    "invalid",
+    "unauthorized",
+    "unauthorised",
+    "noncompliant",
+    "vulnerable",
+    "disallow",
+    "disallowed",
+    "issue",
+    "issues",
+    "finding",
+    "findings",
+    "warn",
+    "warning",
+    "warnings",
+    "bad",
+    "prohibit",
+    "prohibited",
+    "breach",
+    "breaches",
+    "breached",
+    "illegal",
+    "infraction",
+    "infractions",
+    "problem",
+    "problems",
+];
+const RIGHT: &[&str] = &[
+    "allow",
+    "allowed",
+    "allows",
+    "pass",
+    "passed",
+    "passes",
+    "compliant",
+    "ok",
+    "valid",
+    "authorized",
+    "authorised",
+    "permit",
+    "permitted",
+    "secure",
+    "safe",
+    "approved",
+    "accept",
+    "accepted",
+    "success",
+    "successes",
+];
+const NOT: &[&str] = &["no", "not", "non", "without", "un", "never"];
+// Words that change nothing about the ones beside them.
+const FILLER: &[&str] = &[
+    "is", "has", "have", "any", "all", "the", "are", "list", "set",
+];
+
+fn words_of(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut before = ' ';
+    for c in name.chars() {
+        // camelCase too, but not each letter of `DENY`.
+        if !c.is_alphanumeric() || (c.is_uppercase() && before.is_lowercase()) {
+            words.push(String::new());
         }
-        words.retain(|w| !w.is_empty() && !FILLER.contains(&w.as_str()));
-        words
+        if c.is_alphanumeric() {
+            words
+                .last_mut()
+                .expect("one is always there")
+                .extend(c.to_lowercase());
+        }
+        before = c;
+    }
+    words.retain(|w| !w.is_empty() && !FILLER.contains(&w.as_str()));
+    words
+}
+
+/// How many of `words` say wrong, right and not.
+fn says(words: &[String]) -> (usize, usize, usize) {
+    let count = |of: &[&str]| words.iter().filter(|w| of.contains(&w.as_str())).count();
+    (count(WRONG), count(RIGHT), count(NOT))
+}
+
+/// A plain reference: `data.main.deny`, `data.main["deny"]`,
+/// `data.main.deny[x]`.
+fn is_reference(q: &str) -> bool {
+    !q.is_empty()
+        && q.chars()
+            .all(|c| c.is_alphanumeric() || "._-[]\"'$/".contains(c))
+}
+
+/// Whether what a query lists is good news, by the names in it:
+/// `compliant_buckets`, `passed_checks`. Then an empty list is no proof that
+/// nothing is wrong, nor an entry a violation (1.0.0-rc.5 audit).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    Right,
+    /// Something wrong and something right: `failed_allow_rules`.
+    Both,
+    /// Something wrong (`deny_messages`), or nothing that says
+    /// (`public_buckets`).
+    Other,
+}
+
+fn listed(query: &str) -> Listed {
+    let of = |name: &str| {
+        let (wrong, right, not) = says(&words_of(name));
+        match (wrong > 0, right > 0) {
+            (false, false) => None,
+            (true, true) => Some(Listed::Both),
+            // `not_allowed` is wrong, and `not_denied` right.
+            (wrong, _) if wrong == (not % 2 == 1) => Some(Listed::Right),
+            _ => Some(Listed::Other),
+        }
     };
+    let query = query.trim();
+    if is_reference(query) {
+        let segments = query.split(['.', '[', ']', '"', '\'']);
+        let mut named = segments.filter(|s| !s.is_empty()).rev();
+        // `allowed.users` are allowed, too.
+        return named.by_ref().take(2).find_map(of).unwrap_or(Listed::Other);
+    }
+    let names = query.split(|c: char| !(c.is_alphanumeric() || "_-".contains(c)));
+    let named: Vec<Listed> = names.filter_map(of).collect();
+    if named.iter().all(|l| *l == Listed::Other) {
+        Listed::Other
+    } else if named.iter().all(|l| *l == Listed::Right) {
+        Listed::Right
+    } else {
+        Listed::Both
+    }
+}
+
+fn sense(query: &str) -> Sense {
     let of_name = |name: &str| {
         let words = words_of(name);
-        let count = |of: &[&str]| words.iter().filter(|w| of.contains(&w.as_str())).count();
-        let (wrong, right, not) = (count(WRONG), count(RIGHT), count(NOT));
+        let (wrong, right, not) = says(&words);
         match (wrong, right) {
             (0, 0) => Sense::Unnamed,
             _ if wrong + right + not < words.len() || (wrong > 0 && right > 0) || not > 1 => {
@@ -270,16 +356,10 @@ fn sense(query: &str) -> Sense {
     if let Some(q) = query.strip_prefix("not ") {
         return opposite(sense(q));
     }
-    // A reference: `data.main.deny`, `data.main["deny"]`, `data.main.deny[x]`.
-    let reference = |q: &str| {
-        !q.is_empty()
-            && q.chars()
-                .all(|c| c.is_alphanumeric() || "._-[]\"'$/".contains(c))
-    };
-    if !reference(query) {
+    if !is_reference(query) {
         // The two comparisons that say what a reference would.
         if let Some(q) = query.strip_suffix("== true").map(str::trim)
-            && reference(q)
+            && is_reference(q)
         {
             return sense(q);
         }
@@ -320,75 +400,78 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
         .and_then(Value::as_array)
         .context("`opa eval` output has no `result` array (an undefined query has none)")?;
     let mut checks = Vec::new();
-    let mut n = 0usize;
-    for r in results {
-        for e in r
-            .get("expressions")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
-            n += 1;
-            let text = e
-                .get("text")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("expression{n}"));
-            let mut c = Check::new(
-                format!("policy.opa.{}", id_part(&text)),
-                format!("Rego query `{text}`"),
-                kind,
-            )
+    let expressions: Vec<&Value> = results
+        .iter()
+        .filter_map(|r| r.get("expressions")?.as_array())
+        .flatten()
+        .collect();
+    let texts: Vec<String> = expressions
+        .iter()
+        .enumerate()
+        .map(|(n, e)| match e.get("text").and_then(Value::as_str) {
+            Some(text) => text.to_string(),
+            None => format!("expression{}", n + 1),
+        })
+        .collect();
+    let keys: Vec<Vec<&str>> = texts.iter().map(|t| vec![t.as_str()]).collect();
+    let ids = ids_of("opa", &keys);
+    for ((e, text), id) in expressions.into_iter().zip(&texts).zip(ids) {
+        let mut c = Check::new(id, format!("Rego query `{text}`"), kind)
             .attr("engine", "opa")
             .attr("query", text.clone());
-            let sense = sense(&text);
-            let verdict = match e.get("value") {
-                Some(Value::Array(a)) if sense == Sense::Right => {
-                    c = c.reason(format!(
-                        "`{text}` is a list of {} under a name for what is right: that does not say what is wrong; query the rule that denies",
-                        a.len()
-                    ));
-                    CheckVerdict::Inconclusive
+        let (sense, listed) = (sense(text), listed(text));
+        let verdict = match e.get("value") {
+            Some(Value::Array(a)) if listed == Listed::Right => {
+                c = c.reason(format!(
+                    "`{text}` is a list of {} under a name for what is right: that does not say what is wrong; query the rule that denies",
+                    a.len()
+                ));
+                CheckVerdict::Inconclusive
+            }
+            Some(Value::Array(a)) if listed == Listed::Both && a.is_empty() => {
+                c = c.reason(format!(
+                    "`{text}` is an empty list, and its name does not say whether that is good; query a rule named `deny`"
+                ));
+                CheckVerdict::Inconclusive
+            }
+            Some(Value::Array(a)) => {
+                c = c.measure("violations", a.len() as f64);
+                for m in msgs(Some(&Value::Array(a.clone()))).iter().take(10) {
+                    c = c.reason(format!("deny: {m}"));
                 }
-                Some(Value::Array(a)) => {
-                    c = c.measure("violations", a.len() as f64);
-                    for m in msgs(Some(&Value::Array(a.clone()))).iter().take(10) {
-                        c = c.reason(format!("deny: {m}"));
-                    }
-                    if a.is_empty() {
-                        CheckVerdict::Pass
-                    } else {
-                        CheckVerdict::Fail
-                    }
-                }
-                Some(Value::Bool(b)) if sense == Sense::Unclear => {
-                    c = c.reason(format!(
-                        "`{text}` is {b}, and its name does not say whether that is good; query a rule named `deny` or `allow`"
-                    ));
-                    CheckVerdict::Inconclusive
-                }
-                Some(Value::Bool(true)) if sense == Sense::Wrong => {
-                    c = c.reason(format!("`{text}` is true"));
+                if a.is_empty() {
+                    CheckVerdict::Pass
+                } else {
                     CheckVerdict::Fail
                 }
-                Some(Value::Bool(false)) if sense == Sense::Wrong => CheckVerdict::Pass,
-                Some(Value::Bool(true)) => CheckVerdict::Pass,
-                Some(Value::Bool(false)) => {
-                    c = c.reason("the query evaluated to false");
-                    CheckVerdict::Fail
-                }
-                other => {
-                    c = c.reason(format!(
-                        "the query's value {} is neither a deny set nor a boolean",
-                        other
-                            .map(Value::to_string)
-                            .unwrap_or_else(|| "(none)".into())
-                    ));
-                    CheckVerdict::Inconclusive
-                }
-            };
-            checks.push(c.verdict(verdict));
-        }
+            }
+            Some(Value::Bool(b)) if sense == Sense::Unclear => {
+                c = c.reason(format!(
+                    "`{text}` is {b}, and its name does not say whether that is good; query a rule named `deny` or `allow`"
+                ));
+                CheckVerdict::Inconclusive
+            }
+            Some(Value::Bool(true)) if sense == Sense::Wrong => {
+                c = c.reason(format!("`{text}` is true"));
+                CheckVerdict::Fail
+            }
+            Some(Value::Bool(false)) if sense == Sense::Wrong => CheckVerdict::Pass,
+            Some(Value::Bool(true)) => CheckVerdict::Pass,
+            Some(Value::Bool(false)) => {
+                c = c.reason("the query evaluated to false");
+                CheckVerdict::Fail
+            }
+            other => {
+                c = c.reason(format!(
+                    "the query's value {} is neither a deny set nor a boolean",
+                    other
+                        .map(Value::to_string)
+                        .unwrap_or_else(|| "(none)".into())
+                ));
+                CheckVerdict::Inconclusive
+            }
+        };
+        checks.push(c.verdict(verdict));
     }
     if checks.is_empty() {
         bail!("`opa eval` output has no expressions: the query was undefined");
@@ -443,16 +526,10 @@ fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
         }
     }
     let mut checks = Vec::new();
-    let mut ids = std::collections::BTreeSet::new();
-    for ((policy, rule), [pass, fail, warn, error, skip]) in rules {
-        // `a.b`/`c` and `a`/`b.c` read the same once joined: a second
-        // owner of an id gets a digest of the pair appended.
-        let mut id = format!("policy.kyverno.{}.{}", id_part(&policy), id_part(&rule));
-        if !ids.insert(id.clone()) {
-            let d = crate::accept::evidence::sha256_hex(format!("{policy}\0{rule}").as_bytes());
-            id = format!("{id}~{}", &d[..12]);
-            ids.insert(id.clone());
-        }
+    let keys: Vec<Vec<&str>> = rules.keys().map(|(p, r)| vec![p.as_str(), r]).collect();
+    let ids = ids_of("kyverno", &keys);
+    for (((policy, rule), [pass, fail, warn, error, skip]), id) in rules.iter().zip(ids) {
+        let (pass, fail, warn, error, skip) = (*pass, *fail, *warn, *error, *skip);
         let mut c = Check::new(id, format!("Kyverno {policy}/{rule}"), kind)
             .measure("pass", pass as f64)
             .measure("fail", fail as f64)
@@ -486,7 +563,54 @@ fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
         };
         checks.push(c.verdict(verdict));
     }
+    withhold_for_summary(reports, kind, &mut checks);
     checks
+}
+
+/// A PolicyReport also counts its results. When it counts more that went
+/// wrong than it lists, the rest is missing from the file: nothing in it
+/// shows that a rule holds (1.0.0-rc.5 audit).
+fn withhold_for_summary(reports: &[&Value], kind: EvidenceKind, checks: &mut Vec<Check>) {
+    let mut missing = Vec::new();
+    let mut failed = false;
+    for rep in reports {
+        let results = rep.get("results").and_then(Value::as_array);
+        for what in ["fail", "warn", "error"] {
+            let listed = results.into_iter().flatten();
+            let listed = listed.filter(|r| r.get("result").and_then(Value::as_str) == Some(what));
+            let listed = listed.count() as u64;
+            let counted = rep.pointer(&format!("/summary/{what}"));
+            let counted = counted.and_then(Value::as_u64).unwrap_or(0);
+            if counted > listed {
+                failed |= what == "fail";
+                missing.push(format!(
+                    "the summary of the report counts {counted} result(s) with `{what}`, and it lists {listed}: results are missing from the file"
+                ));
+            }
+        }
+    }
+    if missing.is_empty() {
+        return;
+    }
+    for c in checks.iter_mut() {
+        if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
+            c.verdict = CheckVerdict::Inconclusive;
+            c.reasons.extend(missing.iter().take(5).cloned());
+        }
+    }
+    let mut c = Check::new(
+        "policy.kyverno.summary",
+        "Every result that the Kyverno report counts is listed",
+        kind,
+    )
+    .attr("engine", "kyverno")
+    .verdict(if failed {
+        CheckVerdict::Fail
+    } else {
+        CheckVerdict::Inconclusive
+    });
+    c.reasons = missing;
+    checks.push(c);
 }
 
 /// Imports one policy-engine result file.

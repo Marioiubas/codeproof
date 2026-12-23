@@ -433,6 +433,41 @@ fn submodule_is_dirty(root: &Path, dir: &Path, untracked: bool, depth: usize) ->
         .map_or(true, |d| !d.is_empty())
 }
 
+/// The files under `dir` that git tracks and that differ from `HEAD`, as
+/// paths from the top of the work tree, and the submodules with such files.
+/// CodeProof's own `.codeproof/` is left out.
+pub fn tracked_edits(dir: &Path) -> Result<Vec<String>> {
+    let o = hardened_git(dir)
+        .args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=no",
+            IGNORE_SUBMODULE_TREES,
+            "--",
+            ".",
+        ])
+        .output()
+        .context("git status failed")?;
+    if !o.status.success() {
+        anyhow::bail!("git status failed");
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut fields = o.stdout.split(|b| *b == 0).filter(|f| f.len() > 3);
+    while let Some(f) = fields.next() {
+        let status = &f[..2];
+        if status.contains(&b'R') || status.contains(&b'C') {
+            fields.next(); // the rename's source
+        }
+        out.push(String::from_utf8_lossy(&f[3..]).into_owned());
+    }
+    out.extend(edited_submodules(dir).context("the submodules could not be read")?);
+    out.retain(|path| !path.split('/').any(|c| c == ".codeproof"));
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 /// Whether the work tree containing `root` has uncommitted changes,
 /// submodules included. `None` when git could not say.
 pub fn is_dirty(root: &Path) -> Option<bool> {

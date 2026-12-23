@@ -237,7 +237,30 @@ pub fn build_artifact_manifest_with_isolation(
             container_runtime,
             container_image,
         ),
+        uncommitted: uncommitted_files(root),
     }
+}
+
+/// [`ArtifactManifest::uncommitted`]. Reports, policies and other output
+/// that lies untracked in the tree are not part of what was judged.
+fn uncommitted_files(root: &Path) -> Option<Vec<String>> {
+    let top = crate::accept::gate::repo_toplevel(root).ok()?;
+    let mut out = crate::git::tracked_edits(&top).ok()?;
+    let listed = crate::git::hardened_git(&top)
+        .args(["ls-files", "-z", "--others", "--exclude-standard"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let excludes =
+        crate::analyzer::build_exclude_globset(&crate::config::default_excludes()).ok()?;
+    for path in String::from_utf8_lossy(&listed.stdout).split('\0') {
+        let is_source = crate::language::Language::from_path(Path::new(path)).is_some();
+        if is_source && !excludes.is_match(path) {
+            out.push(path.to_string());
+        }
+    }
+    out.truncate(20);
+    Some(out)
 }
 
 /// The files of the project at `src` that its tests may read, relative to
@@ -608,21 +631,16 @@ pub fn verify_proof_artifact_with_key(
     let root = repo_root
         .canonical()
         .unwrap_or_else(|_| repo_root.to_path_buf());
-    let (config, resolved_cfg_path) = CodeProofConfig::load(&root, config_path)?;
-    let files = collect_source_files(&root, &config)?;
-    let live_source_hash = compute_source_tree_hash(&files);
-    let source_tree_fresh = live_source_hash == report.source_tree_hash;
-
-    let live_config_digest = compute_config_digest(resolved_cfg_path.as_deref());
-    let config_fresh = live_config_digest == report.manifest.config_digest;
+    let live = compare_tree(
+        &root,
+        config_path,
+        &report.source_tree_hash,
+        &report.manifest.config_digest,
+        report.manifest.input_tree_digest.as_deref(),
+    )?;
 
     let live_dep_digest = compute_dependency_digest(&root);
     let dependencies_fresh = live_dep_digest == report.manifest.dependency_digest;
-
-    let inputs_fresh = match &report.manifest.input_tree_digest {
-        Some(recorded) => Some(input_tree_digest(&root)? == *recorded),
-        None => None,
-    };
 
     let signature_present = report.signature.is_some();
     let signature_valid = match verify_key {
@@ -657,17 +675,47 @@ pub fn verify_proof_artifact_with_key(
         project_name: report.project_name,
         report_verdict: report.verdict,
         proof_hash_valid,
-        source_tree_fresh,
-        config_fresh,
+        source_tree_fresh: live.source_fresh,
+        config_fresh: live.config_fresh,
         dependencies_fresh,
-        inputs_fresh,
+        inputs_fresh: live.inputs_fresh,
         signature_present,
         signature_valid,
         expected_proof_hash: report.proof_hash,
         actual_proof_hash,
         recorded_source_hash: report.source_tree_hash,
-        live_source_hash,
+        live_source_hash: live.source_hash,
         authenticity_note,
+    })
+}
+
+/// How the tree at a directory compares with one that was scanned.
+pub(crate) struct TreeComparison {
+    pub source_hash: String,
+    pub source_fresh: bool,
+    pub config_fresh: bool,
+    /// None when no digest of the other inputs was recorded.
+    pub inputs_fresh: Option<bool>,
+}
+
+pub(crate) fn compare_tree(
+    root: &Path,
+    config_path: Option<&Path>,
+    source_hash: &str,
+    config_digest: &str,
+    input_digest: Option<&str>,
+) -> Result<TreeComparison> {
+    let (config, resolved_cfg_path) = CodeProofConfig::load(root, config_path)?;
+    let files = collect_source_files(root, &config)?;
+    let live = compute_source_tree_hash(&files);
+    Ok(TreeComparison {
+        source_fresh: live == source_hash,
+        source_hash: live,
+        config_fresh: compute_config_digest(resolved_cfg_path.as_deref()) == config_digest,
+        inputs_fresh: match input_digest {
+            Some(recorded) => Some(input_tree_digest(root)? == recorded),
+            None => None,
+        },
     })
 }
 

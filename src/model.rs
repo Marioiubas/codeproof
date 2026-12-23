@@ -788,6 +788,11 @@ pub struct ArtifactManifest {
     /// Explicit note on authenticity (e.g. `"unsigned_sha256_integrity_only"`).
     pub authenticity: String,
     pub environment: EnvironmentManifest,
+    /// What of the scanned work tree is not in `git_commit`: tracked files
+    /// that were edited, and source files that git does not track (at most
+    /// 20). Absent when git could not say (1.0.0-rc.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<Vec<String>>,
 }
 
 /// Actionable remediation step produced for agents and engineers.
