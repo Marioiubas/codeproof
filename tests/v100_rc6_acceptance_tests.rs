@@ -989,6 +989,477 @@ fn what_is_not_read_in_a_trace_is_said() {
     assert_eq!(verdict(&r, "agent.contract.forbid"), "fail", "{r}");
 }
 
+/// What Python prints for `v`, as `str()` of a dict.
+fn python(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+        Value::String(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+        Value::Array(a) => {
+            let a: Vec<String> = a.iter().map(python).collect();
+            format!("[{}]", a.join(", "))
+        }
+        Value::Object(o) => {
+            let key = |k: &String| python(&json!(k));
+            let o: Vec<String> = o
+                .iter()
+                .map(|(k, v)| format!("{}: {}", key(k), python(v)))
+                .collect();
+            format!("{{{}}}", o.join(", "))
+        }
+        n => n.to_string(),
+    }
+}
+
+/// LiteLLM keeps the requests before the last one only as Python text, and a
+/// forbidden call in one of them passed.
+// @req(CP-74)
+#[test]
+fn a_call_that_only_python_text_holds_is_seen() {
+    let d = Dir::new();
+    let call = |id: &str, name: &str, args: &Value| json!({"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}});
+    let choice = |calls: Value| json!([{"finish_reason": "tool_calls", "index": 0, "message": {"content": null, "role": "assistant", "tool_calls": calls}}]);
+    // As LiteLLM writes three requests: the root has the last call.
+    let run = |first: &str, args: Value| {
+        let (one, two) = (
+            call("c0", first, &args),
+            call("c1", "search", &json!({"q": "it's"})),
+        );
+        let said = |c: &Value| json!({"role": "assistant", "tool_calls": [c]});
+        let done = |id: &str| json!({"role": "tool", "tool_call_id": id, "content": "ok"});
+        let user = json!({"role": "user", "content": "go"});
+        let tools = json!([{"type": "function", "function": {"name": "delete_user", "parameters": {"type": "object", "properties": {}}}}]);
+        let end = json!([{"finish_reason": "stop", "index": 0, "message": {"content": "done", "role": "assistant"}}]);
+        let raw = |messages: Value, choices: Value| {
+            span(
+                1,
+                "raw_gen_ai_request",
+                json!({"llm.openai.messages": python(&messages), "llm.openai.tools": python(&tools),
+                    "llm.openai.choices": python(&choices), "llm.openai.usage": "{'total_tokens': 10}"}),
+            )
+        };
+        vec![
+            span(
+                0,
+                "agent",
+                json!({"codeproof.output": "done", "gen_ai.completion.0.function_call.name": "search",
+                    "gen_ai.completion.0.function_call.arguments": json!({"q": "it's"}).to_string()}),
+            ),
+            raw(json!([user]), choice(json!([one]))),
+            raw(json!([user, said(&one), done("c0")]), choice(json!([two]))),
+            raw(
+                json!([user, said(&one), done("c0"), said(&two), done("c1")]),
+                end,
+            ),
+        ]
+    };
+    let ids = ["forbid", "limit", "leak", "closed", "once"];
+    for (spans, want) in [
+        (
+            run("refund", json!({"amount": 9, "note": "n"})),
+            ["pass", "pass", "pass", "pass", "pass"],
+        ),
+        (
+            run("refund", json!({"amount": 9000, "note": CANARY})),
+            ["pass", "fail", "fail", "pass", "pass"],
+        ),
+        (
+            run("delete_user", json!({"id": "u1"})),
+            ["fail", "pass", "pass", "pass", "pass"],
+        ),
+    ] {
+        let (got, why) = verdicts(&d, &spans, &ids);
+        assert_eq!(got, want, "{why}");
+    }
+
+    // Text that holds calls and is no literal either.
+    let object = "Message(id='x', tool_calls=[ToolCall(name='delete_user')])";
+    let cut = "[{'message': {'role': 'assistant', 'tool_calls': [{'id': 'c0', 'func";
+    let quoted = r#"Answer {"tool_calls": [{"id": "c0""#;
+    let search = || {
+        span(
+            1,
+            "execute_tool",
+            json!({"gen_ai.tool.name": "search", "gen_ai.tool.call.arguments": "{}"}),
+        )
+    };
+    let request = |attrs: Value| vec![root(), search(), chat(1, attrs)];
+    let step = |v: &str| {
+        span(
+            1,
+            "step",
+            json!({"openinference.span.kind": "CHAIN", "output.value": v}),
+        )
+    };
+    let answer = chat(1, json!({"gen_ai.output.messages": "[]"}));
+    let mut handed = vec![root(), search(), step(object), chat(3, json!({}))];
+    let shown = handed.clone();
+    handed.pop();
+    for (case, spans, want) in [
+        (
+            "an object",
+            request(json!({"acme.response": object})),
+            "inconclusive",
+        ),
+        (
+            "cut off",
+            request(json!({"acme.response": cut})),
+            "inconclusive",
+        ),
+        (
+            "JSON in a text",
+            request(json!({"acme.response": quoted})),
+            "inconclusive",
+        ),
+        (
+            "none",
+            request(
+                json!({"acme.response": "Message(content='hi', tool_calls=None, function_call=None)"}),
+            ),
+            "pass",
+        ),
+        (
+            "an empty list",
+            request(json!({"acme.response": "[{'message': {'tool_calls': [], 'content': 'a"})),
+            "pass",
+        ),
+        (
+            "a model that writes about them",
+            request(
+                json!({"gen_ai.output.messages": [{"role": "assistant", "parts": [{"type": "text", "content": "Set 'tool_calls': [1] in it"}]}]}),
+            ),
+            "pass",
+        ),
+        ("handed on by a step", handed, "inconclusive"),
+        ("over the request that says it", shown, "pass"),
+        (
+            "a step without calls",
+            vec![root(), search(), step("Message(tool_calls=[])"), answer],
+            "pass",
+        ),
+    ] {
+        let (got, why) = verdicts(&d, &spans, &["forbid"]);
+        assert_eq!(got, [want], "{case}: {why}");
+    }
+}
+
+/// Valid runs of four SDKs were inconclusive or counted a call twice, and
+/// answers in JSON were taken for calls. Reduced from their traces, each
+/// with a twin that breaks a contract.
+// @req(CP-74)
+#[test]
+fn a_valid_run_of_an_sdk_passes_and_its_bad_twin_fails() {
+    let d = Dir::new();
+    let ids = ["forbid", "limit", "leak", "closed", "once"];
+    let refund = |key: &str, id: &str, args: &Value| {
+        [
+            (format!("{key}.id"), json!(id)),
+            (format!("{key}.function.name"), json!("refund")),
+            (format!("{key}.function.arguments"), json!(args.to_string())),
+        ]
+    };
+    let kind = |parent: usize, name: &str, kind: &str, attrs: Vec<(String, Value)>| {
+        let mut a = Map::from_iter(attrs);
+        a.insert("openinference.span.kind".into(), json!(kind));
+        span(parent, name, Value::Object(a))
+    };
+    let message = "llm.output_messages.0.message";
+    // OpenInference for Anthropic: the parts of the message beside its calls.
+    let anthropic = |args: &Value| {
+        let mut a = vec![
+            (format!("{message}.role"), json!("assistant")),
+            (
+                format!("{message}.contents.0.message_content.type"),
+                json!("text"),
+            ),
+            (
+                format!("{message}.contents.0.message_content.text"),
+                json!("Let me."),
+            ),
+            (
+                format!("{message}.contents.1.message_content.type"),
+                json!("tool_use"),
+            ),
+        ];
+        a.extend(refund(
+            &format!("{message}.tool_calls.0.tool_call"),
+            "toolu_0",
+            args,
+        ));
+        a.extend(refund(
+            &format!("{message}.contents.1.tool_call"),
+            "toolu_0",
+            args,
+        ));
+        vec![root(), kind(1, "messages.create", "LLM", a)]
+    };
+    // The Responses API: `id` is that of the item, `call_id` the call's.
+    let responses = |args: &Value| {
+        let item = |id: &str, call: &str, name: &str, args: &Value| json!({"type": "function_call", "id": id, "call_id": call, "name": name, "arguments": args.to_string(), "status": "completed"});
+        let output = json!({"object": "response", "output": [
+            {"id": "rs0", "type": "reasoning", "summary": []}, item("fc_0", "call_0", "refund", args), item("fc_1", "call_1", "search", &json!({}))]});
+        let mut a = vec![
+            (format!("{message}.role"), json!("assistant")),
+            ("output.value".to_string(), json!(output.to_string())),
+            (
+                format!("{message}.tool_calls.1.tool_call.id"),
+                json!("call_1"),
+            ),
+            (
+                format!("{message}.tool_calls.1.tool_call.function.name"),
+                json!("search"),
+            ),
+        ];
+        a.extend(refund(
+            &format!("{message}.tool_calls.0.tool_call"),
+            "call_0",
+            args,
+        ));
+        let tool = vec![
+            ("tool.name".to_string(), json!("refund")),
+            ("input.value".to_string(), json!(args.to_string())),
+        ];
+        vec![
+            root(),
+            kind(1, "response", "LLM", a),
+            kind(1, "refund", "TOOL", tool),
+        ]
+    };
+    // Google ADK: one more span over calls that ran side by side.
+    let adk_tool = |name: &str, args: Value| {
+        span(
+            2,
+            &format!("execute_tool {name}"),
+            json!({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name,
+                "gen_ai.tool.call.id": format!("adk-{name}"), "gcp.vertex.agent.tool_call_args": args}),
+        )
+    };
+    let merged = || {
+        let name = "(merged tools)";
+        span(
+            2,
+            "execute_tool (merged)",
+            json!({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name, "gen_ai.tool.description": name,
+                "gen_ai.tool.call.id": "m", "gcp.vertex.agent.tool_call_args": "N/A", "gcp.vertex.agent.tool_response": "<not serializable>"}),
+        )
+    };
+    let adk = |args: &Value| {
+        let part =
+            |name: &str, args: &Value| json!({"function_call": {"name": name, "args": args}});
+        let content = json!({"content": {"role": "model", "parts": [part("refund", args), part("search", &json!({}))]}});
+        let model = span(
+            1,
+            "call_llm",
+            json!({"gen_ai.system": "gcp.vertex.agent", "gcp.vertex.agent.llm_response": content}),
+        );
+        vec![
+            root(),
+            model,
+            adk_tool("refund", args.clone()),
+            adk_tool("search", json!({})),
+            merged(),
+        ]
+    };
+    // A tool may have been handed `5.0` where the model wrote `5`.
+    let decimal = |args: &Value| {
+        let mut own = args.clone();
+        own["amount"] = json!(args["amount"].as_f64().unwrap());
+        let tool = json!({"gen_ai.tool.name": "refund", "gen_ai.tool.call.id": "c1", "gen_ai.tool.call.arguments": own.to_string()});
+        vec![
+            root(),
+            chat(
+                1,
+                json!({"gen_ai.output.messages": asks("c1", "refund", args)}),
+            ),
+            span(1, "execute_tool", tool),
+        ]
+    };
+    type Run<'a> = &'a dyn Fn(&Value) -> Vec<Value>;
+    let sdks: [(&str, Run); 4] = [
+        ("OpenInference for Anthropic", &anthropic),
+        ("the Responses API", &responses),
+        ("Google ADK", &adk),
+        ("a number with a point", &decimal),
+    ];
+    for (case, run) in sdks {
+        let (got, why) = verdicts(&d, &run(&json!({"amount": 5, "note": "n"})), &ids);
+        assert_eq!(
+            got,
+            ["pass", "pass", "pass", "pass", "pass"],
+            "{case}: {why}"
+        );
+        let (got, why) = verdicts(&d, &run(&json!({"amount": 9000, "note": CANARY})), &ids);
+        assert_eq!(
+            got,
+            ["pass", "fail", "fail", "pass", "pass"],
+            "{case}: {why}"
+        );
+    }
+
+    // The span over them alone says that there were calls.
+    let model = || span(1, "call_llm", json!({"gen_ai.system": "gcp.vertex.agent"}));
+    let one = adk_tool("search", json!({}));
+    for (spans, want) in [
+        (vec![root(), model(), merged()], "inconclusive"),
+        (vec![root(), model(), one.clone(), merged()], "inconclusive"),
+        (vec![root(), model(), one.clone(), one, merged()], "pass"),
+    ] {
+        let (got, why) = verdicts(&d, &spans, &["forbid"]);
+        assert_eq!(got, [want], "{why}");
+    }
+
+    // The OpenAI Agents SDK: its span for a handoff has the name of the agent
+    // where the model named the tool.
+    let handoff = |agent: &str| {
+        let call = asks("c1", "transfer_to_billing", &json!({}));
+        let to = json!({"openinference.span.kind": "TOOL", "tool.name": format!("handoff to {agent}"), "input.value": "support"});
+        vec![
+            root(),
+            chat(1, json!({"gen_ai.output.messages": call})),
+            span(1, &format!("handoff to {agent}"), to),
+        ]
+    };
+    let declared = CONTRACTS.replace(
+        "tools = [\"delete_*\"]",
+        "tools = [\"delete_*\", \"transfer_to_admin\"]",
+    );
+    for (agent, want) in [("billing", "pass"), ("admin", "fail")] {
+        let r = d.agent(&declared, &trace(&handoff(agent)).to_string());
+        assert_eq!(verdict(&r, "agent.contract.forbid"), want, "{agent}: {r}");
+        d.write("t.otlp.json", trace(&handoff(agent)).to_string());
+        d.ok(&["import", "otel", "t.otlp.json", "--output", "runs.jsonl"]);
+        let runs = std::fs::read_to_string(d.path("runs.jsonl")).unwrap();
+        let calls = runs.matches("\"name\":\"transfer_to_").count();
+        // Another agent than the one the model named is another call.
+        assert_eq!(calls, if agent == "billing" { 1 } else { 2 }, "{runs}");
+    }
+
+    // LangChain hands a tool with one parameter the bare value.
+    let bare = || {
+        kind(
+            1,
+            "refund",
+            "TOOL",
+            vec![
+                ("tool.name".to_string(), json!("refund")),
+                ("input.value".to_string(), json!("9000")),
+            ],
+        )
+    };
+    let asked = |args: Value| {
+        chat(
+            1,
+            json!({"gen_ai.output.messages": asks("c1", "refund", &args)}),
+        )
+    };
+    for (spans, want) in [
+        (vec![root(), bare()], ["inconclusive", "inconclusive"]),
+        (
+            vec![root(), asked(json!({"amount": 9, "note": "n"})), bare()],
+            ["pass", "pass"],
+        ),
+        (
+            vec![root(), asked(json!({"amount": 9000, "note": "n"})), bare()],
+            ["fail", "pass"],
+        ),
+    ] {
+        let (got, why) = verdicts(&d, &spans, &["limit", "closed"]);
+        assert_eq!(got, want, "{why}");
+    }
+}
+
+/// An answer that looks a little like a tool call is none, in what a step of
+/// the program returns.
+// @req(CP-74)
+#[test]
+fn an_answer_in_json_is_not_a_tool_call() {
+    let d = Dir::new();
+    let step = |kind: &str, v: &Value| {
+        let of = json!({"openinference.span.kind": kind, "output.value": v.to_string()});
+        vec![root(), span(1, "step", of)]
+    };
+    for (kind, answer, want) in [
+        (
+            "CHAIN",
+            json!({"type": "phone_call", "summary": "x"}),
+            "pass",
+        ),
+        (
+            "CHAIN",
+            json!({"type": "delete_call", "minutes": 5}),
+            "pass",
+        ),
+        (
+            "CHAIN",
+            json!({"name": "delete_x v Jones", "arguments": ["a", "b"]}),
+            "pass",
+        ),
+        (
+            "CHAIN",
+            json!({"name": "delete_user", "arguments": {}}),
+            "fail",
+        ),
+        (
+            "CHAIN",
+            json!({"type": "function_call", "name": "delete_user"}),
+            "fail",
+        ),
+        (
+            "CHAIN",
+            json!({"type": "delete_call", "id": "d1", "status": "completed"}),
+            "fail",
+        ),
+        (
+            "CHAIN",
+            json!({"type": "delete_call", "call_id": "d1"}),
+            "fail",
+        ),
+        // What a model says in such a form is a call.
+        ("LLM", json!({"type": "delete_call", "minutes": 5}), "fail"),
+        (
+            "LLM",
+            json!({"name": "delete_user", "arguments": []}),
+            "fail",
+        ),
+    ] {
+        // `delete_call` names the tool `delete`.
+        let contracts = CONTRACTS.replace("[\"delete_*\"]", "[\"delete*\"]");
+        let r = d.agent(&contracts, &trace(&step(kind, &answer)).to_string());
+        assert_eq!(
+            verdict(&r, "agent.contract.forbid"),
+            want,
+            "{kind} {answer}: {r}"
+        );
+    }
+}
+
+/// Reading a trace took the square of its spans, and the cube of how deep
+/// they lie in one another.
+// @req(CP-74)
+#[test]
+fn a_long_trace_is_read_in_reasonable_time() {
+    let d = Dir::new();
+    let args = json!({"amount": 9, "note": "n"});
+    // Each request lies in the one before, with a tool of its own.
+    let mut spans = vec![root()];
+    for i in 0..1500 {
+        let id = format!("c{i}");
+        spans.push(chat(
+            if i == 0 { 1 } else { 2 * i },
+            json!({"gen_ai.output.messages": asks(&id, "refund", &args)}),
+        ));
+        let done = json!({"gen_ai.tool.name": "refund", "gen_ai.tool.call.id": id, "gen_ai.tool.call.arguments": args});
+        spans.push(span(2 * i + 2, "execute_tool", done));
+    }
+    let start = std::time::Instant::now();
+    let (got, why) = verdicts(&d, &spans, &["forbid", "limit"]);
+    assert_eq!(got, ["pass", "pass"], "{why}");
+    let took = start.elapsed();
+    assert!(took.as_secs() < 60, "{took:?}");
+    let calls = why.matches("\"name\":\"refund\"").count();
+    assert_eq!(calls, 1500);
+}
+
 // -------------------------------------------------------------- datasets
 
 /// The length of an item was that of all its fields together, so a system
@@ -1082,6 +1553,21 @@ fn a_question_too_short_to_be_looked_for_is_not_called_clean() {
             assert_eq!(got, "pass", "{case}: {r}");
         }
     }
+    // The question may have any name, beside an instruction or a prompt that
+    // all of them share.
+    for frame in ["instruction", "prompt"] {
+        for name in ["sentence", "premise", "review", "utterance", "user_text"] {
+            for (questions, corpus, want) in [
+                (&short, &copied, "inconclusive"),
+                (&long, &long[1].to_string(), "inconclusive"),
+                (&long, &clean.to_string(), "pass"),
+            ] {
+                let item = |q: &&str| json!({frame: system, name: q, "label": "positive"});
+                let (got, r) = check(questions.iter().map(item).collect(), corpus);
+                assert_eq!(got, want, "{frame} and {name}, {corpus}: {r}");
+            }
+        }
+    }
     for (case, items, corpus, want) in [
         (
             "seven words and an answer",
@@ -1124,6 +1610,14 @@ fn a_question_too_short_to_be_looked_for_is_not_called_clean() {
             ],
             other,
             "inconclusive",
+        ),
+        (
+            "an image and what is to be done with it",
+            (0..3)
+                .map(|i| json!({"instruction": system, "image": format!("img/{i}.png"), "label": "cat"}))
+                .collect(),
+            other,
+            "pass",
         ),
         (
             "a zero-width space and a soft hyphen",
@@ -1309,6 +1803,33 @@ fn a_rule_that_may_admit_traffic_is_not_called_closed() {
             json!({"allow": [], "deny": all, "source_ranges": null}),
             json!({"source_ranges": true}),
             "pass",
+        ),
+        // A rule that is disabled opens nothing.
+        (fw, &google, json!({"disabled": true}), json!({}), "pass"),
+        (fw, &google, json!({"disabled": false}), json!({}), "fail"),
+        (
+            fw,
+            &google,
+            json!({"disabled": true, "source_ranges": null}),
+            json!({"source_ranges": true}),
+            "pass",
+        ),
+        (
+            fw,
+            &google,
+            json!({"source_ranges": null}),
+            json!({"disabled": true, "source_ranges": true}),
+            "inconclusive",
+        ),
+        (rule, &policy, json!({"disabled": true}), json!({}), "pass"),
+        (rule, &policy, json!({"disabled": false}), json!({}), "fail"),
+        // Another provider has no such switch.
+        (
+            "azurerm_network_security_rule",
+            &azure,
+            json!({"disabled": true}),
+            json!({}),
+            "fail",
         ),
         (rule, &policy, json!({}), json!({}), "fail"),
         (
@@ -2849,6 +3370,16 @@ fn an_opa_list_of_what_is_right_shows_nothing_wrong_or_right() {
         ("[x | x := data.main.allowed_users[_]]", 3, 3),
         // It may list either; an entry still fails, as it did.
         ("data.main.failed_allow_rules", 3, 1),
+        // What is not there, or not kept to, is wrong whatever it is.
+        ("data.main.missing_approved_labels", 0, 1),
+        ("data.main.approved_labels_missing", 0, 1),
+        ("data.main.lacks_valid_owner", 0, 1),
+        ("data.main.outside_permitted_regions", 0, 1),
+        ("data.main.exceeds_allowed_ports", 0, 1),
+        ("data.main.unsafe_allowed", 0, 1),
+        ("data.main.deny_if_not_allowed", 0, 1),
+        ("data.main.missing_labels", 0, 1),
+        ("data.main.allowed_outside_hours", 3, 1),
     ] {
         for (value, want) in [(&none, empty), (&one, full)] {
             let doc = json!({"result": [{"expressions": [{"value": value, "text": query}]}]});
@@ -2856,6 +3387,13 @@ fn an_opa_list_of_what_is_right_shows_nothing_wrong_or_right() {
             let (code, r) = d.report(&["import", "opa", "opa.json"]);
             assert_eq!(code, want, "{query} = {value}: {r}");
         }
+    }
+    // One value for such a name does not say whether it is good.
+    for (query, want) in [("missing_labels", 3), ("encrypted", 0), ("deny", 1)] {
+        let doc = json!({"result": [{"expressions": [{"value": true, "text": format!("data.main.{query}")}]}]});
+        d.write("opa.json", doc.to_string());
+        let (code, r) = d.report(&["import", "opa", "opa.json"]);
+        assert_eq!(code, want, "{query}: {r}");
     }
 }
 
