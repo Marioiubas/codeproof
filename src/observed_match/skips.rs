@@ -11,7 +11,7 @@ use crate::language::Language;
 use crate::matcher;
 use crate::model::{RunSkips, SkipNote, TestCase, TestKind};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -30,7 +30,7 @@ pub(crate) fn read(stdout: &str, stderr: &str) -> RunSkips {
 
 fn read_into(text: &str, out: &mut RunSkips) {
     static UNITTEST: LazyLock<Regex> = LazyLock::new(|| {
-        regex(r"^\s*(\w+) \(([\w.<>]+)\)(?: \[(.*)\])?(?: \((.*)\))?(?: \.\.\. (.*))?$")
+        regex(r"^\s*([\w.]+) \(([\w.<>]+)\)(?: \[(.*)\])?(?: \((.*)\))?(?: \.\.\. (.*))?$")
     });
     static MINITEST: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^(\S.*)#(test_.*) = [\d.]+ s = ([SEF.])$"));
@@ -87,6 +87,7 @@ fn read_into(text: &str, out: &mut RunSkips) {
         {
             out.counted += c[1].parse::<usize>().unwrap_or(0);
             out.summaries += 1;
+            out.by_unittest |= UNITTEST_SUM.is_match(line);
         } else if line.starts_with("Pending: ") {
             pending = true;
         } else if line == "Failures:" || line.starts_with("Finished in ") {
@@ -116,14 +117,13 @@ pub(crate) enum Skipped {
 pub(crate) fn of(
     skips: &RunSkips,
     can: &CanSkip,
-    root: &Path,
     tests: &[TestCase],
     focuses: &[Focus],
     test: &TestCase,
     spec: &RequirementSpec,
 ) -> Option<Skipped> {
-    let named: Vec<&SkipNote> = skips.named.iter().filter(|n| is_of(n, test)).collect();
-    if named.iter().any(|n| n.subtest.is_none()) && !passed_elsewhere(skips, tests, test) {
+    let named: Vec<&SkipNote> = can.notes(test).map(|i| &skips.named[i]).collect();
+    if named.iter().any(|n| n.subtest.is_none()) && !can.passed_elsewhere(skips, test) {
         return Some(Skipped::Named("the runner says that it was skipped".into()));
     }
     // A subtest: it matters to the tag that is about it.
@@ -155,18 +155,8 @@ pub(crate) fn of(
     if !can.tests.contains(&(test.file.clone(), test.line)) {
         return None;
     }
-    let mut most = Some(0);
-    for t in tests.iter().filter(|t| {
-        Language::from_path(Path::new(&t.file)) == Some(language)
-            && (t.skipped || can.tests.contains(&(t.file.clone(), t.line)))
-    }) {
-        // One that can be counted more than once says nothing.
-        let several = t.kind == TestKind::Parameterised
-            || t.scope.iter().any(|c| can.bases.contains(c))
-            || (language == Language::Python && has_subtests(Some(root), t));
-        most = most.filter(|_| !several).map(|n: usize| n + 1);
-    }
-    let all = most.is_some_and(|n| skips.counted >= n) && skips.summaries == 1;
+    let fewest = can.fewest.get(&(language, skips.by_unittest));
+    let all = fewest.is_some_and(|n| skips.counted >= *n) && skips.summaries == 1;
     Some(if all {
         Skipped::Counted
     } else {
@@ -186,31 +176,43 @@ fn is_of(note: &SkipNote, test: &TestCase) -> bool {
     // `setUpClass (m.TestA)`, `setUpModule (m)`.
     match note.name.as_str() {
         "setUpClass" => return same_module && note.class == last,
-        "setUpModule" => return is_module(&test.file, &note.class) && !note.class.is_empty(),
+        "setUpModule" => {
+            let module = match note.module.as_str() {
+                "" => note.class.clone(),
+                package => format!("{package}.{}", note.class),
+            };
+            return !module.is_empty() && is_file_of(&test.file, &module);
+        }
         _ => {}
     }
-    // minitest/spec: `test_0001_adds two`.
-    let name = note.name.strip_prefix("test_").and_then(|n| {
-        let (number, rest) = n.split_once('_')?;
-        (number.len() == 4 && number.chars().all(|c| c.is_ascii_digit())).then_some(rest)
-    });
+    let name = numbered(&note.name);
     same_module && note.class == last && (note.name == test.name || name == Some(&test.name))
 }
 
-/// Whether a class without a test of its own by that name passed it: it has
-/// the test from this one.
-fn passed_elsewhere(skips: &RunSkips, tests: &[TestCase], test: &TestCase) -> bool {
-    skips.passed.contains(&test.name) && tests.iter().filter(|t| t.name == test.name).count() == 1
+/// Whether `file` is the module `module`, by its whole name.
+fn is_file_of(file: &str, module: &str) -> bool {
+    let path = file.strip_suffix(".py").unwrap_or(file);
+    let path = path.strip_suffix("/__init__").unwrap_or(path);
+    let module = module.replace('.', "/");
+    path.strip_suffix(module.as_str())
+        .is_some_and(|before| before.is_empty() || before.ends_with('/'))
 }
 
 /// Which tests have something in the source that can skip them when they
 /// run: in the body, a hook, a fixture, or a class they inherit.
 #[derive(Default)]
 pub(crate) struct CanSkip {
-    tests: BTreeSet<(String, usize)>,
-    /// Classes that others inherit from.
-    bases: BTreeSet<String>,
+    tests: BTreeSet<Test>,
+    /// The fewest skips that can be all of them, by the language and whether
+    /// unittest counts. None where one test can be counted several times.
+    fewest: HashMap<(Language, bool), usize>,
+    /// The tests by name, and the notes of a run that can be about each.
+    names: BTreeMap<String, usize>,
+    notes: BTreeMap<Test, Vec<usize>>,
 }
+
+/// A test by its file and line.
+type Test = (String, usize);
 
 /// A class of a file: its rows from 1, its name and what it inherits.
 struct Class<'a> {
@@ -220,10 +222,88 @@ struct Class<'a> {
     file: &'a str,
 }
 
+/// What a skip that stands in no test is counted for once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Once {
+    /// A module that is loaded: every runner.
+    Module,
+    /// `setUpModule` and `setUpClass`: unittest alone.
+    SetUpModule,
+    SetUpClass,
+}
+
 impl CanSkip {
-    /// Reads the Python and Ruby files of a project, whose plain outputs
-    /// count skips.
-    pub fn read(files: &[ScannedFile], tests: &[TestCase]) -> Self {
+    /// Reads what the notes of a run can be about, and for a run that only
+    /// counts its skips the Python and Ruby files of the project.
+    pub fn read(skips: &RunSkips, files: &[ScannedFile], tests: &[TestCase]) -> Self {
+        let mut out = Self::default();
+        for t in tests {
+            *out.names.entry(t.name.clone()).or_default() += 1;
+        }
+        if !skips.named.is_empty() {
+            out.read_notes(skips, tests);
+        } else if skips.counted > 0 {
+            out.read_source(files, tests);
+        }
+        out
+    }
+
+    fn read_notes(&mut self, skips: &RunSkips, tests: &[TestCase]) {
+        // By the line or the name; a note on a class or module by neither.
+        let mut lines: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut names: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut around: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
+        for (i, n) in skips.named.iter().enumerate() {
+            match (n.line, n.name.as_str()) {
+                (Some(line), _) => lines.entry(line).or_default().push(i),
+                (None, "setUpClass" | "setUpModule") => {
+                    around.entry((&n.name, &n.module, &n.class)).or_insert(i);
+                }
+                (None, name) => {
+                    names.entry(name).or_default().push(i);
+                    // minitest/spec: `test_0001_adds two`.
+                    if let Some(title) = numbered(name) {
+                        names.entry(title).or_default().push(i);
+                    }
+                }
+            }
+        }
+        // Many tests are in one class of one file.
+        let mut places: BTreeMap<(&str, Option<&String>), Vec<usize>> = BTreeMap::new();
+        for t in tests {
+            let place = (t.file.as_str(), t.scope.last());
+            let of_place = places.entry(place).or_insert_with(|| {
+                let of = around.values().copied();
+                of.filter(|&i| is_of(&skips.named[i], t)).collect()
+            });
+            let near = lines
+                .get(&t.line)
+                .into_iter()
+                .chain(names.get(t.name.as_str()));
+            let mut of: Vec<usize> = near
+                .flatten()
+                .copied()
+                .filter(|&i| is_of(&skips.named[i], t))
+                .collect();
+            of.extend(of_place.iter());
+            if !of.is_empty() {
+                self.notes.insert((t.file.clone(), t.line), of);
+            }
+        }
+    }
+
+    fn notes(&self, test: &TestCase) -> impl Iterator<Item = usize> + '_ {
+        let of = self.notes.get(&(test.file.clone(), test.line));
+        of.into_iter().flatten().copied()
+    }
+
+    /// Whether a class without a test of its own by that name passed it: it
+    /// has the test from this one.
+    fn passed_elsewhere(&self, skips: &RunSkips, test: &TestCase) -> bool {
+        skips.passed.contains(&test.name) && self.names.get(&test.name) == Some(&1)
+    }
+
+    fn read_source(&mut self, files: &[ScannedFile], tests: &[TestCase]) {
         static PYTHON: LazyLock<Regex> = LazyLock::new(|| {
             regex(
                 r"\bskipTest\(|\bSkipTest\b|\bimportorskip\b|\bskipif\b|\bskipIf\b|\bskipUnless\b|\bpytest\.skip\b|\.mark\.skip\b|\bunittest\.skip\b|^\s*skip\(|^\s*@skip",
@@ -232,103 +312,269 @@ impl CanSkip {
         static RUBY: LazyLock<Regex> = LazyLock::new(|| {
             regex(r"(?:^|[\s;{(&|])(?:skip|pending|omit)\b(?:\s*$|\s*[\x22'(:}]|\s+\S)")
         });
+        // What skips where it stands, and is no condition for a test.
+        static AT_ONCE: LazyLock<Regex> = LazyLock::new(|| {
+            regex(
+                r"\braise\b.*\bSkipTest\b|\bskipTest\(|\bimportorskip\(|\bpytest\.skip\(|^\s*skip\(",
+            )
+        });
+        static CALLS: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(\w+)\("));
         let mut by_file: BTreeMap<&str, Vec<&TestCase>> = BTreeMap::new();
         for t in tests {
             by_file.entry(&t.file).or_default().push(t);
         }
         let none = Vec::new();
-        let mut out = Self::default();
+        let read = |f: &ScannedFile| matches!(f.language, Language::Python | Language::Ruby);
+        // Functions that skip who calls them: `need_db()`.
+        let mut helpers: BTreeSet<&str> = BTreeSet::new();
+        let mut defs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for f in files.iter().filter(|f| f.language == Language::Python) {
+            let def = innermost_defs(&f.source);
+            for (line, def) in f.source.lines().zip(&def) {
+                let is_test = def.starts_with("test") || def.starts_with("setUp");
+                if !def.is_empty() && !is_test && AT_ONCE.is_match(line) {
+                    helpers.insert(def);
+                }
+            }
+            defs.insert(&f.rel_path, def);
+        }
         let mut classes: Vec<Class<'_>> = Vec::new();
         let mut open: Vec<&str> = Vec::new();
-        for f in files {
-            let skips = match f.language {
-                Language::Python => &*PYTHON,
-                Language::Ruby => &*RUBY,
-                _ => continue,
-            };
+        // The tests that one count covers.
+        let mut modules: BTreeMap<(&str, bool), Vec<Test>> = BTreeMap::new();
+        let mut set_ups: BTreeSet<usize> = BTreeSet::new();
+        // The languages that a skip outside their tests is about.
+        let mut whole: HashSet<Language> = HashSet::new();
+        for f in files.iter().filter(|f| read(f)) {
+            let python = f.language == Language::Python;
+            let skips = if python { &*PYTHON } else { &*RUBY };
             let of = by_file.get(f.rel_path.as_str()).unwrap_or(&none);
             let lines: Vec<&str> = f.source.lines().collect();
             let from = classes.len();
             classes.extend(classes_of(&f.rel_path, &lines));
             let support = !of.is_empty()
-                || f.language == Language::Python
+                || python
                 || f.rel_path
                     .split('/')
                     .any(|p| matches!(p, "test" | "spec" | "tests"));
             if !support {
                 continue;
             }
+            let around = innermost(lines.len(), classes[from..].iter().map(|c| c.rows));
+            let inside = innermost(lines.len(), of.iter().map(|t| (t.line, t.end_line)));
+            let def = defs.get(f.rel_path.as_str());
+            // Rows whose tests can all be skipped.
+            let mut places: BTreeSet<(usize, usize)> = BTreeSet::new();
             for (i, line) in lines.iter().enumerate() {
-                if line.trim_start().starts_with('#') || !skips.is_match(line) {
+                let text = line.trim_start();
+                if text.starts_with('#') {
                     continue;
                 }
                 let mut row = i + 1;
-                let inside = of.iter().filter(|t| (t.line..=t.end_line).contains(&row));
-                let mut mine = inside.peekable();
-                if mine.peek().is_some() {
-                    out.tests.extend(mine.map(|t| (t.file.clone(), t.line)));
+                // One skip for a class or a module.
+                let once = def.and_then(|def| {
+                    let once = match def.get(i).copied()? {
+                        "setUpClass" => Once::SetUpClass,
+                        "setUpModule" => Once::SetUpModule,
+                        "" if around[row].is_none() => Once::Module,
+                        _ => return None,
+                    };
+                    let mut called = CALLS.captures_iter(line).map(|c| c.extract::<1>().1[0]);
+                    let is = !text.starts_with("def ")
+                        && (AT_ONCE.is_match(line) || called.any(|n| helpers.contains(n)));
+                    is.then_some(once)
+                });
+                if let Some(once) = once.filter(|_| !of.is_empty()) {
+                    let place = match (once, around[row]) {
+                        (Once::SetUpClass, Some(c)) => {
+                            set_ups.insert(from + c);
+                            open.push(classes[from + c].name);
+                            classes[from + c].rows
+                        }
+                        (once, _) => {
+                            let all = || tests_in(of, (1, lines.len()));
+                            modules
+                                .entry((&f.rel_path, once == Once::Module))
+                                .or_insert_with(all);
+                            (1, lines.len())
+                        }
+                    };
+                    places.insert(place);
+                    continue;
+                }
+                // `from unittest import SkipTest` skips nothing.
+                let import = text.starts_with("from ") || text.starts_with("import ");
+                if (python && import) || !skips.is_match(line) {
+                    continue;
+                }
+                if let Some(t) = inside[row] {
+                    self.tests.insert((of[t].file.clone(), of[t].line));
                     continue;
                 }
                 // A decorator is about what comes after it.
-                if line.trim_start().starts_with('@') {
-                    let next = lines[i..].iter().position(|l| {
+                if text.starts_with('@') {
+                    let next = lines[i..].iter().take(50).position(|l| {
                         ["def ", "async ", "class "]
                             .iter()
                             .any(|w| l.trim_start().starts_with(w))
                     });
                     row += next.unwrap_or(0);
-                    let mut mine = of
-                        .iter()
-                        .filter(|t| (i + 1..=row).contains(&t.line))
-                        .peekable();
-                    if mine.peek().is_some() {
-                        out.tests.extend(mine.map(|t| (t.file.clone(), t.line)));
+                    if let Some(t) = (i + 1..=row).find_map(|r| inside[r]) {
+                        self.tests.insert((of[t].file.clone(), of[t].line));
                         continue;
                     }
                 }
-                let around = classes[from..]
-                    .iter()
-                    .filter(|c| (c.rows.0..=c.rows.1).contains(&row))
-                    .max_by_key(|c| c.rows.0);
-                match around {
+                match around[row] {
                     Some(c) => {
-                        out.tests.extend(tests_in(of, c.rows));
+                        let c = &classes[from + c];
+                        places.insert(c.rows);
                         if !c.name.is_empty() {
                             open.push(c.name);
                         }
                     }
                     // For every test of the file, or of the language.
-                    None if of.is_empty() => {
-                        let same = tests.iter().filter(|t| {
-                            Language::from_path(Path::new(&t.file)) == Some(f.language)
-                        });
-                        out.tests.extend(same.map(|t| (t.file.clone(), t.line)));
-                    }
-                    None => out.tests.extend(tests_in(of, (1, lines.len()))),
+                    None if of.is_empty() => drop(whole.insert(f.language)),
+                    None => drop(places.insert((1, lines.len()))),
                 }
             }
-        }
-        // Those that inherit a class which can skip.
-        let mut heirs: BTreeMap<&str, Vec<&Class<'_>>> = BTreeMap::new();
-        for c in &classes {
-            for base in &c.of {
-                heirs.entry(base).or_default().push(c);
-                out.bases.insert((*base).to_string());
+            for place in places {
+                self.tests.extend(tests_in(of, place));
             }
         }
+        let of_whole = tests
+            .iter()
+            .filter(|t| language_of(t).is_some_and(|l| whole.contains(&l)));
+        self.tests
+            .extend(of_whole.map(|t| (t.file.clone(), t.line)));
+        // Those that inherit a class which can skip.
+        let mut heirs: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, c) in classes.iter().enumerate() {
+            for base in &c.of {
+                heirs.entry(base).or_default().push(i);
+            }
+        }
+        let of_class = |c: &Class<'_>| tests_in(by_file.get(c.file).unwrap_or(&none), c.rows);
+        let set_up: BTreeSet<&str> = set_ups.iter().map(|&c| classes[c].name).collect();
         let mut done: BTreeSet<&str> = BTreeSet::new();
         while let Some(name) = open.pop() {
             if !done.insert(name) {
                 continue;
             }
-            for c in heirs.get(name).into_iter().flatten() {
-                let of = by_file.get(c.file).unwrap_or(&none);
-                out.tests.extend(tests_in(of, c.rows));
-                open.push(c.name);
+            for &i in heirs.get(name).into_iter().flatten() {
+                self.tests.extend(of_class(&classes[i]));
+                open.push(classes[i].name);
+                if set_up.contains(name) {
+                    set_ups.insert(i);
+                }
             }
         }
-        out
+        // How few skips can be all of them.
+        for language in [Language::Python, Language::Ruby] {
+            let mut left: BTreeSet<Test> = BTreeSet::new();
+            let mut several = false;
+            for t in tests.iter().filter(|t| language_of(t) == Some(language)) {
+                let key = (t.file.clone(), t.line);
+                if !t.skipped && !self.tests.contains(&key) {
+                    continue;
+                }
+                // One that can be counted more than once says nothing.
+                several |= t.kind == TestKind::Parameterised
+                    || t.scope.iter().any(|c| heirs.contains_key(c.as_str()));
+                left.insert(key);
+            }
+            // `with self.subTest()` counts each.
+            several |= files.iter().filter(|f| f.language == language).any(|f| {
+                let of = by_file.get(f.rel_path.as_str()).unwrap_or(&none);
+                language == Language::Python
+                    && has_subtests(&f.source)
+                    && opens_subtests(f, of, &left)
+            });
+            if several {
+                continue;
+            }
+            for by_unittest in [false, true] {
+                let mut left = left.clone();
+                let mut n = 0;
+                let mut take = |of: &[Test]| {
+                    let before = left.len();
+                    for t in of {
+                        left.remove(t);
+                    }
+                    n += usize::from(left.len() < before);
+                };
+                let groups = modules.iter().filter(|((_, any), _)| *any || by_unittest);
+                groups.for_each(|(_, of)| take(of));
+                for &c in set_ups.iter().filter(|_| by_unittest) {
+                    take(&of_class(&classes[c]));
+                }
+                self.fewest.insert((language, by_unittest), n + left.len());
+            }
+        }
     }
+}
+
+fn language_of(t: &TestCase) -> Option<Language> {
+    Language::from_path(Path::new(&t.file))
+}
+
+/// Whether one of the tests `of` a file that are in `wanted` has subtests.
+fn opens_subtests(f: &ScannedFile, of: &[&TestCase], wanted: &BTreeSet<Test>) -> bool {
+    let lines: Vec<&str> = f.source.lines().collect();
+    let inside = innermost(lines.len(), of.iter().map(|t| (t.line, t.end_line)));
+    lines.iter().zip(&inside[1..]).any(|(line, t)| {
+        t.is_some_and(|t| wanted.contains(&(of[t].file.clone(), of[t].line))) && has_subtests(line)
+    })
+}
+
+/// The place of the innermost of `spans` around each row, which are counted
+/// from 1.
+fn innermost(rows: usize, spans: impl Iterator<Item = (usize, usize)>) -> Vec<Option<usize>> {
+    let mut all: Vec<(usize, usize, usize)> = spans
+        .zip(0..)
+        .map(|((from, to), i)| (from, to, i))
+        .collect();
+    // One that begins with another and is longer is around it.
+    all.sort_by_key(|&(from, to, _)| (from, std::cmp::Reverse(to)));
+    let mut all = all.into_iter().peekable();
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut out = vec![None; rows + 1];
+    for (row, out) in out.iter_mut().enumerate().skip(1) {
+        while let Some((_, to, i)) = all.next_if(|s| s.0 <= row) {
+            open.push((to, i));
+        }
+        while open.last().is_some_and(|(to, _)| *to < row) {
+            open.pop();
+        }
+        *out = open.last().map(|(_, i)| *i);
+    }
+    out
+}
+
+/// The function that each line of a Python file is in, `""` for none.
+fn innermost_defs(source: &str) -> Vec<&str> {
+    static DEF: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:async\s+)?def\s+(\w+)"));
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    let mut out = Vec::new();
+    for line in source.lines() {
+        let text = line.trim_start();
+        if !text.is_empty() && !text.starts_with(['#', ')']) {
+            let indent = line.len() - text.len();
+            while open.last().is_some_and(|(at, _)| indent <= *at) {
+                open.pop();
+            }
+            if let Some(c) = DEF.captures(line) {
+                open.push((indent, c.get(1).map_or("", |m| &line[m.range()])));
+            }
+        }
+        out.push(open.last().map_or("", |(_, name)| name));
+    }
+    out
+}
+
+/// `adds two` of `test_0001_adds two`, as minitest/spec names a method.
+fn numbered(name: &str) -> Option<&str> {
+    let (number, rest) = name.strip_prefix("test_")?.split_once('_')?;
+    (number.len() == 4 && number.chars().all(|c| c.is_ascii_digit())).then_some(rest)
 }
 
 fn tests_in(of: &[&TestCase], (from, to): (usize, usize)) -> Vec<(String, usize)> {
@@ -408,6 +654,11 @@ mod tests {
             ),
             ("  test_a (m.T.test_a) [b] ... skipped 'x'", "m|T|test_a||b"),
             ("setUpClass (m.T) ... skipped 'x'", "m|T|setUpClass||-"),
+            ("setUpModule (m) ... skipped 'x'", "|m|setUpModule||-"),
+            (
+                "p.test_m (unittest.loader.ModuleSkipped.p.test_m) ... skipped 'x'",
+                "|p.test_m|setUpModule||-",
+            ),
             ("A::PayTest#test_a = 0.00 s = S", "|PayTest|test_a||-"),
             (
                 "Pending: (x)\n\n  1) Pay a\n     # no db\n     # ./spec/a_spec.rb:9\n",

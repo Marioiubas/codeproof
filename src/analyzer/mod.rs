@@ -18,6 +18,7 @@ pub mod python;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
+mod subtest_checks;
 pub(crate) mod subtests;
 mod tags;
 

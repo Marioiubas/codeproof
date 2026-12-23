@@ -6,8 +6,10 @@ use super::parts;
 use crate::language::Language;
 use crate::model::TestCase;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 /// Files read at most, and the most of each.
@@ -40,6 +42,78 @@ pub(super) fn files(root: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<String> 
 }
 
 /// `a/b` and `../c.rs` as `a/c.rs`, `None` above the root.
+/// Files that were read for one run: many tests ask for the same.
+#[derive(Default)]
+pub(super) struct Texts<'a> {
+    root: Option<&'a Path>,
+    known: RefCell<HashMap<String, Rc<Text>>>,
+    /// The Go helpers of a directory that were looked into.
+    helpers: RefCell<HashMap<(String, String), bool>>,
+    /// The shared group of each test, and the files that include one.
+    groups: RefCell<HashMap<(String, usize), Option<String>>>,
+    users: RefCell<HashMap<(String, String), bool>>,
+}
+
+#[derive(Default)]
+pub(super) struct Text {
+    pub whole: String,
+    /// Where each line starts, and the end.
+    starts: Vec<usize>,
+}
+
+impl Text {
+    /// The lines `from` to `to`, counted from 1.
+    pub fn lines(&self, from: usize, to: usize) -> &str {
+        let at = |line: usize| self.starts.get(line).copied().unwrap_or(self.whole.len());
+        let from = at(from.saturating_sub(1));
+        &self.whole[from..at(to).max(from)]
+    }
+
+    pub fn of(&self, t: &TestCase) -> &str {
+        self.lines(t.line, t.end_line.max(t.line))
+    }
+}
+
+impl<'a> Texts<'a> {
+    pub fn new(root: Option<&'a Path>) -> Self {
+        Self {
+            root,
+            ..Self::default()
+        }
+    }
+
+    /// [`shared_group`] of a test.
+    pub fn group_of(&self, t: &TestCase) -> Option<String> {
+        let key = (t.file.clone(), t.line);
+        let mut known = self.groups.borrow_mut();
+        let of = known.entry(key);
+        of.or_insert_with(|| shared_group(self, t)).clone()
+    }
+
+    /// Whether a spec file includes the shared group `name`.
+    pub fn includes(&self, file: &str, name: &str) -> bool {
+        let key = (file.to_string(), name.to_string());
+        let mut known = self.users.borrow_mut();
+        let of = known.entry(key);
+        *of.or_insert_with(|| includes_group(self, file, name))
+    }
+
+    /// The text of a file, empty when it cannot be read.
+    pub fn get(&self, file: &str) -> Rc<Text> {
+        if let Some(text) = self.known.borrow().get(file) {
+            return text.clone();
+        }
+        let whole = self.root.and_then(|r| read(r, file)).unwrap_or_default();
+        let ends = whole.match_indices('\n').map(|(i, _)| i + 1);
+        let starts = std::iter::once(0).chain(ends).collect();
+        let text = Rc::new(Text { whole, starts });
+        self.known
+            .borrow_mut()
+            .insert(file.to_string(), text.clone());
+        text
+    }
+}
+
 fn join(dir: &[&str], path: &str) -> Option<String> {
     let mut out: Vec<&str> = dir.to_vec();
     for p in parts(path) {
@@ -396,54 +470,72 @@ static HELPER: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\b((?i:assert|require|check|expect|verify|compare|want|equal|ensure)\w*)\s*\(\s*t\s*,")
 });
 
+static FAILS: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\b(?:t|tb)\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b|\bpanic\("));
+static SOUNDS: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^(?i:assert|require|check|expect|verify|compare|want|equal|ensure|must|should)")
+});
+
 /// Whether the Go function `name` of the package in `dir` can fail its test.
 /// `requireDocker(t, url)` may only log. One that is not found is taken at
 /// its name.
-fn helper_can_fail(root: &Path, dir: &str, name: &str, asked: &mut BTreeSet<String>) -> bool {
-    if !asked.insert(name.to_string()) {
-        return false;
+fn helper_can_fail(texts: &Texts<'_>, dir: &str, name: &str) -> bool {
+    /// Any that is given the test.
+    static GIVEN: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"(?:^|[^.\w])(\w+)\s*\(\s*(?:t|tb)\s*[,)]"));
+    let Some(root) = texts.root else { return true };
+    let key = (dir.to_string(), name.to_string());
+    if let Some(&said) = texts.helpers.borrow().get(&key) {
+        return said;
     }
-    let head = regex(&format!(r"(?m)^func\s+{}\s*[\[(]", regex::escape(name)));
-    let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
-        return true;
+    let mut files: Vec<String> = match std::fs::read_dir(root.join(dir)) {
+        Ok(all) => all
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".go"))
+            .collect(),
+        Err(_) => return true,
     };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".go"))
-        .collect();
-    names.sort();
-    let mut found = false;
-    for file in names {
-        let rel = if dir.is_empty() {
-            file
-        } else {
-            format!("{dir}/{file}")
-        };
-        let Some(text) = read(root, &rel) else {
+    files.sort();
+    let mut open = vec![name.to_string()];
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut said = false;
+    while let Some(name) = open.pop() {
+        if !done.insert(name.clone()) {
             continue;
-        };
-        let Some(m) = head.find(&text) else {
-            continue;
-        };
-        found = true;
-        let body = &text[m.end()..];
-        let body = &body[..body.find("\n}").unwrap_or(body.len())];
-        let body = GUARD.replace_all(body, " ");
-        if GO.is_match(&body)
-            || HELPER
-                .captures_iter(&body)
-                .any(|c| helper_can_fail(root, dir, &c[1], asked))
-        {
-            return true;
+        }
+        let head = regex(&format!(r"(?m)^func\s+{}\s*[\[(]", regex::escape(&name)));
+        let mut found = false;
+        for file in &files {
+            let rel = if dir.is_empty() {
+                file.clone()
+            } else {
+                format!("{dir}/{file}")
+            };
+            let text = texts.get(&rel);
+            let Some(m) = head.find(&text.whole) else {
+                continue;
+            };
+            found = true;
+            let body = &text.whole[m.end()..];
+            let body = &body[..body.find("\n}").unwrap_or(body.len())];
+            let body = GUARD.replace_all(body, " ");
+            // `fail := t.Errorf` too.
+            said |= FAILS.is_match(&body) || GO.is_match(&body);
+            open.extend(GIVEN.captures_iter(&body).map(|c| c[1].to_string()));
+        }
+        said |= !found && SOUNDS.is_match(&name);
+        if said {
+            break;
         }
     }
-    !found
+    texts.helpers.borrow_mut().insert(key, said);
+    said
 }
 
 /// Whether `t` asserts something outside its subtests. When they are all
 /// skipped, that is all it can have checked.
-pub(super) fn asserts_itself(root: Option<&Path>, t: &TestCase, lang: Option<Language>) -> bool {
+pub(super) fn asserts_itself(texts: &Texts<'_>, t: &TestCase, lang: Option<Language>) -> bool {
     static JS: LazyLock<Regex> = LazyLock::new(|| {
         regex(
             r"\b(?:assert|expect)\b\s*[.(]|\b(?:strictEqual|deepStrictEqual|deepEqual)\s*\(|\.assert\.\w+\s*\(|\bt\.(?:equal|equals|is|ok|same|true|false|throws|like|not|truthy|falsy)\s*\(",
@@ -454,40 +546,36 @@ pub(super) fn asserts_itself(root: Option<&Path>, t: &TestCase, lang: Option<Lan
             r"(?m)^\s*assert\b|\bself\.(?:assert\w+|fail)\s*\(|\bpytest\.(?:raises|fail|warns)\s*\(",
         )
     });
-    let Some(text) = root.and_then(|r| read(r, &t.file)) else {
-        return false;
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let from = t.line.saturating_sub(1).min(lines.len());
-    let body = &lines[from..t.end_line.clamp(from, lines.len())];
+    let text = texts.get(&t.file);
+    let body = text.of(t);
     match lang {
         Some(Language::Go) => {
-            let own = without_calls(&body.join("\n"), &[".Run"], false);
+            let own = without_calls(body, &[".Run"], false);
             let own = without_functions(&own, false);
             let own = GUARD.replace_all(&own, " ");
             HELPER.captures_iter(&own).any(|c| {
                 let dir = t.file.rsplit_once('/').map_or("", |(d, _)| d);
-                root.is_none_or(|r| helper_can_fail(r, dir, &c[1], &mut BTreeSet::new()))
+                helper_can_fail(texts, dir, &c[1])
             }) || GO.is_match(&own)
         }
         Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => {
-            let own = without_calls(&body.join("\n"), &["test", "it", "describe"], true);
+            let own = without_calls(body, &["test", "it", "describe"], true);
             JS.is_match(&without_functions(&own, true))
         }
-        Some(Language::Python) => PY.is_match(&without_subtests(body)),
+        Some(Language::Python) => PY.is_match(&without_subtests(&body.lines().collect::<Vec<_>>())),
         _ => false,
     }
 }
 
 /// The group of shared examples that `t` stands in, by its name.
-pub(super) fn shared_group(root: Option<&Path>, t: &TestCase) -> Option<String> {
+fn shared_group(texts: &Texts<'_>, t: &TestCase) -> Option<String> {
     static GROUP: LazyLock<Regex> = LazyLock::new(|| {
         regex(
             r#"^\s*(?:RSpec\.)?(?:shared_examples|shared_examples_for|shared_context)[\s(]+(?:"([^"]+)"|'([^']+)'|:(\w+))"#,
         )
     });
-    let text = read(root?, &t.file)?;
-    let lines: Vec<&str> = text.lines().take(t.line).collect();
+    let text = texts.get(&t.file);
+    let lines: Vec<&str> = text.lines(1, t.line).lines().collect();
     let indent = |l: &str| l.len() - l.trim_start().len();
     let mut around = lines.last().map(|l| indent(l))?;
     for line in lines.iter().rev().filter(|l| !l.trim().is_empty()) {
@@ -504,59 +592,18 @@ pub(super) fn shared_group(root: Option<&Path>, t: &TestCase) -> Option<String> 
 }
 
 /// Whether a spec file has the shared examples of the group `name`.
-pub(super) fn includes_group(root: Option<&Path>, file: &str, name: &str) -> bool {
-    let Some(text) = root.and_then(|r| read(r, file.trim_start_matches("./"))) else {
-        return false;
-    };
+fn includes_group(texts: &Texts<'_>, file: &str, name: &str) -> bool {
+    let text = texts.get(file.trim_start_matches("./"));
     let includes = regex(&format!(
         r#"\b(?:include_examples|include_context|it_behaves_like|it_should_behave_like)[\s(]+["':]{}(?:["']|\b)"#,
         regex::escape(name)
     ));
-    includes.is_match(&text)
+    includes.is_match(&text.whole)
 }
 
-/// Whether the source of `t` skips it in the class it is declared in and
-/// not in those that inherit it: `if type(self) is Base: self.skipTest()`.
-pub(super) fn skips_only_itself(root: Option<&Path>, t: &TestCase) -> bool {
-    let Some(class) = t.scope.last() else {
-        return false;
-    };
-    let Some(text) = root.and_then(|r| read(r, &t.file)) else {
-        return false;
-    };
-    let name = format!(r#"(?:\w+\.)*["']?{}\b["']?"#, regex::escape(class));
-    let is = r"(?:is\s+not|is|===?|!==?)";
-    let about = regex(&format!(
-        r"(?:{is}\s*{name}|{name}\s*{is}|\binstance_of\?\s*\(?\s*{name})"
-    ));
-    let lines: Vec<&str> = text.lines().collect();
-    let skips = |l: &&str| l.to_ascii_lowercase().contains("skip");
-    (0..lines.len()).any(|i| {
-        lines[i].contains(class.as_str())
-            && about.is_match(lines[i])
-            && lines[i..].iter().take(3).any(skips)
-    })
-}
-
-/// Whether the body of `t` opens a subtest of pytest or unittest.
-pub(super) fn has_subtests(root: Option<&Path>, t: &TestCase) -> bool {
-    let Some(text) = root.and_then(|r| read(r, &t.file)) else {
-        return false;
-    };
-    let from = t.line.saturating_sub(1);
-    text.lines()
-        .skip(from)
-        .take(t.end_line.saturating_sub(from))
-        .any(|l| OPENS_SUBTEST.is_match(l))
-}
-
-/// Whether the body of a JavaScript test has a `t.test(…)`.
-pub(super) fn has_script_subtests(root: Option<&Path>, t: &TestCase) -> bool {
-    let text = root.and_then(|r| read(r, &t.file)).unwrap_or_default();
-    text.lines()
-        .skip(t.line.saturating_sub(1))
-        .take((t.end_line + 1).saturating_sub(t.line))
-        .any(|l| l.contains(".test("))
+/// Whether the text of a Python test opens a subtest of pytest or unittest.
+pub(super) fn has_subtests(text: &str) -> bool {
+    text.lines().any(|l| OPENS_SUBTEST.is_match(l))
 }
 
 /// `text`, from [`without_calls`], without the functions that are only
@@ -750,6 +797,45 @@ fn ends_in_call(before: &str, names: &[&str]) -> bool {
             n.starts_with('.') || !b.ends_with(|c: char| c.is_alphanumeric() || c == '_')
         })
     })
+}
+
+/// What each class of a Python file has of its own, methods and what it sets
+/// (`test_a = None`), by where its first line starts.
+pub(super) fn python_members(text: &str) -> HashMap<usize, BTreeSet<String>> {
+    static MEMBER: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^\s*(?:(?:async\s+)?def\s+(\w+)|(\w+)\s*(?::[^=]*)?=[^=])"));
+    let mut out: HashMap<usize, BTreeSet<String>> = HashMap::new();
+    // The blocks around a line: where a class starts, or none for others.
+    let mut open: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let own = line.trim_start();
+        if own.is_empty() || own.starts_with(['#', ')']) {
+            continue;
+        }
+        let indent = line.len() - own.len();
+        while open.last().is_some_and(|(i, _)| indent <= *i) {
+            open.pop();
+        }
+        if own.starts_with("class ") {
+            open.push((indent, Some(start)));
+            out.entry(start).or_default();
+            continue;
+        }
+        let member = MEMBER.captures(line);
+        if let (Some((_, Some(class))), Some(c)) = (open.last(), &member)
+            && let Some(name) = c.get(1).or(c.get(2))
+        {
+            let of = out.entry(*class).or_default();
+            of.insert(name.as_str().to_string());
+        }
+        if own.starts_with("def ") || own.starts_with("async def ") {
+            open.push((indent, None));
+        }
+    }
+    out
 }
 
 static OPENS_SUBTEST: LazyLock<Regex> =

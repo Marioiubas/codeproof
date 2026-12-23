@@ -1,9 +1,10 @@
 //! What the results say of the subtests that a tag is about.
 
 use super::{Outcome, Own, Seen, is_subtest, is_unknown_subtest, squeeze};
-use crate::analyzer::subtests::{Focus, Subtest, go_name};
+use crate::analyzer::subtests::{Focus, Path, Subtest, go_name};
 use crate::language::Language;
 use crate::observed::Observation;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 /// Between the names of a path.
@@ -41,14 +42,123 @@ struct Reported {
     /// Its name below the test.
     path: String,
     outcome: Outcome,
+    /// It passed, and every subtest of its own was skipped.
+    hollow: bool,
     times: usize,
 }
 
-/// The subtests of `test` that the results name, and whether they name all
+/// The subtests of a test that the results name, and whether they name all
 /// that ran.
+#[derive(Default)]
 struct Children {
     of: Vec<Reported>,
     all: bool,
+    /// Their places by path, and by its letters and digits alone.
+    exact: HashMap<String, Vec<usize>>,
+    loose: HashMap<String, Vec<usize>>,
+    /// Those with a name that the source writes.
+    written: Vec<bool>,
+    /// How often the source writes a name.
+    times: HashMap<String, usize>,
+    /// Those at the paths that were asked for.
+    asked: RefCell<HashMap<(Path, bool), Vec<usize>>>,
+}
+
+/// A path as one text, `None` when a part of it is computed.
+fn joined(path: &[Option<String>], go: bool) -> Option<String> {
+    let parts: Option<Vec<String>> = path
+        .iter()
+        .map(|p| Some(reported_as(p.as_ref()?, go)))
+        .collect();
+    Some(parts?.join(&SEP.to_string()))
+}
+
+/// A `/` in a name looks like a subtest of a subtest in Go.
+fn reported_as(name: &str, go: bool) -> String {
+    if go {
+        go_name(name).replace('/', &SEP.to_string())
+    } else {
+        name.to_string()
+    }
+}
+
+/// `a#01/b#02` as `a/b`: Go numbers those with the same name.
+fn without_numbers(path: &str) -> String {
+    let part = |p: &str| {
+        let number = p
+            .rsplit_once('#')
+            .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        number.map_or(p, |(name, _)| name).to_string()
+    };
+    path.split(SEP)
+        .map(part)
+        .collect::<Vec<_>>()
+        .join(&SEP.to_string())
+}
+
+/// What reporters leave of a name whatever they escape or replace.
+fn letters(path: &str) -> String {
+    path.chars()
+        .filter(|c| c.is_alphanumeric() || *c == SEP)
+        .collect()
+}
+
+/// Whether every reporter writes a name as it is.
+fn is_plain(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_alphanumeric() || " _-.,:;!?+=/*()<>&%#@$~^|".contains(c))
+}
+
+impl Children {
+    /// Makes the lists of names, for the paths that the source writes.
+    fn index(&mut self, written: &[Path], go: bool) {
+        for (i, c) in self.of.iter().enumerate() {
+            let mut add = |key: String| {
+                let of = self.exact.entry(key).or_default();
+                if of.last() != Some(&i) {
+                    of.push(i);
+                }
+            };
+            add(c.path.clone());
+            if go && c.path.contains('#') {
+                add(without_numbers(&c.path));
+            }
+            let loose = letters(&c.path);
+            if !loose.is_empty() {
+                self.loose.entry(loose).or_default().push(i);
+            }
+        }
+        for path in written.iter().filter_map(|p| joined(p, go)) {
+            *self.times.entry(path).or_default() += 1;
+        }
+        self.written = vec![false; self.of.len()];
+        for (path, times) in &self.times {
+            // One more than are written has a name that is computed.
+            for &i in self.exact.get(path).into_iter().flatten().take(*times) {
+                self.written[i] = true;
+            }
+        }
+    }
+
+    /// Those at a path of which a part is computed; `new` leaves out those
+    /// with a name that is written. The rows of a table all ask for one.
+    fn computed(&self, path: &[Option<String>], new: bool, go: bool) -> Vec<&Reported> {
+        let mut known = self.asked.borrow_mut();
+        let of = known.entry((path.to_vec(), new)).or_insert_with(|| {
+            let all = self.of.iter().zip(&self.written).enumerate();
+            all.filter(|(_, (c, written))| !(new && **written) && is_at(path, &c.path, go))
+                .map(|(i, _)| i)
+                .collect()
+        });
+        of.iter().map(|&i| &self.of[i]).collect()
+    }
+
+    /// Those that are called `path`, however the reporter writes it.
+    fn called(&self, path: &str) -> Vec<&Reported> {
+        let all = self.exact.get(path);
+        let all = all.or_else(|| self.loose.get(&letters(path)));
+        all.into_iter().flatten().map(|&i| &self.of[i]).collect()
+    }
 }
 
 pub(super) struct Results<'a> {
@@ -62,10 +172,7 @@ pub(super) struct Results<'a> {
 
 impl Results<'_> {
     fn children(&self, own: &Own, language: Option<Language>) -> Children {
-        let mut out = Children {
-            of: Vec::new(),
-            all: false,
-        };
+        let mut out = Children::default();
         let results = [&own.sure, &own.heirs, &own.weak, &own.subtests];
         for &r in results.into_iter().flatten() {
             let r = &self.seen[r];
@@ -73,6 +180,7 @@ impl Results<'_> {
                 out.of.push(Reported {
                     path: path.to_string(),
                     outcome: r.outcome,
+                    hollow: false,
                     times: r.times,
                 });
             };
@@ -125,15 +233,10 @@ impl Results<'_> {
                 .take_while(|(p, _)| p.starts_with(&below))
             {
                 let s = &self.seen[*r];
-                // One whose own subtests were all skipped is told by those.
-                let outcome = if self.hollow[*r] {
-                    Outcome::Ignored
-                } else {
-                    s.outcome
-                };
                 out.of.push(Reported {
                     path: p[below.len()..].to_string(),
-                    outcome,
+                    outcome: s.outcome,
+                    hollow: self.hollow[*r],
                     times: s.times,
                 });
             }
@@ -144,8 +247,8 @@ impl Results<'_> {
     }
 }
 
-/// Whether a reported path is that of the subtest `path`; Go numbers those
-/// with the same name (`a#01`).
+/// Whether a reported path is that of the subtest `path`, of which a part is
+/// computed.
 fn is_at(path: &[Option<String>], reported: &str, go: bool) -> bool {
     let Some((first, rest)) = path.split_first() else {
         return reported.is_empty();
@@ -156,12 +259,7 @@ fn is_at(path: &[Option<String>], reported: &str, go: bool) -> bool {
     };
     match first {
         Some(name) => {
-            // A `/` in a name looks like a subtest of a subtest.
-            let name = if go {
-                go_name(name).replace('/', &SEP.to_string())
-            } else {
-                name.clone()
-            };
+            let name = reported_as(name, go);
             reported.strip_prefix(name.as_str()).is_some_and(|tail| {
                 let number = tail.strip_prefix('#').filter(|_| go);
                 let number = number.map(|n| n.trim_start_matches(|c: char| c.is_ascii_digit()));
@@ -190,9 +288,11 @@ pub(super) fn judge(
         let (Some(own), Some(&language)) = (own.get(f.test), languages.get(f.test)) else {
             continue;
         };
-        let known = children
-            .entry(f.test)
-            .or_insert_with(|| results.children(own, language));
+        let known = children.entry(f.test).or_insert_with(|| {
+            let mut of = results.children(own, language);
+            of.index(&f.written, language == Some(Language::Go));
+            of
+        });
         let said = match unchecked(f) {
             Some(why) => Some((Observation::Ambiguous, why)),
             None => says(f, known, language),
@@ -252,65 +352,66 @@ fn says(
         Some((Observation::Ambiguous, why))
     };
     let checked = || f.of.iter().filter(|s| s.checks != Some(false));
-    // One that is told by those in it.
-    let passed = |c: &Reported| c.outcome == Outcome::Passed;
-    let of = |s: &Subtest| -> Vec<&Reported> {
-        let named = s.path.iter().all(Option::is_some);
-        let exact: Vec<&Reported> = children
-            .of
-            .iter()
-            .filter(|c| is_at(&s.path, &c.path, go))
-            .filter(|c| named || !f.written.iter().any(|w| is_at(w, &c.path, go)))
-            .collect();
-        if !exact.is_empty() {
-            return exact;
-        }
-        // JUnit names some by their number.
-        let number = s.nth.map(|n| format!("[{}]", n + 1));
-        let by_number = |c: &&Reported| Some(&c.path) == number.as_ref();
-        children.of.iter().filter(by_number).collect()
+    // One whose own subtests were all skipped did what it checks itself.
+    let passed =
+        |s: &Subtest, c: &Reported| c.outcome == Outcome::Passed && !(c.hollow && s.only_holds);
+    let at = |path: &[Option<String>], computed: bool| match joined(path, go) {
+        Some(path) => children.called(&path),
+        None => children.computed(path, computed, go),
     };
     // The row of a table that says its name.
-    if !f.row.is_empty() {
-        for text in &f.row {
-            let text = squeeze(text);
-            let named: Vec<&Reported> = checked()
-                .flat_map(|s| {
-                    let mut path = s.path.clone();
-                    if let Some(last) = path.last_mut() {
-                        *last = Some(text.clone());
-                    }
-                    let at = move |c: &&Reported| is_at(&path, &c.path, go);
-                    children.of.iter().filter(at).collect::<Vec<_>>()
-                })
-                .collect();
-            if !named.is_empty() {
-                return if named.iter().all(|c| passed(c)) {
-                    None
-                } else if named.iter().any(|c| passed(c)) {
-                    unclear()
-                } else {
-                    let why = format!(
-                        "the subtest `{}` that the tag is about did not run",
-                        crate::exec::redact_secrets(&text)
-                    );
-                    Some((Observation::Ignored, why))
-                };
+    let mut of_row: Vec<(&Subtest, &Reported)> = Vec::new();
+    for s in checked() {
+        for text in f.row.names.iter() {
+            let mut path = s.path.clone();
+            if let Some(last) = path.last_mut() {
+                *last = Some(squeeze(text));
             }
+            of_row.extend(at(&path, false).into_iter().map(|c| (s, c)));
         }
+    }
+    let name = f.row.names.first().map(String::as_str).unwrap_or_default();
+    let of_that_name = || {
+        let why = format!(
+            "the subtest `{}` that the tag is about did not run",
+            crate::exec::redact_secrets(&squeeze(name))
+        );
+        Some((Observation::Ignored, why))
+    };
+    if !of_row.is_empty() {
+        let ran = of_row.iter().filter(|(s, c)| passed(s, c)).count();
+        return match ran {
+            0 if f.row.sure => of_that_name(),
+            0 => skipped(),
+            // Which of them is the row's is not known, or several are.
+            _ if ran < of_row.len() => unclear(),
+            _ => None,
+        };
+    }
+    if f.row.sure && children.all && !name.is_empty() {
+        return is_plain(name).then(of_that_name).flatten();
     }
     let mut any = false;
     let mut all = true;
     let mut found = false;
     let mut twice = false;
+    let mut plain = true;
     for s in checked() {
-        let of = of(s);
+        let mut of = at(&s.path, true);
+        if of.is_empty() {
+            // JUnit names some by their number.
+            let number = s.nth.map(|n| format!("[{}]", n + 1));
+            let by_number = number.and_then(|n| children.exact.get(&n));
+            of.extend(by_number.into_iter().flatten().map(|&i| &children.of[i]));
+        }
         found |= !of.is_empty();
-        any |= of.iter().any(|c| passed(c));
-        all &= of.iter().all(|c| passed(c));
+        any |= of.iter().any(|c| passed(s, c));
+        all &= of.iter().all(|c| passed(s, c));
+        plain &= s.path.iter().flatten().all(|n| is_plain(n));
         // Two that the source gives the same name.
-        twice |= s.path.iter().all(Option::is_some)
-            && f.written.iter().filter(|w| **w == s.path).count() > 1
+        twice |= joined(&s.path, go)
+            .and_then(|p| children.times.get(&p))
+            .is_some_and(|n| *n > 1)
             && of.iter().map(|c| c.times).sum::<usize>() > 0;
     }
     if any && (all || !twice) {
@@ -319,9 +420,13 @@ fn says(
     if any {
         return unclear();
     }
-    if found || children.all {
+    // The runner names its siblings and not this one. A name that it may
+    // write in another way proves nothing.
+    if found || (children.all && plain) {
         return skipped();
     }
     // Nothing names them: what cannot skip ran with its test.
-    checked().any(|s| s.may_skip).then(unclear).flatten()
+    (!children.all && checked().any(|s| s.may_skip))
+        .then(unclear)
+        .flatten()
 }

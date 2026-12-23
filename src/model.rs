@@ -649,6 +649,9 @@ pub struct RunSkips {
     /// How many its summaries count, and how many summaries there are.
     pub counted: usize,
     pub summaries: usize,
+    /// A summary is of unittest, which counts a class or module whose set-up
+    /// skipped once.
+    pub by_unittest: bool,
 }
 
 /// A test that a runner says it skipped.
@@ -664,7 +667,18 @@ pub struct SkipNote {
 
 impl SkipNote {
     /// `test_a (pkg.mod.TestA.test_a)`, before Python 3.11 `(pkg.mod.TestA)`.
+    ///
+    /// A module that raised SkipTest when it was loaded is reported as
+    /// `test_m (unittest.loader.ModuleSkipped.test_m)`: that is no other than
+    /// `setUpModule (test_m)`.
     pub(crate) fn unittest(at: &str, name: &str, subtest: Option<String>) -> Self {
+        if at.starts_with("unittest.") && at.contains(".ModuleSkipped") {
+            return Self {
+                class: name.to_string(),
+                name: "setUpModule".to_string(),
+                ..Self::default()
+            };
+        }
         let class = at
             .strip_suffix(name)
             .and_then(|c| c.strip_suffix('.'))

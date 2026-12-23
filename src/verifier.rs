@@ -360,8 +360,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &Beside {
             focuses: crate::analyzer::subtest_tags(&scanned_files, &tests, &config),
             can_skip: skips
-                .filter(|s| s.named.is_empty() && s.counted > 0)
-                .map(|_| crate::observed_match::CanSkip::read(&scanned_files, &tests))
+                .map(|s| crate::observed_match::CanSkip::read(s, &scanned_files, &tests))
                 .unwrap_or_default(),
             skips,
             root: &root,
@@ -1154,6 +1153,8 @@ fn evaluate_single_requirement(
                 per_test_confirmed = true;
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
+                // The test itself can have run: its subtest did not.
+                let mut parts = Vec::new();
                 let mut unclear = Vec::new();
                 let mut doubtful = Vec::new();
                 for t in &active_tests {
@@ -1168,15 +1169,13 @@ fn evaluate_single_requirement(
                                 None => unclear.push(at),
                             }
                         }
-                        Observation::Ignored | Observation::NotObserved => {
-                            missing.push(match why {
-                                Some(why) => format!("{} ({why})", t.name),
-                                None => t.name.clone(),
-                            })
-                        }
+                        Observation::Ignored | Observation::NotObserved => match why {
+                            Some(why) => parts.push(format!("{} ({why})", t.name)),
+                            None => missing.push(t.name.clone()),
+                        },
                     }
                 }
-                if [&failed, &missing, &unclear, &doubtful]
+                if [&failed, &missing, &parts, &unclear, &doubtful]
                     .iter()
                     .any(|l| !l.is_empty())
                 {
@@ -1188,13 +1187,22 @@ fn evaluate_single_requirement(
                         failed.join(", ")
                     ));
                     hard_failed = true;
-                } else if !missing.is_empty() && obs.complete {
-                    reasons.push(format!(
-                        "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
-                        missing.join(", ")
-                    ));
+                } else if !(missing.is_empty() && parts.is_empty()) && obs.complete {
+                    if !missing.is_empty() {
+                        reasons.push(format!(
+                            "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
+                            missing.join(", ")
+                        ));
+                    }
+                    if !parts.is_empty() {
+                        reasons.push(format!(
+                            "Mapped subtest(s) skipped or not run, by the runner's results: {}",
+                            parts.join(", ")
+                        ));
+                    }
                     force_not_tested = true;
-                } else if !missing.is_empty() {
+                } else if !(missing.is_empty() && parts.is_empty()) {
+                    missing.extend(parts);
                     reasons.push(format!(
                         "The runner's output or its results files are incomplete; could not confirm that these mapped test(s) ran: {}",
                         missing.join(", ")
@@ -1202,8 +1210,13 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 } else if !unclear.is_empty() {
                     reasons.push(format!(
-                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class (JUnit XML, `[project] results`)",
-                        unclear.join(", ")
+                        "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class{}",
+                        unclear.join(", "),
+                        if obs.located.is_empty() {
+                            " (JUnit XML, `[project] results`)"
+                        } else {
+                            ""
+                        }
                     ));
                     force_inconclusive = true;
                 } else if !doubtful.is_empty() {
@@ -1231,7 +1244,6 @@ fn evaluate_single_requirement(
                         crate::observed_match::skipped_of(
                             skips,
                             &beside.can_skip,
-                            beside.root,
                             tests,
                             &beside.focuses,
                             t,

@@ -21,7 +21,7 @@ use crate::config::RequirementSpec;
 use crate::language::Language;
 use crate::model::{LocatedResult, ObservedTests, TestCase, TestKind};
 use crate::observed::Observation;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,7 +46,7 @@ struct Seen<'a> {
 pub struct Matches {
     by_test: Vec<Observation>,
     /// Why a result does not count for a test, where that is known.
-    why: BTreeMap<usize, &'static str>,
+    why: BTreeMap<usize, String>,
     index: HashMap<(String, usize, String), usize>,
     /// Of the requirements that a tag gives to subtests of a test.
     about: subtests::Said,
@@ -61,11 +61,11 @@ impl Matches {
     }
 
     /// What keeps `test` from being credited, beyond [`Matches::of`].
-    pub fn why(&self, test: &TestCase) -> Option<&'static str> {
+    pub fn why(&self, test: &TestCase) -> Option<&str> {
         let i = self
             .index
             .get(&(test.file.clone(), test.line, test.name.clone()))?;
-        self.why.get(i).copied()
+        self.why.get(i).map(String::as_str)
     }
 
     /// What `test` did for `spec`: when a tag gives it to a subtest, what
@@ -140,6 +140,7 @@ const OTHER_SUITE: &str = "its result names another suite";
 const OTHER_CLASS: &str =
     "its result names another class, and nothing shows that it has the test from this one";
 const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
+const UNNAMED_CASES: &str = "the report calls its cases `[1] …` without the name of the test, and does not have them for each parameterised test of the class. Put `{displayName}` in the name of the cases (`junit.jupiter.params.displayname.default`)";
 
 /// [`match_results_in`] for results of `command`, which says how Go files
 /// with build constraints were built.
@@ -165,8 +166,9 @@ pub(crate) fn match_results_about(
         .map(|t| Language::from_path(Path::new(&t.file)))
         .collect();
     let mut seen = all_results(obs);
-    seen.extend(tests_of_subtests(root, obs, tests, &langs));
-    let tree = Tree::new(root, command, obs, &seen, tests, &langs);
+    let project = Project::new(root, tests);
+    seen.extend(tests_of_subtests(&project, obs, tests, &langs));
+    let tree = Tree::new(project, command, obs, &seen, tests, &langs);
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
     let mut by_line: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut patterns: Vec<(usize, Vec<String>)> = Vec::new();
@@ -242,7 +244,7 @@ pub(crate) fn match_results_about(
             _ => shared.entry(fit).or_default().push(r),
         }
     }
-    skipped_subtests(root, &seen, tests, &langs, rooted, &tree, &mut own);
+    skipped_subtests(&seen, tests, &langs, rooted, &tree, &mut own);
     for (o, script) in own.iter_mut().zip(&tree.scripts) {
         o.leave_out_other_suites(&seen, script);
     }
@@ -250,11 +252,10 @@ pub(crate) fn match_results_about(
     let mut why = BTreeMap::new();
     let mut by_test = Vec::with_capacity(tests.len());
     for (i, o) in own.iter().enumerate() {
-        let itself = || places::asserts_itself(root, &tests[i], langs[i]);
-        let alone = || places::skips_only_itself(root, &tests[i]);
-        let (said, because) = o.says(&seen, &hollow, &itself, &alone);
+        let itself = || places::asserts_itself(&tree.texts, &tests[i], langs[i]);
+        let (said, because) = o.says(&seen, &hollow, &itself);
         by_test.push(said);
-        why.extend(because.map(|b| (i, b)));
+        why.extend(because.map(|b| (i, tree.reason(b, &tests[i]))));
     }
     for (members, rs) in &shared {
         let Some(said) = of_several(members, rs, &seen, tests, &tree) else {
@@ -277,7 +278,9 @@ pub(crate) fn match_results_about(
             }
         }
     }
-    unnamed_invocations(obs, tests, &langs, rooted, &tree, &mut by_test);
+    for t in unnamed_invocations(obs, tests, rooted, &tree, &mut by_test) {
+        why.entry(t).or_insert_with(|| UNNAMED_CASES.to_string());
+    }
     let about = if focuses.is_empty() {
         subtests::Said::new()
     } else {
@@ -361,49 +364,71 @@ fn all_results(obs: &ObservedTests) -> Vec<Seen<'_>> {
 }
 
 /// node's JUnit report has a test with subtests only as the suite around
-/// them. It passed, or the run would have failed.
+/// them. It passed, or the run would have failed. A `describe` looks the
+/// same: the suite is the test's when all in it are subtests that the test
+/// makes, no result has its name and no suite of the project can have it.
 fn tests_of_subtests<'a>(
-    root: Option<&Path>,
+    project: &Project<'_>,
     obs: &'a ObservedTests,
     tests: &[TestCase],
     langs: &[Option<Language>],
 ) -> Vec<Seen<'a>> {
-    let mut suites: BTreeSet<&str> = BTreeSet::new();
-    for r in obs.located.iter().filter(|r| r.within == ["test"]) {
-        suites.extend(r.suites.iter().map(String::as_str));
-    }
-    let with_subtests: BTreeSet<&str> = tests
-        .iter()
-        .zip(langs)
-        .filter(|(t, l)| {
-            matches!(
-                l,
-                Some(Language::JavaScript | Language::TypeScript | Language::Tsx)
-            ) && suites.contains(t.name.as_str())
-                && places::has_script_subtests(root, t)
-        })
-        .map(|(t, _)| t.name.as_str())
+    let results = || obs.located.iter().filter(|r| r.within == ["test"]);
+    let suites: BTreeSet<&str> = results()
+        .flat_map(|r| r.suites.iter().map(String::as_str))
         .collect();
-    let mut out: BTreeMap<(&str, &[String]), Seen<'a>> = BTreeMap::new();
-    if with_subtests.is_empty() {
+    let mut made: BTreeMap<&str, titles::Declared> = BTreeMap::new();
+    for (t, l) in tests.iter().zip(langs) {
+        if is_script(*l) && suites.contains(t.name.as_str()) {
+            let text = project.texts.get(&t.file);
+            let of = titles::subtests_in(text.of(t));
+            made.entry(&t.name).or_default().extend(of);
+        }
+    }
+    if made.values().all(titles::Declared::is_empty) {
         return Vec::new();
     }
-    for r in obs.located.iter().filter(|r| r.within == ["test"]) {
+    let lists = [&obs.passed, &obs.failed, &obs.ignored];
+    for name in lists
+        .into_iter()
+        .flatten()
+        .chain(obs.located.iter().map(|r| &r.name))
+    {
+        made.remove(name.as_str());
+    }
+    made.retain(|name, _| {
+        project
+            .titles()
+            .is_some_and(|t| !t.describes(&squeeze(name)))
+    });
+    let mut out: BTreeMap<(&str, &[String]), Option<Seen<'a>>> = BTreeMap::new();
+    for r in results() {
         for (i, name) in r.suites.iter().enumerate() {
-            if with_subtests.contains(name.as_str()) {
-                out.entry((&r.file, &r.suites[..=i])).or_insert(Seen {
-                    name,
-                    file: &r.file,
-                    within: &r.within,
-                    suites: &r.suites[..i],
-                    line: None,
-                    outcome: Outcome::Passed,
-                    times: 1,
-                });
+            let Some(made) = made.get(name.as_str()) else {
+                continue;
+            };
+            let seen = out.entry((&r.file, &r.suites[..=i])).or_insert(Some(Seen {
+                name,
+                file: &r.file,
+                within: &r.within,
+                suites: &r.suites[..i],
+                line: None,
+                outcome: Outcome::Passed,
+                times: 1,
+            }));
+            if !made.has(&squeeze(r.suites.get(i + 1).unwrap_or(&r.name))) {
+                *seen = None;
             }
         }
     }
-    out.into_values().collect()
+    out.into_values().flatten().collect()
+}
+
+fn is_script(l: Option<Language>) -> bool {
+    matches!(
+        l,
+        Some(Language::JavaScript | Language::TypeScript | Language::Tsx)
+    )
 }
 
 /// The file and the rest of a pytest id.
@@ -463,15 +488,14 @@ impl Own {
 
     /// A test passes when it did, or a case of it, and nothing of it
     /// failed. The pass of a test whose subtests were all skipped counts
-    /// when it asserts something `itself`. When the test was skipped where
-    /// it is declared, a class that inherits it does not make up for that,
-    /// unless the source says that it skips there `alone`.
+    /// when it asserts something `itself`. A test that was skipped where it
+    /// is declared ran when a class that inherits it passed it: that is what
+    /// an abstract base is for.
     fn says(
         &self,
         seen: &[Seen<'_>],
         hollow: &[bool],
         itself: &dyn Fn() -> bool,
-        alone: &dyn Fn() -> bool,
     ) -> (Observation, Option<&'static str>) {
         let any = |rs: &[usize], o: Outcome| rs.iter().any(|&r| seen[r].outcome == o);
         if self.sure.is_empty() && !self.heirs.is_empty() {
@@ -480,7 +504,7 @@ impl Own {
                 heirs: Vec::new(),
                 ..self.clone()
             };
-            return own.says(seen, hollow, itself, alone);
+            return own.says(seen, hollow, itself);
         }
         if any(&self.heirs, Outcome::Failed) {
             return (Observation::Failed, None);
@@ -505,7 +529,7 @@ impl Own {
             };
         }
         if any(&whole, Outcome::Ignored) {
-            if any(&self.heirs, Outcome::Passed) && alone() {
+            if any(&self.heirs, Outcome::Passed) {
                 return (Observation::Passed, None);
             }
             return (Observation::Ignored, None);
@@ -535,7 +559,6 @@ fn is_unknown_subtest(r: &Seen<'_>) -> bool {
 /// pytest's summary gives a skipped subtest by its line, without the test.
 /// One that a helper skipped can be of any test with subtests.
 fn skipped_subtests(
-    root: Option<&Path>,
     seen: &[Seen<'_>],
     tests: &[TestCase],
     langs: &[Option<Language>],
@@ -543,6 +566,7 @@ fn skipped_subtests(
     tree: &Tree<'_>,
     own: &mut [Own],
 ) {
+    let with_subtests = std::cell::OnceCell::new();
     for (r, line) in (0..seen.len()).filter_map(|r| {
         let line = seen[r].line.filter(|_| is_subtest(&seen[r]))?;
         Some((r, line))
@@ -558,10 +582,17 @@ fn skipped_subtests(
             }
         }
         if !placed {
-            for (i, t) in tests.iter().enumerate() {
-                if langs[i] == Some(Language::Python) && places::has_subtests(root, t) {
-                    own[i].subtests.push(r);
-                }
+            let all = with_subtests.get_or_init(|| -> Vec<usize> {
+                let python = (0..tests.len()).filter(|&i| langs[i] == Some(Language::Python));
+                python
+                    .filter(|&i| {
+                        let text = tree.texts.get(&tests[i].file);
+                        places::has_subtests(text.of(&tests[i]))
+                    })
+                    .collect()
+            });
+            for &i in all {
+                own[i].subtests.push(r);
             }
         }
     }
@@ -632,22 +663,24 @@ fn passes_of(members: &[usize], rs: &[usize], seen: &[Seen<'_>], tests: &[TestCa
 /// Gradle reports a case of a `@ParameterizedTest` as `[1] 5, 10`, with its
 /// class and not its method. When all of a class ran, one report has the
 /// first case of each; two tasks that run the same class write two reports,
-/// and what is missing in one is not made up for by the other.
+/// and what is missing in one is not made up for by the other. A class that
+/// runs several times has a first case each time: that says nothing where it
+/// has more than one such test. Returns the tests of which that is all that is known.
 fn unnamed_invocations(
     obs: &ObservedTests,
     tests: &[TestCase],
-    langs: &[Option<Language>],
     rooted: Rooted,
     tree: &Tree<'_>,
     by_test: &mut [Observation],
-) {
+) -> Vec<usize> {
+    let mut unclear = Vec::new();
     let cases: Vec<&LocatedResult> = obs
         .located
         .iter()
         .filter(|r| case_number(&r.name).is_some())
         .collect();
     if cases.is_empty() {
-        return;
+        return unclear;
     }
     type Place<'a> = (&'a str, &'a [String]);
     let mut classes: BTreeMap<Place<'_>, Vec<usize>> = BTreeMap::new();
@@ -655,7 +688,7 @@ fn unnamed_invocations(
     for (i, t) in tests.iter().enumerate() {
         if t.kind == TestKind::Parameterised
             && !t.skipped
-            && matches!(langs[i], Some(Language::Java | Language::Kotlin))
+            && (t.file.ends_with(".java") || t.file.ends_with(".kt"))
         {
             classes.entry((&t.file, &t.scope)).or_default().push(i);
             files.entry(&t.scope).or_default().insert(&t.file);
@@ -665,14 +698,33 @@ fn unnamed_invocations(
     for r in cases {
         places.entry((&r.file, &r.within)).or_default().push(r);
     }
+    // Those that the report itself says were skipped: `db(int)`.
+    let mut skipped: BTreeSet<(Place<'_>, &str)> = BTreeSet::new();
+    for r in &obs.located {
+        let place = (r.file.as_str(), r.within.as_slice());
+        if !matches!(r.outcome.as_str(), "passed" | "failed") && places.contains_key(&place) {
+            let end = r.name.find('(').unwrap_or(r.name.len());
+            skipped.insert((place, r.name[..end].trim()));
+        }
+    }
+    // A class fits by its last name, or by none.
+    let mut by_class: BTreeMap<&str, Vec<Place<'_>>> = BTreeMap::new();
+    for &place in places.keys() {
+        let last = class_parts(place.1).pop().unwrap_or_default();
+        by_class.entry(last).or_default().push(place);
+    }
     for (&(file, scope), members) in &classes {
         let mut said: Option<Observation> = None;
-        for (&(at, within), cases) in &places {
+        let stem = file.rsplit('/').next().and_then(|n| n.strip_suffix(".kt"));
+        let facade = stem.map(|s| format!("{s}Kt")).unwrap_or_default();
+        let names: BTreeSet<&str> = [scope.last().map_or("", String::as_str), &facade, ""].into();
+        for &(at, within) in names.iter().filter_map(|n| by_class.get(n)).flatten() {
             if class_fit(&class_parts(within), scope, file) <= INHERITED
                 || (!at.is_empty() && file_fit(at, file, rooted, tree) == 0)
             {
                 continue;
             }
+            let cases = &places[&(at, within)];
             // What the class has from others is reported with its own.
             let seen = Seen {
                 name: "",
@@ -683,22 +735,30 @@ fn unnamed_invocations(
                 outcome: Outcome::Passed,
                 times: 1,
             };
-            let inherited: usize = classes
-                .iter()
-                .filter(|((_, other), _)| *other != scope)
-                .filter(|(_, of)| matches!(tree.relation(&seen, &tests[of[0]]), Relation::Heir(_)))
-                .map(|(_, of)| of.len())
-                .sum();
             let first = obs
                 .hints
                 .first_cases
                 .get(&(at.to_string(), within.to_vec()));
             let first = first.copied().unwrap_or(0) as usize;
+            let ran = |t: &&usize| !skipped.contains(&((at, within), tests[**t].name.as_str()));
+            let expected = members.iter().filter(ran).count();
             // Without a file it can be the class of another source set.
             let known = !at.is_empty() || files.get(scope).is_none_or(|f| f.len() == 1);
+            // Of a class that runs again, only a test that is alone in it.
+            let alone = |n: usize| n == 1 || !tree.runs_again(scope);
+            let enough = || {
+                let others = classes.iter().filter(|((_, other), _)| *other != scope);
+                let inherited: usize = others
+                    .filter(|(_, of)| {
+                        matches!(tree.relation(&seen, &tests[of[0]]), Relation::Heir(_))
+                    })
+                    .map(|(_, of)| of.len())
+                    .sum();
+                first >= expected + inherited && alone(expected + inherited)
+            };
             let here = if cases.iter().any(|r| r.outcome == "failed") {
                 Observation::Failed
-            } else if known && first >= members.len() + inherited {
+            } else if known && first >= expected && enough() {
                 Observation::Passed
             } else {
                 Observation::Ambiguous
@@ -714,9 +774,13 @@ fn unnamed_invocations(
                 && let Some(said) = said
             {
                 by_test[t] = said;
+                if said == Observation::Ambiguous {
+                    unclear.push(t);
+                }
             }
         }
     }
+    unclear
 }
 
 /// The number of a case that is reported without its test: `[1] 5, 10`.
@@ -895,7 +959,7 @@ fn best(
         out.insert(i);
     }
     if out.iter().all(|&i| langs[i] == Some(Language::Go)) {
-        tree.leave_out_unbuilt(&mut out, tests);
+        tree.leave_out_unbuilt(&mut out, tests, r);
     }
     if !out.is_empty() {
         let mut weak = weak(top);
@@ -928,10 +992,11 @@ fn best(
         .filter(|(how, _)| *how == nearest)
         .map(|(_, i)| *i)
         .collect();
-    let known = nearest != Relation::Unknown;
+    // A class that no file declares is made when the tests run, as
+    // `parameterized_class` does: it has the test of the only one that fits.
     Fit {
         tests,
-        weak: (!known).then_some(OTHER_CLASS),
+        weak: None,
         heir: matches!(nearest, Relation::Heir(_)),
     }
 }
@@ -958,7 +1023,7 @@ enum Relation {
     Heir(u32),
     /// It is around the test's class, or the result names no class.
     Around,
-    /// Nothing says.
+    /// No file declares it.
     Unknown,
     /// It is another class.
     None,
@@ -994,6 +1059,10 @@ struct Class {
     bases: Vec<String>,
     /// For a class that the file imports: the module it is from.
     from: Option<String>,
+    /// What a Python class has of its own.
+    own: BTreeSet<String>,
+    /// It runs once for each of its arguments: `@ParameterizedClass`.
+    again: bool,
 }
 
 impl Class {
@@ -1015,9 +1084,36 @@ impl Class {
 /// The project's classes by name.
 type Classes = HashMap<String, Vec<Class>>;
 
+/// The project's files, read when a result asks for them.
+struct Project<'a> {
+    root: Option<&'a Path>,
+    /// Those that have a test in the list.
+    own: BTreeSet<&'a str>,
+    texts: places::Texts<'a>,
+    /// Titles that tests of JavaScript files can have.
+    titles: std::cell::OnceCell<titles::Titles>,
+}
+
+impl<'a> Project<'a> {
+    fn new(root: Option<&'a Path>, tests: &'a [TestCase]) -> Self {
+        Self {
+            root,
+            own: tests.iter().map(|t| t.file.as_str()).collect(),
+            texts: places::Texts::new(root),
+            titles: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn titles(&self) -> Option<&titles::Titles> {
+        let root = self.root?;
+        let new = || titles::Titles::new(root, &self.own);
+        Some(self.titles.get_or_init(new))
+    }
+}
+
 /// What the project's files say about where results are from.
 struct Tree<'a> {
-    root: Option<&'a Path>,
+    project: Project<'a>,
     /// Paths in results that name a file which has no test in the list.
     elsewhere: BTreeSet<String>,
     /// Go modules, and the directory of each.
@@ -1025,9 +1121,18 @@ struct Tree<'a> {
     go: go_build::GoRun,
     cargo: places::Cargo,
     classes: std::cell::OnceCell<Classes>,
-    /// Titles that tests of JavaScript files can have.
-    titles: std::cell::OnceCell<titles::Titles>,
-    own: BTreeSet<&'a str>,
+    /// What the class that was asked about last extends, by hashes: a result
+    /// is compared with every test of its name.
+    extends: std::cell::RefCell<(String, HashSet<u64>)>,
+    /// How many Python classes have a member of a name.
+    members: std::cell::OnceCell<HashMap<String, usize>>,
+    /// The test of another file that can have the title of one, by its file
+    /// and line.
+    elsewhere_too: std::cell::RefCell<HashMap<(String, usize), titles::Elsewhere>>,
+    /// How often the test files of a Go directory declare each function.
+    functions: std::cell::RefCell<HashMap<String, HashMap<String, usize>>>,
+    /// The `@DisplayName` of each class of a file.
+    displayed: std::cell::RefCell<HashMap<String, std::rc::Rc<HashMap<String, String>>>>,
     /// What the results are compared with, for each test in the list.
     scripts: Vec<Script>,
     crates: Vec<places::Crate>,
@@ -1038,16 +1143,24 @@ struct Tree<'a> {
     one_class: bool,
 }
 
+impl<'a> std::ops::Deref for Tree<'a> {
+    type Target = Project<'a>;
+
+    fn deref(&self) -> &Project<'a> {
+        &self.project
+    }
+}
+
 impl<'a> Tree<'a> {
     fn new(
-        root: Option<&'a Path>,
+        project: Project<'a>,
         command: Option<&str>,
         obs: &ObservedTests,
         seen: &[Seen<'_>],
         tests: &'a [TestCase],
         langs: &[Option<Language>],
     ) -> Self {
-        let own: BTreeSet<&str> = tests.iter().map(|t| t.file.as_str()).collect();
+        let (root, own) = (project.root, &project.own);
         let mut elsewhere = BTreeSet::new();
         if let Some(root) = root {
             let mut look = |path: String| {
@@ -1108,7 +1221,7 @@ impl<'a> Tree<'a> {
             })
             .collect();
         Self {
-            root,
+            project,
             elsewhere,
             modules: if go {
                 crate::observed::go_modules(root)
@@ -1118,8 +1231,11 @@ impl<'a> Tree<'a> {
             go: go_build::GoRun::new(command),
             cargo,
             classes: std::cell::OnceCell::new(),
-            titles: std::cell::OnceCell::new(),
-            own,
+            extends: Default::default(),
+            members: Default::default(),
+            elsewhere_too: Default::default(),
+            functions: Default::default(),
+            displayed: Default::default(),
             scripts,
             crates,
             exact_suites: obs.formats == ["tap"],
@@ -1133,8 +1249,9 @@ impl<'a> Tree<'a> {
 
     /// Of Go tests with one name in one package, leaves out those that the
     /// build does not have: a file for another system, or one whose tag is
-    /// not set.
-    fn leave_out_unbuilt(&self, members: &mut BTreeSet<usize>, tests: &[TestCase]) {
+    /// not set. A tag can be set where nobody sees it (`GOENV`, a sourced
+    /// file): when no other file has the test, its result `r` settles that.
+    fn leave_out_unbuilt(&self, members: &mut BTreeSet<usize>, tests: &[TestCase], r: &Seen<'_>) {
         let Some(root) = self.root else { return };
         if members.is_empty() {
             return;
@@ -1168,7 +1285,45 @@ impl<'a> Tree<'a> {
             .collect();
         // A file that is in no build ran nothing, also when it is the only
         // one that is known to have the test.
+        let located = !r.file.is_empty() || !r.within.is_empty();
+        if kept.is_empty() && located && r.outcome != Outcome::Ignored && members.len() == 1 {
+            let only = members.iter().all(|&i| {
+                self.declared_in(&first.clone().unwrap_or_default().join("/"), &tests[i].name) == 1
+            });
+            if only {
+                return;
+            }
+        }
         *members = kept;
+    }
+
+    /// How often the test files of a Go directory declare a function or
+    /// method of this name.
+    fn declared_in(&self, dir: &str, name: &str) -> usize {
+        static FUNC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?m)^func\s+(?:\([^()]*\)\s*)?(\w+)\s*[\[(]")
+                .expect("a valid pattern")
+        });
+        let mut known = self.functions.borrow_mut();
+        let of = known.entry(dir.to_string()).or_insert_with(|| {
+            let mut out: HashMap<String, usize> = HashMap::new();
+            let all = self.root.map(|r| std::fs::read_dir(r.join(dir)));
+            for e in all.into_iter().flatten().flatten().flatten() {
+                let name = e.file_name().into_string().unwrap_or_default();
+                if name.ends_with("_test.go") {
+                    let rel = if dir.is_empty() {
+                        name
+                    } else {
+                        format!("{dir}/{name}")
+                    };
+                    for c in FUNC.captures_iter(&self.texts.get(&rel).whole) {
+                        *out.entry(c[1].to_string()).or_default() += 1;
+                    }
+                }
+            }
+            out
+        });
+        of.get(name).copied().unwrap_or(0)
     }
 
     /// Whether one build has every one of these Go tests, and `passes` are
@@ -1224,14 +1379,154 @@ impl<'a> Tree<'a> {
     }
 
     /// Whether a JavaScript file without a test in the list has a test with
-    /// this title in these suites, or one other than `file` can have made it
-    /// up.
-    fn has_title_elsewhere(&self, name: &str, title: &str, suites: &[&str], file: &str) -> bool {
-        self.root.is_some_and(|root| {
-            self.titles
-                .get_or_init(|| titles::Titles::new(root, &self.own))
-                .may_be_elsewhere(root, name, title, suites, file)
-        })
+    /// this title in these suites, or one other than that of `t` can have
+    /// made it up.
+    fn has_title_elsewhere(&self, name: &str, title: &str, suites: &[&str], t: &TestCase) -> bool {
+        let found = self
+            .root
+            .zip(self.titles())
+            .and_then(|(root, all)| all.elsewhere(root, name, title, suites, &t.file));
+        let Some(found) = found else { return false };
+        let key = (t.file.clone(), t.line);
+        self.elsewhere_too.borrow_mut().entry(key).or_insert(found);
+        true
+    }
+
+    /// What keeps `t` from being credited, for people.
+    fn reason(&self, why: &'static str, t: &TestCase) -> String {
+        let known = self.elsewhere_too.borrow();
+        let key = (t.file.clone(), t.line);
+        match known.get(&key).filter(|_| why == OTHER_FILE) {
+            Some(titles::Elsewhere { file, data }) => {
+                let data = data.as_ref();
+                let data =
+                    data.map_or(String::new(), |d| format!(", which reads titles from {d},"));
+                format!(
+                    "its result names no file, and a test of {file}{data} can have its title. Use an output that names the file of each test, or give the test a title of its own"
+                )
+            }
+            None => why.to_string(),
+        }
+    }
+
+    /// Whether one of these classes, or one that it extends, runs once for
+    /// each of its arguments.
+    fn runs_again(&self, scope: &[String]) -> bool {
+        let Some(root) = self.root else { return false };
+        let classes = self.classes.get_or_init(|| classes_of(root));
+        let mut open: Vec<&str> = scope.iter().map(String::as_str).collect();
+        let mut done: BTreeSet<&str> = BTreeSet::new();
+        while let Some(name) = open.pop() {
+            if !done.insert(name) {
+                continue;
+            }
+            for c in classes.get(name).into_iter().flatten() {
+                if c.again {
+                    return true;
+                }
+                open.extend(c.bases.iter().map(String::as_str));
+            }
+        }
+        false
+    }
+
+    /// The `@DisplayName` of each class of a file: Surefire can give it in
+    /// the place of the class.
+    fn displayed(&self, file: &str) -> std::rc::Rc<HashMap<String, String>> {
+        static NAMED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r#"@DisplayName\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)\s*(?:@[\w.]+(?:\s*\((?:[^()"]|"(?:[^"\\]|\\.)*")*\))?\s*|(?:public|protected|private|internal|static|final|abstract|open|inner|sealed|strictfp)\s+)*(?:class|interface|record)\s+(\w+)"#,
+            )
+            .expect("a valid pattern")
+        });
+        let mut known = self.displayed.borrow_mut();
+        let of = known.entry(file.to_string()).or_insert_with(|| {
+            let text = self.texts.get(file);
+            let all = NAMED.captures_iter(&text.whole);
+            let plain = |s: &str| squeeze(&s.replace("\\\"", "\""));
+            all.map(|c| (c[2].to_string(), plain(&c[1])))
+                .collect::<HashMap<_, _>>()
+                .into()
+        });
+        of.clone()
+    }
+
+    /// Whether a class of the name `heir` can extend one of the name `base`.
+    fn can_extend(&self, classes: &Classes, heir: &str, base: &str) -> bool {
+        let hash = |name: &str| {
+            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+            BuildHasherDefault::<DefaultHasher>::default().hash_one(name)
+        };
+        let mut last = self.extends.borrow_mut();
+        if last.0 != heir {
+            let mut all = HashSet::new();
+            let mut open = vec![heir];
+            while let Some(name) = open.pop() {
+                for b in classes
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|c| &c.bases)
+                {
+                    if all.insert(hash(b)) {
+                        open.push(b);
+                    }
+                }
+            }
+            *last = (heir.to_string(), all);
+        }
+        last.1.contains(&hash(base))
+    }
+
+    /// Whether a Python class has, by the order of its bases, another method
+    /// `name` before that of the class `base`. Only where each name is of
+    /// one class.
+    fn is_overridden<'c>(classes: &'c Classes, heir: &str, base: &str, name: &str) -> bool {
+        let class = |of: &str| -> Option<(String, &'c Class)> {
+            let (mut of, _) = classes.get_key_value(of)?;
+            for _ in 0..8 {
+                let all = classes.get(of)?;
+                let mut real = all.iter().filter(|c| c.from.is_none());
+                match (real.next(), real.next()) {
+                    (Some(c), None) => return Some((of.to_string(), c)),
+                    (Some(_), Some(_)) => return None,
+                    // `from a import TestA as Base`.
+                    (None, _) => {
+                        let next = all.first()?.bases.first()?;
+                        if next == of {
+                            return None;
+                        }
+                        of = next;
+                    }
+                }
+            }
+            None
+        };
+        // The bases from the last to the first, each after its own: backwards
+        // that is the order in which Python looks.
+        let mut order: Vec<(String, &Class)> = Vec::new();
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        let mut open = vec![(heir.to_string(), false)];
+        while let Some((of, seen)) = open.pop() {
+            let Some((of, c)) = class(&of) else {
+                // One from a library has no test of the project.
+                if classes.contains_key(&of) {
+                    return false;
+                }
+                continue;
+            };
+            if seen {
+                order.push((of, c));
+                continue;
+            }
+            if !done.insert(of.clone()) {
+                continue;
+            }
+            open.push((of, true));
+            open.extend(c.bases.iter().map(|b| (b.clone(), false)));
+        }
+        let mut before = order.iter().rev().take_while(|(of, _)| of != base);
+        before.any(|(_, c)| c.own.contains(name))
     }
 
     /// Whether the result names a file that has no test in the list.
@@ -1260,7 +1555,8 @@ impl<'a> Tree<'a> {
         let Some(base) = t.scope.last() else {
             return Relation::Around;
         };
-        let mut said = class_parts(r.within);
+        let within = plain_classes(r.within, &t.file);
+        let mut said = class_parts(&within);
         let mut names: Vec<&str> = match pytest_name(r) {
             Some(name) => name.split("::").collect(),
             None => Vec::new(),
@@ -1278,6 +1574,9 @@ impl<'a> Tree<'a> {
             return Relation::Around;
         }
         let classes = self.classes.get_or_init(|| classes_of(root));
+        if classes.contains_key(heir) && !self.can_extend(classes, heir, base) {
+            return Relation::None;
+        }
         let compiled = [".java", ".kt", ".cs"].iter().any(|e| t.file.ends_with(e));
         let mut open: std::collections::VecDeque<(&str, u32)> = [(heir, 0)].into();
         let mut done = BTreeSet::new();
@@ -1331,6 +1630,21 @@ impl<'a> Tree<'a> {
                             None => o.file == t.file,
                         });
                     if b == base && is {
+                        let python = t.file.ends_with(".py");
+                        let several = || {
+                            let members = self.members.get_or_init(|| {
+                                let mut out = HashMap::new();
+                                for m in classes.values().flatten().flat_map(|c| &c.own) {
+                                    *out.entry(m.clone()).or_default() += 1;
+                                }
+                                out
+                            });
+                            members.get(&t.name).is_some_and(|n| *n > 1)
+                        };
+                        if python && several() && Self::is_overridden(classes, heir, base, &t.name)
+                        {
+                            return Relation::None;
+                        }
                         return Relation::Heir(steps + 1);
                     }
                     open.push_back((b, steps + 1));
@@ -1349,6 +1663,35 @@ fn is_module(file: &str, module: &str) -> bool {
         .rsplit('.')
         .find(|p| !p.is_empty())
         .is_none_or(|last| path.contains(&last))
+}
+
+/// What NUnit and xUnit write after the name of a class that runs with
+/// arguments is not of its name: `PayTests("redis")`, `` PayTests`1[Int32] ``.
+fn plain_classes<'a>(within: &'a [String], file: &str) -> std::borrow::Cow<'a, [String]> {
+    let marks = ['(', '<', '[', '`'];
+    if !file.ends_with(".cs") || !within.iter().any(|w| w.contains(marks)) {
+        return within.into();
+    }
+    let plain = |w: &String| {
+        let mut out = String::with_capacity(w.len());
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut number = false;
+        for c in w.chars() {
+            number &= c.is_ascii_digit();
+            match c {
+                '"' if depth > 0 => quoted = !quoted,
+                _ if quoted => {}
+                '(' | '<' | '[' => depth += 1,
+                ')' | '>' | ']' => depth = depth.saturating_sub(1),
+                '`' => number = true,
+                _ if depth == 0 && !number => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    };
+    within.iter().map(plain).collect::<Vec<_>>().into()
 }
 
 /// The name of a result as pytest writes it, without its parameters.
@@ -1385,6 +1728,10 @@ fn classes_of(root: &Path) -> Classes {
     );
     // `TestA = type("TestA", (Contract,), {…})`.
     let made = pattern(r"\b(\w+)\s*=\s*(?:type|types\.new_class)\s*\(\s*[^,()]*,\s*\(([^()]*)\)");
+    // Annotations may stand between the two.
+    let again = pattern(
+        r#"@(?:ParameterizedClass|ClassTemplate)\b(?:"(?:[^"\\]|\\.)*"|\{[^{}]*\}|[^{};"])*?\bclass\s+(\w+)"#,
+    );
     let package = pattern(r"(?m)^\s*package\s+([\w.`]+)");
     let ruby = pattern(r"(?m)^\s*(?:class|module)\s+(?:\w+::)*(\w+)(?:\s*<\s*([\w:]+))?");
     let included = pattern(r"(?m)^\s*(?:include|extend|prepend)\s+([\w:]+)");
@@ -1419,13 +1766,18 @@ fn classes_of(root: &Path) -> Classes {
             Some(Language::Python) => owned(&parts(rel.strip_suffix(".py").unwrap_or(&rel))),
             _ => Vec::new(),
         };
-        let mut add_from = |name: &str, bases: Vec<String>, from: Option<String>| {
+        let mut add = |name: &str, bases: Vec<String>, from: Option<String>, own, again| {
             out.entry(name.to_string()).or_default().push(Class {
                 file: rel.clone(),
                 package: place.clone(),
                 bases,
                 from,
+                own,
+                again,
             });
+        };
+        let mut add_from = |name: &str, bases: Vec<String>, from: Option<String>| {
+            add(name, bases, from, BTreeSet::new(), false);
         };
         let last = |s: &str| s.rsplit("::").next().unwrap_or(s).to_string();
         let words = |s: &str| -> Vec<String> {
@@ -1454,9 +1806,25 @@ fn classes_of(root: &Path) -> Classes {
                 .map(|[name, head]| (name, head))
                 .collect()
         };
+        let python = lang == Some(Language::Python);
+        let mut own = if python {
+            places::python_members(&text)
+        } else {
+            HashMap::new()
+        };
+        let again: BTreeSet<String> = again
+            .captures_iter(if python { "" } else { &text })
+            .map(|c| c[1].to_string())
+            .collect();
         for (name, head) in heads {
-            add_from(name, words(head), None);
+            let at = name.as_ptr() as usize - text.as_ptr() as usize;
+            let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let own = own.remove(&line).unwrap_or_default();
+            add(name, words(head), None, own, again.contains(name));
         }
+        let mut add_from = |name: &str, bases: Vec<String>, from: Option<String>| {
+            add(name, bases, from, BTreeSet::new(), false);
+        };
         if lang == Some(Language::Python) {
             for c in made.captures_iter(&text) {
                 add_from(&c[1], words(&c[2]), None);
@@ -1932,7 +2300,19 @@ fn fit_class(r: &Seen<'_>, t: &TestCase, rooted: Rooted, tree: &Tree<'_>) -> u32
     if !titled && !called && bare != own && whole != own {
         return 0;
     }
-    let class = class_fit(&class_parts(r.within), &t.scope, &t.file);
+    let within = plain_classes(r.within, &t.file);
+    let mut class = class_fit(&class_parts(&within), &t.scope, &t.file);
+    // Surefire can write the name that a class is displayed by.
+    if class <= INHERITED
+        && let Some(said) = r.within.last().map(|w| squeeze(w))
+        && let Some(i) = {
+            let shown = tree.displayed(&t.file);
+            let is = |c: &String| shown.get(c) == Some(&said);
+            t.scope.iter().rposition(is)
+        }
+    {
+        class = if i + 1 == t.scope.len() { 40 } else { 35 };
+    }
     if r.file.is_empty() {
         return class;
     }
@@ -1996,10 +2376,10 @@ fn fit_ruby(r: &Seen<'_>, t: &TestCase, rooted: Rooted, tree: &Tree<'_>) -> u32 
         // An example that several groups share is reported with those.
         if by_name == 0
             && ends(&whole).any(|end| close(end) == own)
-            && let Some(group) = places::shared_group(tree.root, t)
+            && let Some(group) = tree.texts.group_of(t)
         {
             let user = if r.file.is_empty() { &t.file } else { r.file };
-            return if places::includes_group(tree.root, user, &group) {
+            return if tree.texts.includes(user, &group) {
                 with_file(1, 20)
             } else {
                 0
@@ -2170,7 +2550,7 @@ fn fit_js(r: &JsResult<'_>, t: &TestCase, own: &Script, rooted: Rooted, tree: &T
             let written = own.scope.iter().filter(|(_, computed)| !computed);
             written.map(|(s, _)| s.as_str()).collect()
         };
-        return if by_name > WEAK_TITLE && tree.has_title_elsewhere(name, title, &suites, &t.file) {
+        return if by_name > WEAK_TITLE && tree.has_title_elsewhere(name, title, &suites, t) {
             WEAK_TITLE
         } else {
             by_name

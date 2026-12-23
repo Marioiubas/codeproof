@@ -637,6 +637,21 @@ struct Subtest<'a> {
     times: usize,
 }
 
+/// Where the bracket that `text` starts with is closed: a title can have
+/// brackets too, `[array[0]]`.
+fn closes(text: &str, close: char) -> Option<usize> {
+    let open = text.chars().next()?;
+    let mut depth = 0usize;
+    text.char_indices().find_map(|(i, c)| {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+        }
+        (depth == 0).then_some(i)
+    })
+}
+
 /// `tests/test_x.py::test_a SUBSKIPPED[mongo] (no db)  [ 50%]`, with or
 /// without the id, `SUBPASSED(b=1)`, and in the summary
 /// `SUBSKIPPED[mongo] [2] tests/test_x.py:9: no db`.
@@ -661,7 +676,7 @@ fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
         '(' => ')',
         _ => return None,
     };
-    let end = rest.find(close)?;
+    let end = closes(rest, close).or_else(|| rest.find(close))?;
     let (title, rest) = (&rest[1..end], rest[end + 1..].trim());
     let summary = rest.strip_prefix('[').and_then(|r| r.split_once("] "));
     let summary = summary.and_then(|(n, place)| Some((n.trim().parse::<usize>().ok()?, place)));
