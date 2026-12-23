@@ -1,0 +1,295 @@
+The suites that a result is listed under, however they are joined.
+
+Recorded: see `tests/v100_rc6_outputs_tests.rs`.
+
+=== jest-junit: as it is, both ran
+ran test/redis.test.js::saves
+ran test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+describe('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="redis" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="redis api saves" name="redis api saves" time="0.1">
+    </testcase>
+  </testsuite>
+  <testsuite name="mongo" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="mongo api saves" name="mongo api saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: as it is, one skipped
+ran test/redis.test.js::saves
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+(process.env.MONGO?describe:describe.skip)('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="mongo" errors="0" failures="0" skipped="1" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="mongo api saves" name="mongo api saves" time="0.1">
+      <skipped/>
+    </testcase>
+  </testsuite>
+  <testsuite name="redis" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="redis api saves" name="redis api saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: another separator, both ran
+ran test/redis.test.js::saves
+ran test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+describe('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="redis" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="redis › api saves" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+  <testsuite name="mongo" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="mongo › api saves" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: another separator, one skipped
+ran test/redis.test.js::saves
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+(process.env.MONGO?describe:describe.skip)('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="mongo" errors="0" failures="0" skipped="1" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="mongo › api saves" name="saves" time="0.1">
+      <skipped/>
+    </testcase>
+  </testsuite>
+  <testsuite name="redis" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="redis › api saves" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: with files, both ran
+ran test/redis.test.js::saves
+ran test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+describe('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="test/mongo.test.js" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="test/mongo.test.js" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+  <testsuite name="test/redis.test.js" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="test/redis.test.js" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: titles alone
+no test/redis.test.js::saves
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+describe('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="unit" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="unit" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+  <testsuite name="unit" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="unit" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: `describe` by another name, one skipped
+ran test/redis.test.js::saves
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+(process.env.MONGO?describe:describe.skip)('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="mongo" errors="0" failures="0" skipped="1" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="mongo › api saves" name="saves" time="0.1">
+      <skipped/>
+    </testcase>
+  </testsuite>
+  <testsuite name="redis" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="redis › api saves" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: the same, only that one asked for
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+const d=process.env.MONGO?describe:describe.skip;
+d('mongo', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="mongo" errors="0" failures="0" skipped="1" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="mongo › api saves" name="saves" time="0.1">
+      <skipped/>
+    </testcase>
+  </testsuite>
+  <testsuite name="redis" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="redis › api saves" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest-junit: `test` by another name
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('redis', () => {
+  describe('api', () => {
+    test('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ file test/mongo.test.js
+const {two}=require('../src/two');
+describe('mongo', () => {
+  describe('api', () => {
+    (process.env.MONGO?test:test.skip)('saves', () => { expect(two()).toBe(2); });
+  });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="mongo" errors="0" failures="0" skipped="1" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="mongo › api saves" name="saves" time="0.1">
+      <skipped/>
+    </testcase>
+  </testsuite>
+  <testsuite name="redis" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="redis › api saves" name="saves" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>

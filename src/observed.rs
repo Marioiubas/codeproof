@@ -12,7 +12,7 @@
 //! reports that limitation instead of guessing.
 
 use crate::model::{LocatedResult, ObservedTests};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Parses per-test outcomes from combined runner output.
@@ -70,13 +70,65 @@ type Place = (String, Vec<String>);
 
 #[derive(Default)]
 struct Found {
-    formats: std::collections::BTreeSet<&'static str>,
+    formats: BTreeSet<&'static str>,
     passed: Vec<String>,
     failed: Vec<String>,
     ignored: Vec<String>,
     located: BTreeMap<(String, String, Vec<String>, &'static str), u32>,
     /// By binary or package, what it has reported already.
     ran: std::collections::HashSet<(String, String, Outcome)>,
+    pytest: Pytest,
+    /// Skipped subtests that are given by their line.
+    skipped_at: Vec<LocatedResult>,
+}
+
+impl ObservedTests {
+    /// Redacts the credentials that a name holds, as when one is the
+    /// parameter of a test. Names that differ stay different.
+    pub fn redact(&mut self) {
+        let mut hidden: BTreeMap<String, String> = BTreeMap::new();
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        let mut redact = |s: &mut String| {
+            let shown = crate::exec::redact_secrets(s);
+            if shown == *s {
+                return;
+            }
+            *s = hidden
+                .entry(s.clone())
+                .or_insert_with(|| {
+                    let n = used.entry(shown.clone()).or_default();
+                    *n += 1;
+                    if *n == 1 {
+                        shown
+                    } else {
+                        format!("{shown} #{n}")
+                    }
+                })
+                .clone();
+        };
+        for names in [&mut self.passed, &mut self.failed, &mut self.ignored] {
+            names.iter_mut().for_each(&mut redact);
+        }
+        for r in &mut self.located {
+            redact(&mut r.name);
+            redact(&mut r.file);
+            r.within.iter_mut().for_each(&mut redact);
+            r.suites.iter_mut().for_each(&mut redact);
+        }
+    }
+}
+
+/// What pytest says of subtests. It prints a unittest's without the test
+/// that they are in, or gives only their number.
+#[derive(Default)]
+struct Pytest {
+    /// The id on a line of its own, whose result comes later.
+    open: Option<String>,
+    /// Tests that had such a line.
+    with_subtests: Vec<String>,
+    /// Skips that are listed, and those that the last line counts.
+    listed: usize,
+    counted: usize,
 }
 
 impl Found {
@@ -145,6 +197,14 @@ impl Found {
                     Some(d) => (d, vec![package.to_string()]),
                     None => (String::new(), vec![package.to_string()]),
                 };
+                // A test prints what it likes, also a line of another's
+                // pass: the test that was skipped did not.
+                let skipped: BTreeSet<String> = of_package
+                    .iter()
+                    .filter(|(_, o)| *o == Outcome::Ignored)
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                of_package.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
                 for (name, outcome) in of_package.drain(..) {
                     if !self
                         .ran
@@ -159,8 +219,21 @@ impl Found {
                 prefix = root
                     .and_then(|r| below(r, Path::new(dir)))
                     .unwrap_or_default();
+            } else if let Some(sub) = parse_subtest(line) {
+                self.pytest_subtest(&prefix, &sub);
             } else if let Some((name, outcome)) = parse_pytest(line) {
-                self.add("pytest", &format!("{prefix}{name}"), outcome, &nowhere);
+                let name = format!("{prefix}{name}");
+                if outcome == Outcome::Ignored && !line.starts_with("SKIPPED") {
+                    self.pytest.listed += 1;
+                }
+                if self.pytest.open.take().is_some_and(|id| id == name) {
+                    self.pytest.with_subtests.push(name.clone());
+                }
+                self.add("pytest", &name, outcome, &nowhere);
+            } else if let Some(id) = bare_pytest_id(line) {
+                self.pytest.open = Some(format!("{prefix}{id}"));
+            } else if let Some(n) = pytest_skips(line) {
+                self.pytest.counted += n;
             } else if tap {
                 nesting.line(line, self);
             }
@@ -171,7 +244,42 @@ impl Found {
         nesting.flush(self);
     }
 
+    fn pytest_subtest(&mut self, prefix: &str, sub: &Subtest<'_>) {
+        if sub.outcome == Outcome::Ignored {
+            self.pytest.listed += sub.times;
+        }
+        let nowhere = Place::default();
+        let id = match (sub.id, sub.at) {
+            (Some(id), _) => format!("{prefix}{id}"),
+            (None, Some((file, line))) => {
+                self.formats.insert("pytest");
+                self.skipped_at.push(LocatedResult {
+                    name: format!("[subtest {}]", sub.title),
+                    file: format!("{prefix}{file}"),
+                    within: Vec::new(),
+                    suites: Vec::new(),
+                    outcome: sub.outcome.word().to_string(),
+                    line: Some(line),
+                    times: sub.times as u32,
+                });
+                return;
+            }
+            (None, None) => match &self.pytest.open {
+                Some(id) => id.clone(),
+                None => return,
+            },
+        };
+        let name = format!("{id}[subtest {}]", sub.title);
+        self.add("pytest", &name, sub.outcome, &nowhere);
+    }
+
     fn finish(mut self, complete: bool) -> Option<ObservedTests> {
+        // Some subtests were skipped, and nothing says of which tests.
+        if self.pytest.counted > self.pytest.listed {
+            for id in std::mem::take(&mut self.pytest.with_subtests) {
+                self.ignored.push(format!("{id}[subtest?]"));
+            }
+        }
         if self.formats.is_empty() {
             return None;
         }
@@ -206,6 +314,7 @@ impl Found {
                     line: None,
                     times,
                 })
+                .chain(self.skipped_at)
                 .collect(),
         })
     }
@@ -431,6 +540,91 @@ fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
     let id = line[..at].trim_end();
     let file = id.split("::").next().unwrap_or(id);
     (id.contains("::") && !file.contains(' ')).then_some((id, outcome))
+}
+
+/// A subtest of a pytest test.
+struct Subtest<'a> {
+    outcome: Outcome,
+    title: String,
+    id: Option<&'a str>,
+    /// Where it was skipped, in the summary.
+    at: Option<(&'a str, usize)>,
+    times: usize,
+}
+
+/// `tests/test_x.py::test_a SUBSKIPPED[mongo] (no db)  [ 50%]`, with or
+/// without the id, `SUBPASSED(b=1)`, and in the summary
+/// `SUBSKIPPED[mongo] [2] tests/test_x.py:9: no db`.
+fn parse_subtest(line: &str) -> Option<Subtest<'_>> {
+    const WORDS: [(&str, Outcome); 3] = [
+        ("SUBPASSED", Outcome::Passed),
+        ("SUBSKIPPED", Outcome::Ignored),
+        ("SUBFAILED", Outcome::Failed),
+    ];
+    let line = line.trim();
+    let (at, word, outcome) = WORDS.iter().find_map(|&(w, o)| {
+        let i = line.find(w)?;
+        (i == 0 || line[..i].ends_with(' ')).then_some((i, w, o))
+    })?;
+    let id = line[..at].trim_end();
+    if !id.is_empty() && !id.contains(".py::") {
+        return None;
+    }
+    let rest = &line[at + word.len()..];
+    let close = match rest.chars().next()? {
+        '[' => ']',
+        '(' => ')',
+        _ => return None,
+    };
+    let end = rest.find(close)?;
+    let (title, rest) = (&rest[1..end], rest[end + 1..].trim());
+    let summary = rest.strip_prefix('[').and_then(|r| r.split_once("] "));
+    let summary = summary.and_then(|(n, place)| Some((n.trim().parse::<usize>().ok()?, place)));
+    let (times, at) = match summary {
+        Some((n, place)) => {
+            let mut p = place.splitn(3, ':');
+            let file = p.next().filter(|f| f.ends_with(".py"));
+            let line = p.next().and_then(|l| l.trim().parse().ok());
+            (n, file.zip(line))
+        }
+        None => (1, None),
+    };
+    // The summary repeats failures with their id after them.
+    let after = rest.split(" - ").next().unwrap_or(rest);
+    let id = if id.is_empty() {
+        Some(after).filter(|a| a.contains(".py::") && !a.contains(' '))
+    } else {
+        Some(id)
+    };
+    Some(Subtest {
+        outcome,
+        title: title.replace([']', '['], " ").trim().to_string(),
+        id,
+        at: at.filter(|_| id.is_none()),
+        times,
+    })
+}
+
+/// `tests/test_x.py::TestA::test_b ` with no result: its subtests' come
+/// first.
+fn bare_pytest_id(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let (file, rest) = line.split_once("::")?;
+    (file.ends_with(".py") && !file.contains(' ') && !rest.is_empty() && !rest.contains(' '))
+        .then_some(line)
+}
+
+/// How many skips the last line counts: `=== 3 passed, 5 skipped in 0.01s ===`.
+fn pytest_skips(line: &str) -> Option<usize> {
+    let line = line.trim_matches(['=', ' ']);
+    let (counts, time) = line.rsplit_once(" in ")?;
+    if !time.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    counts.split(", ").find_map(|part| {
+        let (n, word) = part.split_once(' ')?;
+        (word == "skipped").then(|| n.parse().ok())?
+    })
 }
 
 /// The state of a TAP stream: what each indented line is inside of.

@@ -274,9 +274,13 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
             names.extend((1..=parts.len()).map(|n| format!("{}.py", parts[..n].join("/"))));
         }
     }
-    if names.is_empty() || names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
+    if names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
         return;
     }
+    // Two modules of a build may each have a class of this name, and each
+    // writes its reports below itself.
+    let class = place.class.clone().filter(|_| place.file.is_empty());
+    let class = class.as_deref().and_then(jvm_class);
     let mut dir = results;
     while let Some((above, _)) = dir.rsplit_once('/') {
         dir = above;
@@ -284,7 +288,46 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
             place.file = format!("{dir}/{n}");
             return;
         }
+        if let Some(file) = class
+            .as_ref()
+            .and_then(|(package, class)| jvm_source(root, dir, package, class))
+        {
+            place.file = file;
+            return;
+        }
     }
+}
+
+/// `com.shop.PayTest$Refunds` as `com/shop` and `PayTest`.
+fn jvm_class(name: &str) -> Option<(String, &str)> {
+    let name = name.split('$').next().unwrap_or(name);
+    let ident = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if !name.split('.').all(ident) {
+        return None;
+    }
+    let (package, class) = name.rsplit_once('.').unwrap_or(("", name));
+    Some((package.replace('.', "/"), class))
+}
+
+/// The source of a class in the module at `dir`, where Maven and Gradle
+/// look for it: `src/test/java/com/shop/PayTest.java`.
+fn jvm_source(root: &Path, dir: &str, package: &str, class: &str) -> Option<String> {
+    let sets = std::fs::read_dir(root.join(dir).join("src")).ok()?;
+    let mut sets: Vec<String> = sets
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    sets.sort();
+    for set in sets {
+        for (lang, ext) in [("java", "java"), ("kotlin", "kt"), ("java", "kt")] {
+            let sep = if package.is_empty() { "" } else { "/" };
+            let file = format!("{dir}/src/{set}/{lang}/{package}{sep}{class}.{ext}");
+            if root.join(&file).is_file() {
+                return Some(file);
+            }
+        }
+    }
+    None
 }
 
 /// True for the formats this module reads (as opposed to runner output).
