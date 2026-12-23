@@ -9,6 +9,8 @@
 //! Prediction lines: `{"id": …, "output": …, "error"?: "…",
 //! "latency_ms"?: n, "cost_usd"?: n}`. A missing or errored prediction
 //! counts as a failure and is also reported separately as an error.
+//! Latency and cost of a run in which only some items have one are
+//! inconclusive: the slow ones may be those that have none.
 
 use super::numbers;
 use crate::accept::evidence::{
@@ -256,6 +258,25 @@ pub struct Predictions {
     pub by_id: BTreeMap<String, Prediction>,
 }
 
+/// A quantity of a prediction, if it has one. `"9000"` or `-1` is none, and
+/// to leave it out would make the rest look better (1.0.0-rc.6 audit).
+fn amount(prediction: &Value, key: &str) -> Result<Option<f64>> {
+    let v = match prediction.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v,
+    };
+    let number = match v {
+        Value::String(_) => None,
+        v => as_number(v).and_then(|n| n.parse::<f64>().ok()),
+    };
+    match number.filter(|n| n.is_finite() && *n >= 0.0) {
+        Some(n) => Ok(Some(n)),
+        None => bail!(
+            "`{key}` must be a number that is not negative, not {v}; leave it out, or write null, if it is not known"
+        ),
+    }
+}
+
 pub fn load_predictions(path: &Path) -> Result<Predictions> {
     let bytes =
         std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
@@ -269,6 +290,7 @@ pub fn load_predictions(path: &Path) -> Result<Predictions> {
             .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
         let id = id_key(v.get("id"))
             .with_context(|| format!("{}:{}: missing `id`", path.display(), i + 1))?;
+        let at = || format!("{}:{}", path.display(), i + 1);
         let p = Prediction {
             output: v.get("output").cloned(),
             error: v.get("error").and_then(|e| match e {
@@ -276,8 +298,8 @@ pub fn load_predictions(path: &Path) -> Result<Predictions> {
                 Value::String(s) => Some(s.clone()),
                 other => Some(other.to_string()),
             }),
-            latency_ms: v.get("latency_ms").and_then(Value::as_f64),
-            cost_usd: v.get("cost_usd").and_then(Value::as_f64),
+            latency_ms: amount(&v, "latency_ms").with_context(at)?,
+            cost_usd: amount(&v, "cost_usd").with_context(at)?,
         };
         if by_id.insert(id.clone(), p).is_some() {
             bail!(
@@ -497,41 +519,62 @@ pub fn evaluate_model(
 
     let mut checks = vec![c];
 
-    let lat: Vec<f64> = ds
-        .items
-        .iter()
-        .filter_map(|it| preds.by_id.get(&it.id)?.latency_ms)
-        .collect();
+    let recorded = |of: fn(&Prediction) -> Option<f64>| -> Vec<f64> {
+        let items = ds.items.iter();
+        items
+            .filter_map(|it| of(preds.by_id.get(&it.id)?))
+            .collect()
+    };
+    // Of all items, or it says nothing of the evaluation: a request that ran
+    // into its timeout is the one without a latency (1.0.0-rc.6 audit). The
+    // gate takes no figure of such a check. That a failed request has none
+    // is no fault in the predictions, though, and by itself no reason to
+    // leave the evaluation open (1.0.0-rc.7 review).
+    let complete = |c: Check, have: usize, what: &str, of: fn(&Prediction) -> Option<f64>| {
+        let mut c = c
+            .measure("n", have as f64)
+            .measure("samples", have as f64)
+            .measure("missing", (n - have) as f64)
+            .verdict(CheckVerdict::Info);
+        let without = |it: &&Item| preds.by_id.get(&it.id).and_then(of).is_none();
+        let items = ds.items.iter().zip(&outs);
+        let answered = items.filter(|(it, o)| without(it) && o.is_some()).count();
+        let failed = n - have - answered;
+        if failed > 0 {
+            c = c.reason(format!(
+                "{failed} of {n} item(s) failed and have no {what}: the figures are of the others only, and a rule on them stays unresolved"
+            ));
+        }
+        if answered > 0 {
+            c = c.verdict(CheckVerdict::Inconclusive).reason(format!(
+                "{answered} of {n} item(s) have an answer and no {what}: the figures are of the others only; record it for every item"
+            ));
+        }
+        c
+    };
+    let lat = recorded(|p| p.latency_ms);
     if !lat.is_empty() {
-        checks.push(
-            Check::new(
-                "model.latency",
-                "Latency per request",
-                EvidenceKind::Observed,
-            )
-            .verdict(CheckVerdict::Info)
-            .measure("samples", lat.len() as f64)
-            .measure("p50_ms", quantile(&lat, 0.50))
-            .measure("p95_ms", quantile(&lat, 0.95))
-            .measure("p99_ms", quantile(&lat, 0.99)),
-        );
+        let c = Check::new(
+            "model.latency",
+            "Latency per request",
+            EvidenceKind::Observed,
+        )
+        .measure("p50_ms", quantile(&lat, 0.50))
+        .measure("p95_ms", quantile(&lat, 0.95))
+        .measure("p99_ms", quantile(&lat, 0.99));
+        checks.push(complete(c, lat.len(), "`latency_ms`", |p| p.latency_ms));
     }
-    let costs: Vec<f64> = ds
-        .items
-        .iter()
-        .filter_map(|it| preds.by_id.get(&it.id)?.cost_usd)
-        .collect();
+    let costs = recorded(|p| p.cost_usd);
     if !costs.is_empty() {
         let total: f64 = costs.iter().sum();
         let mut cost = Check::new("model.cost", "Cost", EvidenceKind::Observed)
-            .verdict(CheckVerdict::Info)
-            .measure("samples", costs.len() as f64)
             .measure("usd_total", total)
             .measure("usd_per_request", total / costs.len() as f64);
-        if successes > 0 {
+        // The cost of some of the requests says nothing of all successes.
+        if successes > 0 && costs.len() == n {
             cost = cost.measure("usd_per_success", total / successes as f64);
         }
-        checks.push(cost);
+        checks.push(complete(cost, costs.len(), "`cost_usd`", |p| p.cost_usd));
     }
 
     let mut report = AcceptanceReport::new(model_subject(model), checks);

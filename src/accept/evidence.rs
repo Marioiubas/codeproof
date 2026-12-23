@@ -318,11 +318,37 @@ pub struct EvidenceIntegrity {
     pub integrity: Integrity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_id: Option<String>,
+    /// Whether the signature verified as one of `key_id`. When it did not,
+    /// the report only claims that key (decision schema 1.2.0; older records
+    /// say `signed` in `integrity` when it did).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_verified: Option<bool>,
+    /// The report was made on a work tree with changes that are in no commit
+    /// and bear on its result (decision schema 1.2.0).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
+impl EvidenceIntegrity {
+    /// The key the report names but was not shown to be signed with.
+    pub fn claimed_key(&self) -> Option<&str> {
+        let verified = self
+            .key_verified
+            .unwrap_or(self.integrity != Integrity::Sealed);
+        self.key_id.as_deref().filter(|_| !verified)
+    }
+}
+
 impl AcceptanceReport {
+    /// Whether the tree it was made on had changes that bear on the result
+    /// and that the commit it names does not hold.
+    pub fn has_uncommitted(&self) -> bool {
+        let scanned = self.scanned.as_ref();
+        scanned.is_some_and(|s| s.uncommitted.as_ref().is_some_and(|u| !u.is_empty()))
+    }
+
     pub fn new(subject: Subject, checks: Vec<Check>) -> Self {
         let verdict = overall_verdict(&checks);
         Self {
@@ -843,6 +869,8 @@ pub fn report_from_str(
         digest: digest.clone(),
         integrity: Integrity::Unverified,
         key_id: None,
+        key_verified: None,
+        uncommitted: false,
         note: None,
     };
     let acceptance = value.get("checks").is_some() && value.get("subject").is_some();
@@ -962,6 +990,10 @@ pub fn report_from_str(
         }
         r
     };
+    integrity.uncommitted = report.has_uncommitted();
+    if integrity.key_id.is_some() {
+        integrity.key_verified = Some(integrity.integrity == Integrity::Signed);
+    }
     // What each check may claim follows from its evidence kind, whatever
     // the file says (v0.39).
     enforce_evidence_kinds(&mut report);

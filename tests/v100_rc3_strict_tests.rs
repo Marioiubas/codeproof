@@ -190,7 +190,7 @@ fn a_decision_records_that_it_was_strict() {
         let (code, out) = b.gate(policy, "r.json", &[], flags);
         assert_eq!(code, 0, "{out}");
         let d = b.json("d.json");
-        assert_eq!(d["schema_version"], "1.1.0");
+        assert_eq!(d["schema_version"], "1.2.0");
         assert_eq!(d["protection"]["strict"] == true, strict, "{d}");
         // The digest covers it: the claim cannot be added afterwards.
         let mut forged: Decision = serde_json::from_value(d).unwrap();

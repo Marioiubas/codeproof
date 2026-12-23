@@ -308,6 +308,20 @@ fn protected_policy_path(p: &GateParams) -> Result<Option<String>> {
 }
 
 fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
+    // Read as the CLI reads a list of changed files, before anything is
+    // looked up in it.
+    let top = p
+        .repo_root
+        .as_deref()
+        .map(|r| gate::repo_toplevel(r).unwrap_or(r.into()));
+    if !p.changed_submodules.is_empty() {
+        p.changed_submodules = gate::listed_changes(top.as_deref(), &p.changed_submodules)?.paths;
+    }
+    if let Some(listed) = &p.changed_paths {
+        let listed = gate::listed_changes(top.as_deref(), listed)?;
+        p.changed_paths = Some(listed.paths);
+        p.changed_submodules.extend(listed.trees);
+    }
     // A key that the change touches is not one to judge it with.
     let trust = crate::accept::trust::TrustFiles::new(
         p.repo_root.as_deref(),
@@ -332,13 +346,21 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
         None => None,
     };
     let policy_repo_path = protected_policy_path(&p)?;
-    gate::decide(
+    let unused = match (&top, &p.changed_paths) {
+        (Some(top), Some(changed)) => {
+            gate::protects_nothing_note(&policy.policy.protect, top, changed)
+        }
+        _ => None,
+    };
+    let mut decision = gate::decide(
         &policy,
         &reports,
         &GateOptions {
             expected_policy_digest: p.policy_digest,
             changed_paths: p.changed_paths,
             changed_paths_from: None,
+            changed_paths_base: None,
+            changed_paths_head: None,
             changed_submodules: p.changed_submodules,
             policy_repo_path,
             approval,
@@ -348,7 +370,13 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             unbound,
             strict: p.strict,
         },
-    )
+    )?;
+    if unused.is_some() {
+        decision.warnings.extend(unused);
+        // The digest covers the warnings too.
+        decision.seal()?;
+    }
+    Ok(decision)
 }
 
 pub fn read_approval(path: &std::path::Path) -> Result<Approval> {

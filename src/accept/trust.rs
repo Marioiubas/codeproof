@@ -9,6 +9,7 @@
 //! cannot be done the gate does not decide. A new key therefore never
 //! approves its own introduction; the old one can.
 
+use crate::matcher::Folded;
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
@@ -166,12 +167,10 @@ impl TrustFiles {
     /// Whether the change touches `rel`, or a directory or submodule it is
     /// in. Another spelling of the name is the same file to some systems.
     fn touches(&self, rel: &str) -> bool {
-        let rel = rel.to_lowercase();
-        self.changed.iter().any(|c| {
-            let c = c.trim_start_matches("./").to_lowercase();
-            let below = rel.strip_prefix(&c);
-            below.is_some_and(|r| r.is_empty() || r.starts_with('/'))
-        })
+        let rel = Folded::new(rel);
+        self.changed
+            .iter()
+            .any(|c| rel.within(&Folded::new(c.trim_start_matches("./"))))
     }
 
     /// Whether `rel` is not what it was at the base, whatever git says. Git
@@ -235,10 +234,11 @@ impl TrustFiles {
             // `<mode> <type> <id>` TAB `<name>` NUL
             let listed = run(git(&dir), &["ls-tree", "-z", "--full-tree", &tree])?;
             let listed = String::from_utf8_lossy(&listed).into_owned();
+            let wanted = Folded::new(name);
             let found: Vec<(&str, &str)> = listed
                 .split('\0')
                 .filter_map(|e| e.split_once('\t'))
-                .filter(|(_, n)| n.to_lowercase() == name.to_lowercase())
+                .filter(|(_, n)| Folded::new(n).same(&wanted))
                 .collect();
             if !walked.is_empty() {
                 walked.push('/');

@@ -193,6 +193,11 @@ pub struct Protect {
     /// approver or expiry. Off by default.
     #[serde(default)]
     pub accept_v1_approvals: bool,
+    /// Each path as the policy states it, with those of `paths` that stand
+    /// for it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub stated: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -216,21 +221,34 @@ pub struct Policy {
 ///   directory as well as a file: `golden`, `golden/` also match
 ///   `golden/**`, while `golden` still matches a file of that name;
 /// - a pattern that is empty after stripping (`/`, `./`) protects
-///   everything.
+///   everything;
+/// - a `\\` before a glob metacharacter may also have been meant to escape it,
+///   and a space at either end may be part of the name: both readings are
+///   kept (1.0.0-rc.6 audit). So is, when a path is matched, the one of
+///   brackets as characters ([`protect_readings`]).
 ///
-/// Invalid globs are an error.
-fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
+/// Invalid globs are an error, unless they are names with brackets in them.
+fn normalise_protect_path(raw: &str) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |p: String| {
         if !out.contains(&p) {
             out.push(p);
         }
     };
-    for raw in paths {
-        // A backslash is a path separator here (Windows spelling), not a
-        // glob escape; `.` and empty segments are dropped; `..` cannot name
-        // anything inside the project and is refused (1.0.0-rc.1 review).
-        let slashed = raw.trim().replace('\\', "/");
+    let trimmed = raw.trim();
+    let mut readings = vec![trimmed.to_string()];
+    if !trimmed.is_empty() && trimmed != raw {
+        readings.push(raw.to_string());
+    }
+    let escaped = unescape(trimmed);
+    if escaped != trimmed {
+        readings.push(escaped);
+    }
+    for raw in &readings {
+        // A backslash is a path separator here (Windows spelling); `.` and
+        // empty segments are dropped; `..` cannot name anything inside the
+        // project and is refused (1.0.0-rc.1 review).
+        let slashed = raw.replace('\\', "/");
         let dir_like = slashed.ends_with('/') || slashed.ends_with("/.");
         let mut segs: Vec<&str> = Vec::new();
         for seg in slashed.split('/') {
@@ -259,7 +277,57 @@ fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
         }
     }
     for p in &out {
-        Glob::new(p).with_context(|| format!("invalid [protect] path pattern `{p}`"))?;
+        protect_readings(p)?;
+    }
+    Ok(out)
+}
+
+/// `path` with each metacharacter that has a `\\` before it in brackets,
+/// which is how the glob syntax here escapes one.
+fn unescape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.next_if(|n| c == '\\' && matches!(n, '[' | ']' | '{' | '}' | '*' | '?')) {
+            Some(n) => out.extend(['[', n, ']']),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// The globs that a pattern of `[protect].paths` stands for: itself, and
+/// with brackets or braces in it, also the path that is spelled that way and
+/// what lies under it. `app/api/[id]/route.ts` is the name of a file, and as
+/// a glob it matches everything but that file (1.0.0-rc.6 audit).
+///
+/// A pattern that is no valid glob is an error, unless its brackets come in
+/// pairs: `app/[user-id]/page.tsx` is a name, `app/[id` a mistake.
+pub fn protect_readings(pattern: &str) -> Result<Vec<String>> {
+    let paired = |open: char, close: char| {
+        let mut depth = 0i64;
+        for c in pattern.chars() {
+            depth += i64::from(c == open) - i64::from(c == close);
+            if depth < 0 {
+                return false;
+            }
+        }
+        depth == 0
+    };
+    let mut out = Vec::new();
+    let literal = crate::matcher::literal_brackets(pattern);
+    match Glob::new(pattern) {
+        Ok(_) => out.push(pattern.to_string()),
+        Err(_) if literal.is_some() && paired('[', ']') && paired('{', '}') => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("invalid [protect] path pattern `{pattern}`"));
+        }
+    }
+    if let Some(literal) = literal {
+        if !pattern.contains(['*', '?']) {
+            out.push(format!("{literal}/**"));
+        }
+        out.push(literal);
     }
     Ok(out)
 }
@@ -276,7 +344,15 @@ impl Policy {
     pub fn parse(text: &str) -> Result<Self> {
         let mut p: Policy = toml::from_str(text).context("Invalid release policy")?;
         p.validate()?;
-        p.protect.paths = normalise_protect_paths(&p.protect.paths)?;
+        let mut paths: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for raw in std::mem::take(&mut p.protect.paths) {
+            let forms = normalise_protect_path(&raw)?;
+            let new = forms.iter().filter(|f| seen.insert((*f).clone()));
+            paths.extend(new.cloned());
+            p.protect.stated.push((raw, forms));
+        }
+        p.protect.paths = paths;
         Ok(p)
     }
 
@@ -872,6 +948,22 @@ fn below_minimum(rule: &Rule, check: &Check) -> Option<String> {
     None
 }
 
+/// Why a rule cannot use a figure of `check`: some of the items lack what it
+/// is computed from. Those may be the slow and the expensive ones, so a
+/// latency without them does not keep to a bound (1.0.0-rc.6 audit).
+fn figures_of_some(rule: &Rule, check: &Check) -> Option<String> {
+    let metric = rule.metric.as_deref()?;
+    let (samples, missing) = (
+        check.measurements.get("samples")?,
+        check.measurements.get("missing")?,
+    );
+    let counts = ["n", "samples", "missing"].contains(&metric);
+    // Not a number is not none.
+    (!counts && *missing != 0.0).then(|| {
+        format!("{missing} item(s) have no value, so `{metric}` is of the other {samples} only")
+    })
+}
+
 fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
     use RuleOutcome::*;
     if !rule.kinds.is_empty() && !rule.kinds.contains(&check.kind) {
@@ -983,6 +1075,9 @@ fn evaluate_check(rule: &Rule, check: &Check) -> (RuleOutcome, String) {
             }
             CheckVerdict::Pass | CheckVerdict::Info => {}
         }
+    }
+    if let Some(why) = figures_of_some(rule, check) {
+        return (Unresolved, why);
     }
 
     let Some(metric) = rule.metric.as_deref() else {

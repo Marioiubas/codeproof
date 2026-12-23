@@ -1019,7 +1019,7 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
         let p = write_tmp(&t, file, &j.to_string());
         evidence::load_any_report(&p).unwrap();
     }
-    for v in ["2.0.0", "0.1.0", "1.1.1"] {
+    for v in ["2.0.0", "0.1.0", "1.2.1"] {
         let mut j = read_json(&f.join("decision.json"));
         j["schema_version"] = v.into();
         let e = serde_json::from_value::<gate::Decision>(j.clone())

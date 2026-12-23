@@ -31,7 +31,7 @@ Secure defaults (re-audited in 0.39):
 - **Listening.** The server listens on loopback unless `--allow-remote` is given. A non-loopback listener also needs a token (or tenants) and `--root`.
 - **`--allow-exec`.** It lets requests run the repository's test, mutation and contract commands. It needs a token (or tenants) on every listener, loopback included, because any local user can reach a loopback port.
 - **Refused paths.** A request naming a path outside `--root`, or one that does not exist, gets the same 403 answer either way. The answer never names the root, so a client cannot map the server's filesystem with it. The server's log records the detail. `params` must be an object (1.0.0-rc.4).
-- **`gate`.** `policy_repo_path` is not needed: the server finds the policy's place in `repo_root` itself, protects it, and refuses a value that differs. `repo_root` must be the top directory of the repository, not a service's directory in it. For a policy kept in another repository, pass both. `changed_submodules` lists the submodules a change adds, moves, removes or replaces; with `repo_root` and `changed_paths` alone the server cannot know them, so pass them, or use the `gate` command with `--diff`.
+- **`gate`.** `policy_repo_path` is not needed: the server finds the policy's place in `repo_root` itself, protects it, and refuses a value that differs. `repo_root` must be the top directory of the repository, not a service's directory in it. For a policy kept in another repository, pass both. `changed_submodules` lists the submodules a change adds, moves, removes or replaces; with `repo_root` and `changed_paths` alone the server cannot know them, so pass them, or use the `gate` command with `--diff`. Both lists take paths from the top of the repository, as git prints them (1.0.0-rc.7). Empty and `.` segments are dropped (`golden//x`, `./golden/x`), and a directory stands for everything below it; write one that is no longer there with a `/` at the end. An absolute path, one with `..`, one that names the repository itself (`.`) and a line in another format are refused.
 - **Keys.** `codeproof keygen` creates private keys owner-only and never overwrites one. A signing key file that other users can write is refused.
 
 ### Capacity
@@ -164,7 +164,7 @@ codeproof gate --base-policy org.toml --base-policy team.toml \
   A layer that leaves a setting out never resets it.
 - **`[protect]` paths.** They are the union of every layer's paths. Version 1 approvals are accepted only if every layer accepts them.
 
-`codeproof policy resolve org.toml team.toml repo.toml --layer-key org.pub.pem` prints the merged policy.
+`codeproof policy resolve org.toml team.toml repo.toml --layer-key org.pub.pem` prints the merged policy. Gate with `--base-policy` rather than with that output: when a base layer sets both `multiplicity` and `require_all_checks_pass`, a single file cannot tell its rules from those of a lower layer, whose bounds would then count as the correction. The command warns about it (1.0.0-rc.7).
 
 ## Transparency log
 
@@ -321,6 +321,7 @@ codeproof fleet report --repos repos.txt --format markdown
 - A repository whose reports are all unanchored shows `NO ANCHORED REPORT` and counts as inconclusive.
 - `fleet report --format json` matches `integrations/backstage/fleet-report.schema.json`; the Backstage plugin in `integrations/backstage` renders it.
 - The summary also shows the pass rate and its change since the previous report.
+- It names what the latest report is about (`subject`, 1.0.0-rc.7), and lists the directories whose reports of one kind are about more than one subject. A latest report that was most likely stored in the wrong place is named, and a pass of it counts as inconclusive: the same file is also in the directory it belongs to, or all reports before it are about one other thing and another listed repository is the one about this, or two directories are named after each other's subjects. Several models or datasets in one directory, or several services of a monorepo, are no sign of that. *Limit:* a directory with nothing but a report that was written for another repository, and is not in that one's directory, shows only in the subject.
 - A repository with no readable report counts as inconclusive, not as passing.
 - Unreadable files are listed per repository, not silently dropped.
 

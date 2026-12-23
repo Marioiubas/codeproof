@@ -74,6 +74,70 @@ pub fn pem_material(pem: &[u8]) -> String {
         .collect()
 }
 
+/// The ids of all public keys in a file: PEM blocks, or one key as DER.
+///
+/// A file that holds none is an error, and so is a private key. Where a key
+/// is looked for among others, the id of whatever the file holds matches
+/// none, and that read as "not the proposer's" (1.0.0-rc.6 audit).
+pub fn public_key_ids(path: &Path) -> Result<Vec<String>> {
+    let raw =
+        std::fs::read(path).with_context(|| format!("Failed to read key {}", path.display()))?;
+    // Beside a key that is read, one that is not would be left out unseen: a
+    // certificate, or a header with a mistake in it (1.0.0-rc.7 review).
+    let text = String::from_utf8_lossy(&raw);
+    let other = text.lines().map(str::trim).find(|l| {
+        let l = l.to_ascii_uppercase();
+        l.starts_with("--") && l.contains("BEGIN") && l != "-----BEGIN PUBLIC KEY-----"
+    });
+    if let Some(other) = other.filter(|o| !o.contains("PRIVATE KEY")) {
+        bail!(
+            "{} holds {other:?}, which is no Ed25519 public key as PEM (`-----BEGIN PUBLIC KEY-----`): give the public key itself",
+            path.display()
+        );
+    }
+    read_public_keys(path)
+}
+
+fn read_public_keys(path: &Path) -> Result<Vec<String>> {
+    const BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
+    const END: &str = "-----END PUBLIC KEY-----";
+    let raw =
+        std::fs::read(path).with_context(|| format!("Failed to read key {}", path.display()))?;
+    let text = String::from_utf8_lossy(&raw);
+    if text.contains("PRIVATE KEY") {
+        bail!(
+            "{} is a private key: give the public key that belongs to it",
+            path.display()
+        );
+    }
+    let id = |key: &[u8]| {
+        crate::artifact::ed25519_key_id(key).with_context(|| {
+            format!(
+                "{} is not an Ed25519 public key as PEM (`-----BEGIN PUBLIC KEY-----`), which `codeproof keygen` writes",
+                path.display()
+            )
+        })
+    };
+    let mut blocks = text.split(BEGIN);
+    blocks.next();
+    let ids: Vec<String> = blocks
+        .map(|b| {
+            let body = b.split_once(END).map_or(b, |(body, _)| body);
+            id(format!("{BEGIN}{body}{END}").as_bytes())
+        })
+        .collect::<Result<_>>()?;
+    if ids.is_empty() {
+        return Ok(vec![id(&raw)?]);
+    }
+    Ok(ids)
+}
+
+/// The id of the public key in a file. Of several, the first, which is also
+/// the one OpenSSL checks a signature with.
+pub fn public_key_id(path: &Path) -> Result<String> {
+    Ok(read_public_keys(path)?.remove(0))
+}
+
 /// The key id of a public or private key PEM, as signatures record it.
 pub fn key_id(path: &Path) -> Result<String> {
     let signer = crate::signer::SignerRef::parse(path)?;
@@ -90,7 +154,7 @@ pub fn key_id(path: &Path) -> Result<String> {
         let (id, _) = crate::artifact::sign_message_ed25519(b"codeproof-key-id", path)?;
         return Ok(id);
     }
-    Ok(crate::artifact::compute_public_key_id(&pem))
+    public_key_id(path)
 }
 
 /// A keyring (v0.33): which keys may sign what, and when.
@@ -199,7 +263,7 @@ impl Keyring {
                     public_key.display()
                 );
             }
-            let id = crate::artifact::compute_public_key_id(&pem);
+            let id = public_key_id(&public_key).with_context(|| at.clone())?;
             if let Some(stated) = &k.id
                 && !stated.eq_ignore_ascii_case(&id)
             {

@@ -15,6 +15,8 @@
 //! - A scan with warnings, skipped files, no files scanned or a summary that
 //!   disagrees with the findings is `inconclusive`, and its counts are
 //!   withheld: a partial inventory cannot show that something is absent.
+//!   So is a document with a count that is no number of zero or more: read
+//!   as 0, `"skipped_too_large": "3"` made a complete scan (1.0.0-rc.7).
 //!   So is a document whose `coverage` object says anything but "complete"
 //!   ([`coverage_gaps`]); AegisQ's own gate outcome and exit status never
 //!   make up for it. A path excluded on purpose does not make the scan
@@ -290,9 +292,70 @@ fn record_scope(v: &Value, mut summary: Check) -> (Check, Vec<String>) {
     (summary, limits)
 }
 
+/// The counts this importer reads that are there and are none: `"3"`, `[…]`
+/// or `-1`. Read as 0, `skipped_too_large: "3"` was a complete scan
+/// (1.0.0-rc.6 audit). Fields it does not read are not looked at.
+fn unreadable_counts(v: &Value) -> Vec<String> {
+    let mut fields: Vec<(String, &[&str])> = vec![
+        (
+            "/stats".into(),
+            &[
+                "skipped_too_large",
+                "files_scanned",
+                "files_seen",
+                "skipped_binary",
+                "syntax_fallbacks",
+            ],
+        ),
+        ("/totals".into(), &["pass", "fail", "skip"]),
+        ("/counts".into(), &CHANGES),
+    ];
+    for of in ["", "/before", "/after"] {
+        fields.push((
+            format!("{of}/summary"),
+            &[
+                "total",
+                "action_required",
+                "pq_safe",
+                "suppressed",
+                "violations",
+                "pending",
+                "waived",
+            ],
+        ));
+        for by in ["by_severity", "by_priority"] {
+            fields.push((format!("{of}/summary/{by}"), &PRIORITIES));
+        }
+    }
+    let mut out = Vec::new();
+    for (object, counts) in fields {
+        let shown = object[1..].replace('/', ".");
+        let o = match v.pointer(&object) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Object(o)) => o,
+            Some(_) => {
+                out.push(format!(
+                    "`{shown}` is not an object, so its counts are not known"
+                ));
+                continue;
+            }
+        };
+        for k in counts {
+            let ok = match o.get(*k) {
+                None | Some(Value::Null) => true,
+                Some(c) => c.as_f64().is_some_and(|c| c >= 0.0),
+            };
+            if !ok {
+                out.push(format!("`{shown}.{k}` is not a count"));
+            }
+        }
+    }
+    out
+}
+
 /// Withdraws what a policy check or diff made from an incomplete scan cannot
 /// show: a PASS or a count of nothing. Violations that were found stand.
-fn withhold_for_gaps(r: &mut AcceptanceReport, gaps: &[String]) {
+fn withhold_for_gaps(r: &mut AcceptanceReport, why: &str, gaps: &[String]) {
     if gaps.is_empty() {
         return;
     }
@@ -300,8 +363,7 @@ fn withhold_for_gaps(r: &mut AcceptanceReport, gaps: &[String]) {
         if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
             c.verdict = CheckVerdict::Inconclusive;
             c.measurements.clear();
-            c.reasons
-                .push("made from an incomplete AegisQ scan; counts withheld".into());
+            c.reasons.push(format!("{why}; counts withheld"));
             c.reasons.extend(gaps.iter().cloned());
         }
     }
@@ -368,7 +430,14 @@ pub fn import(path: &Path, opts: &ImportOptions) -> Result<AcceptanceReport> {
         _ => &[],
     };
     let gaps: Vec<String> = behind.iter().flat_map(|at| coverage_gaps(&v, at)).collect();
-    withhold_for_gaps(&mut report, &gaps);
+    withhold_for_gaps(&mut report, "made from an incomplete AegisQ scan", &gaps);
+    if !matches!(kind, DocKind::Scan | DocKind::Probe) {
+        withhold_for_gaps(
+            &mut report,
+            "the document has counts that cannot be read",
+            &unreadable_counts(&v),
+        );
+    }
     // These two carry no check of their age elsewhere.
     let dated: &[&str] = match kind {
         DocKind::Diff => &["/after/generated", "/generated"],
@@ -541,14 +610,15 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
             n(v, "/stats/syntax_fallbacks")
         ));
     }
-    if let Some(total) = v.pointer("/summary/total").and_then(Value::as_u64)
-        && total as usize != findings.len() - suppressed
+    if let Some(total) = v.pointer("/summary/total").and_then(Value::as_f64)
+        && total != (findings.len() - suppressed) as f64
     {
         partial.push(format!(
             "summary.total {total} does not match the {} findings",
             findings.len()
         ));
     }
+    partial.extend(unreadable_counts(v));
     partial.extend(coverage_gaps(v, "/coverage"));
     if let Some(stale) = staleness(s(v, "/generated"), opts.max_age_days) {
         partial.push(stale);
