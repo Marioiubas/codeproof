@@ -92,15 +92,37 @@ fn walk(
                         // `s.T().Skip()`.
                         receivers.push(format!("{r}.T()"));
                     }
-                    skipped = has_go_skip_call(body, source, &receivers);
-                    if skipped {
+                    let parking = go_names.parking(h);
+                    let mut why = has_go_skip_call(body, source, &receivers, parking).map(|by| {
+                        match by {
+                            Skip::Itself => format!("Go test `{fn_name}` invokes t.Skip"),
+                            Skip::Helper(helper) => format!(
+                                "Go test `{fn_name}` never runs: `{helper}`, which it calls, always skips"
+                            ),
+                        }
+                    });
+                    // `func (s *PaySuite) SetupTest() { s.T().Skip() }`.
+                    if why.is_none()
+                        && let Some(hook) = suite_type.and_then(|t| h.parked.class_parks(t))
+                    {
+                        let at = hook
+                            .line
+                            .map(|l| format!(" (line {l})"))
+                            .unwrap_or_default();
+                        why = Some(format!(
+                            "Go test `{fn_name}` never runs: its set-up, `{}`{at}, always skips",
+                            hook.name
+                        ));
+                    }
+                    skipped = why.is_some();
+                    if let Some(why) = why {
                         out.findings.push(make_finding(
                             FindingKind::SkippedTest,
                             Severity::High,
                             file,
                             node,
                             &fn_name,
-                            format!("Go test `{fn_name}` invokes t.Skip"),
+                            why,
                             source,
                         ));
                     }
@@ -130,7 +152,7 @@ fn walk(
                     let idle = if skipped {
                         Vec::new()
                     } else {
-                        skipped_subtests(body, source, &receivers)
+                        skipped_subtests(body, source, &receivers, parking)
                     };
                     if !idle.is_empty() {
                         out.findings.push(make_finding(
@@ -169,7 +191,7 @@ fn walk(
                     scope: Vec::new(),
                     titles: Vec::new(),
                     reported_as: suite_type
-                        .map(|t| h.go_suite_test_names(t, &fn_name))
+                        .map(|t| super::scope::within_bounds(h.go_suite_test_names(t, &fn_name)))
                         .unwrap_or_default(),
                     requirement_ids: extract_requirement_ids(&fn_name),
                     name: fn_name,
@@ -435,11 +457,16 @@ fn subtest_body<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
 }
 
 /// The bodies of the subtests that always skip. Their siblings still run.
-fn skipped_subtests(body: Node<'_>, source: &str, receivers: &[String]) -> Vec<(usize, usize)> {
+fn skipped_subtests(
+    body: Node<'_>,
+    source: &str,
+    receivers: &[String],
+    parking: &std::collections::BTreeSet<String>,
+) -> Vec<(usize, usize)> {
     let mut skipped = Vec::new();
     preorder(body, |node, _| {
         if let Some(sub) = subtest_body(node, source)
-            && has_go_skip_call(sub, source, receivers)
+            && has_go_skip_call(sub, source, receivers, parking).is_some()
         {
             skipped.push((sub.start_byte(), sub.end_byte()));
             return Visit::Skip;
@@ -465,11 +492,23 @@ fn is_go_branch(node: Node<'_>) -> bool {
     }
 }
 
-/// True if the test body always skips, a subtest's own skip aside. A skip inside an `if`, `switch` or
-/// `select` (`if runtime.GOOS == "windows" { t.Skip(...) }`) guards an
-/// environment; the test runs everywhere else.
-fn has_go_skip_call(body: Node<'_>, source: &str, receivers: &[String]) -> bool {
-    let mut found = false;
+/// How a Go test skips: by itself, or through a helper it hands its `t`.
+enum Skip<'s> {
+    Itself,
+    Helper(&'s str),
+}
+
+/// How the test body always skips, if it does, a subtest's own skip aside. A
+/// skip inside an `if`, `switch` or `select` (`if runtime.GOOS == "windows" {
+/// t.Skip(...) }`) guards an environment; the test runs everywhere else.
+/// `parking` are the helpers that skip whatever they are given.
+fn has_go_skip_call<'s>(
+    body: Node<'_>,
+    source: &'s str,
+    receivers: &[String],
+    parking: &std::collections::BTreeSet<String>,
+) -> Option<Skip<'s>> {
+    let mut found = None;
     preorder(body, |node, _| {
         if is_go_branch(node) || subtest_body(node, source).is_some() {
             return Visit::Skip;
@@ -482,13 +521,38 @@ fn has_go_skip_call(body: Node<'_>, source: &str, receivers: &[String]) -> bool 
                 && crate::packs::is_skip("go", method)
                 && is_go_test_handle(receiver.trim(), receivers)
             {
-                found = true;
+                found = Some(Skip::Itself);
                 return Visit::Stop;
+            }
+            // Not in a closure, which may never be called.
+            if parking.contains(fn_txt) && !in_closure(node, body) {
+                let given = node.child_by_field_name("arguments").is_some_and(|a| {
+                    let mut w = a.walk();
+                    a.named_children(&mut w)
+                        .any(|a| is_go_test_handle(node_text(a, source).trim(), receivers))
+                });
+                if given {
+                    found = Some(Skip::Helper(fn_txt));
+                    return Visit::Stop;
+                }
             }
         }
         Visit::Descend
     });
     found
+}
+
+/// Whether `node` stands in a function literal of `body`. Asked of the few
+/// calls that skip.
+fn in_closure(node: Node<'_>, body: Node<'_>) -> bool {
+    let mut cur = node.parent();
+    while let Some(n) = cur.filter(|n| n.id() != body.id()) {
+        if n.kind() == "func_literal" {
+            return true;
+        }
+        cur = n.parent();
+    }
+    false
 }
 
 /// The assertions of a test body, those of the `skipped` subtests aside.
@@ -649,6 +713,10 @@ fn go_assertions_at(
             .child_by_field_name("arguments")
             .and_then(|a| a.named_child(0))
             .map(|a| node_text(a, source));
+        // `assert.Equal(&testing.T{}, …)` fails a test that nobody runs.
+        if first_arg.is_some_and(|a| names.is_fake(a)) {
+            return 0;
+        }
 
         // gomock: the controller fails the test when the expectation is not
         // met (`m.EXPECT().Save(x).Times(1)`).
@@ -663,11 +731,19 @@ fn go_assertions_at(
                 .split_once('.')
                 .is_some_and(|(mock, _)| unverified.contains(mock.trim()))
             && !allows_no_call(node, source);
+        // `m := mocks.NewStore(t)`, `m.On("Save", x)`: mockery's constructor
+        // has the mock checked when the test ends.
+        let on_checked_mock = fn_txt
+            .strip_suffix(".On")
+            .is_some_and(|m| names.is_checked_mock(m.trim()))
+            && !allows_no_call(node, source);
         if is_testing_failure
             || expects
+            || on_checked_mock
+            || names.is_mock_check(fn_txt, first_arg)
             || (!own.contains(fn_txt) && h.is_asserting_call(fn_txt))
             || is_library_check(fn_txt, source)
-            || names.is_suite_run(fn_txt, first_arg)
+            || (names.is_suite_run(fn_txt, first_arg) && !names.runs_no_test(node, source))
         {
             count += 1;
         } else if is_assert_lib {
@@ -714,6 +790,14 @@ pub(crate) fn is_library_check(callee: &str, source: &str) -> bool {
             ("approvals", m) if m.starts_with("Verify") => "go-approval-tests",
             ("qt", "Assert" | "Check") => "quicktest",
             ("goleak", "VerifyNone") => "go.uber.org/goleak",
+            ("testscript", "Run" | "RunT") => "go-internal/testscript",
+            ("analysistest", m) if m.starts_with("Run") => "go/analysis/analysistest",
+            (on, m) if (on == "td" || on.starts_with("td.")) && m.starts_with("Cmp") => {
+                "go-testdeep"
+            }
+            ("autogold", "Equal" | "ExpectFile") => "autogold",
+            (on, "Equal") if on.starts_with("autogold.") => "autogold",
+            ("be", m) if !m.starts_with("Debug") && m != "Relaxed" => "carlmjohnson/be",
             (_, "SnapshotT") => "cupaloy",
             (_, "Assert" | "AssertJson" | "AssertXml" | "AssertWithTemplate") => "goldie",
             // `e.GET("/x").Expect().Status(200)`, `resp.Status(200)`.

@@ -2665,6 +2665,7 @@
    "exit": 1,
    "tests": 0,
    "findings": [
+    "placeholder_impl:a.rs:2",
     "placeholder_impl:a.rs:3"
    ]
   },
@@ -2672,9 +2673,11 @@
    "files": {
     "src/a.rs": "fn f() -> i32 { todo!() } // codeproof:ignore[placeholder_impl]\nfn g() -> i32 { todo!() }\n"
    },
-   "exit": 0,
+   "exit": 1,
    "tests": 0,
-   "findings": []
+   "findings": [
+    "placeholder_impl:a.rs:2"
+   ]
   }
  },
  "S12": {

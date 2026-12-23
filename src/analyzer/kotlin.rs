@@ -740,6 +740,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .collect();
     let none = FileHelpers {
         lost: h.lost.clone(),
+        constants: super::inert::constants(root, source),
         ..FileHelpers::default()
     };
     let reach = super::inert::Reach::new(

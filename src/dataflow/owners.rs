@@ -46,9 +46,15 @@ pub struct Owners {
 }
 
 /// The last name of a type, without its arguments: `a.b.Foo<Bar>` → `Foo`.
+/// Kept once for each of its functions, so of a very long one the start only.
 fn type_name(text: &str) -> &str {
     let end = text.find(['<', '(', '?', '[']).unwrap_or(text.len());
-    text[..end].rsplit(['.', ':']).next().unwrap_or("").trim()
+    let name = text[..end].rsplit(['.', ':']).next().unwrap_or("").trim();
+    let mut end = name.len().min(LONGEST);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
 }
 
 fn is_type(name: &str) -> bool {

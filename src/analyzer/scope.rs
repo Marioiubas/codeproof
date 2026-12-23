@@ -9,6 +9,7 @@ use crate::language::Language;
 use crate::model::TestCase;
 use crate::walk::{Visit, preorder};
 use std::collections::HashSet;
+use std::rc::Rc;
 use tree_sitter::Node;
 
 /// How many of the names around a test are kept. Each test has a list of its
@@ -16,10 +17,18 @@ use tree_sitter::Node;
 /// and time by the square of its depth (1.0.0-rc.6: 900 KB took 8.5 GB).
 const MAX_AROUND: usize = 100;
 
+/// How many bytes those names have together. A name as long as the file
+/// around as many tests as fit in it is the same product.
+const MAX_AROUND_BYTES: usize = 4000;
+
+/// A longer name for reports (`@DisplayName`) is not kept: the test is then
+/// not found under it, and so not taken for one that ran.
+const MAX_TITLE_BYTES: usize = 4000;
+
 /// How many requirements a test takes over from the comments above the
 /// suites around it: those of the innermost. One that no test took is
 /// reported as a tag without a test.
-const MAX_TAKEN_OVER: usize = 200;
+pub(super) const MAX_TAKEN_OVER: usize = 200;
 
 /// Stands for the outer names that were left out. No runner reports it, so
 /// the test never passes for one whose whole path is known.
@@ -33,7 +42,27 @@ pub(crate) struct Span {
     pub names: Vec<String>,
     /// Requirements named in the comment above it: every test inside is
     /// about them.
-    pub tags: Vec<String>,
+    pub tags: Rc<[String]>,
+}
+
+/// The names a test is reported under, as many as are kept of those around
+/// one: a suite of many methods may be run by as many tests. Under a name
+/// that was left out it is not found, and so not taken for one that ran.
+pub(super) fn within_bounds(names: Vec<String>) -> Vec<String> {
+    let all = names.len();
+    let mut bytes = 0;
+    let mut kept: Vec<String> = names
+        .into_iter()
+        .take(MAX_AROUND)
+        .take_while(|n| {
+            bytes += n.len();
+            bytes <= MAX_AROUND_BYTES
+        })
+        .collect();
+    if kept.len() < all {
+        kept.push(LEFT_OUT.to_string());
+    }
+    kept
 }
 
 /// Adds `ids` to what the test is about.
@@ -68,8 +97,14 @@ pub(super) fn attach(
         Language::Java | Language::Kotlin | Language::CSharp
     ) {
         let lines: Vec<&str> = source.lines().collect();
+        // Tests on one line are read once: the line may be the whole file.
+        let (mut of, mut titles) = ((0, 0), Vec::new());
         for t in tests {
-            t.titles = display_names(&lines, t);
+            if of != (t.line, t.end_line) {
+                of = (t.line, t.end_line);
+                titles = display_names(&lines, t);
+            }
+            t.titles = titles.clone();
         }
     }
 }
@@ -82,9 +117,12 @@ pub(super) fn rows_around_tests(
     tests: &[&TestCase],
 ) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut lines: Vec<usize> = tests.iter().map(|t| t.line).collect();
+    lines.sort_unstable();
     for s in spans(language, root, source, &Tags::default()) {
         let inside = out.last().is_some_and(|o| s.end <= o.1 + 1);
-        if !inside && tests.iter().any(|t| (s.start..=s.end).contains(&t.line)) {
+        let first = lines.partition_point(|l| *l < s.start);
+        if !inside && lines.get(first).is_some_and(|l| *l <= s.end) {
             out.push((s.start - 1, s.end - 1));
         }
     }
@@ -110,7 +148,7 @@ fn spans(language: Language, root: Node<'_>, source: &str, tags: &Tags<'_>) -> V
                 end: around.end_position().row + 1,
                 names,
                 tags: if whole {
-                    Vec::new()
+                    Rc::default()
                 } else {
                     tags.above(n.start_position().row)
                 },
@@ -136,15 +174,34 @@ pub(super) fn attach_spans(spans: Vec<Span>, tests: &mut [TestCase]) {
             next += 1;
         }
         open.retain(|s| s.end >= line);
-        let left_out = open.len().saturating_sub(MAX_AROUND);
-        let near = &open[left_out..];
-        let marker = (left_out > 0).then(|| LEFT_OUT.to_string());
-        let names = near.iter().flat_map(|s| s.names.iter().cloned());
-        tests[i].scope = marker.into_iter().chain(names).collect();
-        let count: usize = near.iter().map(|s| s.tags.len()).sum();
-        let tags = near.iter().flat_map(|s| &s.tags);
-        let kept = tags.skip(count.saturating_sub(MAX_TAKEN_OVER));
-        tag(&mut tests[i], kept.cloned());
+        // From the innermost outwards. A span may have many names (`namespace
+        // A.B.C`) or none.
+        let (mut names, mut bytes, mut left_out) = (Vec::new(), 0, false);
+        let mut taken: Vec<&[String]> = Vec::new();
+        let mut room = MAX_TAKEN_OVER;
+        for (depth, s) in open.iter().rev().enumerate() {
+            if left_out || depth == MAX_AROUND {
+                left_out = true;
+                break;
+            }
+            for name in s.names.iter().rev() {
+                bytes += name.len();
+                if names.len() == MAX_AROUND || bytes > MAX_AROUND_BYTES {
+                    left_out = true;
+                    break;
+                }
+                names.push(name.clone());
+            }
+            let from = s.tags.len().saturating_sub(room);
+            room -= s.tags.len() - from;
+            taken.push(&s.tags[from..]);
+        }
+        if left_out {
+            names.push(LEFT_OUT.to_string());
+        }
+        names.reverse();
+        tests[i].scope = names;
+        tag(&mut tests[i], taken.into_iter().rev().flatten().cloned());
     }
 }
 
@@ -223,7 +280,8 @@ fn display_names(lines: &[&str], t: &TestCase) -> Vec<String> {
                 c => name.push(c),
             }
         }
-        if !name.trim().is_empty() && !out.contains(&name) {
+        let short = name.len() <= MAX_TITLE_BYTES;
+        if short && !name.trim().is_empty() && !out.contains(&name) {
             out.push(name);
         }
     }

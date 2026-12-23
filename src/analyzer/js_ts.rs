@@ -323,7 +323,9 @@ fn extract_js_test<'t>(
     if let Some(callback) = body.as_ref() {
         // The comments of the test itself are read for every language alike.
         if !(node.start_byte()..node.end_byte()).contains(&callback.start_byte()) {
-            for id in super::tags::ids_under(*callback, source) {
+            // Any number of tests may be given the one function.
+            let ids = super::tags::ids_under(*callback, source);
+            for id in ids.into_iter().take(super::scope::MAX_TAKEN_OVER) {
                 if !req_ids.contains(&id) {
                     req_ids.push(id);
                 }

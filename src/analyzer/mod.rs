@@ -14,6 +14,7 @@ pub(crate) mod inert;
 pub mod java;
 pub mod js_ts;
 pub mod kotlin;
+pub(crate) mod parked;
 pub mod python;
 pub mod ruby;
 pub mod rust;
@@ -1940,6 +1941,10 @@ pub struct PackageIndex {
     /// Python functions that every definition makes `async`, with the
     /// modules that define them.
     py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// The hooks and base classes that skip the tests of other files.
+    parked: parked::Repository,
+    /// Go constructors of mocks that check themselves.
+    go_checked: std::collections::BTreeMap<String, String>,
     symbols: crate::index::SymbolIndex,
     index_timing: crate::index::cache::IndexTiming,
     /// Framework-pack assertions per language family (see [`crate::packs`]).
@@ -1984,6 +1989,8 @@ impl PackageIndex {
         let mut typed_value: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
         // Python classes, repository-wide, to find overridden base methods.
         let mut py_classes = Vec::new();
+        let mut parked = parked::Repository::default();
+        let mut go_checked: BTreeMap<String, String> = BTreeMap::new();
         let mut py_coroutines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut py_plain_functions: BTreeSet<String> = BTreeSet::new();
         // Parsing and extraction run on the workers; the merge below runs in
@@ -2142,6 +2149,16 @@ impl PackageIndex {
                 }
                 // A name of one file says nothing about the next one's.
                 h.coroutines.clear();
+                // Go's are its package's.
+                if f.language != Language::Go {
+                    parked.add(f.language, &f.rel_path, std::mem::take(&mut h.parked));
+                }
+                go_checked.extend(
+                    h.go_makes
+                        .iter()
+                        .filter(|(_, ty)| ty.starts_with(decl::CHECKED))
+                        .map(|(name, ty)| (name.clone(), ty.clone())),
+                );
                 if let Some(classes) = classes {
                     py_classes.extend(classes);
                 }
@@ -2176,6 +2193,7 @@ impl PackageIndex {
         let py_overridden = helpers::python_overridden(&py_classes);
         let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
+        parked.settle();
         Self {
             scopes,
             typed_void,
@@ -2186,6 +2204,8 @@ impl PackageIndex {
             py_bare: collected::bare_classes(&py_classes),
             py_refused: collected::refused_classes(&py_classes),
             py_renamed,
+            parked,
+            go_checked,
             symbols,
             index_timing,
             packs: Default::default(),
@@ -2293,6 +2313,20 @@ impl PackageIndex {
                     })
                     .map(|(_, _, local)| local.to_string()),
             );
+        }
+        if file.language != Language::Go {
+            out.parked = self
+                .parked
+                .seen_by(file.language, &file.rel_path, &file.source);
+        } else if !self.go_checked.is_empty() {
+            let idents = identifier_tokens(&file.source);
+            for (name, ty) in &self.go_checked {
+                if idents.contains(name.as_str()) {
+                    out.go_makes
+                        .entry(name.clone())
+                        .or_insert_with(|| ty.clone());
+                }
+            }
         }
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
@@ -2550,6 +2584,10 @@ fn analyze_source_with_helpers(
         }
     };
     collected::mark(language, root, source, rel_path, collection, &mut analysis);
+    if is_test_file || !analysis.tests.is_empty() {
+        let package = package.map(|p| &p.parked);
+        parked::mark(language, root, source, rel_path, package, &mut analysis);
+    }
 
     let comments = CommentSpans::new(root, source);
     if !is_test_file {
@@ -2607,28 +2645,29 @@ impl CommentSpans {
 }
 
 /// Filters findings suppressed via `codeproof:ignore` or `codeproof:ignore[<kind>]`
-/// in a comment on the finding line or the line immediately preceding it.
+/// in a comment on the finding's line, or in one that has the line above it
+/// to itself. Behind code a marker is about that code: it says nothing of
+/// the line below.
 fn apply_inline_suppressions(source: &str, comments: &CommentSpans, analysis: &mut FileAnalysis) {
     let lines: Vec<&str> = source.lines().collect();
-    // What follows `codeproof:ignore` on each line, read once per line
-    // however many findings it has (all of them, in a file written on one
-    // line).
-    let mut markers: Vec<Option<Option<String>>> = vec![None; lines.len()];
-    let mut suppressed = |idx: Option<usize>, kind: FindingKind| -> bool {
+    // The marker on each line, read once per line however many findings it
+    // has (all of them, in a file written on one line).
+    let mut markers: Vec<Option<Option<Marker>>> = vec![None; lines.len()];
+    let mut suppressed = |idx: Option<usize>, above: bool, kind: FindingKind| -> bool {
         let Some(i) = idx.filter(|&i| i < lines.len()) else {
             return false;
         };
         markers[i]
             .get_or_insert_with(|| suppression_marker(lines[i], |c| comments.holds(i, c)))
-            .as_deref()
-            .is_some_and(|rest| marker_suppresses(rest, kind))
+            .as_ref()
+            .is_some_and(|m| (m.alone || !above) && marker_suppresses(&m.rest, kind))
     };
     let mut kept = Vec::with_capacity(analysis.findings.len());
 
     for finding in analysis.findings.drain(..) {
         let line_idx = finding.line.saturating_sub(1);
-        if suppressed(Some(line_idx), finding.kind)
-            || suppressed(line_idx.checked_sub(1), finding.kind)
+        if suppressed(Some(line_idx), false, finding.kind)
+            || suppressed(line_idx.checked_sub(1), true, finding.kind)
         {
             analysis.suppressed_findings += 1;
         } else {
@@ -2639,23 +2678,46 @@ fn apply_inline_suppressions(source: &str, comments: &CommentSpans, analysis: &m
     analysis.findings = kept;
 }
 
-/// What follows `codeproof:ignore` on `line` (lowercased), if a comment has
-/// one. `codeproof:ignored` and `codeproof:ignore-file` are other words.
-fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<String> {
+/// A `codeproof:ignore` on a line.
+#[derive(Clone)]
+struct Marker {
+    /// What follows it, in lower case.
+    rest: String,
+    /// The line holds nothing but comments.
+    alone: bool,
+}
+
+/// The `codeproof:ignore` on `line`, if a comment begins with one: a comment
+/// that only mentions the marker (`never write codeproof:ignore here`) is
+/// prose. Behind another comment's text it needs a comment sign of its own
+/// (`# noqa  # codeproof:ignore`). `codeproof:ignored` and
+/// `codeproof:ignore-file` are other words.
+fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<Marker> {
+    const MARK: &str = "codeproof:ignore";
     let lower = line.to_ascii_lowercase();
-    let pos = lower
-        .match_indices("codeproof:ignore")
-        .map(|(at, _)| at)
-        .find(|at| {
-            in_comment(*at)
-                && !lower[at + "codeproof:ignore".len()..]
-                    .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        })?;
-    Some(
-        lower[pos + "codeproof:ignore".len()..]
-            .trim_start()
-            .to_string(),
-    )
+    let pos = lower.match_indices(MARK).map(|(at, _)| at).find(|&at| {
+        let before = lower[..at].trim_end();
+        // `//`, `///`, `/*`, `/**`, `#`, or the `*` a block comment's line
+        // begins with.
+        let begins = before.is_empty()
+            || before.trim_start() == "*"
+            || ["//", "/*", "#", "/**", "//!", "/*!"]
+                .iter()
+                .any(|sign| before.ends_with(sign));
+        begins
+            && in_comment(at)
+            && !lower[at + MARK.len()..]
+                .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
+    })?;
+    // JSX has its comments in braces: `{/* codeproof:ignore */}`.
+    let jsx = line.trim().starts_with("{/*") && line.trim().ends_with("*/}");
+    let alone = line
+        .char_indices()
+        .all(|(at, c)| c.is_whitespace() || (jsx && matches!(c, '{' | '}')) || in_comment(at));
+    Some(Marker {
+        rest: lower[pos + MARK.len()..].trim_start().to_string(),
+        alone,
+    })
 }
 
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
@@ -2877,13 +2939,12 @@ pub fn clip_chars(s: &str, max: usize) -> String {
 
 /// Extracts `@req(ID)` and `req: ID` requirement identifiers from comments, titles, or names.
 pub fn extract_requirement_ids(text: &str) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for id in tags::tags_in(text).into_iter().flat_map(|(_, _, ids)| ids) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
+    let mut seen = std::collections::HashSet::new();
+    tags::tags_in(text)
+        .into_iter()
+        .flat_map(|(_, _, ids)| ids)
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
 }
 
 pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -2910,6 +2971,17 @@ pub(crate) fn make_finding(
     message: impl Into<String>,
     source: &str,
 ) -> Finding {
+    // Both name the test, which may be named by as long a string as its file
+    // holds, once for each of its findings.
+    const MAX_SYMBOL: usize = 500;
+    const MAX_MESSAGE: usize = 2000;
+    let clipped = |s: String, max: usize| {
+        if s.len() > max {
+            clip_chars(&s, max)
+        } else {
+            s
+        }
+    };
     let pos = node.start_position();
     Finding {
         kind,
@@ -2918,8 +2990,8 @@ pub(crate) fn make_finding(
         file: file.to_string(),
         line: pos.row + 1,
         column: pos.column + 1,
-        symbol: symbol.into(),
-        message: message.into(),
+        symbol: clipped(symbol.into(), MAX_SYMBOL),
+        message: clipped(message.into(), MAX_MESSAGE),
         snippet: first_line_snippet(node, source),
     }
 }

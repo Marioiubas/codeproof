@@ -169,7 +169,9 @@ fn a_testify_suite_may_be_run_from_another_file_or_through_a_variable() {
     }
     let other =
         "type Other struct{ suite.Suite }\n\nfunc TestO(t *testing.T) { suite.Run(t, new(Other)) }";
-    assert_eq!(run(other), never);
+    // `TestO` runs a suite without a test: that checks nothing either.
+    let empty = "assertionless_test:run_test.go:11".to_string();
+    assert_eq!(run(other), (1, vec![empty, never.1[0].clone()]));
 }
 
 // What the review of the fixes found: valid tests they refused, and tests
