@@ -233,6 +233,15 @@ fn a_name_that_can_mean_two_commits_is_refused() {
     r.git(&["tag", "refs/remotes/origin/gone"]);
     assert!(resolve_commit(&r.path(""), "refs/remotes/origin/gone").is_err());
     assert!(resolve_commit(&r.path(""), "origin/gone").is_err());
+    // Nor of one that is called as what git keeps itself, or describes.
+    for name in ["refs/heads/OLD_HEAD", "refs/remotes/origin/v1-2-gabc1234"] {
+        r.git(&["tag", name]);
+        let e = resolve_commit(&r.path(""), name).expect_err(name);
+        assert!(format!("{e:#}").contains("does not name a commit"), "{e:#}");
+        means(&format!("refs/tags/{name}"), &head);
+        r.git(&["branch", name.rsplit('/').next().unwrap(), &base]);
+    }
+    means("refs/heads/OLD_HEAD", &base);
 
     // Two names of one commit are no question.
     r.git(&["tag", "origin/main", &base]);
@@ -387,7 +396,8 @@ fn hook(r: &Repo, co: &Path, env: &[(&str, &str)]) -> (i32, String) {
         &plugin.join("scripts/install.sh"),
         "printf '#!/bin/sh\\necho \"ran $*\"\\n' > \"$CODEPROOF_INSTALL_DIR/codeproof\"\nchmod 755 \"$CODEPROOF_INSTALL_DIR/codeproof\"\n",
     );
-    let mut c = Command::new("bash");
+    // macOS has bash 3.2: `HOOK_BASH=/path/to/it` runs the hook in that.
+    let mut c = Command::new(std::env::var("HOOK_BASH").unwrap_or_else(|_| "bash".into()));
     c.arg(&hook).current_dir(co);
     for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("BUILDKITE")) {
         c.env_remove(k);
@@ -445,14 +455,37 @@ fn the_integrations_name_the_branch_in_full() {
     refuses(PR, "gone", "commit id");
     git_in(&co, &["tag", "origin/gone", &head]);
     refuses(PR, "gone", "commit id");
+    // A full name is no more than a name to the server: with the tag
+    // `refs/tags/refs/heads/gone` it finds that.
+    for name in ["refs/heads/gone", "refs/remotes/origin/main"] {
+        r.git(&["tag", name, &head]);
+    }
+    refuses(PR, "gone", "commit id");
+    refuses(SET, "refs/heads/gone", "commit id");
+    compares(SET, "refs/remotes/origin/main", &base);
+    // And a ref that a clone has can be pushed to the server as well.
+    r.git(&["update-ref", "refs/remotes/origin/main", &head]);
+    compares(SET, "refs/remotes/origin/main", &base);
+    compares(PR, "main", &base);
+    // The server can call any ref by its own name.
+    r.git(&["update-ref", "refs/changes/7", &base]);
+    compares(SET, "refs/changes/7", &base);
+    refuses(SET, "refs/changes/8", "commit id");
+    // The branch as it is now, not as the clone knew it.
+    r.git(&["branch", "later", &base]);
+    git_in(&co, &["update-ref", "refs/remotes/origin/later", &head]);
+    compares(PR, "later", &base);
+    compares(SET, "refs/remotes/origin/later", &base);
     // Offline, what the clone has of the branch counts, and not that tag.
     git_in(&co, &["tag", "origin/main", &head]);
     git_in(&co, &["remote", "set-url", "origin", "file:///nowhere"]);
     compares(PR, "main", &base);
+    compares(SET, "refs/remotes/origin/main", &base);
     compares(SET, &base, &base);
 
     // The action.
-    r.git(&["tag", "-d", "main"]);
+    r.git(&["tag", "-d", "main", "refs/remotes/origin/main"]);
+    r.git(&["update-ref", "refs/remotes/origin/main", &base]);
     let temp = r.dir.path().join("temp");
     std::fs::create_dir(&temp).unwrap();
     let bin = Path::new(env!("CARGO_BIN_EXE_codeproof")).parent().unwrap();
@@ -525,19 +558,8 @@ fn a_run_that_says_it_ran_none_in_other_words_is_believed() {
             true,
         ),
         (
-            "pytest --co -qq",
-            "test_a.py: 1\ntests/test_b.py: 12\n",
-            true,
-        ),
-        (
             "pytest",
             "no tests collected (1 deselected) in 0.02s\n",
-            true,
-        ),
-        ("pytest --version", "pytest 9.1.1\n", true),
-        (
-            "pytest -h",
-            "usage: python -m pytest [options] [file_or_dir] [file_or_dir] [...]\n\npositional arguments:\n",
             true,
         ),
         (
@@ -614,10 +636,22 @@ fn a_run_that_says_it_ran_none_in_other_words_is_believed() {
             "<testsuite name=\"Mocha Tests\" tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"1\" time=\"0.001\">\n</testsuite>\n",
             false,
         ),
-        ("playwright", "\n  2 skipped\n", true),
-        ("playwright", "\n  2 skipped\n  3 passed (4.1s)\n", false),
-        ("ava", "\n  1 test skipped\n", true),
-        ("ava", "\n  2 tests passed\n  1 test skipped\n", false),
+        (
+            "playwright",
+            "\nRunning 5 tests using 1 worker\n\n  2 skipped\n",
+            true,
+        ),
+        (
+            "playwright",
+            "\nRunning 5 tests using 1 worker\n\n  2 skipped\n  3 passed (4.1s)\n",
+            false,
+        ),
+        ("ava", "\n  - [skip] x\n  ─\n\n  1 test skipped\n", true),
+        (
+            "ava",
+            "\n  - [skip] x\n  ─\n\n  2 tests passed\n  1 test skipped\n",
+            false,
+        ),
         (
             "tape",
             "TAP version 13\n\n1..0\n# tests 0\n# pass  0\n\n# ok\n",
@@ -649,12 +683,6 @@ fn a_run_that_says_it_ran_none_in_other_words_is_believed() {
             "cargo, and no doc test",
             "running 1 test\ntest adds ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n\n   Doc-tests x\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n",
             false,
-        ),
-        ("go test -list .", "TestA\nTestB\nok  \tx\t0.004s\n", true),
-        (
-            "go test -list . -json",
-            "{\"Action\":\"output\",\"Package\":\"x\",\"Output\":\"TestA\\n\"}\n{\"Action\":\"output\",\"Package\":\"x\",\"Output\":\"ok  \\tx\\t0.004s\\n\"}\n",
-            true,
         ),
         ("go test", "ok  \tx\t0.004s\n", false),
         (
@@ -707,21 +735,217 @@ fn a_run_that_says_it_ran_none_in_other_words_is_believed() {
             "No projects matched the filters in \"/r\"\n",
             true,
         ),
-        // npm says which command it runs.
+    ];
+    let mut wrong = Vec::new();
+    for (what, output, none) in table {
+        for (out, err) in [(output, &""), (&"", output)] {
+            if detect_zero_tests(out, err) != *none {
+                wrong.push(format!("{what}, not {none}: {output}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// The rules for E2 let points and lines of a run count as tests that ran, and
+// some of these cancelled the sum of the runner itself. Each of these was a
+// zero in 1.0.0-rc.6, and has to stay one whatever stands around it.
+// @req(CP-75)
+#[test]
+fn a_runners_own_sum_decides() {
+    const SUITE: &str = "TAP version 13\n# Subtest: s\nok 1 - s\n  ---\n  duration_ms: 0.9\n  type: 'suite'\n  ...\n1..1\n# tests 0\n# suites 1\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n";
+    const TODO: &str = "TAP version 13\n# Subtest: adds\nnot ok 1 - adds # TODO\n  ---\n  duration_ms: 0.6\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 1\n";
+    const ZEROS: &[&str] = &[
+        SUITE,
+        TODO,
+        "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n",
+        "▶ s\n✔ s (0.9ms)\nℹ tests 0\nℹ suites 1\nℹ pass 0\nℹ fail 0\nℹ todo 0\n",
+        "✖ adds (0.5ms) # TODO\nℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ todo 1\n",
+        "ok 1 - adds # SKIP\n# tests 1\n# pass 0\n# fail 0\n# skipped 1\n",
+        "0 runs, 0 assertions, 0 failures, 0 errors, 0 skips\n",
+        "2 runs, 0 assertions, 0 failures, 0 errors, 2 skips\n",
+        "0 tests, 0 assertions, 0 failures, 0 errors, 0 pendings, 0 omissions, 0 notifications\n",
+        "\n  0 passing (1ms)\n",
+        "No tests found, exiting with code 0\n",
+        "Test Suites: 1 skipped, 0 of 1 total\nTests:       1 skipped, 1 total\n",
+        "No test files found, exiting with code 0\n",
+        " Test Files  1 skipped (1)\n      Tests  1 skipped (1)\n",
+        "[INFO] --- surefire:3.2.5:test (default-test) @ z ---\n[INFO] BUILD SUCCESS\n",
+        "[INFO] --- surefire:3.2.5:test (default-test) @ z ---\n[INFO] Tests are skipped.\n",
+        "> Task :compileTestJava NO-SOURCE\n> Task :test NO-SOURCE\n",
+        "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out\n",
+        "?   \tx\t[no test files]\n",
+        "ok  \tx\t0.002s [no tests to run]\n",
+        "no tests ran in 0.01s\n",
+        "==== 3 skipped in 0.02s ====\n",
+        "Ran 0 tests in 0.000s\n\nOK\n",
+        "Finished in 0.001 seconds\n0 examples, 0 failures\n",
+        "No tests executed!\n",
+    ];
+    // What is less than a test that passed, as the runner says it.
+    const AROUND: &[&str] = &[
+        "",
+        "TAP version 13\nok 1 - s\n1..1\n",
+        "TAP version 13\nnot ok 1 - adds # TODO\n1..1\n",
+        "TAP version 13\nok 1 - adds # todo later\n1..1\n",
+        "ok 1 - s\n",
+        "Result: PASS\nFiles=1, Tests=1,  0 wallclock secs\n",
+        "Executed 1 of 1 SUCCESS (0.1 secs / 0.1 secs)\n",
+        "<testsuite name=\"s\" tests=\"1\" failures=\"0\">\n",
+        "all good\n",
+        "✔ s\n",
+        "PASS\n",
+    ];
+    // And one does say that a test passed.
+    const PASSED: &[&str] = &[
+        "3 passed in 0.10s\n",
+        "# tests 1\n# pass 1\n# fail 0\n",
+        "Tests:       3 passed, 3 total\n",
+        "ok  \tx\t0.004s\n",
+        "\n  2 tests passed\n",
+    ];
+    for zero in ZEROS {
+        for (others, none) in [(AROUND, true), (PASSED, false)] {
+            for other in others {
+                for (out, err) in [
+                    (format!("{zero}{other}"), ""),
+                    (format!("{other}{zero}"), ""),
+                    (zero.to_string(), *other),
+                    (other.to_string(), *zero),
+                ] {
+                    assert_eq!(detect_zero_tests(&out, err), none, "{out}\n2: {err}");
+                    assert_eq!(no_test_ran("sh t.sh", &out, err), none, "{out}\n2: {err}");
+                }
+            }
+        }
+    }
+    // Points alone say it, where no sum does.
+    for (points, none) in [
+        ("1..1\nok 1 - adds\n", false),
+        ("1..2\nok 1 - adds\nok 2 - x # SKIP\n", false),
+        ("1..2\nok 1 - x # SKIP\nok 2 - y # skip no net\n", true),
+        ("1..1\nnot ok 1 - adds\n", false),
+        ("1..0 # SKIP no net\n", true),
+        // What is printed between them is not part of it.
         (
-            "npm test: mocha --dry-run",
+            "1..2\n  { a: 1\n  }\nok 1 - a\nok 2 - b # SKIP no net\n",
+            false,
+        ),
+    ] {
+        assert_eq!(detect_zero_tests(points, ""), none, "{points}");
+    }
+}
+
+// And others refused runs that were good. Only what a known runner states, or
+// a command of which no part can have run a test, is a zero.
+// @req(CP-75)
+#[test]
+fn a_run_that_passed_is_not_called_empty() {
+    const PRETEST: &str = "\n> x@1.0.0 pretest\n> node --check calc.js\n\n\n> x@1.0.0 test\n> node --test --test-reporter=dot\n\n.\n";
+    let table: &[(&str, &str, bool)] = &[
+        // Each script that npm and yarn name has to be one that runs nothing.
+        ("npm test", PRETEST, false),
+        (
+            "npm test",
+            "\n> x@1.0.0 pretest\n> node --check calc.js\n\n\n> x@1.0.0 test\n> node --check calc.test.js\n\n",
+            true,
+        ),
+        (
+            "npm test",
+            "\n> x@1.0.0 test\n> npm run lint && node calc.test.js\n\n\n> x@1.0.0 lint\n> node --check calc.js\n\n",
+            false,
+        ),
+        (
+            "npm test",
+            "\n> x@1.0.0 test\n> npm run list\n\n\n> x@1.0.0 list\n> jest --listTests\n\n/r/a.test.js\n",
+            true,
+        ),
+        (
+            "yarn test",
+            "yarn run v1.22.22\n$ node --check calc.js\n$ node calc.test.js\nDone in 0.10s.\n",
+            false,
+        ),
+        (
+            "yarn test",
+            "yarn run v1.22.22\n$ jest --listTests\n/r/a.test.js\nDone in 0.10s.\n",
+            true,
+        ),
+        (
+            "npm test",
             "\n> x@1.0.0 test\n> mocha --dry-run\n\n\n  ✔ adds\n\n  1 passing (1ms)\n",
             true,
         ),
         (
-            "npm test: mocha",
+            "npm test",
             "\n> x@1.0.0 test\n> mocha\n\n\n  ✔ adds\n\n  1 passing (1ms)\n",
             false,
         ),
+        // One that does not say what it runs can be anything.
+        ("yarn test", "", false),
+        (
+            "npm run -s lint && npm test",
+            "\n> x@1.0.0 test\n> node --check a.js\n",
+            false,
+        ),
+        ("node --check calc.js && npm test --silent", "", false),
+        // Sums of nobody in particular.
+        ("sh t.sh", "5 passed\n0 failed\n0 skipped\n", false),
+        ("sh t.sh", "4 ok\n1 skipped\n", false),
+        ("sh t.sh", "All tests passed\n0 tests failed\n", false),
+        ("sh t.sh", "Ran 5 checks\n1 skipped\n", false),
+        (
+            "sh t.sh",
+            "Total Tests: 5\nPassed Tests: 5\nFailed Tests: 0\n",
+            false,
+        ),
+        (
+            "sh t.sh",
+            "Available tests:\n calc\nrunning calc\nok\n",
+            false,
+        ),
+        ("sh t.sh", "/r/a.test.js\n/r/b.test.js\n", false),
+        // The same, where the runner is known.
+        (
+            "sh t.sh",
+            "\nRunning 2 tests using 1 worker\n\n  2 skipped\n",
+            true,
+        ),
+        ("sh t.sh", "\n  - [skip] x\n  ─\n\n  1 test skipped\n", true),
+        (
+            "sh t.sh",
+            "Test project /b\n  Test #1: adds\n\nTotal Tests: 1\n",
+            true,
+        ),
+        // What follows `--` is for another program.
+        ("tox -q -- -l", "  py312: OK\n", false),
+        ("tox -- -l", "1 passed in 0.02s\n", false),
+        ("nox -- -l", "1 passed in 0.02s\n", false),
+        ("tox -l", "py312\n", true),
+        ("nox --list", "* tests\n", true),
+        // One that passed is no list, unless it counts what it did not run.
+        ("pytest --co", "1 passed in 0.02s\n", false),
+        ("pytest -k '--co'", "", false),
+        ("mocha --dry-run", "\n  1 passing (1ms)\n", true),
+        // Other tests are named, or something that may be one.
+        ("gradle -q -x test :app:integrationTest", "", false),
+        (
+            "gradle -x test integrationTest",
+            "BUILD SUCCESSFUL in 1s\n",
+            false,
+        ),
+        ("gradle -x test build", "BUILD SUCCESSFUL in 1s\n", true),
+        ("mvn -DskipTests verify && ./it.sh", "", false),
+        // Beside something that is not known, a list says nothing.
+        ("node --check a.js; ./run-tests", "", false),
+        ("make lint test", "node --check a.js\nok\n", false),
+        ("cd web && node --check a.js", "", true),
     ];
-    for (what, output, none) in table {
-        assert_eq!(detect_zero_tests(output, ""), *none, "{what}: {output}");
-        assert_eq!(detect_zero_tests("", output), *none, "{what}: {output}");
+    for (command, output, none) in table {
+        assert_eq!(
+            no_test_ran(command, output, ""),
+            *none,
+            "{command}: {output}"
+        );
     }
 }
 
@@ -734,11 +958,24 @@ fn a_command_that_runs_no_test_is_no_test_run() {
     let table: &[(&str, &str, bool)] = &[
         ("go test -c", "", true),
         ("go test -c -o /dev/null ./pay && go vet ./...", "", false),
+        ("go test -list .", "TestA\nTestB\nok  \tx\t0.004s\n", true),
+        (
+            "go test -list . -json",
+            "{\"Action\":\"output\",\"Package\":\"x\",\"Output\":\"TestA\\n\"}\n{\"Action\":\"output\",\"Package\":\"x\",\"Output\":\"ok  \\tx\\t0.004s\\n\"}\n",
+            true,
+        ),
         ("go test -exec true ./...", "ok  \tx\t0.001s\n", true),
         ("go test -exec=true ./...", "ok  \tx\t0.001s\n", true),
         ("go test -n ./...", "mkdir -p b001\n", true),
         ("go test -count 1 ./...", "ok  \tx\t0.001s\n", false),
         ("go test -c && ./x.test", "PASS\n", false),
+        (
+            "python3 -m pytest --co -qq",
+            "test_a.py: 1\ntests/test_b.py: 12\n",
+            true,
+        ),
+        ("pytest --version", "pytest 9.1.1\n", true),
+        ("pytest -h", "usage: pytest [options] [file_or_dir]\n", true),
         ("npx mocha --dry-run", PASSING, true),
         ("npx mocha", PASSING, false),
         ("rspec --dry-run", "1 example, 0 failures\n", true),
@@ -819,6 +1056,14 @@ fn a_file_is_not_a_test_that_ran() {
     const PLAIN: &str = "const assert = require('node:assert');\nconst { add } = require('../calc.js');\nassert.equal(add(1, 2), 3);\n";
     const MOCK: &str =
         "import { mock } from 'node:test';\nimport assert from 'node:assert';\nassert.ok(mock);\n";
+    // `test` by other ways than a plain import.
+    const QUOTED: &str = "const assert = require('node:assert');\nconst { add } = require('../calc.js');\nconst { run, test } = require( `node:test` );\ntest('adds', () => assert.equal(add(1, 2), 3));\n";
+    const CALLED: &str = "const assert = require('node:assert');\nconst { add } = require('../calc.js');\nrequire(\"node:test\")(\"adds\", () => assert.equal(add(1, 2), 3));\n";
+    const WHOLE: &str = "const assert = require('node:assert');\nconst { add } = require('../calc.js');\nconst nt = require('node:test');\nnt.test('adds', () => assert.equal(add(1, 2), 3));\n";
+    const HELPED: &str = "const assert = require('node:assert');\nconst { add } = require('../calc.js');\nconst { test } = require('./help');\ntest('adds', () => assert.equal(add(1, 2), 3));\n";
+    const OTHERS: &str = "const assert = require('node:assert');\nconst { add } = require('../calc.js');\nconst { test } = require('./own');\ntest('adds', () => assert.equal(add(1, 2), 3));\n";
+    // A test that is called as its file is.
+    const NAMESAKE: &str = "import test from 'node:test';\nimport assert from 'node:assert';\nimport { add } from '../calc.js';\ntest('calc.test.js', () => assert.equal(add(1, 2), 3));\n";
     const SUM: &str = "ℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\n";
     const TAP: &str = "TAP version 13\n    1..0\n# Subtest: test/calc.test.js\nok 1 - test/calc.test.js\n  ---\n  duration_ms: 94\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n";
     const JUNIT: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<testsuites>\n\t<testcase name=\"test/calc.test.js\" time=\"0.104158\" classname=\"test\"/>\n\t<!-- tests 1 -->\n\t<!-- pass 1 -->\n\t<!-- fail 0 -->\n</testsuites>\n";
@@ -834,8 +1079,23 @@ fn a_file_is_not_a_test_that_ran() {
         (PLAIN, TAP, false),
         (PLAIN, JUNIT, false),
         (MOCK, &file, false),
+        (QUOTED, &file, true),
+        (CALLED, &file, true),
+        (WHOLE, TAP, true),
+        (HELPED, &file, true),
+        (OTHERS, &file, false),
+        (NAMESAKE, TAP, false),
+        (NAMESAKE, &file, false),
     ] {
-        let (code, out) = verdict_of(&[("test/calc.test.js", source)], config, output);
+        let files = [
+            ("test/calc.test.js", source),
+            ("test/help.js", "module.exports = require('node:test');\n"),
+            (
+                "test/own.js",
+                "exports.test = (name, body) => {\n  body();\n};\n",
+            ),
+        ];
+        let (code, out) = verdict_of(&files, config, output);
         let wanted = if none { 3 } else { 0 };
         assert_eq!(code, wanted, "{source}\n{output}\n{out}");
         assert_eq!(out.contains("ZERO TESTS"), none, "{out}");
@@ -1079,10 +1339,35 @@ fn a_link_into_another_member_is_a_dependency() {
         ),
         // Within the member itself.
         (&[("a/x", "calc.py")], "b/calc.py", vec![b.clone()]),
+        // One that is in no member can be read by each of them.
+        (
+            &[("shared.json", "b/data/rates.json")],
+            "b/data/rates.json",
+            vec![a.clone(), b.clone(), c.clone()],
+        ),
+        (
+            &[("shared", "all"), ("all", "b/data")],
+            "b/data/rates.json",
+            vec![a.clone(), b.clone(), c.clone()],
+        ),
+        (
+            &[("shared.json", "b/data/rates.json")],
+            "b/calc.py",
+            vec![b.clone()],
+        ),
+        // Unless it is there to be read by people.
+        (
+            &[("README.md", "b/README.md")],
+            "b/README.md",
+            vec![b.clone()],
+        ),
+        (&[("LICENSE", "b/LICENSE")], "b/LICENSE", vec![b.clone()]),
     ];
     for (links, changed, wanted) in cases {
         let r = workspace(&["a", "b", "c"]);
         r.write("b/data/rates.json", "{\"rate\": 8}\n");
+        r.write("b/README.md", "b\n");
+        r.write("b/LICENSE", "b\n");
         for (at, to) in links {
             link(&r, at, to);
         }
@@ -1314,6 +1599,8 @@ fn a_request_with_a_field_that_nobody_reads_is_refused() {
     for good in [
         json!({"id": 1, "method": "gate", "params": {}}),
         json!({"jsonrpc": "2.0", "id": "a", "method": "gate", "params": {}}),
+        // As the answers carry it.
+        json!({"api_version": "1", "id": 1, "method": "gate", "params": {}}),
         json!({"method": "rules"}),
         json!({"method": "rules", "params": null}),
     ] {
