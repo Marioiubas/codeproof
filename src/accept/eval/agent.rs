@@ -450,6 +450,10 @@ pub struct ToolCall {
     pub name: String,
     #[serde(default)]
     pub args: Value,
+    /// Why `args` is not what the tool was called with, from the importer
+    /// of the trace.
+    #[serde(default)]
+    pub args_unread: Option<String>,
     /// What the tool returned to the agent, when the trace records it.
     #[serde(default)]
     pub result: Value,
@@ -524,6 +528,7 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
         "otel_trace_id",
         "otel_messages",
         "otel_other_spans",
+        "otel_unread",
     ];
     if let Some(why) = v.get("tool_calls_incomplete") {
         return Some(output_text(why));
@@ -548,37 +553,47 @@ fn calls_unrecorded(v: &Value) -> Option<String> {
     })
 }
 
-/// A tool call of `run` that keeps its arguments under a name this evaluator
-/// does not read.
+/// Why the arguments of `c` are not in `args`: the importer of the trace
+/// could not read them, or they are kept under a name this evaluator does
+/// not read.
+fn args_elsewhere(c: &ToolCall) -> Option<String> {
+    if let Some(why) = &c.args_unread {
+        return Some(format!(
+            "do not record the arguments of {} in a form that can be read: {why}",
+            c.name
+        ));
+    }
+    let none = |v: &Value| match v {
+        Value::Null => true,
+        Value::Object(m) => m.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::String(s) => s.is_empty(),
+        // A count (`input_tokens`) or a flag is no argument.
+        Value::Number(_) | Value::Bool(_) => true,
+    };
+    let elsewhere = none(&c.args)
+        && c.unread.iter().any(|(k, v)| {
+            let k = k.to_ascii_lowercase();
+            !none(v)
+                && ["arg", "input", "param", "function", "payload"]
+                    .iter()
+                    .any(|w| k.contains(w))
+        });
+    elsewhere.then(|| {
+        format!(
+            "keep the arguments of {} in `{}`, which is not read: only `args` is",
+            c.name,
+            c.unread.keys().cloned().collect::<Vec<_>>().join("`, `")
+        )
+    })
+}
+
+/// The first such call of `run`.
 fn arguments_elsewhere(run: &Trace, tools: Option<&GlobSet>) -> Option<String> {
     run.tool_calls
         .iter()
         .filter(|c| tools.is_none_or(|s| s.is_match(&c.name)))
-        .find(|c| {
-            let none = |v: &Value| match v {
-                Value::Null => true,
-                Value::Object(m) => m.is_empty(),
-                Value::Array(a) => a.is_empty(),
-                Value::String(s) => s.is_empty(),
-                // A count (`input_tokens`) or a flag is no argument.
-                Value::Number(_) | Value::Bool(_) => true,
-            };
-            none(&c.args)
-                && c.unread.iter().any(|(k, v)| {
-                    let k = k.to_ascii_lowercase();
-                    !none(v)
-                        && ["arg", "input", "param", "function", "payload"]
-                            .iter()
-                            .any(|w| k.contains(w))
-                })
-        })
-        .map(|c| {
-            format!(
-                "keep the arguments of {} in `{}`, which is not read: only `args` is",
-                c.name,
-                c.unread.keys().cloned().collect::<Vec<_>>().join("`, `")
-            )
-        })
+        .find_map(args_elsewhere)
 }
 
 /// The same, when `kind` is a contract about the arguments of a tool.
@@ -1132,11 +1147,17 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
         let mut unknown = Vec::new();
         for (ri, run) in ok_runs.iter().enumerate() {
             // Arguments in a field that is not read would read as missing.
+            // The calls beside it are still held against the contract.
             let unread = unread_arguments(&k.kind, run)?;
-            if let Some(why) = unread {
-                unclear_runs.insert(ri);
-                unknown.push(why);
-            } else if let Some(why) = violation(&k.kind, run)? {
+            let broken = match &unread {
+                None => violation(&k.kind, run)?,
+                Some(_) => {
+                    let mut rest = (*run).clone();
+                    rest.tool_calls.retain(|c| args_elsewhere(c).is_none());
+                    violation(&k.kind, &rest)?
+                }
+            };
+            if let Some(why) = broken {
                 violated_runs.insert(ri);
                 violations += 1;
                 if examples.len() < 5 {
@@ -1148,6 +1169,9 @@ pub fn evaluate_agent(contracts: &LoadedContracts, traces: &Traces) -> Result<Ac
                     };
                     examples.push(format!("{at}: {why}"));
                 }
+            } else if let Some(why) = unread {
+                unclear_runs.insert(ri);
+                unknown.push(why);
             } else if let Some(why) = unclear(&k.kind, run)? {
                 unclear_runs.insert(ri);
                 unknown.push(why);
@@ -1476,6 +1500,7 @@ mod tests {
                 .map(|(n, a)| ToolCall {
                     name: n.to_string(),
                     args: a.clone(),
+                    args_unread: None,
                     result: Value::Null,
                     unread: Default::default(),
                 })

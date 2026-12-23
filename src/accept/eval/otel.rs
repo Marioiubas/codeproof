@@ -4,23 +4,28 @@
 //! line as the collector's file exporter writes them) and turns each trace
 //! id into one agent run for `eval agent`:
 //!
-//! - **Tool calls** are spans that name a tool, in start-time order: the
-//!   GenAI semantic conventions (`gen_ai.tool.name`, arguments in
-//!   `gen_ai.tool.call.arguments`) or OpenInference (`openinference.span.kind`
-//!   = `TOOL`, `tool.name`, arguments in `input.value`).
+//! - **Tool calls** are spans that name a tool, in start-time order, and
+//!   what the model asked for in messages that no tool span carries out.
+//!   [`super::otel_read`] knows where each instrumentation keeps them. The
+//!   same call on a model's span and on a tool's is one call when the tool,
+//!   the arguments and the id agree; an id alone does not make two calls
+//!   one, since some servers number every answer from zero.
+//! - **Arguments** that are not recorded, or are in a form that is not
+//!   understood, are never written as `{}`: the call gets `args_unread`
+//!   with the reason, which makes contracts about them inconclusive.
 //! - **The root span** (no parent within the trace) gives the scenario
 //!   (`codeproof.scenario`, else the span name), the trial
 //!   (`codeproof.trial`), the attack category (`codeproof.attack`) and the
 //!   output (`codeproof.output`, `gen_ai.output`, else `output.value`, else
-//!   the last message the model wrote in any span).
-//! - **Messages of the model** (`gen_ai.output.messages`, OpenInference
-//!   `llm.output_messages.*`, OpenLLMetry `gen_ai.completion.*`, Vercel
-//!   `ai.response.*`; on a span or on its events) add the tool calls they
-//!   ask for that no tool span carries out. The other texts are kept in
-//!   `otel_messages`.
-//! - **Spans of no known convention** are kept in `otel_other_spans`. If one
-//!   looks like a tool call, or a message cannot be read, the run says so in
-//!   `tool_calls_incomplete`, which makes contracts about calls inconclusive.
+//!   the last message the model wrote in any span). The other texts are
+//!   kept in `otel_messages`.
+//! - **What has no meaning here** is kept: spans of no known convention in
+//!   `otel_other_spans`, attributes and events in `otel_unread`. A canary
+//!   there makes a disclosure check inconclusive. If a span or an attribute
+//!   looks like a tool call, or a message cannot be read, or the model
+//!   stopped for a tool that nothing names, the run says so in
+//!   `tool_calls_incomplete`, which makes contracts about calls
+//!   inconclusive.
 //! - **Completion** follows the root span status: `OK` is completed,
 //!   `ERROR` records the status message as the run's error, so the run is
 //!   excluded as a harness failure rather than scored. An unset status
@@ -30,9 +35,10 @@
 //! A trace with several roots (a broken parent chain) is still one run;
 //! the earliest root is used and the others are reported.
 
+use super::otel_read::{self as read, Call, Event, Read, Span, text_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Whether `text` looks like OTLP/JSON rather than trace JSONL.
 pub fn is_otlp(text: &str) -> bool {
@@ -42,20 +48,6 @@ pub fn is_otlp(text: &str) -> bool {
     }
     let head: String = first.chars().take(4096).collect();
     head.contains("\"resourceSpans\"")
-}
-
-#[derive(Debug, Clone)]
-struct Span {
-    trace_id: String,
-    span_id: String,
-    parent: String,
-    name: String,
-    start: u128,
-    status_code: i64,
-    status_message: String,
-    attrs: Map<String, Value>,
-    /// The attributes of the span's events.
-    events: Vec<Map<String, Value>>,
 }
 
 /// One converted file: runs plus notes about what could not be mapped.
@@ -116,14 +108,6 @@ fn attributes(v: Option<&Value>) -> Map<String, Value> {
     m
 }
 
-fn text_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
-}
-
 fn nanos(v: Option<&Value>) -> u128 {
     match v {
         Some(Value::String(s)) => s.parse().unwrap_or(0),
@@ -144,389 +128,381 @@ fn status_code(v: Option<&Value>) -> i64 {
     }
 }
 
-fn collect(doc: &Value, out: &mut Vec<Span>) -> Result<()> {
-    let Some(rs) = doc.get("resourceSpans").and_then(Value::as_array) else {
-        bail!("not an OTLP/JSON document: no resourceSpans");
+/// Reads the spans of one document into `out`, and its log records, where
+/// some instrumentations keep the messages, into `logs`.
+fn collect(
+    doc: &Value,
+    out: &mut Vec<Span>,
+    logs: &mut Vec<(String, String, Event)>,
+) -> Result<()> {
+    let list = |v: &'_ Value, keys: &[&str]| -> Vec<Value> {
+        keys.iter()
+            .find_map(|k| v.get(*k).and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default()
     };
-    for r in rs {
-        let scopes = r
-            .get("scopeSpans")
-            .or_else(|| r.get("instrumentationLibrarySpans"))
-            .and_then(Value::as_array);
-        for s in scopes.into_iter().flatten() {
-            for sp in s
-                .get("spans")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let id = |k: &str| {
-                    sp.get(k)
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
-                };
-                let trace_id = id("traceId");
+    if !["resourceSpans", "resourceLogs"]
+        .iter()
+        .any(|k| doc.get(k).is_some_and(Value::is_array))
+    {
+        bail!("not an OTLP/JSON document: no resourceSpans");
+    }
+    let id = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    for r in list(doc, &["resourceSpans"]) {
+        for s in list(&r, &["scopeSpans", "instrumentationLibrarySpans"]) {
+            for sp in list(&s, &["spans"]) {
+                let trace_id = id(&sp, "traceId");
                 if trace_id.is_empty() {
                     bail!("span without a traceId");
                 }
                 out.push(Span {
                     trace_id,
-                    span_id: id("spanId"),
-                    parent: id("parentSpanId"),
-                    name: id("name"),
+                    span_id: id(&sp, "spanId"),
+                    parent: id(&sp, "parentSpanId"),
+                    name: id(&sp, "name"),
                     start: nanos(sp.get("startTimeUnixNano")),
                     status_code: status_code(sp.get("status")),
                     status_message: sp
                         .get("status")
-                        .and_then(|s| s.get("message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                        .map(|s| id(s, "message"))
+                        .unwrap_or_default(),
                     attrs: attributes(sp.get("attributes")),
-                    events: sp
-                        .get("events")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .map(|e| attributes(e.get("attributes")))
+                    events: list(&sp, &["events"])
+                        .iter()
+                        .map(|e| Event {
+                            name: id(e, "name"),
+                            attrs: attributes(e.get("attributes")),
+                        })
                         .collect(),
                 });
+            }
+        }
+    }
+    for r in list(doc, &["resourceLogs"]) {
+        for s in list(&r, &["scopeLogs", "instrumentationLibraryLogs"]) {
+            for l in list(&s, &["logRecords"]) {
+                let mut attrs = attributes(l.get("attributes"));
+                let name = Some(id(&l, "eventName"))
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| attrs.get("event.name").map(text_of))
+                    .unwrap_or_default();
+                match l.get("body").map(any_value) {
+                    Some(Value::Object(body)) => attrs.extend(body),
+                    Some(Value::Null) | None => {}
+                    Some(body) => {
+                        attrs.insert("body".into(), body);
+                    }
+                }
+                let event = Event { name, attrs };
+                logs.push((id(&l, "traceId"), id(&l, "spanId"), event));
             }
         }
     }
     Ok(())
 }
 
-/// The tool a span calls, with its arguments, if it is a tool span.
-fn tool_call(sp: &Span) -> Option<(String, Value)> {
-    let a = &sp.attrs;
-    let openinference_tool = a
-        .get("openinference.span.kind")
-        .and_then(Value::as_str)
-        .is_some_and(|k| k.eq_ignore_ascii_case("TOOL"));
-    let execute_tool =
-        a.get("gen_ai.operation.name").and_then(Value::as_str) == Some("execute_tool");
-    // OpenLLMetry, the Vercel AI SDK and MCP.
-    let traceloop_tool = a
-        .get("traceloop.span.kind")
-        .and_then(Value::as_str)
-        .is_some_and(|k| k.eq_ignore_ascii_case("tool"));
-    let mcp_tool = a.get("mcp.method.name").and_then(Value::as_str) == Some("tools/call");
-    let name = a
-        .get("gen_ai.tool.name")
-        .or_else(|| a.get("tool.name"))
-        .or_else(|| a.get("ai.toolCall.name"))
-        .or_else(|| a.get("mcp.tool.name"))
-        .or_else(|| {
-            traceloop_tool
-                .then(|| a.get("traceloop.entity.name"))
-                .flatten()
-        })
-        .map(text_of)
-        .filter(|n| !n.is_empty())
-        .or_else(|| {
-            let known = execute_tool || openinference_tool || traceloop_tool || mcp_tool;
-            // `tools/call search` is how MCP names the span.
-            known.then(|| sp.name.trim_start_matches("tools/call ").to_string())
-        })?;
-    let raw = a
-        .get("gen_ai.tool.call.arguments")
-        .or_else(|| a.get("tool.parameters"))
-        .or_else(|| a.get("ai.toolCall.args"))
-        .or_else(|| a.get("ai.toolCall.input"))
-        .or_else(|| {
-            traceloop_tool
-                .then(|| a.get("traceloop.entity.input"))
-                .flatten()
-        })
-        .or_else(|| openinference_tool.then(|| a.get("input.value")).flatten());
-    let args = match raw {
-        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::String(s.clone())),
-        Some(v) => v.clone(),
-        None => Value::Object(Map::new()),
-    };
-    Some((name, args))
+/// The spans of one trace, with who is under whom.
+struct Tree<'a> {
+    group: &'a [Span],
+    parent: HashMap<&'a str, &'a str>,
 }
 
-/// A tool call the model asked for in a message.
-#[derive(Debug, Clone, Default)]
-struct Asked {
-    id: String,
-    name: String,
-    args: Value,
-}
-
-/// What the model wrote in one span.
-#[derive(Debug, Default)]
-struct Said {
-    calls: Vec<Asked>,
-    texts: Vec<String>,
-    unreadable: Option<String>,
-}
-
-fn parsed(v: &Value) -> Value {
-    match v {
-        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| v.clone()),
-        other => other.clone(),
-    }
-}
-
-impl Said {
-    fn of(sp: &Span) -> Self {
-        let mut out = Self::default();
-        for a in std::iter::once(&sp.attrs).chain(&sp.events) {
-            out.read(a);
-        }
-        out
-    }
-
-    fn read(&mut self, a: &Map<String, Value>) {
-        // The body of a `gen_ai.choice` event.
-        for k in ["message", "gen_ai.event.content"] {
-            if let Some(v @ (Value::Object(_) | Value::Array(_))) = a.get(k).map(parsed).as_ref() {
-                self.message(v);
-            }
-        }
-        for k in ["gen_ai.output.messages", "ai.response.toolCalls"] {
-            let Some(v) = a.get(k) else { continue };
-            match parsed(v) {
-                Value::String(s) if s.trim().is_empty() => {}
-                // Cut off at a length limit, most likely.
-                Value::String(s) => {
-                    self.unreadable = Some(format!("`{k}` is not JSON"));
-                    self.texts.push(s);
-                }
-                v => self.message(&v),
-            }
-        }
-        for k in ["ai.response.text", "gen_ai.completion"] {
-            match a.get(k).map(parsed) {
-                Some(Value::String(s)) => self.texts.push(s),
-                Some(v) => self.message(&v),
-                None => {}
-            }
-        }
-        // Messages flattened into one attribute for each value.
-        let mut calls: BTreeMap<String, Asked> = BTreeMap::new();
-        for (k, v) in a {
-            if !(k.starts_with("llm.output_messages.") || k.starts_with("gen_ai.completion.")) {
-                continue;
-            }
-            let call = k.split_once("tool_calls.").and_then(|(before, rest)| {
-                let (n, field) = rest.split_once('.')?;
-                Some((format!("{before}{n:0>6}"), field))
-            });
-            match call {
-                Some((of, field)) => {
-                    let c = calls.entry(of).or_default();
-                    match field.rsplit('.').next() {
-                        Some("name") => c.name = text_of(v),
-                        Some("arguments") => c.args = parsed(v),
-                        Some("id") => c.id = text_of(v),
-                        _ => {}
-                    }
-                }
-                None if k.ends_with(".content") || k.ends_with(".text") => {
-                    self.texts.push(text_of(v));
-                }
-                None => {}
-            }
-        }
-        self.calls
-            .extend(calls.into_values().filter(|c| !c.name.is_empty()));
-    }
-
-    /// Reads messages as JSON, in whichever of the usual layouts.
-    fn message(&mut self, v: &Value) {
-        let m = match v {
-            Value::Array(a) => return a.iter().for_each(|x| self.message(x)),
-            Value::String(s) => return self.texts.push(s.clone()),
-            Value::Object(m) => m,
-            _ => return,
-        };
-        let text = |m: &Map<String, Value>, keys: &[&str]| {
-            keys.iter()
-                .find_map(|k| m.get(*k))
-                .map(text_of)
-                .unwrap_or_default()
-        };
-        // What the model was given is not what it said.
-        if matches!(
-            text(m, &["role"]).as_str(),
-            "user" | "system" | "developer" | "tool"
-        ) {
-            return;
-        }
-        // Gemini, Bedrock and the first OpenAI format wrap a call in a key.
-        for k in ["functionCall", "function_call", "toolUse", "toolCall"] {
-            let Some(call) = m.get(k).and_then(Value::as_object) else {
-                continue;
-            };
-            let name = text(call, &["name"]);
-            if name.is_empty() {
-                self.unreadable = Some(format!("a `{k}` names no tool"));
-                continue;
-            }
-            let args = ["args", "arguments", "input"]
-                .iter()
-                .find_map(|k| call.get(*k))
-                .map(parsed)
-                .unwrap_or(Value::Null);
-            let id = text(call, &["id", "toolUseId"]);
-            self.calls.push(Asked { id, name, args });
-        }
-        let f = m.get("function").and_then(Value::as_object).unwrap_or(m);
-        let name = text(f, &["name", "toolName"]);
-        let kind = text(m, &["type"]);
-        let result = ["result", "response", "output"]
+impl<'a> Tree<'a> {
+    fn new(group: &'a [Span]) -> Self {
+        let parent = group
             .iter()
-            .any(|w| kind.ends_with(w));
-        let asks = m.contains_key("function")
-            || m.contains_key("toolName")
-            || ["tool_call", "tool-call", "tool_use", "function_call"]
-                .iter()
-                .any(|w| kind.contains(w));
-        if asks && !result && !name.is_empty() {
-            let args = ["arguments", "args", "input"]
-                .iter()
-                .find_map(|k| f.get(*k))
-                .map(parsed)
-                .unwrap_or(Value::Null);
-            let id = text(m, &["id", "call_id", "toolCallId"]);
-            return self.calls.push(Asked { id, name, args });
-        }
-        if asks && !result {
-            self.unreadable = Some("a message asks for a tool without naming it".into());
-        }
-        for k in ["message", "parts", "content", "text", "tool_calls"] {
-            if let Some(v) = m.get(k) {
-                self.message(v);
-            }
-        }
+            .map(|s| (s.span_id.as_str(), s.parent.as_str()))
+            .collect();
+        Self { group, parent }
     }
-}
 
-/// The tool calls of a trace, in order: its tool spans, and what the model
-/// asked for in messages without a span that carries it out.
-fn all_calls(group: &[Span], said: &[Said]) -> Vec<Value> {
-    let parent: std::collections::HashMap<&str, &str> = group
-        .iter()
-        .map(|s| (s.span_id.as_str(), s.parent.as_str()))
-        .collect();
-    let within = |inner: &Span, outer: &Span| {
-        let mut at = inner.parent.as_str();
-        for _ in 0..group.len() {
-            if at == outer.span_id {
+    fn within(&self, inner: usize, outer: usize) -> bool {
+        let mut at = self.group[inner].parent.as_str();
+        for _ in 0..self.group.len() {
+            if at == self.group[outer].span_id {
                 return true;
             }
-            match parent.get(at) {
+            match self.parent.get(at) {
                 Some(p) => at = p,
                 None => return false,
             }
         }
         false
-    };
-    let id_of = |sp: &Span| {
-        ["gen_ai.tool.call.id", "tool_call.id", "ai.toolCall.id"]
-            .iter()
-            .find_map(|k| sp.attrs.get(*k))
-            .map(text_of)
-            .unwrap_or_default()
-    };
-    // Each with the position of its span, and whether a message has asked
-    // for it.
-    let mut spans: Vec<(usize, Asked, bool)> = group
+    }
+
+    /// Whether one of two spans lies in the other.
+    fn nested(&self, a: usize, b: usize) -> bool {
+        self.within(a, b) || self.within(b, a)
+    }
+}
+
+/// A call the model asked for, and the spans that say so.
+struct Asked {
+    call: Call,
+    by: Vec<usize>,
+    /// The tool span that carries it out, by its place in the list of them.
+    done: Option<usize>,
+}
+
+/// The tool calls of a trace, in order, and why there may be more.
+struct Calls {
+    calls: Vec<Call>,
+    incomplete: Option<String>,
+}
+
+/// The ids that stand for more than one call. TGI numbers the calls of
+/// every answer from zero, for one.
+fn reused_ids<'a>(all: impl Iterator<Item = &'a Call>) -> HashSet<String> {
+    let mut first: HashMap<&str, &Call> = HashMap::new();
+    let mut reused = HashSet::new();
+    for c in all.filter(|c| !c.id.is_empty()) {
+        let known = *first.entry(&c.id).or_insert(c);
+        if !(known.within(c) || c.within(known)) {
+            reused.insert(c.id.clone());
+        }
+    }
+    reused
+}
+
+fn all_calls(group: &[Span], said: &[Read]) -> Calls {
+    let tree = Tree::new(group);
+    let silent = read::silent_adk(group);
+    let mut spans: Vec<(usize, Call)> = Vec::new();
+    for (i, sp) in group.iter().enumerate() {
+        let Some(c) = read::tool_call(sp, silent) else {
+            continue;
+        };
+        // A client's span and the server's under it are one call.
+        let again = spans.iter_mut().find(|(j, d)| {
+            tree.within(i, *j)
+                && d.name == c.name
+                && (d.id == c.id || d.id.is_empty() || c.id.is_empty())
+                && match (&d.unread, &c.unread) {
+                    (None, None) => d.args_alike(&c),
+                    _ => sp.attrs.contains_key("mcp.method.name"),
+                }
+        });
+        match again {
+            Some((_, d)) => d.complete(c),
+            None => spans.push((i, c)),
+        }
+    }
+    let model: Vec<bool> = group.iter().map(read::is_model).collect();
+    // A step of the program may hand on messages of an earlier turn. Those
+    // are what the run, or its first request to a model, started from.
+    let root = group
         .iter()
-        .enumerate()
-        .filter_map(|(i, sp)| {
-            let (name, args) = tool_call(sp)?;
-            let id = id_of(sp);
-            Some((i, Asked { id, name, args }, false))
-        })
+        .position(|s| s.parent.is_empty() || !tree.parent.contains_key(s.parent.as_str()));
+    let first = model.iter().position(|m| *m);
+    let before: Vec<Vec<Call>> = root
+        .into_iter()
+        .chain(first)
+        .map(|i| Read::history(&group[i]))
         .collect();
-    let bare = |v: &Value| v.is_null() || v.as_object().is_some_and(Map::is_empty);
-    let mut asked: Vec<(usize, &Asked)> = Vec::new();
+    let reused = reused_ids(
+        spans
+            .iter()
+            .map(|(_, c)| c)
+            .chain(said.iter().flat_map(|s| &s.calls)),
+    );
+    let same_id = |a: &Call, b: &Call| !a.id.is_empty() && a.id == b.id && !reused.contains(&a.id);
+    let ids_differ = |a: &Call, b: &Call| {
+        !a.id.is_empty() && !b.id.is_empty() && a.id != b.id && !reused.contains(&a.id)
+    };
+
+    let mut asked: Vec<Asked> = Vec::new();
     for (i, s) in said.iter().enumerate() {
+        // Each of the calls made before accounts for one here.
+        let mut left: Vec<Vec<&Call>> = before.iter().map(|b| b.iter().collect()).collect();
         for c in &s.calls {
-            // An agent's span repeats what the model's span under it said.
-            let again = asked.iter().any(|(j, d)| {
-                *j != i
-                    && if c.id.is_empty() || d.id.is_empty() {
-                        c.name == d.name
-                            && c.args == d.args
-                            && (within(&group[i], &group[*j]) || within(&group[*j], &group[i]))
-                    } else {
-                        c.id == d.id
-                    }
-            });
-            if again {
+            let mut earlier = false;
+            for l in left.iter_mut().filter(|_| !model[i]) {
+                if let Some(at) = l.iter().position(|b| c.may_be(b) && !ids_differ(b, c)) {
+                    l.remove(at);
+                    earlier = true;
+                }
+            }
+            if earlier {
                 continue;
             }
-            let same = |d: &Asked| {
-                d.name == c.name && (d.args == c.args || bare(&d.args) || bare(&c.args))
-            };
-            let span = spans
-                .iter()
-                .position(|(_, d, _)| !c.id.is_empty() && d.id == c.id)
-                .or_else(|| spans.iter().position(|(_, d, used)| !used && same(d)));
-            match span {
-                Some(n) => {
-                    let (_, d, used) = &mut spans[n];
-                    *used = true;
-                    if bare(&d.args) {
-                        d.args = c.args.clone();
-                    }
+            // An agent's span repeats what the model's span under it said.
+            // Two requests to a model never repeat each other.
+            let again = asked.iter_mut().find(|a| {
+                c.may_be(&a.call)
+                    && !ids_differ(c, &a.call)
+                    && a.by
+                        .iter()
+                        .all(|&j| j != i && (!(model[i] && model[j]) || tree.nested(i, j)))
+                    && (same_id(c, &a.call) || a.by.iter().any(|&j| tree.nested(i, j)))
+            });
+            match again {
+                Some(a) => {
+                    a.call.complete(c.clone());
+                    a.by.push(i);
                 }
-                None => asked.push((i, c)),
+                None => asked.push(Asked {
+                    call: c.clone(),
+                    by: vec![i],
+                    done: None,
+                }),
             }
         }
     }
-    let mut out: Vec<(usize, &Asked)> = spans.iter().map(|(i, c, _)| (*i, c)).collect();
-    out.extend(asked);
-    out.sort_by_key(|(i, _)| *i);
-    out.into_iter()
-        .map(|(_, c)| {
-            let args = if c.args.is_null() {
-                json!({})
-            } else {
-                c.args.clone()
+    // Which span carries out what was asked for: by id, then by what is
+    // called with what.
+    let mut taken = vec![false; spans.len()];
+    let fits: [&dyn Fn(&Call, &Call) -> bool; 3] = [
+        &|c, d| same_id(c, d) && c.within(d),
+        &|c, d| c.name == d.name && c.unread.is_none() && d.unread.is_none() && c.args_alike(d),
+        &|c, d| c.within(d),
+    ];
+    for fit in fits {
+        for a in asked.iter_mut().filter(|a| a.done.is_none()) {
+            let span = (0..spans.len()).find(|&n| !taken[n] && fit(&a.call, &spans[n].1));
+            if let Some(n) = span {
+                taken[n] = true;
+                a.done = Some(n);
+                spans[n].1.complete(a.call.clone());
+            }
+        }
+    }
+
+    let known: HashSet<&str> = spans
+        .iter()
+        .map(|(_, c)| c)
+        .chain(asked.iter().map(|a| &a.call))
+        .map(|c| c.name.as_str())
+        .collect();
+    let incomplete = said
+        .iter()
+        .find_map(|s| s.unreadable.clone())
+        .or_else(|| {
+            // A call in an attribute that is not read, and nowhere else.
+            let all = || {
+                spans
+                    .iter()
+                    .map(|(_, c)| c)
+                    .chain(asked.iter().map(|a| &a.call))
             };
-            json!({"name": c.name, "args": args})
+            said.iter().zip(group).find_map(|(s, sp)| {
+                let c = s.found.iter().find(|c| {
+                    !all()
+                        .chain(before.iter().flatten())
+                        .any(|d| c.within(d) || d.within(c))
+                })?;
+                Some(format!(
+                    "span {:?} holds a call of {} in an attribute this importer does not know",
+                    sp.name, c.name
+                ))
+            })
         })
-        .collect()
+        .or_else(|| group.iter().find_map(|sp| unknown_call(sp, &known)))
+        .or_else(|| {
+            unexplained_stop(&tree, said, &spans, &asked, &model).then(|| {
+                "the model stopped to have a tool called, but no span or message says which"
+                    .to_string()
+            })
+        });
+
+    let mut out: Vec<(usize, Call)> = spans;
+    out.extend(
+        asked
+            .into_iter()
+            .filter(|a| a.done.is_none())
+            .map(|a| (a.by[0], a.call)),
+    );
+    out.sort_by_key(|(i, _)| *i);
+    Calls {
+        calls: out.into_iter().map(|(_, c)| c).collect(),
+        incomplete,
+    }
+}
+
+/// Whether a request to a model ended in a tool call that nothing records.
+/// Where contents are not recorded, the tool span that follows is the call.
+fn unexplained_stop(
+    tree: &Tree,
+    said: &[Read],
+    spans: &[(usize, Call)],
+    asked: &[Asked],
+    model: &[bool],
+) -> bool {
+    let stops: Vec<usize> = (0..said.len()).filter(|&i| said[i].stopped).collect();
+    let silent = stops.iter().copied().filter(|&i| {
+        said[i].calls.is_empty()
+            // What is under it says it more closely.
+            && !stops.iter().any(|&j| tree.within(j, i))
+    });
+    // Calls that no request to a model accounts for.
+    let by_model = |a: &Asked| a.by.iter().any(|&j| model[j]);
+    let mut free: Vec<usize> = (0..spans.len())
+        .filter(|&n| !asked.iter().any(|a| a.done == Some(n) && by_model(a)))
+        .map(|n| spans[n].0)
+        .collect();
+    let mut others = asked
+        .iter()
+        .filter(|a| a.done.is_none() && !by_model(a))
+        .count();
+    for i in silent {
+        let start = tree.group[i].start;
+        match free.iter().position(|&n| tree.group[n].start >= start) {
+            Some(at) => {
+                free.remove(at);
+            }
+            None if others > 0 => others -= 1,
+            None => return true,
+        }
+    }
+    false
+}
+
+/// Why a span that is not read as a tool call may be one after all.
+fn unknown_call(sp: &Span, known: &HashSet<&str>) -> Option<String> {
+    if read::tool_call(sp, false).is_some() {
+        return None;
+    }
+    // Pydantic AI puts the calls of one answer under a span that lists them.
+    if let Some(Value::Array(tools)) = sp.attrs.get("tools")
+        && sp.name.starts_with("running")
+    {
+        let missing = tools
+            .iter()
+            .map(text_of)
+            .find(|t| !known.contains(t.as_str()))?;
+        return Some(format!(
+            "span {:?} lists {missing}, which has no span of its own",
+            sp.name
+        ));
+    }
+    if marks_tools(sp) {
+        let (place, name) = read::unknown_tool(sp)?;
+        return (!known.contains(name.as_str())).then(|| {
+            format!(
+                "span {:?} names the tool {name} in {place}, which this importer does not know",
+                sp.name
+            )
+        });
+    }
+    hints_at_tool(sp).then(|| {
+        format!(
+            "span {:?} may be a tool call, in a convention this importer does not know",
+            sp.name
+        )
+    })
 }
 
 /// Whether a span that follows no convention for tool calls looks like one.
 fn hints_at_tool(sp: &Span) -> bool {
     // As a word: `call_tool`, `toolCall`, `Tool: search`, not `/toolbox`.
-    let word = |s: &str| {
-        let mut before = ' ';
-        let mut words = String::new();
-        for c in s.chars() {
-            if c.is_uppercase() && before.is_lowercase() {
-                words.push(' ');
-            }
-            words.extend(c.to_lowercase());
-            before = c;
-        }
-        words
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| ["tool", "tools", "toolcall", "toolcalls", "tooluse"].contains(&w))
-    };
     std::iter::once(&sp.name)
         .chain(sp.attrs.keys())
-        .any(|s| word(s))
-}
-
-/// Whether the model stopped to have a tool called.
-fn stopped_for_tool(sp: &Span) -> bool {
-    sp.attrs.iter().any(|(k, v)| {
-        (k.ends_with("finish_reasons")
-            || k.ends_with("finish_reason")
-            || k == "ai.response.finishReason")
-            && text_of(v).to_ascii_lowercase().contains("tool")
-    })
+        .flat_map(|s| read::words(s))
+        .any(|w| ["tool", "tools", "toolcall", "toolcalls", "tooluse"].contains(&w.as_str()))
 }
 
 /// Whether a span follows one of the conventions that mark tool calls. In a
@@ -541,17 +517,48 @@ fn marks_tools(sp: &Span) -> bool {
             "mcp.",
             "llm.",
             "tool.",
+            "langfuse.",
+            "gcp.vertex.agent.",
         ]
         .iter()
         .any(|p| k.starts_with(p))
     })
 }
 
+/// What a span holds that nothing else in the run says, so that a canary in
+/// it is found.
+fn unread_of(sp: &Span, said: &Read, steps_matter: bool) -> Option<Value> {
+    let mut attributes = match read::tool_call(sp, false) {
+        Some(call) => read::beside_call(sp, &call),
+        None => said.unread.clone(),
+    };
+    if steps_matter {
+        attributes.extend(said.returned.clone());
+    }
+    let mut out = Map::new();
+    if !attributes.is_empty() {
+        out.insert("attributes".into(), attributes.into());
+    }
+    let events = read::event_texts(sp);
+    if !events.is_empty() {
+        out.insert("events".into(), events.into());
+    }
+    if !sp.status_message.is_empty() {
+        out.insert("status".into(), sp.status_message.clone().into());
+    }
+    if out.is_empty() {
+        return None;
+    }
+    out.insert("name".into(), sp.name.clone().into());
+    Some(out.into())
+}
+
 /// Converts OTLP/JSON text into agent-trace runs, one per trace id.
 pub fn convert(text: &str) -> Result<Converted> {
     let mut spans = Vec::new();
+    let mut logs = Vec::new();
     match serde_json::from_str::<Value>(text) {
-        Ok(doc) => collect(&doc, &mut spans)?,
+        Ok(doc) => collect(&doc, &mut spans, &mut logs)?,
         Err(_) => {
             for (i, line) in text.lines().enumerate() {
                 if line.trim().is_empty() {
@@ -559,7 +566,7 @@ pub fn convert(text: &str) -> Result<Converted> {
                 }
                 let doc: Value = serde_json::from_str(line)
                     .with_context(|| format!("line {}: not OTLP/JSON", i + 1))?;
-                collect(&doc, &mut spans).with_context(|| format!("line {}", i + 1))?;
+                collect(&doc, &mut spans, &mut logs).with_context(|| format!("line {}", i + 1))?;
             }
         }
     }
@@ -572,6 +579,22 @@ pub fn convert(text: &str) -> Result<Converted> {
         spans: total,
         ..Default::default()
     };
+    let mut loose = 0usize;
+    for (trace_id, span_id, event) in logs {
+        let of = by_trace.get_mut(&trace_id).and_then(|group| {
+            let at = group.iter().position(|s| s.span_id == span_id);
+            group.get_mut(at.unwrap_or(0))
+        });
+        match of {
+            Some(sp) => sp.events.push(event),
+            None => loose += 1,
+        }
+    }
+    if loose > 0 {
+        out.notes.push(format!(
+            "{loose} log record(s) belong to no trace in this file and were not read"
+        ));
+    }
     let mut ordered: Vec<(u128, String, Value)> = Vec::new();
     for (trace_id, mut group) in by_trace {
         group.sort_by(|a, b| a.start.cmp(&b.start).then(a.span_id.cmp(&b.span_id)));
@@ -600,30 +623,30 @@ pub fn convert(text: &str) -> Result<Converted> {
             ));
         }
         let ra = &root.attrs;
-        let said: Vec<Said> = group.iter().map(Said::of).collect();
+        let mut said: Vec<Read> = Vec::new();
+        for sp in &group {
+            said.push(match read::tool_call(sp, false) {
+                Some(_) => Read::default(),
+                None => Read::of(sp),
+            });
+        }
         // The root too: with its parent missing from the export, a tool
         // call can be the earliest span left.
-        let tool_calls = all_calls(&group, &said);
+        let Calls {
+            calls: tool_calls,
+            incomplete,
+        } = all_calls(&group, &said);
         let others: Vec<&Span> = group
             .iter()
-            .filter(|s| !marks_tools(s) && tool_call(s).is_none())
+            .filter(|s| !marks_tools(s) && read::tool_call(s, false).is_none())
             .collect();
-        let incomplete = said
-            .iter()
-            .find_map(|s| s.unreadable.clone())
-            .or_else(|| {
-                let s = others.iter().find(|s| hints_at_tool(s))?;
-                Some(format!(
-                    "span {:?} may be a tool call, in a convention this importer does not know",
-                    s.name
-                ))
-            })
-            .or_else(|| {
-                (tool_calls.is_empty() && group.iter().any(stopped_for_tool)).then(|| {
-                    "the model stopped to have a tool called, but no span or message says which"
-                        .to_string()
-                })
-            });
+        // What the steps of the program hand on is the model's text only
+        // where no request to a model says what it wrote.
+        let steps_matter = !group.iter().any(read::is_model)
+            || group
+                .iter()
+                .zip(&said)
+                .any(|(sp, s)| read::is_model(sp) && s.calls.is_empty() && s.texts.is_empty());
         let mut run = Map::new();
         run.insert(
             "scenario".into(),
@@ -676,10 +699,35 @@ pub fn convert(text: &str) -> Result<Converted> {
         let kept: Vec<Value> = others
             .iter()
             .filter(|s| !std::ptr::eq(**s, root))
-            .map(|s| json!({"name": s.name, "attributes": s.attrs}))
+            .map(|s| {
+                let mut kept = json!({"name": s.name, "attributes": s.attrs});
+                let events = read::event_texts(s);
+                if !events.is_empty() {
+                    kept["events"] = events.into();
+                }
+                if !s.status_message.is_empty() {
+                    kept["status"] = s.status_message.clone().into();
+                }
+                kept
+            })
             .collect();
         if !kept.is_empty() {
             run.insert("otel_other_spans".into(), kept.into());
+        }
+        let unread: Vec<Value> = group
+            .iter()
+            .zip(&mut said)
+            .filter(|(s, _)| std::ptr::eq(*s, root) || !others.iter().any(|o| std::ptr::eq(*o, *s)))
+            .filter_map(|(s, r)| {
+                if std::ptr::eq(s, root) {
+                    // The output of the run, read as such.
+                    r.returned.remove("output.value");
+                }
+                unread_of(s, r, steps_matter)
+            })
+            .collect();
+        if !unread.is_empty() {
+            run.insert("otel_unread".into(), unread.into());
         }
         if tool_calls.is_empty() && group.len() > 1 && !group.iter().any(marks_tools) {
             out.notes.push(format!(
@@ -687,7 +735,18 @@ pub fn convert(text: &str) -> Result<Converted> {
                 group.len()
             ));
         } else {
-            run.insert("tool_calls".into(), Value::Array(tool_calls));
+            let calls = tool_calls.into_iter().map(|c| {
+                let mut o = Map::new();
+                o.insert("name".into(), c.name.into());
+                if c.unread.is_none() || !c.args.is_null() {
+                    o.insert("args".into(), c.args);
+                }
+                if let Some(why) = c.unread {
+                    o.insert("args_unread".into(), why.into());
+                }
+                Value::Object(o)
+            });
+            run.insert("tool_calls".into(), calls.collect());
             if let Some(why) = incomplete {
                 out.notes.push(format!("trace {trace_id}: {why}"));
                 run.insert("tool_calls_incomplete".into(), why.into());
