@@ -10,6 +10,7 @@
 //! "latency_ms"?: n, "cost_usd"?: n}`. A missing or errored prediction
 //! counts as a failure and is also reported separately as an error.
 
+use super::numbers;
 use crate::accept::evidence::{
     AcceptanceReport, Check, CheckVerdict, Estimate, EvidenceKind, SourceRef, Subject, SubjectKind,
     sha256_hex,
@@ -60,7 +61,7 @@ impl Scorer {
             // Text that is not JSON on both sides is not a match.
             Self::Json => as_json(expected).is_some_and(|e| as_json(output) == Some(e)),
             Self::Numeric => match (as_number(expected), as_number(output)) {
-                (Some(e), Some(o)) => (e - o).abs() <= tolerance,
+                (Some(e), Some(o)) => numbers::within(&e, &o, tolerance),
                 _ => false,
             },
         }
@@ -101,9 +102,10 @@ impl Scorer {
 }
 
 fn text(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
+    match (v, numbers::digits(v)) {
+        (Value::String(s), _) => s.clone(),
+        (_, Some(digits)) => digits.to_string(),
+        (other, None) => other.to_string(),
     }
 }
 
@@ -117,24 +119,26 @@ fn normalize(v: &Value) -> String {
 
 fn as_json(v: &Value) -> Option<Value> {
     match v {
-        Value::String(s) => serde_json::from_str(s.trim()).ok(),
+        Value::String(s) => numbers::parse(s.trim()).ok(),
         other => Some(other.clone()),
     }
 }
 
-fn as_number(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
+/// The number in `v` as it is written.
+fn as_number(v: &Value) -> Option<String> {
+    let written = match v {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.trim().to_string(),
+        other => numbers::digits(other)?.to_string(),
+    };
+    written.parse::<f64>().is_ok().then_some(written)
 }
 
 fn id_key(v: Option<&Value>) -> Option<String> {
     match v? {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
-        _ => None,
+        other => numbers::digits(other).map(str::to_string),
     }
 }
 
@@ -156,7 +160,7 @@ fn scalar(v: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
-        _ => None,
+        other => numbers::digits(other).map(str::to_string),
     }
 }
 
@@ -180,7 +184,7 @@ pub fn load_dataset(path: &Path) -> Result<Dataset> {
         if line.trim().is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(line)
+        let v: Value = numbers::parse(line)
             .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
         let id = id_key(v.get("id")).with_context(|| {
             format!(
@@ -261,7 +265,7 @@ pub fn load_predictions(path: &Path) -> Result<Predictions> {
         if line.trim().is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(line)
+        let v: Value = numbers::parse(line)
             .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
         let id = id_key(v.get("id"))
             .with_context(|| format!("{}:{}: missing `id`", path.display(), i + 1))?;
@@ -613,6 +617,12 @@ pub fn slice_checks(
                 g.0 += 1;
             }
         }
+        // A misspelt field, or one the dataset renamed: the one slice is then
+        // the whole dataset, which says nothing about any part of it.
+        let unknown = groups
+            .keys()
+            .all(Option::is_none)
+            .then(|| format!("no item of the dataset has a field {field:?} to slice by"));
         let mut worst: Option<(String, Estimate)> = None;
         let mut small = Vec::new();
         let mut any_fail = false;
@@ -648,6 +658,9 @@ pub fn slice_checks(
             .attr("slice_value", value.to_string());
             let v = if !opts.runner_completed {
                 c = c.reason("the runner did not complete; predictions may be partial");
+                CheckVerdict::Inconclusive
+            } else if let Some(why) = &unknown {
+                c = c.reason(why.clone());
                 CheckVerdict::Inconclusive
             } else if *n < slices.min_slice_n {
                 small.push(format!("{value} (n={n})"));
@@ -702,6 +715,9 @@ pub fn slice_checks(
         }
         let v = if !opts.runner_completed {
             g = g.reason("the runner did not complete; predictions may be partial");
+            CheckVerdict::Inconclusive
+        } else if let Some(why) = unknown {
+            g = g.reason(why);
             CheckVerdict::Inconclusive
         } else if any_fail {
             CheckVerdict::Fail

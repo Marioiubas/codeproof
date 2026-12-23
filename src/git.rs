@@ -200,22 +200,11 @@ fn configured_filter_drivers(root: &Path, owned: Option<&Path>) -> Option<Vec<Os
 /// [`hardened_git_in_submodule`]. A submodule that cannot be read counts as
 /// changed.
 pub fn dirty_submodules(root: &Path) -> Result<Vec<String>> {
-    dirty_submodules_at(root, hardened_git(root), true, 0)
-}
-
-/// [`dirty_submodules`], where only an edit to a file the submodule tracks
-/// counts: build output left in it does not.
-pub fn edited_submodules(root: &Path) -> Result<Vec<String>> {
-    dirty_submodules_at(root, hardened_git(root), false, 0)
+    dirty_submodules_at(root, hardened_git(root), 0)
 }
 
 /// `git` is a command that runs in `root`.
-fn dirty_submodules_at(
-    root: &Path,
-    mut git: Command,
-    untracked: bool,
-    depth: usize,
-) -> Result<Vec<String>> {
+fn dirty_submodules_at(root: &Path, mut git: Command, depth: usize) -> Result<Vec<String>> {
     let out = git
         .args(["ls-files", "--stage", "-z"])
         .output()
@@ -241,9 +230,7 @@ fn dirty_submodules_at(
         let changed = match dir {
             // Not checked out: there is no work tree to differ.
             Some(d) if std::fs::symlink_metadata(d.join(".git")).is_err() => false,
-            Some(d) => {
-                depth >= MAX_SUBMODULE_DEPTH || submodule_is_dirty(root, &d, untracked, depth)
-            }
+            Some(d) => depth >= MAX_SUBMODULE_DEPTH || submodule_is_dirty(root, &d, depth),
             None => true,
         };
         if changed {
@@ -413,24 +400,144 @@ pub(crate) fn is_own_work_tree(dir: &Path) -> bool {
 /// Whether the submodule at `dir`, a directory in the work tree at `root`,
 /// has uncommitted changes, untracked files included.
 pub fn submodule_has_edits(root: &Path, dir: &Path) -> bool {
-    submodule_is_dirty(root, dir, true, 0)
+    submodule_is_dirty(root, dir, 0)
 }
 
-fn submodule_is_dirty(root: &Path, dir: &Path, untracked: bool, depth: usize) -> bool {
+fn submodule_is_dirty(root: &Path, dir: &Path, depth: usize) -> bool {
     if !is_own_work_tree(dir) || root.canonicalize().ok() == dir.canonicalize().ok() {
         return true;
     }
-    let mut status = hardened_git_in_submodule(dir);
-    status.args(["status", "--porcelain", IGNORE_SUBMODULE_TREES]);
-    if !untracked {
-        status.arg("--untracked-files=no");
-    }
-    let status = status.output();
+    let status = hardened_git_in_submodule(dir)
+        .args(["status", "--porcelain", IGNORE_SUBMODULE_TREES])
+        .output();
     if !status.is_ok_and(|o| o.status.success() && o.stdout.is_empty()) {
         return true;
     }
-    dirty_submodules_at(dir, hardened_git_in_submodule(dir), untracked, depth + 1)
+    dirty_submodules_at(dir, hardened_git_in_submodule(dir), depth + 1)
         .map_or(true, |d| !d.is_empty())
+}
+
+/// The files of the work tree at `top` that git tracks and that differ from
+/// `HEAD`, as paths from there, with those of its submodules. A submodule
+/// that is at another commit, or cannot be read, is itself in the list.
+/// CodeProof's own `.codeproof/` is left out.
+pub fn tracked_edits(top: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    edits_at(top, hardened_git, "", 0, &mut out)?;
+    Ok(without_own_files(out))
+}
+
+/// The files of the work tree at `top` that git neither tracks nor ignores,
+/// as paths from there: also those in its submodules, and every file of a
+/// repository that merely lies in it.
+pub fn untracked_files(top: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    untracked_at(top, hardened_git, "", 0, &mut out)?;
+    Ok(without_own_files(out))
+}
+
+fn without_own_files(mut paths: Vec<String>) -> Vec<String> {
+    paths.retain(|path| !path.split('/').any(|c| c == ".codeproof"));
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The output of a git command, split at NUL.
+fn fields(mut git: Command, args: &[&str]) -> Result<Vec<String>> {
+    let o = git.args(args).output().context("git could not be run")?;
+    if !o.status.success() {
+        anyhow::bail!("git {} failed", args[0]);
+    }
+    let fields = o.stdout.split(|b| *b == 0).filter(|f| !f.is_empty());
+    Ok(fields
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect())
+}
+
+/// The checked-out submodules of the work tree at `dir`.
+fn submodules_in(dir: &Path, git: fn(&Path) -> Command) -> Result<Vec<String>> {
+    let staged = fields(git(dir), &["ls-files", "--stage", "-z"])?;
+    let links = staged.iter().filter(|e| e.starts_with("160000 "));
+    let mut out: Vec<String> = links
+        .filter_map(|e| Some(e.split_once('\t')?.1.to_string()))
+        // One replaced by a link is an edit of the repository around it.
+        .filter(|rel| std::fs::symlink_metadata(dir.join(rel)).is_ok_and(|m| m.is_dir()))
+        .filter(|rel| std::fs::symlink_metadata(dir.join(rel).join(".git")).is_ok())
+        .collect();
+    out.dedup();
+    Ok(out)
+}
+
+fn edits_at(
+    dir: &Path,
+    git: fn(&Path) -> Command,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=no",
+        IGNORE_SUBMODULE_TREES,
+    ];
+    let mut entries = fields(git(dir), &args)?.into_iter();
+    while let Some(e) = entries.next() {
+        let Some((status, path)) = e.split_at_checked(3) else {
+            continue;
+        };
+        if status.contains(['R', 'C']) {
+            entries.next(); // the rename's source
+        }
+        out.push(format!("{prefix}{path}"));
+    }
+    for rel in submodules_in(dir, git)? {
+        let (sub, at) = (dir.join(&rel), format!("{prefix}{rel}"));
+        if depth >= MAX_SUBMODULE_DEPTH || !is_own_work_tree(&sub) {
+            out.push(at);
+            continue;
+        }
+        let git = hardened_git_in_submodule;
+        edits_at(&sub, git, &format!("{at}/"), depth + 1, out)?;
+    }
+    Ok(())
+}
+
+fn untracked_at(
+    dir: &Path,
+    git: fn(&Path) -> Command,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    let mut inside: Vec<(String, bool)> = submodules_in(dir, git)?
+        .into_iter()
+        .map(|rel| (rel, false))
+        .collect();
+    let args = ["ls-files", "-z", "--others", "--exclude-standard"];
+    for rel in fields(git(dir), &args)? {
+        // A repository of its own is listed as a directory.
+        match rel.strip_suffix('/') {
+            Some(nested) => inside.push((nested.to_string(), true)),
+            None => out.push(format!("{prefix}{rel}")),
+        }
+    }
+    for (rel, nested) in inside {
+        let (sub, at) = (dir.join(&rel), format!("{prefix}{rel}"));
+        if depth >= MAX_SUBMODULE_DEPTH || !is_own_work_tree(&sub) {
+            anyhow::bail!("the repository {at} could not be read");
+        }
+        let git = hardened_git_in_submodule;
+        if nested {
+            let mut files = Vec::new();
+            list_tracked(&sub, git(&sub), Path::new(&at), depth + 1, &mut files)?;
+            out.extend(files.iter().map(|f| crate::paths::to_slash(f)));
+        }
+        untracked_at(&sub, git, &format!("{at}/"), depth + 1, out)?;
+    }
+    Ok(())
 }
 
 /// Whether the work tree containing `root` has uncommitted changes,

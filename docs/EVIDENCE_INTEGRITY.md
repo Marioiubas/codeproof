@@ -21,7 +21,7 @@ Of a symbolic link, `input_tree_digest` covers where it points, not what is ther
 
 ## Acceptance reports
 
-An acceptance report (`schema_version` 1.0) carries no integrity by default: anything could have written it. `codeproof seal <report> [--sign-key <key>]` adds a `seal`:
+An acceptance report (`schema_version` 1.1; 1.0 before 1.0.0-rc.6) carries no integrity by default: anything could have written it. `codeproof seal <report> [--sign-key <key>]` adds a `seal`:
 
 - `seal.digest`: SHA-256 of the report serialised with `seal` removed;
 - `seal.signature` (optional): Ed25519 over the digest.
@@ -84,7 +84,11 @@ A report about code cannot be compared when:
 - the gated repository does not contain its commit, as in a shallow clone. Without strict acceptance an earlier signed report counts there, because the commit might belong to another repository;
 - there is no repository to compare with: `--repo` is not a git work tree, git refuses it (its "dubious ownership" check, in some containers), or the API was given no `repo_root`;
 - it is a verification report that records no commit, about a directory outside the repository;
-- it is any other report about software that names no commit: an AegisQ scan, policy check or diff, or since 1.0.0-rc.5 a formal log or the report of another tool. `import aegisq --commit` and `import formal --commit` state it; `remote` records it.
+- it is any other report about software that names no commit: an AegisQ scan, policy check or diff, or since 1.0.0-rc.5 a formal log or the report of another tool;
+- it is about configuration in files and names no commit (1.0.0-rc.6): a Terraform plan or Kubernetes manifests, or conftest, OPA or Kyverno results over files. Results observed in a cluster need none, nor do objects that a cluster returned (`kubectl get -o json`: each has a `uid` and a `resourceVersion`);
+- it was made on a work tree with uncommitted changes, and that tree is not the one the gate judges (1.0.0-rc.6, below).
+
+`--commit` of `import aegisq`, `import formal`, `import opa`, `import kyverno` and `infra manifests` states the commit; `remote` records it.
 
 Strict acceptance does not take an empty `--changed-files` list either (1.0.0-rc.4): a `git diff` that failed leaves one behind.
 
@@ -112,12 +116,16 @@ A seal shows a report was not edited; it does not show the report is about the c
 
 - A verification report's `git_commit`, and an acceptance report's subject `version` when that is a full commit id, must be the repository's `HEAD`. A verification report naming a commit the repository does not have (a shallow clone, another branch not fetched) cannot be confirmed as this change and is stale too. For a report rooted in a submodule, the submodule's own repository is used.
 - A verification report whose root is inside the work tree must still match it: when it used the same configuration, `source_tree_hash` is recomputed as `check-proof` does. The recorded `manifest.input_tree_digest` counts only when tracked files have uncommitted edits (the stale note names them), so a report or policy written into the tree after `verify` is not mistaken for a change.
+- A report made with `evidence --from` keeps what the verification report records of its tree (`scanned`) and is compared in the same way (1.0.0-rc.6). One converted by an earlier release has only its commit.
+- A verification report records whether its tree had uncommitted changes, and which of them bear on the result: edits of tracked files, and source files that git does not track (`manifest.uncommitted`, 1.0.0-rc.6). Its commit then does not name what was scanned. When those files are not here with the same content (the gate runs in another checkout, or an edit was taken back), a strict gate leaves the report unresolved. Commit first, then verify.
+  - Files that `[project].exclude` or the built-in excludes name do not count, nor do other untracked files, such as the results of other tools. List generated or vendored code that you do not commit in `[project].exclude`; the gate can then run in a clean checkout.
+  - Files in submodules count, and all source files of a git repository that lies in the tree without being a submodule.
 
 Stale evidence is graded `broken`, with a note `stale: the report is for commit <A>, but the repository at <path> is at <B>` (or naming the tree that changed). Like a broken seal, every passing or informational check becomes inconclusive, so the policy's `on_inconclusive` decides; with `require_signed_evidence` it blocks. It is never silently accepted.
 
 The grade reuses `broken` rather than adding a `stale` value: the decision schema enumerates the grades, and a new value would need a new decision schema version ([DEPRECATION.md](../DEPRECATION.md) rule 4). Read the note to tell the two apart.
 
-Not bound, unless acceptance is strict: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report without a commit id, and a `--repo` that is not a git work tree. Re-run `verify` (or the producer) at the commit you gate.
+Not bound, unless acceptance is strict: a report about another repository (its root is elsewhere and its commit unknown here), an acceptance report about software or configuration without a commit id, and a `--repo` that is not a git work tree. Reports about a model, an agent, a dataset or a running system are never bound to a commit. Re-run `verify` (or the producer) at the commit you gate.
 
 ## Approvals (version 2)
 
@@ -141,6 +149,22 @@ Commits are deliberately not signed: a rebase that leaves the protected content 
 
 Version 1 approvals (before 0.23) bind path names only. They are refused unless the policy sets `[protect] accept_v1_approvals = true`. That switch is for migration; re-approve with `codeproof approve` and remove it.
 
+## Trust files belong outside the repository
+
+The keys, the keyring, the revocation list, and the transparency log and its checkpoint decide whom the gate believes. Keep them, like the policy, where the change under review cannot write. `[protect]` is not enough for them: with an approver key of its own, a change approves the edit of that key as well.
+
+For such a file inside the repository (`--approver-key`, `--evidence-key`, `--layer-key`, `--layer-key-for`, `--keyring` and the keys it names, `--revoked`, `--log-key`, `--log-checkpoint`), since 1.0.0-rc.6:
+
+- one that the change does not touch is used as it is;
+- one that the change touches is read as it was at the `--diff` base, and the decision has a warning that says so. So the old key can approve its replacement, and a new key never approves its own introduction;
+- one that the change brings in, that is reached through a link the change touches (each link of a chain counts), or that is touched while only `--changed-files` was given, is refused (exit 2). An untracked file that git does not ignore counts as brought in;
+- one in a submodule is read at the commit the submodule had at the base. One whose place held a link then, or a submodule that is not checked out, is refused;
+- a `--log` must still begin with the entries it held at the base. Entries may follow them, as the gate's own do, and line ends do not count. A branch that lacks entries because it is behind its base is refused too, with a message that says so: bring it up to date, or keep the log outside the repository.
+
+The API has no base to read from: it refuses a touched `evidence_key` or `approver_key`.
+
+*Limit:* a file that git ignores is not among the changed paths, so a build step that the change ships can still write it unseen. Without `--diff` or `--changed-files` the gate does not know what the change touches.
+
 ## Remediation
 
 `codeproof remediation` additionally requires that the fresh decision:
@@ -148,7 +172,8 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 - was made under the same policy bytes and the same organisation and team layers: every entry of `policy.layers` (name, digest, serial, signing key) must match the original's. A fresh decision that drops, adds or changes a base layer fails `same_policy`;
 - checked protection at least as strictly as the original (`changed_paths_checked`, `policy_digest_pinned`, `strict`): fails when the original had a check the fresh one lacks, and is inconclusive when neither had it;
 - judged new evidence: a different subject version or digest, or different evidence bytes. Re-gating the same evidence is not a fix;
-- left no evidence out (1.0.0-rc.2): it judged at least as many different reports as the original, and every check that did not pass there was judged again, as often as before. A finding or resource that is simply gone counts as fixed only when the same kind of check ran again.
+- left no evidence out (1.0.0-rc.2): it judged at least as many different reports as the original, and every check that did not pass there was judged again, as often as before. A finding or resource that is simply gone counts as fixed only when the same kind of check ran again;
+- judged each report again when several share a subject and a check id (1.0.0-rc.6). The paths of their files have to show it: each fresh file has a word that only one of the original files had, alone or with a number added (`staging.json` and `prod.json`, then `staging2.json` and `prod2.json`). A word that all fresh files have, such as their directory, does not count. Otherwise the result is inconclusive. Better, give each its own subject name.
 
 *Limit:* a decision records the bytes of a report, not which run it describes. A passing report of another run with the same check ids can stand in for the failing one.
 
@@ -159,6 +184,8 @@ Version 1 approvals (before 0.23) bind path names only. They are refused unless 
 ## Protected paths
 
 `[protect] paths` are normalised when the policy loads: a leading `./` or `/` is dropped, and a pattern that ends in `/` or has no glob metacharacter also covers everything under it (`golden`, `golden/`, `./golden/**` and `/golden/**` all protect `golden/data.jsonl`; `golden.lock` still protects that file).
+
+A changed path that differs from a protected one only in the case of ASCII letters is protected too (1.0.0-rc.6): on Windows and macOS `Golden/data.jsonl` is written over `golden/data.jsonl`.
 
 ## Compare
 

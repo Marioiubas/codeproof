@@ -996,12 +996,12 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
         (
             "verification-report.json",
             "0.8",
-            ["0.9.0", "1.0.0", "0.8.3", "x"],
+            ["0.9.0", "1.0.0", "0.8.4", "x"],
         ),
         (
             "acceptance-report.json",
             "1.0",
-            ["2.0.0", "0.9.0", "1.1.0", ""],
+            ["2.0.0", "0.9.0", "1.2.0", ""],
         ),
     ] {
         for v in bogus {

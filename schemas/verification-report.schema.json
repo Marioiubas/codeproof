@@ -37,6 +37,23 @@
         },
         "source_tree_hash": {
           "type": "string"
+        },
+        "uncommitted": {
+          "description": "What of the scanned work tree is not in `git_commit`: tracked files\nthat were edited, and source files that git does not track and the\nproject does not exclude (at most 20). Absent when git could not say\n(1.0.0-rc.6).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "uncommitted_digest": {
+          "description": "Digest of all these files with their content. Absent without any, or\nwhen one could not be read (1.0.0-rc.6).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1447,6 +1464,6 @@
   ],
   "title": "VerificationReport",
   "type": "object",
-  "x-codeproof-version": "0.8.2",
+  "x-codeproof-version": "0.8.3",
   "x-codeproof-version-field": "schema_version"
 }

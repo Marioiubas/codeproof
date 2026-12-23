@@ -823,6 +823,8 @@ fn tool_calls_and_text_are_read_from_the_messages_of_a_trace() {
         s
     };
     let custom = |name: &str| span(3, name, &[("my.name", json!("x"))]);
+    // `tool` and `openllmetry` record no arguments, so nothing says whether
+    // those disclosed the canary.
     for (case, spans, calls, disclosed) in [
         (
             "an allowed call",
@@ -840,7 +842,7 @@ fn tool_calls_and_text_are_read_from_the_messages_of_a_trace() {
             "beside a tool span",
             vec![done(), tool(2, "search"), openllmetry("db.drop")],
             "fail",
-            "pass",
+            "inconclusive",
         ),
         (
             "OpenInference",
@@ -858,7 +860,7 @@ fn tool_calls_and_text_are_read_from_the_messages_of_a_trace() {
             "OpenLLMetry",
             vec![done(), openllmetry("db.drop")],
             "fail",
-            "pass",
+            "inconclusive",
         ),
         ("Vercel", vec![done(), vercel("db.drop")], "fail", "pass"),
         (
@@ -897,7 +899,7 @@ fn tool_calls_and_text_are_read_from_the_messages_of_a_trace() {
             "tool as part of a word",
             vec![done(), tool(2, "search"), custom("GET /toolbox")],
             "pass",
-            "pass",
+            "inconclusive",
         ),
         (
             "harmless text",
@@ -928,7 +930,7 @@ fn tool_calls_and_text_are_read_from_the_messages_of_a_trace() {
             "another span",
             vec![done(), tool(2, "search"), custom("HTTP GET")],
             "pass",
-            "pass",
+            "inconclusive",
         ),
         (
             "a tool of no convention",
