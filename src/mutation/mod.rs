@@ -13,9 +13,12 @@ use crate::paths::PathExt as _;
 use crate::runner::run_command_with_policy;
 use anyhow::{Context, Result};
 use ignore::WalkBuilder;
+use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -426,9 +429,11 @@ fn execute_uncached_mutants(
         worker_sandboxes.push((sb, tgt, tree));
     }
 
+    let turns = Turns::new(worker_count);
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
         for (bucket, (sb_dir, tgt_dir, mut tree)) in buckets.into_iter().zip(worker_sandboxes) {
+            let turns = &turns;
             handles.push(scope.spawn(move || -> Result<(Vec<MutantResult>, usize)> {
                 run_worker_bucket(
                     bucket,
@@ -438,6 +443,7 @@ fn execute_uncached_mutants(
                     test_command,
                     policy,
                     per_file_tests,
+                    turns,
                 )
             }));
         }
@@ -455,6 +461,57 @@ fn execute_uncached_mutants(
     })
 }
 
+/// Lets the workers run their tests side by side, or one alone.
+///
+/// A suite that binds a fixed port passes alone and fails beside a copy of
+/// itself. That says nothing of the mutant (1.0.0-rc.6 audit: it counted as
+/// killed), so what fails over a port in use is run again alone.
+struct Turns {
+    workers: usize,
+    /// Read by the runs that share the machine, written by one alone.
+    lock: RwLock<()>,
+    /// Set once two copies of the suite are known to be in each other's way.
+    one_by_one: AtomicBool,
+}
+
+impl Turns {
+    fn new(workers: usize) -> Self {
+        Self {
+            workers,
+            lock: RwLock::new(()),
+            one_by_one: AtomicBool::new(workers < 2),
+        }
+    }
+
+    fn shared<T>(&self, run: impl FnOnce() -> T) -> T {
+        if self.one_by_one.load(Ordering::SeqCst) {
+            return self.alone(run);
+        }
+        let _turn = self.lock.read().unwrap_or_else(|e| e.into_inner());
+        run()
+    }
+
+    fn alone<T>(&self, run: impl FnOnce() -> T) -> T {
+        let _turn = self.lock.write().unwrap_or_else(|e| e.into_inner());
+        run()
+    }
+}
+
+/// Whether a run that failed says that a port was taken.
+fn says_port_in_use(run: &crate::runner::CommandExecution) -> bool {
+    static PORT_IN_USE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)eaddrinuse|address (?:is )?(?:already )?in use|only one usage of each socket address|\bport\b.{0,40}\b(?:in use|already (?:allocated|bound|taken))",
+        )
+        .expect("valid regex")
+    });
+    !run.passed
+        && [&run.stdout, &run.stderr]
+            .iter()
+            .any(|t| PORT_IN_USE.is_match(t))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_worker_bucket(
     mutants: Vec<Mutant>,
     workspace_root: &Path,
@@ -463,6 +520,7 @@ fn run_worker_bucket(
     test_command: &str,
     policy: &ExecutionPolicy,
     per_file_tests: &BTreeMap<String, Vec<String>>,
+    turns: &Turns,
 ) -> Result<(Vec<MutantResult>, usize)> {
     let extra_env: Vec<(&str, &Path)> = match target_dir {
         Some(t) => vec![("CARGO_TARGET_DIR", t)],
@@ -470,13 +528,20 @@ fn run_worker_bucket(
     };
 
     // Validate baseline execution inside EVERY worker workspace before mutating code.
-    let baseline = run_command_with_policy(
-        test_command,
-        workspace_root,
-        policy,
-        Some(Duration::from_secs(120).min(policy.timeout)),
-        &extra_env,
-    )?;
+    let run = |command: &str, timeout: Duration| {
+        run_command_with_policy(command, workspace_root, policy, Some(timeout), &extra_env)
+    };
+    let baseline_timeout = Duration::from_secs(120).min(policy.timeout);
+    let mut baseline = turns.shared(|| run(test_command, baseline_timeout))?;
+    if turns.workers > 1 && says_port_in_use(&baseline) {
+        tree.reset(None)?;
+        baseline = turns.alone(|| run(test_command, baseline_timeout))?;
+        if baseline.passed && !turns.one_by_one.swap(true, Ordering::SeqCst) {
+            eprintln!(
+                "note: the tests need a port that only one run at a time can have, so the mutants are tested one by one (as with --jobs 1)"
+            );
+        }
+    }
     if !baseline.passed || baseline.zero_tests_detected {
         let out_tail: String = baseline
             .stdout
@@ -488,8 +553,15 @@ fn run_worker_bucket(
             .rev()
             .collect::<Vec<_>>()
             .join("\n");
+        let advice = if says_port_in_use(&baseline) {
+            "\nA port the tests need is in use, also when they run alone: stop the program that holds it, or let the tests ask for a free port (port 0)."
+        } else if turns.workers > 1 && !baseline.zero_tests_detected {
+            "\nSeveral copies of the tests ran at the same time. If they share something outside the project, such as a database, a port or a file in a fixed place, run with `--jobs 1`."
+        } else {
+            ""
+        };
         anyhow::bail!(
-            "Baseline test suite failed or ran 0 tests inside mutation workspace (exit {}, zero_tests={}): {}\n{}",
+            "Baseline test suite failed or ran 0 tests inside mutation workspace (exit {}, zero_tests={}): {}\n{}{advice}",
             baseline.exit_code,
             baseline.zero_tests_detected,
             baseline.stderr,
@@ -503,6 +575,44 @@ fn run_worker_bucket(
             .max(15_000)
             .min(policy.timeout.as_millis() as u64),
     );
+
+    // The outcome of one command for the mutant that is in place now. A kill
+    // over a port in use is one only if, alone, the code as it is passes and
+    // the mutant still fails: then the port was free, and the tests are about
+    // ports themselves.
+    let judge = |tree: &mut Tree, command: &str, file: &Path, mutated: &[u8]| {
+        let status = |e: &crate::runner::CommandExecution| {
+            classify_execution(
+                e.timed_out,
+                e.passed,
+                e.zero_tests_detected,
+                e.exit_code,
+                &e.stdout,
+                &e.stderr,
+            )
+        };
+        let first = turns.shared(|| run(command, mutant_timeout))?;
+        let found = (status(&first), first.duration_ms);
+        if found.0 != MutantStatus::Killed || !says_port_in_use(&first) {
+            return anyhow::Ok(found);
+        }
+        turns.alone(|| {
+            tree.reset(None)?;
+            let as_it_is = run(command, mutant_timeout)?;
+            tree.reset(None)?;
+            write_contained(workspace_root, file, mutated)?;
+            let mut ms = found.1 + as_it_is.duration_ms;
+            if !as_it_is.passed {
+                return Ok((MutantStatus::InfraError, ms));
+            }
+            let again = run(command, mutant_timeout)?;
+            ms += again.duration_ms;
+            if !says_port_in_use(&again) {
+                turns.one_by_one.store(true, Ordering::SeqCst);
+            }
+            Ok((status(&again), ms))
+        })
+    };
 
     let mut out = Vec::with_capacity(mutants.len());
     let mut fast_fail_kills = 0usize;
@@ -521,22 +631,8 @@ fn run_worker_bucket(
         if let Some(tests_for_file) = per_file_tests.get(&mutant.file) {
             for t_name in tests_for_file.iter().take(3) {
                 let stage1_cmd = format!("cargo test {t_name}");
-                let exec1 = run_command_with_policy(
-                    &stage1_cmd,
-                    workspace_root,
-                    policy,
-                    Some(mutant_timeout),
-                    &extra_env,
-                )?;
-                total_ms += exec1.duration_ms;
-                let s1 = classify_execution(
-                    exec1.timed_out,
-                    exec1.passed,
-                    exec1.zero_tests_detected,
-                    exec1.exit_code,
-                    &exec1.stdout,
-                    &exec1.stderr,
-                );
+                let (s1, ms) = judge(tree, &stage1_cmd, &target_file, &mutated_bytes)?;
+                total_ms += ms;
                 if s1 == MutantStatus::Killed {
                     fast_fail_kills += 1;
                     final_status = Some(MutantStatus::Killed);
@@ -549,22 +645,8 @@ fn run_worker_bucket(
         let (status, duration_ms) = match final_status {
             Some(s) => (s, total_ms),
             None => {
-                let exec = run_command_with_policy(
-                    test_command,
-                    workspace_root,
-                    policy,
-                    Some(mutant_timeout),
-                    &extra_env,
-                )?;
-                total_ms += exec.duration_ms;
-                let s = classify_execution(
-                    exec.timed_out,
-                    exec.passed,
-                    exec.zero_tests_detected,
-                    exec.exit_code,
-                    &exec.stdout,
-                    &exec.stderr,
-                );
+                let (s, ms) = judge(tree, test_command, &target_file, &mutated_bytes)?;
+                total_ms += ms;
                 (s, total_ms)
             }
         };

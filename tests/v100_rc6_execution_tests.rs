@@ -200,7 +200,20 @@ fn lines_of(document: &str, file: &str, text: &str) -> Result<(Vec<usize>, Vec<u
     let root = root.display().to_string().replace('\\', "/");
     let root = root.trim_start_matches("//?/").trim_end_matches('/');
     let slash = if root.starts_with('/') { "" } else { "/" };
-    let document = document.replace("{ROOT}", &format!("{slash}{root}"));
+    let mut document: Value =
+        serde_json::from_str(&document.replace("{ROOT}", &format!("{slash}{root}"))).unwrap();
+    // Below a text without its types Node adds a comment with the name of the
+    // script, which is as long as the path of the directory makes it.
+    let length = text.encode_utf16().count();
+    let mapped = document["source-map-cache"].clone();
+    for script in document["result"].as_array_mut().unwrap() {
+        let url = script["url"].as_str().unwrap().to_string();
+        let end = &mut script["functions"][0]["ranges"][0]["endOffset"];
+        if mapped[&url]["data"].is_null() && end.as_u64() > Some(length as u64) {
+            *end = json!(length + "\n\n//# sourceURL=".len() + url.encode_utf16().count());
+        }
+    }
+    let document = document.to_string();
     // In a directory, as Node writes them, and as one file.
     r.write("cov/coverage-1-1-0.json", &document);
     let of = |path: &str| {
@@ -251,7 +264,7 @@ fn v8_coverage_of_a_transformed_file_is_mapped_back() {
         kept["data"] = Value::Null;
     }
     let why = lines_by(&document.to_string()).unwrap_err();
-    assert!(why.contains("lcov"), "{why}");
+    assert!(why.contains("nyc"), "{why}");
     // What a compiler wrote to disk has a map too, and its own offsets.
     let mut document: Value =
         serde_json::from_str(include_str!("data/rc6_coverage/strip.json")).unwrap();
