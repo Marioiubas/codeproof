@@ -16,8 +16,10 @@
 //!   set or array of deny messages passes when empty; a boolean passes when
 //!   true, but a rule named after what is wrong (`deny`, `violation`,
 //!   `not_allowed`, …) when false, and one whose name only touches on it
-//!   (`block_public_access`, `deny == true or …`) is inconclusive. A list under a name for what is right
-//!   (`allow`, `passed`), and any other value, is inconclusive.
+//!   (`block_public_access`, `missing_labels`, `deny == true or …`) is
+//!   inconclusive. A list under a name for what is right (`allow`,
+//!   `passed_checks`) is inconclusive, but not one of what is missing or
+//!   outside of that (`missing_approved_labels`); so is any other value.
 //! - Kyverno: one check per policy rule, `policy.kyverno.<policy>.<rule>`,
 //!   over every resource it reported on: any `fail` fails it, any `error`
 //!   makes it inconclusive, `skip` alone is informational.
@@ -222,6 +224,23 @@ const RIGHT: &[&str] = &[
     "success",
     "successes",
 ];
+/// What is right after one of these is what is not there, or not kept to
+/// (`missing_approved_labels`, `ports_outside_allowed_range`), and so is
+/// what stands before one that ends the name (`approved_labels_missing`).
+const LACKING: &[&str] = &[
+    "missing",
+    "absent",
+    "lack",
+    "lacks",
+    "lacking",
+    "outside",
+    "beyond",
+    "exceed",
+    "exceeds",
+    "exceeding",
+    "exceeded",
+    "unsafe",
+];
 const NOT: &[&str] = &["no", "not", "non", "without", "un", "never"];
 // Words that change nothing about the ones beside them.
 const FILLER: &[&str] = &[
@@ -277,8 +296,16 @@ enum Listed {
 
 fn listed(query: &str) -> Listed {
     let of = |name: &str| {
-        let (wrong, right, not) = says(&words_of(name));
-        match (wrong > 0, right > 0) {
+        let mut words = words_of(name);
+        // `deny_if_not_allowed` names its condition, too.
+        let condition = |w: &String| ["if", "when", "unless"].contains(&w.as_str());
+        words.truncate(words.iter().position(condition).unwrap_or(words.len()));
+        let lacking = words.iter().position(|w| LACKING.contains(&w.as_str()));
+        let (wrong, mut right, not) = says(&words[..lacking.unwrap_or(words.len())]);
+        if lacking.is_some_and(|at| at + 1 == words.len()) {
+            right = 0;
+        }
+        match (wrong > 0 || lacking.is_some(), right > 0) {
             (false, false) => None,
             (true, true) => Some(Listed::Both),
             // `not_allowed` is wrong, and `not_denied` right.
@@ -309,6 +336,7 @@ fn sense(query: &str) -> Sense {
         let words = words_of(name);
         let (wrong, right, not) = says(&words);
         match (wrong, right) {
+            (0, 0) if words.iter().any(|w| LACKING.contains(&w.as_str())) => Sense::Unclear,
             (0, 0) => Sense::Unnamed,
             _ if wrong + right + not < words.len() || (wrong > 0 && right > 0) || not > 1 => {
                 Sense::Unclear
