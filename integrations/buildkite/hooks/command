@@ -57,14 +57,26 @@ if [ -n "$base" ]; then
   fi
   # In full, or the server takes `main` for a tag of that name before it takes
   # it for the branch, and whoever can push a tag chooses the base.
-  tag=""
+  tag="" own=""
   case "$base" in
-    refs/remotes/origin/HEAD) ref="HEAD" kept="$base" ;;
+    HEAD | refs/remotes/origin/HEAD) ref="HEAD" kept="refs/remotes/origin/HEAD" ;;
     # What a clone calls the branch. A server has no such ref of its own, but
     # anyone could push one.
     refs/remotes/origin/*) ref="refs/heads/${base#refs/remotes/origin/}" kept="$base" ;;
     refs/heads/*) ref="$base" kept="refs/remotes/origin/${base#refs/heads/}" ;;
-    refs/*) ref="$base" kept="$base" ;;
+    refs/tags/*) ref="$base" kept="$base" ;;
+    # The branch of another remote, or what else only a clone calls so.
+    refs/remotes/* | refs/stash | refs/bisect/* | refs/original/* | refs/prefetch/* | \
+      refs/replace/* | refs/rewritten/* | refs/worktree/*)
+      ref="$base" kept="$base" own=1
+      ;;
+    refs/*)
+      ref="$base" kept="$base"
+      # If this clone has it, a step before made it, and it means that one.
+      if git show-ref --verify --quiet "$base"; then
+        own=1
+      fi
+      ;;
     *)
       ref="refs/heads/$base" kept="refs/remotes/origin/$base"
       if [ "${#base}" = 40 ] || [ "${#base}" = 64 ]; then
@@ -85,6 +97,9 @@ if [ -n "$base" ]; then
   id="" tag_id="" tag_commit=""
   if [ -z "$kept" ]; then
     id="$base"
+  elif [ -n "$own" ]; then
+    # Never asked for: whoever can push could make a ref of that name there.
+    :
   elif refs="$(git ls-remote --end-of-options origin "$ref" ${tag:+"$tag" "$tag^{}"})"; then
     while read -r oid name; do
       case "$name" in
@@ -111,6 +126,10 @@ if [ -n "$base" ]; then
   if [ -z "$tip" ] && [ -n "$kept" ] && git show-ref --verify --quiet "$kept"; then
     # What the clone has of it.
     tip="$(git rev-parse --verify --quiet "$kept^{commit}")" || tip=""
+  fi
+  if [ -z "$tip" ] && [ -n "$own" ]; then
+    echo "CodeProof: this clone has no commit at $ref, and the server is not asked for it, as anyone who can push could make a ref of that name there: fetch it in a step or hook before this one, or set \`base\` to refs/heads/X or (best) a commit id" >&2
+    exit 2
   fi
   if [ -z "$tip" ]; then
     echo "CodeProof: there is no $ref to compare with, on the server or in this clone: set \`base\` to a branch, the full name of a ref, or (best) a commit id" >&2
