@@ -22,6 +22,7 @@ use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The `detail.spec` value for the v1alpha1 evaluation kinds.
@@ -254,7 +255,8 @@ pub struct ExportOptions {
     pub subject: Option<String>,
     /// Task name for a model subject (`<task>/<model>`).
     pub task: Option<String>,
-    /// Repository to bind with `binds.git` (its current `HEAD`).
+    /// Repository to bind with `binds.git`: the commit the evidence is for,
+    /// or `HEAD` when it names none.
     pub repo: Option<PathBuf>,
     /// Extra files to bind (tests, contracts, eval sets).
     pub bind_files: Vec<PathBuf>,
@@ -315,18 +317,96 @@ fn subject_detail(s: &Subject) -> Value {
 struct Binds {
     value: Map<String, Value>,
     limitations: Vec<String>,
+    /// The evidence is not shown to be about the commit the repository is
+    /// at, so a pass is not one for what it holds now.
+    elsewhere: bool,
+}
+
+impl Binds {
+    fn status(&self, status: &'static str) -> &'static str {
+        match status {
+            "pass" | "info" if self.elsewhere => "inconclusive",
+            s => s,
+        }
+    }
+}
+
+/// What a report or a decision says of the code it is about.
+struct About<'a> {
+    subjects: &'a [Subject],
+    /// It was made with changes that no commit holds.
+    uncommitted: bool,
+}
+
+impl<'a> About<'a> {
+    fn report(r: &'a AcceptanceReport) -> Self {
+        Self {
+            subjects: std::slice::from_ref(&r.subject),
+            uncommitted: r.has_uncommitted(),
+        }
+    }
+
+    /// The commits it is about. A model's version may look like one, and
+    /// names none of this repository.
+    fn commits(&self) -> BTreeSet<String> {
+        let of_code = self
+            .subjects
+            .iter()
+            .filter(|s| matches!(s.kind, SubjectKind::Software | SubjectKind::Infrastructure));
+        of_code
+            .filter_map(|s| s.version.as_deref())
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| crate::accept::gate::is_commit_id(v))
+            .collect()
+    }
+
+    /// Software that does not say which commit.
+    fn without_commit(&self) -> impl Iterator<Item = &Subject> {
+        self.subjects.iter().filter(|s| {
+            s.kind == SubjectKind::Software
+                && !s
+                    .version
+                    .as_deref()
+                    .is_some_and(|v| crate::accept::gate::is_commit_id(v.trim()))
+        })
+    }
+}
+
+/// The commits of the submodules that `HEAD` names: a commit fixes them.
+fn submodule_commits(repo: &Path) -> BTreeSet<String> {
+    let out = crate::git::hardened_git(repo)
+        .args(["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+        .output();
+    let Some(out) = out.ok().filter(|o| o.status.success()) else {
+        return BTreeSet::new();
+    };
+    // `160000 commit <id>\t<path>`
+    out.stdout
+        .split(|b| *b == 0)
+        .filter_map(|e| e.strip_prefix(b"160000 commit "))
+        .filter_map(|e| Some(String::from_utf8_lossy(e.split(|b| *b == b'\t').next()?).into()))
+        .collect()
 }
 
 fn absolute(path: &Path) -> Option<PathBuf> {
     crate::paths::canonicalize(path).ok()
 }
 
-/// Builds `binds`: the repository commit and every file the verdict used.
+/// Builds `binds`: the commit the evidence is about and every file the
+/// verdict used. A report that is exported at another commit than the one it
+/// was made for is about that one still: bound to `HEAD`, a stale report was
+/// fresh again (1.0.0-rc.6 audit).
+///
 /// `recorded` are (path, digest-at-evaluation) pairs; extra files are hashed
 /// now.
-fn build_binds(opts: &ExportOptions, recorded: &[(String, String)]) -> Result<Binds> {
+fn build_binds(
+    opts: &ExportOptions,
+    recorded: &[(String, String)],
+    about: &About,
+) -> Result<Binds> {
     let mut value = Map::new();
     let mut limitations = Vec::new();
+    let mut elsewhere = false;
 
     match &opts.repo {
         Some(repo) => {
@@ -341,7 +421,31 @@ fn build_binds(opts: &ExportOptions, recorded: &[(String, String)]) -> Result<Bi
             if !out.status.success() {
                 bail!("{} is not a git repository with a commit", abs.display());
             }
-            let commit = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+            let head = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+            let mut others = about.commits();
+            let at_head = others.remove(&head);
+            if !others.is_empty() {
+                let of_submodules = submodule_commits(&abs);
+                others.retain(|c| !of_submodules.contains(c));
+            }
+            let commit = match others.first() {
+                Some(c) if !at_head => c.clone(),
+                _ => head.clone(),
+            };
+            if !others.is_empty() {
+                elsewhere = true;
+                let ids: Vec<&str> = others.iter().map(String::as_str).collect();
+                limitations.push(format!(
+                    "the evidence is for commit {}, but the repository is at {head}: a pass is exported as inconclusive (export at the commit that was judged, or make the evidence again)",
+                    ids.join(", ")
+                ));
+            }
+            for s in about.without_commit() {
+                limitations.push(format!(
+                    "the evidence about {} does not say which commit it is for; binds.git names the one the repository was at when it was exported",
+                    s.name
+                ));
+            }
             value.insert(
                 "git".into(),
                 json!({ "repo": abs.to_string_lossy(), "commit": commit }),
@@ -349,13 +453,20 @@ fn build_binds(opts: &ExportOptions, recorded: &[(String, String)]) -> Result<Bi
             let dirty = crate::git::is_dirty(&abs).unwrap_or(true);
             if dirty {
                 limitations.push(
-                    "the repository had uncommitted changes; binds.git names HEAD, not the working tree that was evaluated".into(),
+                    "the repository had uncommitted changes; binds.git names a commit, not the working tree that was evaluated".into(),
                 );
             }
         }
         None => limitations.push(
             "not bound to a git commit (no --repo): Intelligence OS cannot mark this record stale when the code changes".into(),
         ),
+    }
+
+    if about.uncommitted {
+        elsewhere |= opts.repo.is_some();
+        limitations.push(
+            "the evidence was made with uncommitted changes that bear on the result, so no commit holds what was judged: a pass is not exported as one for a commit (commit them and make the evidence again)".into(),
+        );
     }
 
     let mut files = Map::new();
@@ -380,7 +491,11 @@ fn build_binds(opts: &ExportOptions, recorded: &[(String, String)]) -> Result<Bi
     if !files.is_empty() {
         value.insert("files".into(), Value::Object(files));
     }
-    Ok(Binds { value, limitations })
+    Ok(Binds {
+        value,
+        limitations,
+        elsewhere,
+    })
 }
 
 fn verdict_status(v: CheckVerdict) -> &'static str {
@@ -542,7 +657,7 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
         .iter()
         .map(|s| (s.path.clone(), s.digest.clone()))
         .collect();
-    let binds = build_binds(opts, &recorded)?;
+    let binds = build_binds(opts, &recorded, &About::report(report))?;
     // The scored check is not the whole evaluation: a failing or
     // inconclusive latency, cost or safety check, or a report whose own
     // verdict is worse, makes the envelope no better (v1.0.0-rc.1).
@@ -552,7 +667,7 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
         CheckVerdict::Inconclusive => 2,
         CheckVerdict::Fail => 3,
     };
-    let status = verdict_status(
+    let status = binds.status(verdict_status(
         [
             c.verdict,
             crate::accept::evidence::overall_verdict(&report.checks),
@@ -561,7 +676,7 @@ fn model_evaluation(report: &AcceptanceReport, opts: &ExportOptions) -> Result<O
         .into_iter()
         .max_by_key(|v| rank(*v))
         .unwrap_or(CheckVerdict::Inconclusive),
-    );
+    ));
 
     let mut model = Map::new();
     model.insert("name".into(), json!(report.subject.name));
@@ -695,7 +810,8 @@ fn agent_contract(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Opt
         .iter()
         .map(|s| (s.path.clone(), s.digest.clone()))
         .collect();
-    let binds = build_binds(opts, &recorded)?;
+    let binds = build_binds(opts, &recorded, &About::report(report))?;
+    let status = binds.status(verdict_status(report.verdict));
     let m = |c: &Check, k: &str| c.measurements.get(k).copied().unwrap_or(0.0);
     let trials = contracts
         .iter()
@@ -767,7 +883,6 @@ fn agent_contract(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Opt
     limitations.extend(binds.limitations);
     detail.insert("limitations".into(), json!(limitations));
 
-    let status = verdict_status(report.verdict);
     let failing = contracts
         .iter()
         .filter(|c| c.verdict == CheckVerdict::Fail)
@@ -800,7 +915,7 @@ fn verification(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envel
         .iter()
         .map(|s| (s.path.clone(), s.digest.clone()))
         .collect();
-    let binds = build_binds(opts, &recorded)?;
+    let binds = build_binds(opts, &recorded, &About::report(report))?;
 
     let mut counts = Map::new();
     for v in ["pass", "fail", "inconclusive", "info"] {
@@ -835,7 +950,7 @@ fn verification(report: &AcceptanceReport, opts: &ExportOptions) -> Result<Envel
         })
         .collect();
 
-    let status = verdict_status(report.verdict);
+    let status = binds.status(verdict_status(report.verdict));
     let n = report.checks.len();
     let title = format!(
         "CodeProof acceptance: {} ({} pass, {} fail, {} inconclusive of {n} checks)",
@@ -979,7 +1094,11 @@ fn decision_base(
             .iter()
             .map(|s| (s.path.clone(), s.digest.clone())),
     );
-    let binds = build_binds(opts, &recorded)?;
+    let about = About {
+        subjects: &decision.subjects,
+        uncommitted: decision.evidence.iter().any(|e| e.uncommitted),
+    };
+    let binds = build_binds(opts, &recorded, &about)?;
 
     let protection = &decision.protection;
     let integrity_skipped: Vec<&str> = [
@@ -1001,7 +1120,11 @@ fn decision_base(
         decision.policy.name,
         decision.policy.version
     );
-    if status == "pass" && !integrity_skipped.is_empty() {
+    if status != binds.status(status) {
+        status = binds.status(status);
+        title
+            .push_str(" (exported as inconclusive: not shown for the commit the repository is at)");
+    } else if status == "pass" && !integrity_skipped.is_empty() {
         status = "inconclusive";
         title.push_str(&format!(
             " (exported as inconclusive: {})",

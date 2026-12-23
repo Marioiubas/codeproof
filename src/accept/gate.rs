@@ -21,15 +21,16 @@ use super::evidence::{
     sha256_hex,
 };
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
+use crate::matcher::{Folded, FoldedSet};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
-use globset::{Glob, GlobBuilder, GlobSetBuilder};
+use globset::{Glob, GlobBuilder};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// 1.1.0 (1.0.0-rc.3) adds `protection.strict`.
-pub const DECISION_SCHEMA_VERSION: &str = "1.1.0";
+pub const DECISION_SCHEMA_VERSION: &str = "1.2.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -316,6 +317,8 @@ pub struct GateOptions {
     /// Where `changed_paths` came from: `diff:<base>` when the gate computed
     /// them from git, `list` when a caller supplied them (the default).
     pub changed_paths_from: Option<String>,
+    /// The commit that `<base>` named.
+    pub changed_paths_base: Option<String>,
     /// Those of `changed_paths` that are, or were, submodules
     /// ([`changed_submodules_since`]). A directory at a changed path is
     /// taken for one in any case.
@@ -357,6 +360,10 @@ pub struct Protection {
     /// `diff:<base>` or `list` (v0.23; absent in older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_paths_from: Option<String>,
+    /// The commit that `<base>` named then (schema 1.2.0; absent for a
+    /// list and in older records).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_paths_base: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,6 +485,7 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                 .clone()
                 .unwrap_or_else(|| "list".to_string())
         }),
+        changed_paths_base: opts.changed_paths_base.clone(),
         protected_changes: vec![],
         approved_by: None,
         approver_key_id: None,
@@ -557,9 +565,9 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
 /// changed paths that are or were submodules, so that one the change
 /// removed or replaced by a link is still seen as such.
 ///
-/// A path that differs from a protected one only in the case of its letters
-/// is protected too: Windows and macOS read `Golden/x` as `golden/x`
-/// (1.0.0-rc.5 audit).
+/// A path that differs from a protected one only in the case of its letters,
+/// or in whether accents are part of them, is protected too: Windows and
+/// macOS read `Golden/x` as `golden/x` (1.0.0-rc.5 audit).
 pub fn protected_hits(
     protect: &[String],
     policy_repo_path: Option<&str>,
@@ -567,44 +575,129 @@ pub fn protected_hits(
     changed: &[String],
     submodules: &[String],
 ) -> Result<Vec<String>> {
-    let mut set = GlobSetBuilder::new();
-    let mut globs = Vec::new();
+    let mut patterns = Vec::new();
     for pat in protect {
-        let glob = GlobBuilder::new(pat)
-            .case_insensitive(true)
-            .build()
-            .with_context(|| format!("invalid [protect] glob `{pat}`"))?;
-        set.add(glob.clone());
-        globs.push(glob);
+        patterns.extend(super::policy::protect_readings(pat)?);
     }
-    let set = set.build()?;
-    // The text every match of a pattern starts with.
-    let literal = |pat: &str| -> String {
-        let end = pat.find(['*', '?', '[', '{', '\\']).unwrap_or(pat.len());
-        pat[..end].to_string()
-    };
-    let mut prefixes: Vec<String> = protect.iter().map(|p| literal(p).to_lowercase()).collect();
-    let policy_path = policy_repo_path.map(|p| normalise(p).to_lowercase());
-    prefixes.extend(policy_path.clone());
+    let set = FoldedSet::new(&patterns).context("invalid [protect] globs")?;
+    let mut globs = Vec::new();
+    for pat in &patterns {
+        let glob = GlobBuilder::new(pat).case_insensitive(true).build();
+        globs.push(glob.with_context(|| format!("invalid [protect] glob `{pat}`"))?);
+    }
+    let policy_path = policy_repo_path.map(|p| Folded::new(&normalise(p)));
+    let mut prefixes: Vec<Folded> = patterns
+        .iter()
+        .map(|p| Folded::new(&literal_start(p)))
+        .collect();
+    prefixes.extend(policy_repo_path.map(|p| Folded::new(&normalise(p))));
+    let submodules: std::collections::HashSet<&str> = submodules
+        .iter()
+        .map(|s| s.trim_start_matches("./"))
+        .collect();
     let mut hits = Vec::new();
     for c in changed {
         let c = c.trim_start_matches("./").to_string();
         let slash = normalise(&c);
+        let name = Folded::new(&slash);
         let below = format!("{slash}/");
-        let whole_tree = submodules.iter().any(|s| s.trim_start_matches("./") == c)
+        let whole_tree = submodules.contains(c.as_str())
             || repo_root
                 .is_some_and(|r| std::fs::symlink_metadata(r.join(&c)).is_ok_and(|m| m.is_dir()));
-        if set.is_match(&c)
-            || set.is_match(&slash)
-            || policy_path.as_ref() == Some(&slash.to_lowercase())
+        let above = Folded::new(&below);
+        if !set.matches(&name).is_empty()
+            || (c != slash && !set.matches(&Folded::new(&c)).is_empty())
+            || policy_path.as_ref().is_some_and(|p| p.same(&name))
             // The protected files lie below `c`, whatever `c` is.
-            || prefixes.iter().any(|p| p.starts_with(&below.to_lowercase()))
+            || prefixes.iter().any(|p| p.starts_with(&above))
             || (whole_tree && globs.iter().any(|g| can_match_below(g, &below)))
         {
             hits.push(c);
         }
     }
     Ok(hits)
+}
+
+/// The text that every match of a pattern starts with.
+fn literal_start(pattern: &str) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(c) = rest.chars().next() {
+        // `[[]` is how a pattern spells `[`.
+        let mut class = rest.strip_prefix('[').unwrap_or_default().chars();
+        let c = match (c, class.next(), class.next()) {
+            ('[', Some(only), Some(']')) if !matches!(only, '!' | '^') => {
+                rest = &rest[2..];
+                only
+            }
+            ('*' | '?' | '[' | '{' | '\\', ..) => break,
+            _ => c,
+        };
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// A warning that names the patterns of `[protect].paths` that match nothing.
+pub fn protects_nothing_note(
+    protect: &[String],
+    root: &Path,
+    changed: &[String],
+) -> Option<String> {
+    let unused = protects_nothing(protect, root, changed);
+    let more = match unused.len() {
+        0 => return None,
+        n if n > 5 => format!(" and {} more", n - 5),
+        _ => String::new(),
+    };
+    let first: Vec<String> = unused.iter().take(5).map(|p| format!("`{p}`")).collect();
+    Some(format!(
+        "[protect] path {}{more} matches no file of the repository and none that the change touches: check how it is written",
+        first.join(", ")
+    ))
+}
+
+/// The patterns of `[protect].paths` that name no file of the repository at
+/// `root`, nor one that the change touches: spelled wrong, perhaps. Nothing
+/// when git does not list the files.
+fn protects_nothing(protect: &[String], root: &Path, changed: &[String]) -> Vec<String> {
+    let crate::git::Tracked::Files(files) = crate::git::tracked_files(root) else {
+        return Vec::new();
+    };
+    // `golden` and `golden/**` are one path as the policy states it.
+    let mut stated: Vec<&str> = Vec::new();
+    let mut place = std::collections::HashMap::new();
+    let (mut patterns, mut of) = (Vec::new(), Vec::new());
+    for p in protect {
+        // The reading of an escape as a separator is not what was meant.
+        if p.contains("/]") || p.contains("/}") {
+            continue;
+        }
+        let name = p.strip_suffix("/**").unwrap_or(p);
+        let at = *place.entry(name).or_insert_with(|| {
+            stated.push(name);
+            stated.len() - 1
+        });
+        for reading in super::policy::protect_readings(p).unwrap_or_default() {
+            patterns.push(reading);
+            of.push(at);
+        }
+    }
+    let Ok(set) = FoldedSet::new(&patterns) else {
+        return Vec::new();
+    };
+    // Ignored, or a submodule that is not checked out.
+    let there = |name: &&str| std::fs::symlink_metadata(root.join(name)).is_ok();
+    let mut found: Vec<bool> = stated.iter().map(there).collect();
+    let names = files.iter().map(|f| f.to_string_lossy());
+    for name in names.chain(changed.iter().map(|c| c.as_str().into())) {
+        for i in set.matches(&Folded::new(&normalise(&name))) {
+            found[of[i]] = true;
+        }
+    }
+    let unused = stated.iter().zip(found).filter(|(_, found)| !found);
+    unused.map(|(name, _)| name.to_string()).collect()
 }
 
 /// Whether `glob` matches some path that starts with `prefix`. When that
@@ -1288,13 +1381,47 @@ pub fn parse_changed_files(list: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+const HOW: &str = "write one path per line, relative to the top of the repository, as `git diff --name-only --no-relative` does, or use --diff";
+
+/// Refuses an entry of a list of changed files that cannot be a path from
+/// the top of the repository, whatever is there.
+fn inside_repository(p: &str) -> Result<()> {
+    let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
+    if p.starts_with('/') || p.starts_with("\\\\") || drive || p.contains("://") {
+        anyhow::bail!("the list of changed files holds an absolute path or URL, {p:?}; {HOW}");
+    }
+    if p.split(['/', '\\']).any(|c| c == "..") {
+        anyhow::bail!(
+            "the list of changed files holds {p:?}, which goes up a directory (`..`); {HOW}"
+        );
+    }
+    Ok(())
+}
+
+/// Whether an entry has the marks of another format than a list of paths.
+fn looks_like_another_format(p: &str) -> bool {
+    let words = p.split_whitespace().collect::<Vec<_>>();
+    p.trim_start().starts_with(['\'', '"', '{'])
+        || p.trim_start().starts_with("[\"")
+        || matches!(p.trim(), "[" | "]" | "[]")
+        || ["diff --git ", "--- ", "+++ ", "@@ ", "- ", "* ", "deleted:", "modified:"]
+            .iter()
+            .any(|m| p.trim_start().starts_with(m))
+        // `M path`, ` M path`, `?? path`, `R100 path`.
+        || (words.len() > 1
+            && words[0].len() <= 4
+            && words[0].starts_with(['M', 'A', 'D', 'R', 'C', 'T', 'U', '?', '!'])
+            && words[0][1..]
+                .chars()
+                .all(|c| "MADRCTU?!".contains(c) || c.is_ascii_digit()))
+}
+
 /// Refuses a list of changed files that is in another form than one path per
 /// line: read as paths, its lines name no protected file. A name that does
 /// not exist is not wrong by itself (the change may delete it), but one is
 /// when a file is named within it, or it has the marks of another format,
 /// or the history of the repository does not know it.
 pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
-    const HOW: &str = "write one path per line, relative to the top of the repository, as `git diff --name-only --no-relative` does, or use --diff";
     let there = |p: &str| std::fs::symlink_metadata(root.join(p)).is_ok();
     let file = |p: &str| {
         !p.is_empty()
@@ -1323,33 +1450,12 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
     };
     let mut missing = Vec::new();
     for p in listed {
-        let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
-        if p.starts_with('/') || p.starts_with("\\\\") || drive || p.contains("://") {
-            anyhow::bail!("the list of changed files holds an absolute path or URL, {p:?}; {HOW}");
-        }
-        if p.split(['/', '\\']).any(|c| c == "..") {
-            anyhow::bail!(
-                "the list of changed files holds {p:?}, which goes up a directory (`..`); {HOW}"
-            );
-        }
+        inside_repository(p)?;
         if there(p) {
             continue;
         }
         missing.push(p.as_str());
-        let words = p.split_whitespace().collect::<Vec<_>>();
-        let marked = p.trim_start().starts_with(['\'', '"', '{'])
-            || p.trim_start().starts_with("[\"")
-            || matches!(p.trim(), "[" | "]" | "[]")
-            || ["diff --git ", "--- ", "+++ ", "@@ ", "- ", "* ", "deleted:", "modified:"]
-                .iter()
-                .any(|m| p.trim_start().starts_with(m))
-            // `M path`, ` M path`, `?? path`, `R100 path`.
-            || (words.len() > 1
-                && words[0].len() <= 4
-                && words[0].starts_with(['M', 'A', 'D', 'R', 'C', 'T', 'U', '?', '!'])
-                && words[0][1..]
-                    .chars()
-                    .all(|c| "MADRCTU?!".contains(c) || c.is_ascii_digit()));
+        let marked = looks_like_another_format(p);
         let within = std::iter::once(p.replace('\\', "/"))
             .chain(
                 p.split([',', ';', '"', '\'', '[', ']', '|'])
@@ -1399,6 +1505,56 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The changed paths that a caller of the API passes, held to what `gate
+/// --changed-files` holds a list to: each may be a line as `git diff
+/// --name-only` prints it, quotes and all, and one that names no file as the
+/// policy would is refused. As the lines they are, `"golden/\303\251.json"`
+/// and `/repo/golden/x` were under no protected path (1.0.0-rc.6 audit).
+pub fn listed_changes(root: Option<&Path>, listed: &[String]) -> Result<Vec<String>> {
+    // A name in full, as `git diff -z` gives it, may begin with a quote.
+    let there = |p: &str| {
+        root.is_some_and(|r| {
+            !Path::new(p).is_absolute() && std::fs::symlink_metadata(r.join(p)).is_ok()
+        })
+    };
+    let mut out = Vec::with_capacity(listed.len());
+    for p in listed {
+        if p.trim().is_empty() {
+            anyhow::bail!("changed_paths holds an empty path");
+        }
+        if p.contains('\0') {
+            anyhow::bail!("changed_paths holds {p:?}: pass each path on its own");
+        }
+        if there(p) {
+            out.push(p.clone());
+        } else if let Some(name) = unquote_path(p.trim().as_bytes()) {
+            out.push(String::from_utf8_lossy(&name).into_owned());
+        } else if p.contains(['\t', '\n', '\r']) {
+            anyhow::bail!(
+                "changed_paths must hold one path in each entry, as `git diff --name-only` writes it; this one holds more: {p:?}"
+            );
+        } else {
+            // As Windows spells it.
+            out.push(p.replace('\\', "/"));
+        }
+    }
+    match root {
+        Some(root) => check_changed_files(root, &out)?,
+        // Nothing to look the names up in.
+        None => {
+            for p in &out {
+                inside_repository(p)?;
+                if p.trim() != p || looks_like_another_format(p) {
+                    anyhow::bail!(
+                        "changed_paths holds {p:?}, which is not how a path is written; {HOW} (a file of that name needs repo_root)"
+                    );
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Undoes git's C-style quoting; `None` if `s` is not a quoted name.
@@ -1561,10 +1717,11 @@ pub fn render_decision(d: &Decision) -> String {
             "  evidence: {} [{}]{}",
             e.path,
             e.integrity.label(),
-            e.key_id
-                .as_deref()
-                .map(|k| format!(" key {k}"))
-                .unwrap_or_default()
+            match (e.key_id.as_deref(), e.claimed_key()) {
+                (_, Some(k)) => format!(" names key {k}, whose signature did not verify"),
+                (Some(k), None) => format!(" key {k}"),
+                (None, None) => String::new(),
+            }
         ));
     }
     for r in &d.rules {

@@ -6,12 +6,132 @@
 
 use crate::config::RequirementSpec;
 use crate::model::TestCase;
-use globset::Glob;
+use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// `pattern` with its brackets and braces read as the characters they are:
+/// `app/[id]/*.ts` also names files in a directory called `[id]`, as web
+/// frameworks and templates have them (1.0.0-rc.6 audit). `None` without any.
+pub fn literal_brackets(pattern: &str) -> Option<String> {
+    pattern.contains(['[', ']', '{', '}']).then(|| {
+        let mut out = String::with_capacity(pattern.len() + 8);
+        for c in pattern.chars() {
+            match c {
+                '[' | ']' | '{' | '}' => out.extend(['[', c, ']']),
+                c => out.push(c),
+            }
+        }
+        out
+    })
+}
+
+/// Whether a file or a test called `name` matches the glob `pattern`, read
+/// as a glob or with its brackets read literally.
+fn glob_matches(pattern: &str, name: impl Fn(&GlobMatcher) -> bool) -> bool {
+    let read = |p: &str| Glob::new(p).is_ok_and(|g| name(&g.compile_matcher()));
+    read(pattern) || literal_brackets(pattern).is_some_and(|p| read(&p))
+}
+
+static ACCENTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[^/*?\p{M}\u{1160}-\u{11FF}][\p{M}\u{1160}-\u{11FF}]+|[^\x00-\x7F]")
+        .expect("a valid pattern")
+});
+static SEPARATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{M}\u{1160}-\u{11FF}]").expect("a valid pattern"));
+
+/// A name as macOS and Windows compare it with others. Both ignore the case
+/// of letters, and macOS also whether an accent is part of its letter (`é`)
+/// or a character of its own after it.
+pub struct Folded {
+    lower: String,
+    /// The name with every accented or non-ASCII letter alike, and whether
+    /// an accent in it stands alone. Which letter such a pair makes is not
+    /// worked out: two names that differ in no more count as the same.
+    alike: String,
+    separate: bool,
+}
+
+impl Folded {
+    pub fn new(name: &str) -> Self {
+        let lower = name.to_lowercase();
+        if lower.is_ascii() {
+            return Self {
+                alike: lower.clone(),
+                lower,
+                separate: false,
+            };
+        }
+        Self {
+            alike: ACCENTED.replace_all(&lower, "\u{FFFD}").into_owned(),
+            separate: SEPARATE.is_match(&lower),
+            lower,
+        }
+    }
+
+    /// The forms to compare with `other`: as they are, and where one of them
+    /// has a separate accent, with accented letters alike.
+    fn compare(&self, other: &Self, how: impl Fn(&str, &str) -> bool) -> bool {
+        how(&self.lower, &other.lower)
+            || ((self.separate || other.separate) && how(&self.alike, &other.alike))
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.compare(other, |a, b| a == b)
+    }
+
+    pub fn starts_with(&self, prefix: &Self) -> bool {
+        self.compare(prefix, |a, b| a.starts_with(b))
+    }
+
+    /// Whether this is `dir` or lies below it.
+    pub fn within(&self, dir: &Self) -> bool {
+        self.compare(dir, |a, b| {
+            a.strip_prefix(b)
+                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        })
+    }
+}
+
+/// Path patterns that match a name however a file system would spell it.
+pub struct FoldedSet {
+    lower: GlobSet,
+    alike: GlobSet,
+    separate: Vec<bool>,
+}
+
+impl FoldedSet {
+    pub fn new(patterns: &[String]) -> Result<Self, globset::Error> {
+        let folded: Vec<Folded> = patterns.iter().map(|p| Folded::new(p)).collect();
+        let set = |form: fn(&Folded) -> &String| {
+            let mut set = GlobSetBuilder::new();
+            for p in &folded {
+                set.add(GlobBuilder::new(form(p)).case_insensitive(true).build()?);
+            }
+            set.build()
+        };
+        Ok(Self {
+            lower: set(|f| &f.lower)?,
+            alike: set(|f| &f.alike)?,
+            separate: folded.iter().map(|f| f.separate).collect(),
+        })
+    }
+
+    /// The positions of the patterns that match `name`.
+    pub fn matches(&self, name: &Folded) -> Vec<usize> {
+        let mut out = self.lower.matches(&name.lower);
+        if name.separate || self.separate.contains(&true) {
+            let more = self.alike.matches(&name.alike);
+            out.extend(more.iter().filter(|i| name.separate || self.separate[**i]));
+        }
+        out
+    }
+}
 
 /// True when `file_path` is covered by the requirement file `pattern`.
 ///
 /// Supports globs (`src/**/*.rs`), directory prefixes (`src/auth/` or
-/// `src/auth`), and exact paths. Absolute paths (as written by some coverage
+/// `src/auth`), and exact paths. Brackets in a glob are also read literally. Absolute paths (as written by some coverage
 /// tools) match on a path-segment suffix, never on an arbitrary substring.
 pub fn path_matches(file_path: &str, pattern: &str) -> bool {
     let file = file_path.replace('\\', "/");
@@ -22,8 +142,7 @@ pub fn path_matches(file_path: &str, pattern: &str) -> bool {
         return false;
     }
     if pat.contains('*') || pat.contains('?') {
-        return Glob::new(pat).ok().is_some_and(|g| {
-            let m = g.compile_matcher();
+        return glob_matches(pat, |m| {
             m.is_match(file) || (file.starts_with('/') && suffixes(file).any(|s| m.is_match(s)))
         });
     }
@@ -62,10 +181,7 @@ pub fn test_matches(tc: &TestCase, spec: &RequirementSpec) -> bool {
         if tagged(pat) || tc.name == *pat || is_qualified_name(tc, pat) {
             true
         } else if pat.contains('*') || pat.contains('?') {
-            Glob::new(pat).ok().is_some_and(|g| {
-                let m = g.compile_matcher();
-                m.is_match(&tc.name) || m.is_match(&tc.file)
-            })
+            glob_matches(pat, |m| m.is_match(&tc.name) || m.is_match(&tc.file))
         } else if pat.contains('/') || pat.contains('.') {
             path_matches(&tc.file, pat)
         } else {
@@ -106,6 +222,10 @@ mod tests {
             ("/home/ci/repo/xsrc/auth.rs", "src/auth.rs", false),
             ("src\\win\\a.rs", "src/win/", true),
             ("src/auth.rs", "", false),
+            ("app/[id]/page.tsx", "app/[id]/*", true),
+            ("app/i/page.tsx", "app/[id]/*", true),
+            ("app/x/page.tsx", "app/[id]/*", false),
+            ("app/[user-id]/page.tsx", "app/[user-id]/**", true),
         ];
         for (file, pat, want) in cases {
             assert_eq!(path_matches(file, pat), want, "{file} vs {pat}");

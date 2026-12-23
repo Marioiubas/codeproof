@@ -216,9 +216,13 @@ pub struct Policy {
 ///   directory as well as a file: `golden`, `golden/` also match
 ///   `golden/**`, while `golden` still matches a file of that name;
 /// - a pattern that is empty after stripping (`/`, `./`) protects
-///   everything.
+///   everything;
+/// - a `\\` before a glob metacharacter may also have been meant to escape it,
+///   and a space at either end may be part of the name: both readings are
+///   kept (1.0.0-rc.6 audit). So is, when a path is matched, the one of
+///   brackets as characters ([`protect_readings`]).
 ///
-/// Invalid globs are an error.
+/// Invalid globs are an error, unless they are names with brackets in them.
 fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |p: String| {
@@ -226,11 +230,23 @@ fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
             out.push(p);
         }
     };
+    let mut readings: Vec<String> = Vec::new();
     for raw in paths {
-        // A backslash is a path separator here (Windows spelling), not a
-        // glob escape; `.` and empty segments are dropped; `..` cannot name
-        // anything inside the project and is refused (1.0.0-rc.1 review).
-        let slashed = raw.trim().replace('\\', "/");
+        let trimmed = raw.trim();
+        readings.push(trimmed.to_string());
+        if !trimmed.is_empty() && trimmed != raw {
+            readings.push(raw.clone());
+        }
+        let escaped = unescape(trimmed);
+        if escaped != trimmed {
+            readings.push(escaped);
+        }
+    }
+    for raw in &readings {
+        // A backslash is a path separator here (Windows spelling); `.` and
+        // empty segments are dropped; `..` cannot name anything inside the
+        // project and is refused (1.0.0-rc.1 review).
+        let slashed = raw.replace('\\', "/");
         let dir_like = slashed.ends_with('/') || slashed.ends_with("/.");
         let mut segs: Vec<&str> = Vec::new();
         for seg in slashed.split('/') {
@@ -259,7 +275,57 @@ fn normalise_protect_paths(paths: &[String]) -> Result<Vec<String>> {
         }
     }
     for p in &out {
-        Glob::new(p).with_context(|| format!("invalid [protect] path pattern `{p}`"))?;
+        protect_readings(p)?;
+    }
+    Ok(out)
+}
+
+/// `path` with each metacharacter that has a `\\` before it in brackets,
+/// which is how the glob syntax here escapes one.
+fn unescape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.next_if(|n| c == '\\' && matches!(n, '[' | ']' | '{' | '}' | '*' | '?')) {
+            Some(n) => out.extend(['[', n, ']']),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// The globs that a pattern of `[protect].paths` stands for: itself, and
+/// with brackets or braces in it, also the path that is spelled that way and
+/// what lies under it. `app/api/[id]/route.ts` is the name of a file, and as
+/// a glob it matches everything but that file (1.0.0-rc.6 audit).
+///
+/// A pattern that is no valid glob is an error, unless its brackets come in
+/// pairs: `app/[user-id]/page.tsx` is a name, `app/[id` a mistake.
+pub fn protect_readings(pattern: &str) -> Result<Vec<String>> {
+    let paired = |open: char, close: char| {
+        let mut depth = 0i64;
+        for c in pattern.chars() {
+            depth += i64::from(c == open) - i64::from(c == close);
+            if depth < 0 {
+                return false;
+            }
+        }
+        depth == 0
+    };
+    let mut out = Vec::new();
+    let literal = crate::matcher::literal_brackets(pattern);
+    match Glob::new(pattern) {
+        Ok(_) => out.push(pattern.to_string()),
+        Err(_) if literal.is_some() && paired('[', ']') && paired('{', '}') => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("invalid [protect] path pattern `{pattern}`"));
+        }
+    }
+    if let Some(literal) = literal {
+        if !pattern.contains(['*', '?']) {
+            out.push(format!("{literal}/**"));
+        }
+        out.push(literal);
     }
     Ok(out)
 }

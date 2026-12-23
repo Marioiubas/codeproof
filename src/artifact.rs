@@ -495,6 +495,16 @@ pub fn compute_public_key_id(pem_bytes: &[u8]) -> String {
     full[..16].to_string()
 }
 
+/// The id of the Ed25519 public key that `key` (one PEM block, or DER)
+/// spells; `None` when it is none. [`compute_public_key_id`] has an id for
+/// any bytes, one that no signature carries.
+pub(crate) fn ed25519_key_id(key: &[u8]) -> Option<String> {
+    let usual = is_usual_ed25519_pem(&String::from_utf8_lossy(key))
+        || openssl_pipe(&["pkey", "-pubin", "-pubout"], key)
+            .is_ok_and(|out| is_usual_ed25519_pem(&String::from_utf8_lossy(&out)));
+    usual.then(|| compute_public_key_id(key))
+}
+
 /// Whether `text` is one Ed25519 `PUBLIC KEY` block exactly as OpenSSL
 /// writes it, give or take the line ends: the fixed DER header, 32 bytes of
 /// key, and no stray bits in the last base64 character.

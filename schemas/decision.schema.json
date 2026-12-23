@@ -87,6 +87,13 @@
             "null"
           ]
         },
+        "key_verified": {
+          "description": "Whether the signature verified as one of `key_id`. When it did not,\nthe report only claims that key (decision schema 1.2.0; older records\nsay `signed` in `integrity` when it did).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "note": {
           "type": [
             "string",
@@ -95,6 +102,10 @@
         },
         "path": {
           "type": "string"
+        },
+        "uncommitted": {
+          "description": "The report was made on a work tree with changes that are in no commit\nand bear on its result (decision schema 1.2.0).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -210,6 +221,13 @@
         },
         "approver_key_id": {
           "description": "Key id of the verified approval signature (absent in decisions made\nbefore v0.13, and when no approval was needed).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changed_paths_base": {
+          "description": "The commit that `<base>` named then (schema 1.2.0; absent for a\nlist and in older records).",
           "type": [
             "string",
             "null"
@@ -457,6 +475,6 @@
   ],
   "title": "Decision",
   "type": "object",
-  "x-codeproof-version": "1.1.0",
+  "x-codeproof-version": "1.2.0",
   "x-codeproof-version-field": "schema_version"
 }

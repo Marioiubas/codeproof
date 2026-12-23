@@ -423,6 +423,7 @@ codeproof infra flag --color
 codeproof infra flag --otel-file
 codeproof infra manifests argument <MANIFEST>
 codeproof infra manifests command
+codeproof infra manifests flag --allow-open-icmp
 codeproof infra manifests flag --allow-open-port
 codeproof infra manifests flag --color
 codeproof infra manifests flag --commit

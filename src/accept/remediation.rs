@@ -14,6 +14,7 @@
 //!   organisation and team layers (name, digest, serial, signing key), so
 //!   the bar was not lowered to let the fix through;
 //! - it covers the same subjects;
+//! - it measured the change against the same base, so that it saw all of it;
 //! - it accepts;
 //! - neither its gate signature nor any protected-path approval in it was
 //!   made with a key belonging to the proposer.
@@ -23,11 +24,12 @@
 //! check is inconclusive.
 
 use crate::accept::evidence::{
-    AcceptanceReport, Check, CheckVerdict, EvidenceKind, SourceRef, Subject, SubjectKind,
+    AcceptanceReport, Check, CheckVerdict, EvidenceKind, Integrity, SourceRef, Subject, SubjectKind,
 };
 use crate::accept::gate::{Decision, Outcome};
+use crate::accept::keys::{public_key_id, public_key_ids};
 use crate::accept::policy::RuleOutcome;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -42,9 +44,61 @@ pub struct RemediationInput<'a> {
     pub proposer_keys: &'a [std::path::PathBuf],
 }
 
-fn key_id(path: &Path) -> Result<String> {
-    let pem = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    Ok(crate::artifact::compute_public_key_id(&pem))
+/// The commit a base names in every run: not one that is counted from the
+/// commit it is run at, as `HEAD~1` is.
+fn is_fixed_name(base: &str) -> bool {
+    let first = base.split(['~', '^', '@', ':']).next().unwrap_or_default();
+    !first.is_empty() && !["HEAD", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD"].contains(&first)
+}
+
+/// Compares what the change was measured against in both decisions: `Err`
+/// with why the fresh one may have seen less of it, or `Ok` with a note.
+///
+/// `gate --diff HEAD` finds no change at all in what is committed, so that
+/// a protected change nobody approved was in no fresh decision
+/// (1.0.0-rc.6 audit).
+fn same_base(o: &Decision, f: &Decision) -> Result<Option<String>, String> {
+    let of = |d: &Decision| {
+        let from = d.protection.changed_paths_from.clone();
+        let name = from.and_then(|f| f.strip_prefix("diff:").map(|b| b.trim().to_string()));
+        name.map(|n| (n, d.protection.changed_paths_base.clone()))
+    };
+    // Lists are judged by where they come from, not here.
+    let (Some((was, was_at)), Some((is, is_at))) = (of(o), of(f)) else {
+        return Ok(None);
+    };
+    let at = |c: &Option<String>| c.clone().unwrap_or_else(|| "not recorded".into());
+    let both = format!("`{was}` ({}) and `{is}` ({})", at(&was_at), at(&is_at));
+    if was_at.is_some() && was_at == is_at {
+        return Ok(None);
+    }
+    let gated = f.subjects.iter().filter_map(|s| s.version.as_deref());
+    if let Some(base) = &is_at
+        && gated.into_iter().any(|v| v.eq_ignore_ascii_case(base))
+    {
+        return Err(format!(
+            "the fresh decision compared the change with `{is}`, which is the commit it judged, so it saw nothing that is committed: run the gate with --diff {}",
+            was_at.as_deref().unwrap_or(&was)
+        ));
+    }
+    let recorded = was_at.is_some() && is_at.is_some();
+    if was == is && (is_fixed_name(&is) || !recorded) {
+        // A branch such as `origin/main` goes on in the meantime. Decisions
+        // from before 1.0.0-rc.7 have the name only.
+        return Ok(if recorded {
+            Some(format!("the base of the change has moved: {both}"))
+        } else if !is_fixed_name(&is) {
+            Some(format!(
+                "both decisions compared the change with `{is}`, but not both record which commit that was: gate again with this version"
+            ))
+        } else {
+            None
+        });
+    }
+    Err(format!(
+        "the decisions compared the change with different bases, {both}, so the fresh one may not have seen all of it: run the gate with --diff {}",
+        was_at.as_deref().unwrap_or(&was)
+    ))
 }
 
 /// The checks an unmet rule of `o` judged that the same rule of `f` judged
@@ -234,9 +288,12 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     let proposer: BTreeSet<String> = input
         .proposer_keys
         .iter()
-        .map(|p| key_id(p))
-        .collect::<Result<_>>()?;
-    let gate_id = key_id(input.gate_key)?;
+        .map(|p| public_key_ids(p))
+        .collect::<Result<Vec<_>>>()?
+        .concat()
+        .into_iter()
+        .collect();
+    let gate_id = public_key_id(input.gate_key)?;
     let mut checks = Vec::new();
 
     let o_ok = o.verify(Some(input.gate_key))?;
@@ -413,6 +470,11 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
             );
         }
     }
+    let mut note = None;
+    match same_base(o, f) {
+        Ok(n) => note = n,
+        Err(why) => unchecked.push(why),
+    }
     c = if !weaker.is_empty() {
         c.verdict(CheckVerdict::Fail)
     } else if !unchecked.is_empty() {
@@ -420,7 +482,7 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     } else {
         c.verdict(CheckVerdict::Pass)
     };
-    for r in weaker.into_iter().chain(unchecked) {
+    for r in weaker.into_iter().chain(unchecked).chain(note) {
         c = c.reason(r);
     }
     checks.push(c);
@@ -555,6 +617,15 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     };
     for r in bad.into_iter().chain(unknown) {
         c = c.reason(r);
+    }
+    // Whose key vouches for evidence is for the policy and whoever runs the
+    // gate to say: a note, not a verdict.
+    for e in &f.evidence {
+        if e.integrity == Integrity::Signed
+            && let Some(k) = e.key_id.as_ref().filter(|k| proposer.contains(*k))
+        {
+            c = c.reason(format!("note: {} is signed with proposer key {k}", e.path));
+        }
     }
     checks.push(c);
 
