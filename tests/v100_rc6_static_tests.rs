@@ -178,7 +178,7 @@ fn a_failure_left_in_a_result_nobody_reads_is_no_check() {
 // @req(CP-74)
 #[test]
 fn common_rust_libraries_assert() {
-    cases("rust_libraries", 30);
+    cases("rust_libraries", 38);
 }
 
 // The same for Go: golden files, snapshots, httpexpect, quicktest, …
