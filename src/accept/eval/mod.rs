@@ -9,6 +9,7 @@ pub mod adversarial;
 pub mod agent;
 pub mod dataset;
 pub mod judge;
+mod literal;
 pub mod model;
 mod numbers;
 pub mod otel;

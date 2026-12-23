@@ -9,7 +9,9 @@
 //!   [`super::otel_read`] knows where each instrumentation keeps them. The
 //!   same call on a model's span and on a tool's is one call when the tool,
 //!   the arguments and the id agree; an id alone does not make two calls
-//!   one, since some servers number every answer from zero.
+//!   one, since some servers number every answer from zero. Numbers agree
+//!   by value (`5` and `5.0`). Google ADK's span over tool calls that ran
+//!   side by side is no call, if theirs are there.
 //! - **Arguments** that are not recorded, or are in a form that is not
 //!   understood, are never written as `{}`: the call gets `args_unread`
 //!   with the reason, which makes contracts about them inconclusive.
@@ -38,7 +40,7 @@
 use super::otel_read::{self as read, Call, Event, Read, Span, text_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Whether `text` looks like OTLP/JSON rather than trace JSONL.
 pub fn is_otlp(text: &str) -> bool {
@@ -210,21 +212,58 @@ fn collect(
 struct Tree<'a> {
     group: &'a [Span],
     parent: HashMap<&'a str, &'a str>,
+    /// When a walk from the roots comes to a span and when it leaves it:
+    /// what is under it lies between. None for spans in a cycle.
+    visit: HashMap<&'a str, (usize, usize)>,
 }
 
 impl<'a> Tree<'a> {
     fn new(group: &'a [Span]) -> Self {
-        let parent = group
+        let parent: HashMap<&str, &str> = group
             .iter()
             .map(|s| (s.span_id.as_str(), s.parent.as_str()))
             .collect();
-        Self { group, parent }
+        let mut under: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut walk = Vec::new();
+        for (id, up) in &parent {
+            if parent.contains_key(up) {
+                under.entry(up).or_default().push(id);
+            } else {
+                walk.push((*id, false));
+            }
+        }
+        let mut visit = HashMap::new();
+        let mut at = 0;
+        while let Some((id, leaves)) = walk.pop() {
+            at += 1;
+            if leaves {
+                visit
+                    .entry(id)
+                    .and_modify(|v: &mut (usize, usize)| v.1 = at);
+                continue;
+            }
+            visit.insert(id, (at, at));
+            walk.push((id, true));
+            let inner = under.get(id).into_iter().flatten();
+            walk.extend(inner.map(|id| (*id, false)));
+        }
+        Self {
+            group,
+            parent,
+            visit,
+        }
     }
 
     fn within(&self, inner: usize, outer: usize) -> bool {
-        let mut at = self.group[inner].parent.as_str();
+        let (mut at, outer) = (
+            self.group[inner].parent.as_str(),
+            self.group[outer].span_id.as_str(),
+        );
+        if let (Some(i), Some(o)) = (self.visit.get(at), self.visit.get(outer)) {
+            return o.0 <= i.0 && i.1 <= o.1;
+        }
         for _ in 0..self.group.len() {
-            if at == self.group[outer].span_id {
+            if at == outer {
                 return true;
             }
             match self.parent.get(at) {
@@ -279,9 +318,9 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
         };
         // A client's span and the server's under it are one call.
         let again = spans.iter_mut().find(|(j, d)| {
-            tree.within(i, *j)
-                && d.name == c.name
+            d.name == c.name
                 && (d.id == c.id || d.id.is_empty() || c.id.is_empty())
+                && tree.within(i, *j)
                 && match (&d.unread, &c.unread) {
                     (None, None) => d.args_alike(&c),
                     _ => sp.attrs.contains_key("mcp.method.name"),
@@ -310,10 +349,9 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
             .map(|(_, c)| c)
             .chain(said.iter().flat_map(|s| &s.calls)),
     );
-    let same_id = |a: &Call, b: &Call| !a.id.is_empty() && a.id == b.id && !reused.contains(&a.id);
-    let ids_differ = |a: &Call, b: &Call| {
-        !a.id.is_empty() && !b.id.is_empty() && a.id != b.id && !reused.contains(&a.id)
-    };
+    // Whether the id of a call says which one it is.
+    let sure = |a: &Call| !a.id.is_empty() && !reused.contains(&a.id);
+    let ids_differ = |a: &Call, b: &Call| !b.id.is_empty() && a.id != b.id && sure(a);
 
     let mut asked: Vec<Asked> = Vec::new();
     for (i, s) in said.iter().enumerate() {
@@ -332,13 +370,16 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
             }
             // An agent's span repeats what the model's span under it said.
             // Two requests to a model never repeat each other.
+            let c_sure = sure(c);
             let again = asked.iter_mut().find(|a| {
-                c.may_be(&a.call)
-                    && !ids_differ(c, &a.call)
+                let d = &a.call;
+                c.name == d.name
+                    && (!c_sure || d.id.is_empty() || c.id == d.id)
                     && a.by
                         .iter()
                         .all(|&j| j != i && (!(model[i] && model[j]) || tree.nested(i, j)))
-                    && (same_id(c, &a.call) || a.by.iter().any(|&j| tree.nested(i, j)))
+                    && ((c_sure && c.id == d.id) || a.by.iter().any(|&j| tree.nested(i, j)))
+                    && c.may_be(d)
             });
             match again {
                 Some(a) => {
@@ -356,15 +397,33 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
     // Which span carries out what was asked for: by id, then by what is
     // called with what.
     let mut taken = vec![false; spans.len()];
-    type Fits<'a> = &'a dyn Fn(&Call, &Call) -> bool;
-    let fits: [Fits; 3] = [
-        &|c, d| same_id(c, d) && c.within(d),
-        &|c, d| c.name == d.name && c.unread.is_none() && d.unread.is_none() && c.args_alike(d),
-        &|c, d| c.within(d),
-    ];
-    for fit in fits {
+    let mut ways: [HashMap<String, VecDeque<usize>>; 3] = Default::default();
+    for (n, (_, c)) in spans.iter().enumerate() {
+        let of = [Some(c.id.clone()), c.key(), Some(c.name.clone())];
+        for (way, key) in ways.iter_mut().zip(of) {
+            if let Some(key) = key {
+                way.entry(key).or_default().push_back(n);
+            }
+        }
+    }
+    for (by, way) in ways.iter_mut().enumerate() {
         for a in asked.iter_mut().filter(|a| a.done.is_none()) {
-            let span = (0..spans.len()).find(|&n| !taken[n] && fit(&a.call, &spans[n].1));
+            let c = &a.call;
+            let key = match by {
+                0 => sure(c).then(|| c.id.clone()),
+                1 => c.key(),
+                _ => Some(c.name.clone()),
+            };
+            let Some(all) = key.and_then(|k| way.get_mut(&k)) else {
+                continue;
+            };
+            while all.front().is_some_and(|&n| taken[n]) {
+                all.pop_front();
+            }
+            let span = all
+                .iter()
+                .copied()
+                .find(|&n| !taken[n] && (by == 1 || c.within(&spans[n].1)));
             if let Some(n) = span {
                 taken[n] = true;
                 a.done = Some(n);
@@ -402,6 +461,19 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
                 ))
             })
         })
+        .or_else(|| {
+            said.iter().enumerate().find_map(|(i, s)| {
+                let key = s.handed_on.as_ref()?;
+                let explained = (0..group.len()).any(|j| model[j] && tree.within(j, i));
+                (!explained).then(|| {
+                    format!(
+                        "span {:?} holds tool calls as text in `{key}`, and no request to a model under it",
+                        group[i].name
+                    )
+                })
+            })
+        })
+        .or_else(|| unseen_merged(group, said, &spans))
         .or_else(|| group.iter().find_map(|sp| unknown_call(sp, &known)))
         .or_else(|| {
             unexplained_stop(&tree, said, &spans, &asked, &model).then(|| {
@@ -411,17 +483,33 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
         });
 
     let mut out: Vec<(usize, Call)> = spans;
-    out.extend(
-        asked
-            .into_iter()
-            .filter(|a| a.done.is_none())
-            .map(|a| (a.by[0], a.call)),
-    );
+    out.extend(asked.into_iter().filter(|a| a.done.is_none()).map(|a| {
+        // The request that asked for it says when, better than an
+        // agent around it.
+        let request = a.by.iter().copied().filter(|&j| model[j]).max();
+        (request.unwrap_or(a.by[0]), a.call)
+    }));
     out.sort_by_key(|(i, _)| *i);
     Calls {
         calls: out.into_iter().map(|(_, c)| c).collect(),
         incomplete,
     }
+}
+
+/// Why the calls that Google ADK sums up in a span are not all known: it
+/// makes one for two or more, beside theirs and under the request for them.
+fn unseen_merged(group: &[Span], said: &[Read], spans: &[(usize, Call)]) -> Option<String> {
+    let merged = group.iter().find(|sp| {
+        read::is_merged(sp) && {
+            let made = spans.iter().filter(|(i, _)| group[*i].parent == sp.parent);
+            let asked = group.iter().position(|s| s.span_id == sp.parent);
+            made.count() < 2 && asked.is_none_or(|i| said[i].calls.len() < 2)
+        }
+    })?;
+    Some(format!(
+        "span {:?} sums up tool calls that have no span of their own",
+        merged.name
+    ))
 }
 
 /// Whether a request to a model ended in a tool call that nothing records.
@@ -441,8 +529,13 @@ fn unexplained_stop(
     });
     // Calls that no request to a model accounts for.
     let by_model = |a: &Asked| a.by.iter().any(|&j| model[j]);
+    let accounted: HashSet<usize> = asked
+        .iter()
+        .filter(|a| by_model(a))
+        .filter_map(|a| a.done)
+        .collect();
     let mut free: Vec<usize> = (0..spans.len())
-        .filter(|&n| !asked.iter().any(|a| a.done == Some(n) && by_model(a)))
+        .filter(|n| !accounted.contains(n))
         .map(|n| spans[n].0)
         .collect();
     let mut others = asked
@@ -464,7 +557,7 @@ fn unexplained_stop(
 
 /// Why a span that is not read as a tool call may be one after all.
 fn unknown_call(sp: &Span, known: &HashSet<&str>) -> Option<String> {
-    if read::tool_call(sp, false).is_some() {
+    if read::tool_call(sp, false).is_some() || read::is_merged(sp) {
         return None;
     }
     // Pydantic AI puts the calls of one answer under a span that lists them.
@@ -581,10 +674,19 @@ pub fn convert(text: &str) -> Result<Converted> {
         ..Default::default()
     };
     let mut loose = 0usize;
+    let mut places: HashMap<(String, String), usize> = HashMap::new();
+    if !logs.is_empty() {
+        for (trace_id, group) in &by_trace {
+            for (i, s) in group.iter().enumerate() {
+                let place = (trace_id.clone(), s.span_id.clone());
+                places.entry(place).or_insert(i);
+            }
+        }
+    }
     for (trace_id, span_id, event) in logs {
         let of = by_trace.get_mut(&trace_id).and_then(|group| {
-            let at = group.iter().position(|s| s.span_id == span_id);
-            group.get_mut(at.unwrap_or(0))
+            let at = places.get(&(trace_id, span_id));
+            group.get_mut(at.copied().unwrap_or(0))
         });
         match of {
             Some(sp) => sp.events.push(event),
@@ -637,9 +739,9 @@ pub fn convert(text: &str) -> Result<Converted> {
             calls: tool_calls,
             incomplete,
         } = all_calls(&group, &said);
-        let others: Vec<&Span> = group
+        let other: Vec<bool> = group
             .iter()
-            .filter(|s| !marks_tools(s) && read::tool_call(s, false).is_none())
+            .map(|s| !marks_tools(s) && read::tool_call(s, false).is_none())
             .collect();
         // What the steps of the program hand on is the model's text only
         // where no request to a model says what it wrote.
@@ -697,10 +799,11 @@ pub fn convert(text: &str) -> Result<Converted> {
         if !texts.is_empty() {
             run.insert("otel_messages".into(), json!(texts));
         }
-        let kept: Vec<Value> = others
+        let kept: Vec<Value> = group
             .iter()
-            .filter(|s| !std::ptr::eq(**s, root))
-            .map(|s| {
+            .zip(&other)
+            .filter(|(s, other)| **other && !std::ptr::eq(*s, root))
+            .map(|(s, _)| {
                 let mut kept = json!({"name": s.name, "attributes": s.attrs});
                 let events = read::event_texts(s);
                 if !events.is_empty() {
@@ -718,8 +821,9 @@ pub fn convert(text: &str) -> Result<Converted> {
         let unread: Vec<Value> = group
             .iter()
             .zip(&mut said)
-            .filter(|(s, _)| std::ptr::eq(*s, root) || !others.iter().any(|o| std::ptr::eq(*o, *s)))
-            .filter_map(|(s, r)| {
+            .zip(&other)
+            .filter(|((s, _), other)| std::ptr::eq(*s, root) || !**other)
+            .filter_map(|((s, r), _)| {
                 if std::ptr::eq(s, root) {
                     // The output of the run, read as such.
                     r.returned.remove("output.value");
