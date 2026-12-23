@@ -53,6 +53,13 @@ impl Dir {
         (code, serde_json::from_str(&text).unwrap())
     }
 
+    /// Imports `log` as the output of a verifier.
+    fn formal(&self, tool: &str, log: &str) -> Value {
+        self.write("log.txt", log);
+        let args = ["import", "formal", "--tool", tool, "log.txt", "--name", "M"];
+        self.report(&args).1
+    }
+
     /// Holds a file of traces against `contracts`.
     fn agent(&self, contracts: &str, traces: &str) -> Value {
         let head = "[agent]\nname = \"a\"\nmin_trials = 1\n";
@@ -1368,5 +1375,269 @@ fn what_is_not_judged_in_a_plan_is_named() {
     ] {
         let (got, r) = planned(&d, rtype, &after, &json!({}));
         assert_eq!(got, want, "{after}: {r}");
+    }
+}
+
+// ----------------------------------------------------------- formal logs
+
+/// TLC 1.8.0 on a small model, with `-continue`: it goes on after a
+/// violation, says at the end that none was found, and exits 0.
+fn tlc_log(error: &str) -> String {
+    let error = if error.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Error: {error}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\nx = 0\n\n"
+        )
+    };
+    format!(
+        "TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)\nStarting... (2026-12-23 04:35:03)\n{error}\
+         Model checking completed. No error has been found.\n  calculated (optimistic):  val = 0.0\n\
+         6 states generated, 6 distinct states found, 0 states left on queue.\n\
+         The depth of the complete state graph search is 6.\nFinished in 00s at (2026-12-23 04:35:04)\n"
+    )
+}
+
+/// The same as `-tool` writes it: each message between markers with its
+/// code and severity, and without `Error:`.
+fn tlc_tool_log(code: &str, message: &str) -> String {
+    let mut out = String::new();
+    let last = "6 states generated, 6 distinct states found, 0 states left on queue.";
+    for (code, text) in [
+        ("2262:0", "TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)"),
+        (code, message),
+        ("2217:4", "1: <Initial predicate>\nx = 0\n"),
+        (
+            "2193:0",
+            "Model checking completed. No error has been found.",
+        ),
+        ("2199:0", last),
+    ] {
+        let n = code.split(':').next().unwrap();
+        out.push_str(&format!(
+            "@!@!@STARTMSG {code} @!@!@\n{text}\n@!@!@ENDMSG {n} @!@!@\n"
+        ));
+    }
+    out
+}
+
+/// A violated invariant was looked for at the start of a line, so a log
+/// with a time, a name or a colour before it was "proven"; so was every log
+/// of `-tool -continue`.
+// @req(CP-74)
+#[test]
+fn a_violation_in_a_tlc_log_counts_wherever_it_stands() {
+    let d = Dir::new();
+    let before: [(&str, &str); 9] = [
+        ("as printed", ""),
+        ("GitHub", "2026-12-23T04:31:07.1234567Z "),
+        (
+            "gh run view --log",
+            "verify\tRun TLC\t2026-12-23T04:31:07.1234567Z ",
+        ),
+        ("compose", "tlc-1  | "),
+        ("a clock", "[04:31:07] "),
+        ("a colour", "\u{1b}[31m"),
+        ("journald", "Dec 23 04:31:07 ci tlc[212]: "),
+        ("a hyperlink", "\u{1b}]8;;https://x.invalid\u{1b}\\"),
+        ("Windows", "\r"),
+    ];
+    let logs = [
+        (tlc_log(""), "pass"),
+        (tlc_log("Invariant Inv is violated."), "fail"),
+        (tlc_log("Action property Step is violated."), "fail"),
+        (tlc_log("Temporal property Live was violated."), "fail"),
+        (tlc_log("Deadlock reached."), "fail"),
+        (tlc_log("Something else went wrong."), "inconclusive"),
+        (
+            tlc_tool_log("2190:0", "Finished computing initial states."),
+            "pass",
+        ),
+        (tlc_tool_log("2110:1", "Invariant Inv is violated."), "fail"),
+        (tlc_tool_log("2114:1", "Deadlock reached."), "fail"),
+        (
+            tlc_tool_log("2132:1", "The first argument of Assert was not met"),
+            "inconclusive",
+        ),
+        (
+            tlc_tool_log("1000:2", "TLC did something it should not"),
+            "inconclusive",
+        ),
+        (
+            tlc_tool_log(
+                "2501:3",
+                "The EXCEPT was applied to a field that is not there.",
+            ),
+            "inconclusive",
+        ),
+        (
+            tlc_tool_log(
+                "2401:3",
+                "Please run the Java VM with a throughput optimized garbage collector.",
+            ),
+            "pass",
+        ),
+    ];
+    for (case, prefix) in before {
+        for (log, want) in &logs {
+            let mut text = String::new();
+            for l in log.lines() {
+                text.push_str(&if prefix == "\r" {
+                    format!("{l}\r\n")
+                } else {
+                    format!("{prefix}{l}\n")
+                });
+            }
+            let r = d.formal("tlc", &text);
+            assert_eq!(&verdict(&r, "formal.tlc.M"), want, "{case}: {text}{r}");
+        }
+    }
+}
+
+/// Dafny's `--json-diagnostics` writes no `Warning:`, so an assumption or a
+/// contradiction in such a log was not seen and the program "proven".
+// @req(CP-74)
+#[test]
+fn json_diagnostics_of_dafny_are_read_as_the_text_is() {
+    let d = Dir::new();
+    let json = |severity: u8, message: &str| {
+        let place = json!({"filename": "a.dfy", "range": {"start": {"pos": 38, "line": 4, "character": 2}}});
+        let related = json!([{"message": "Related location: here"}]);
+        json!({"location": place, "severity": severity, "message": message, "source": "Verifier", "relatedInformation": related}).to_string()
+    };
+    let assumed = "assume statement has no {:axiom} annotation";
+    let vacuous = "proved using contradictory assumptions: assertion always holds.";
+    let clean = "\nDafny program verifier finished with 2 verified, 0 errors\n";
+    let failed = "\nDafny program verifier finished with 0 verified, 1 error\n";
+    let cut = json(2, assumed)[..150].to_string();
+    for (case, line, end, want) in [
+        ("nothing", String::new(), clean, "pass"),
+        (
+            "an assumption, as text",
+            format!("a.dfy(4,2): Warning: {assumed}"),
+            clean,
+            "inconclusive",
+        ),
+        ("an assumption", json(2, assumed), clean, "inconclusive"),
+        ("a contradiction", json(2, vacuous), clean, "inconclusive"),
+        (
+            "a warning of a kind not known",
+            json(2, "something new"),
+            clean,
+            "inconclusive",
+        ),
+        (
+            "a harmless one",
+            json(2, "Shadowed local-variable name: x"),
+            clean,
+            "pass",
+        ),
+        (
+            "a hint",
+            json(4, "auto-accumulator tail recursive"),
+            clean,
+            "pass",
+        ),
+        (
+            "after a time",
+            format!("2026-12-23T04:31:07.1Z {}", json(2, assumed)),
+            clean,
+            "inconclusive",
+        ),
+        (
+            "wrapped",
+            format!("{{\"type\":\"diagnostic\",\"value\":{}}}", json(2, assumed)),
+            clean,
+            "inconclusive",
+        ),
+        ("cut off", cut, clean, "inconclusive"),
+        (
+            "coloured",
+            format!("a.dfy(4,2): \u{1b}[33mWarning\u{1b}[0m: {assumed}"),
+            clean,
+            "inconclusive",
+        ),
+        (
+            "an error",
+            json(1, "Error: a postcondition could not be proved"),
+            failed,
+            "fail",
+        ),
+        (
+            "an error the summary does not count",
+            json(1, "Error: x"),
+            clean,
+            "inconclusive",
+        ),
+    ] {
+        let r = d.formal("dafny", &format!("{line}\n{end}"));
+        assert_eq!(verdict(&r, "formal.dafny.M"), want, "{case}: {r}");
+    }
+    let r = d.formal(
+        "dafny",
+        &format!(
+            "{}\n{failed}",
+            json(1, "Error: a postcondition could not be proved")
+        ),
+    );
+    assert!(
+        r.to_string().contains("a.dfy(4,2): Error: a postcondition"),
+        "{r}"
+    );
+}
+
+/// A bracket in a quoted symbol opened an expression that never closed, and
+/// the answers after it were not seen.
+// @req(CP-74)
+#[test]
+fn no_answer_of_a_solver_is_hidden_behind_an_expression() {
+    let d = Dir::new();
+    for (case, log, want) in [
+        ("plain", "unsat\n(|a b|)\nsat\n", vec!["pass", "fail"]),
+        (
+            "a bracket in a symbol",
+            "unsat\n(|a( b|)\nsat\n",
+            vec!["pass", "fail"],
+        ),
+        (
+            "a closing one",
+            "unsat\n(|a) b|\n c)\nsat\n",
+            vec!["pass", "fail"],
+        ),
+        (
+            "in a string",
+            "unsat\n((x \"(\"))\nsat\n",
+            vec!["pass", "fail"],
+        ),
+        (
+            "a model over lines",
+            "sat\n(\n  (define-fun x () Int\n    5)\n)\nunsat\n",
+            vec!["fail", "pass"],
+        ),
+        (
+            "an expression that never ends",
+            "unsat\n((a\nsat\n",
+            vec!["inconclusive"],
+        ),
+        ("the end of the log", "unsat\n((a\n", vec!["inconclusive"]),
+        (
+            "an answer after a time",
+            "unsat\n[04:31:07] sat\n",
+            vec!["inconclusive"],
+        ),
+        (
+            "a remark",
+            "checking the lock, expecting unsat\nunsat\n",
+            vec!["pass"],
+        ),
+    ] {
+        let r = d.formal("smt", log);
+        let got: Vec<&str> = r["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["verdict"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, want, "{case}: {r}");
     }
 }

@@ -32,6 +32,7 @@ use crate::accept::evidence::{
     sha256_hex,
 };
 use anyhow::{Context, Result, bail};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -85,6 +86,23 @@ fn formal(id: String, title: String, scope: &str) -> Check {
 fn proven(c: Check) -> Check {
     c.verdict(CheckVerdict::Pass)
         .attr("claim", "proven within scope")
+}
+
+/// A log as it was printed: without colours, and with a line for each time
+/// the cursor went back to the start of one.
+fn plain(raw: &[u8]) -> String {
+    static STYLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][A-Z0-9])",
+        )
+        .expect("a valid pattern")
+    });
+    let text = String::from_utf8_lossy(raw);
+    let text = STYLE.replace_all(&text, "");
+    if text.contains('\r') {
+        return text.replace("\r\n", "\n").replace('\r', "\n");
+    }
+    text.into_owned()
 }
 
 fn first_number(s: &str) -> Option<f64> {
@@ -195,8 +213,9 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
         }
         let results: Vec<&str> = body
             .iter()
-            .filter_map(|l| l.trim().strip_prefix("VERIFICATION:- "))
-            .map(str::trim)
+            .filter(|l| !l.trim().starts_with("- Description:"))
+            // Wherever it stands: a CI log puts a time before it.
+            .filter_map(|l| Some(l.split_once("VERIFICATION:- ")?.1.trim()))
             .collect();
         // Two results in one section: the worse one counts.
         let result = results
@@ -475,6 +494,65 @@ fn prusti(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     Ok(checks)
 }
 
+/// A log of `--json-diagnostics` with its messages the way Dafny prints them
+/// otherwise: `a.dfy(4,2): Warning: …`.
+fn dafny_text(log: &str) -> String {
+    fn diagnostic(v: &Value) -> Option<&Value> {
+        match v {
+            Value::Object(m) if m.contains_key("severity") && m.contains_key("message") => Some(v),
+            Value::Object(m) => m.values().find_map(diagnostic),
+            Value::Array(a) => a.iter().find_map(diagnostic),
+            _ => None,
+        }
+    }
+    let mut out = String::with_capacity(log.len());
+    for l in log.lines() {
+        let json = l
+            .find('{')
+            .filter(|at| {
+                let known = ["\"severity\"", "{\"location\""];
+                known.iter().any(|k| l.contains(k)) || (*at == 0 && l.starts_with("{\""))
+            })
+            .map(|at| &l[at..]);
+        let Some(json) = json else {
+            out.push_str(l);
+            out.push('\n');
+            continue;
+        };
+        // One that was cut off is still a message.
+        let whole = serde_json::from_str::<Value>(json).unwrap_or(Value::Null);
+        if whole.is_object() && diagnostic(&whole).is_none() {
+            out.push_str(l);
+            out.push('\n');
+            continue;
+        }
+        let (level, message) = match diagnostic(&whole) {
+            Some(d) => (
+                match d["severity"].as_u64() {
+                    Some(1) => "Error",
+                    Some(3 | 4) => "Info",
+                    _ => "Warning",
+                },
+                d["message"].as_str().unwrap_or("").replace('\n', " "),
+            ),
+            None => ("Warning", format!("not understood: {json}")),
+        };
+        let place = |k: &str| whole.pointer(&format!("/location/{k}"));
+        let file = place("filename").and_then(Value::as_str).unwrap_or("?");
+        let at = |k: &str| {
+            let n = place(&format!("range/start/{k}")).and_then(Value::as_u64);
+            n.unwrap_or(0)
+        };
+        let message = message.trim_start_matches("Error: ");
+        out.push_str(&format!(
+            "{file}({},{}): {level}: {message}\n",
+            at("line"),
+            at("character")
+        ));
+    }
+    out
+}
+
 /// A Dafny warning that takes nothing away from a proof: style, and hints
 /// for the solver. Any other one (a lemma without a body, `{:verify false}`,
 /// `{:only}`, an unverified library, and what later versions add) says that
@@ -584,8 +662,8 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
         .lines()
         .filter_map(|l| {
             let (_, w) = l
-                .split_once("Warning: ")
-                .or_else(|| l.split_once("warning: "))?;
+                .split_once("Warning:")
+                .or_else(|| l.split_once("warning:"))?;
             (!harmless_dafny_warning(w)).then_some(l.trim())
         })
         .collect();
@@ -704,30 +782,48 @@ fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     Ok(vec![c])
 }
 
-/// The warnings in a TLC log: `Warning: …`, or a message of severity 3
-/// between the markers that `-tool` writes.
-fn tlc_warnings(text: &str) -> impl Iterator<Item = &str> {
-    // What a terminal or a CI log puts before a line: colours, and the time.
-    static BEFORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"^(?:\s|\x1b\[[0-9;?]*[A-Za-z]|\[?\d{4}-\d\d-\d\d[T ][\d:.,]+(?:Z|[+-]\d\d:?\d\d)?\]?|\[?\d\d:\d\d:\d\d[\d.,]*\]?)+",
-        )
-        .expect("a valid pattern")
-    });
-    let mut marked = false;
-    text.lines().map(str::trim).filter_map(move |l| {
-        let l = BEFORE.find(l).map_or(l, |m| &l[m.end()..]);
-        if let Some(head) = l.strip_prefix("@!@!@STARTMSG ") {
-            marked = head
-                .split_whitespace()
-                .next()
-                .is_some_and(|h| h.ends_with(":3"));
-            return None;
+/// The errors and the warnings in a TLC log: `Error: …` and `Warning: …`,
+/// or the messages of those severities between the markers that `-tool`
+/// writes. Wherever they stand in a line: CI, compose and others put a
+/// time or a name before it.
+fn tlc_messages(text: &str) -> (Vec<&str>, Vec<&str>) {
+    const START: &str = "@!@!@STARTMSG ";
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+    let mut severity = None;
+    for l in text.lines().map(str::trim) {
+        if let Some((_, head)) = l.split_once(START) {
+            let code = head.split_whitespace().next().unwrap_or_default();
+            // 2 is a bug of TLC itself, 4 a state.
+            severity = match code.rsplit(':').next() {
+                Some("0" | "4") => None,
+                s => s,
+            };
+            continue;
         }
-        let warning = l.strip_prefix("Warning:").or(marked.then_some(l))?;
-        marked = false;
-        Some(warning.trim())
-    })
+        let severity = severity.take();
+        if let Some(at) = l.find("Error:") {
+            errors.push(&l[at..]);
+        } else if let Some((_, w)) = l.split_once("Warning:") {
+            warnings.push(w.trim());
+        } else if severity == Some("3") {
+            warnings.push(l);
+        } else if severity.is_some() || tlc_violation(l) {
+            errors.push(l);
+        }
+    }
+    (errors, warnings)
+}
+
+/// Whether a message says that something the model promises does not hold.
+fn tlc_violation(l: &str) -> bool {
+    [
+        "is violated",
+        "was violated",
+        "were violated",
+        "Deadlock reached",
+    ]
+    .iter()
+    .any(|s| l.contains(s))
 }
 
 /// A TLC warning about speed, or a symmetry set too small to matter. Others
@@ -783,11 +879,7 @@ fn tlc_run(text: &str) -> TlcRun {
     }
     measures.extend(distinct_states.map(|n| ("distinct_states", n)));
     measures.extend(generated.map(|n| ("states_generated", n)));
-    let errors: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with("Error:"))
-        .collect();
+    let (errors, warnings) = tlc_messages(text);
     let violations: Vec<String> = errors
         .iter()
         .filter(|l| {
@@ -800,7 +892,7 @@ fn tlc_run(text: &str) -> TlcRun {
         .map(|l| (*l).to_string())
         .collect();
     let completed = text.contains("Model checking completed. No error has been found.");
-    let doubtful = tlc_warnings(text).find(|w| !harmless_tlc_warning(w));
+    let doubtful = warnings.into_iter().find(|w| !harmless_tlc_warning(w));
     let inconclusive = |why: &str| (CheckVerdict::Inconclusive, vec![why.to_string()]);
     let (verdict, reasons) = if !violations.is_empty() {
         (CheckVerdict::Fail, violations)
@@ -832,19 +924,58 @@ fn tlc_run(text: &str) -> TlcRun {
     }
 }
 
+/// Where in an s-expression a reader of solver output is. A bracket in a
+/// quoted symbol (`|a(b|`) or a string opens nothing.
+#[derive(Default)]
+struct Inside {
+    depth: usize,
+    quote: Option<char>,
+}
+
+impl Inside {
+    fn open(&self) -> bool {
+        self.depth > 0 || self.quote.is_some()
+    }
+
+    fn read(&mut self, line: &str) {
+        for c in line.chars() {
+            match (self.quote, c) {
+                (Some(q), _) if c == q => self.quote = None,
+                (Some(_), _) => {}
+                (None, '|' | '"') => self.quote = Some(c),
+                (None, '(') => self.depth += 1,
+                (None, ')') => self.depth = self.depth.saturating_sub(1),
+                (None, ';') => return,
+                (None, _) => {}
+            }
+        }
+    }
+}
+
 fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     const SCOPE: &str = "unsat of the negated property: holds for the SMT encoding as written";
     let mut checks = Vec::new();
     let mut label: Option<String> = None;
     let mut n = 0usize;
-    let mut depth = 0i64;
+    let mut inside = Inside::default();
+    // An answer in a place where none is read.
+    let mut stray: Option<&str> = None;
     for raw in text.lines() {
         let l = raw.trim();
         if l.is_empty() {
             continue;
         }
+        let last = l.split_whitespace().next_back();
+        if (inside.open() && ["sat", "unsat", "unknown"].contains(&l))
+            || (l.contains(' ')
+                && !l.starts_with('(')
+                && !inside.open()
+                && matches!(last, Some("sat" | "unknown")))
+        {
+            stray = stray.or(Some(l));
+        }
         // Skip models and other s-expressions, which can span lines.
-        if depth > 0 || l.starts_with('(') {
+        if inside.open() || l.starts_with('(') {
             if l.starts_with("(error") {
                 n += 1;
                 checks.push(
@@ -861,8 +992,7 @@ fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
                     .reason(format!("solver error: {l}")),
                 );
             }
-            depth += l.matches('(').count() as i64 - l.matches(')').count() as i64;
-            depth = depth.max(0);
+            inside.read(l);
             continue;
         }
         let verdict = match l {
@@ -915,6 +1045,14 @@ fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
             .iter()
             .any(|fine| l.to_lowercase().contains(fine))
     });
+    if let Some(l) = stray {
+        withdraw(
+            &mut checks,
+            &format!("the output holds an answer that could not be read as one: {l}"),
+        );
+    } else if inside.open() {
+        withdraw(&mut checks, "the output ends inside an expression");
+    }
     if let Some(l) = refused {
         withdraw(&mut checks, &format!("the solver refused a command: {l}"));
     }
@@ -1000,7 +1138,10 @@ fn version_line(tool: Tool, text: &str) -> Option<String> {
 pub fn import(output: &Path, opts: &FormalOptions) -> Result<AcceptanceReport> {
     let raw =
         std::fs::read(output).with_context(|| format!("Failed to read {}", output.display()))?;
-    let text = String::from_utf8_lossy(&raw);
+    let mut text = plain(&raw);
+    if opts.tool == Tool::Dafny {
+        text = dafny_text(&text);
+    }
     let stem = output
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
