@@ -971,13 +971,32 @@ Severity is the verifier's rating. The two policy-typo findings (acceptance/poli
 - **Not every form of a test that cannot fail is found.** The record lists the known ones that are still credited.
 - **Verification report format 0.8.2.** Results that could belong to several tests are inconclusive, and the report says so in optional fields. Older reports are read as before; an older CodeProof refuses a newer report, by version.
 - **Behaviour that is stricter than in rc.4** is listed under "Changed" in the changelog. The one most likely to need action: a `coverage_command` that only converts the report of the test run must now write its own.
-- **Follow-up audit of rc.5, soak and external review:** not started.
+- **Follow-up audit of rc.5:** done; it did not meet criterion 1 either (rc.6). Soak and external review: not started.
+
+### v1.0.0-rc.6: Fifth audit closure
+
+**Theme.** Close the follow-up audit of rc.5 that 1.0 criterion 1 asks for.
+
+**Deliverables**
+- An audit over the same four areas, run against rc.5, with the severities of the audits before and an independent verifier per area.
+- Every confirmed high fixed with a regression test; every medium fixed or documented.
+
+**Acceptance criteria.** Requirement CP-74 and [AUDIT_1.0_RC5.md](AUDIT_1.0_RC5.md): no confirmed high is left open.
+
+**Status: shipped.** Deviations:
+- **rc.5 did not meet criterion 1.** 66 findings were confirmed: 17 high, 27 medium and 22 low. 64 are fixed; O9 (what a link out of the repository points to is not in the digest) is by design, and E12 (examples that pin 0.39.0) waits for 1.0.
+- **The number of highs has not come down:** 7, 11, 19, 17, 17. Most of the findings are older than rc.5. Another audit should be expected to find more, and criterion 1 as it is written may not be met by repeating audits of this kind alone.
+- **A statement about rc.5 was wrong.** Its notes said that a test counts only by a result of its own. In several common cases it counted passes against the tests with that name. The changelog corrects this.
+- **The reviews of the fixes** confirmed 69 more defects (13 high, 36 medium, 20 low), all fixed with regression tests. No reviewer has looked at these corrections.
+- **Formats:** verification report 0.8.3 and acceptance report 1.1.0, with optional fields only. Older reports are read as before; an older CodeProof refuses a newer one, by version.
+- **Behaviour that is stricter than in rc.5** is listed under "Changed" in the changelog. The ones most likely to need action: results that do not name the file are inconclusive when two files have a test of the same title, and a `@req` tag must touch its test.
+- **Follow-up audit of rc.6, soak and external review:** not started.
 
 ### 1.0 criterion → version
 
 | 1.0 criterion | Work in |
 |---|---|
-| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19) and rc.5 (17); open until a follow-up audit finds no high |
+| 1. Audit closure | every version's debug pass; audits closed in 1.0.0-rc.1 (7 high), rc.2 (11), rc.4 (19), rc.5 (17) and rc.6 (17); open until a follow-up audit finds no high |
 | 2. Stable contracts | 0.35 (schemas, deprecation, API surface); frozen in rc.1 |
 | 3. Accuracy, honestly reported | 0.36 (every rule measured), 0.37 (parity, external held-out corpus) |
 | 4. Scale | 0.28/0.29 (met for cold and warm scans); 0.37 (warm index reuse); 0.38 (deterministic output on three platforms) |

@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.0.0-rc.6] - 2026-12-23
+
+Fifth audit closure. The follow-up audit of rc.5, over the same four areas and with every finding re-checked by an independent verifier, confirmed 66 findings, 17 of them high. **rc.5 did not meet the first 1.0 criterion.** All 17 are fixed with regression tests; the others are fixed or documented ([docs/AUDIT_1.0_RC5.md](docs/AUDIT_1.0_RC5.md)). Before release, six reviewers attacked the fixes and confirmed 69 more defects, 13 of them high; all are fixed, but nobody has reviewed those corrections. rc.6 needs an audit of its own. The soak and the external review have not started.
+
+**A correction.** The notes on rc.5 said "a test counts only by a result of its own". That was not so: in several common cases rc.5 counted the passes of a name against the tests that have it, and credited one that never ran. If you rely on rc.5 for tests that share a name, use rc.6.
+
+### Changed
+These are stricter than rc.5 and can change a verdict:
+- **A result counts for the test that it names, never by counting.** When several tests have one name and the output does not say which of them ran, none is credited, even if there are as many passes as tests: one can have run twice. **Upgrade note:** TAP does not name files, so two node test files with the same titles are inconclusive now; so are Jest reports with titles alone. Name the file in the results (JUnit XML with `file` or `classname`), or give the tests different names.
+- **A test whose subtests were all skipped is not credited**, unless it asserts something itself.
+- **A result of a class that no file declares** (`com.acme.StoreTest`, made by a generator or a plugin) is no longer credited to a class of that simple name.
+- **A run in which no test ran is inconclusive** for every common runner, when the runner says so: before, only for Cargo, Go and pytest. All tests skipped counts as none.
+- **`verify --affected`: a changed file that no member owns reaches every member**, also one elsewhere in the repository, except documentation. Before, the workspace passed with nothing run.
+- **Rules beside `[workspace]` are an error:** `test_command`, `[thresholds]`, `[[requirements]]` and others in the root file applied to nothing. Move them into the members.
+- **V8 coverage of a file that a loader rewrote** (tsx, `--experimental-transform-types`) is mapped back through its source map. Without a usable map it is an error. Lines that were wrongly executed before are missed now.
+- **Brokered mode skips HTTP and SQLite contracts**, as isolated mode does. They ran on the host, past the broker.
+- **The API refuses unknown parameters** of `scan`, `verify` and `evidence`.
+- **CI templates:** with several merge bases, the Buildkite plugin and the Action compare with the base itself.
+- **A `@req` tag belongs to the test that its comment touches.** A blank line or commented-out code between them ends it, in every language, as it did in Python. **Upgrade note:** a tag that stands apart from its test binds to nothing now; `scan` and `verify` name each such tag.
+- **A test helper is judged by the assertions that can be reached in it**, not by its name: `assertPaid()` with its check commented out asserts nothing.
+- **Assertions whose failure nobody sees earn nothing:** a supertest request that is not awaited, callbacks of `Mono`, `CompletableFuture` and Rx streams that nobody waits for, Rust join handles whose result is dropped. JUnit and pytest methods that their runner does not collect are reported as skipped (CP002).
+- **Trust files that a change touches are read from the base** (`--approver-key`, `--evidence-key`, `--keyring`, `--revoked`, `--log-checkpoint`, `--log`, …). One that the change adds is an error. Keep them outside the repository.
+- **Strict gates refuse a report made with uncommitted changes** to tracked or source files, unless it is about the very tree that is judged, and leave configuration evidence without a commit unresolved: `infra manifests`, `import opa` and `import kyverno` take `--commit`.
+- **Traces:** a tool call or arguments that cannot be read make the contracts they affect inconclusive. A Terraform rule whose access, direction or source is known only after apply is judged at its worst. An OPA list of what is right (`allow`, `compliant_*`) is inconclusive, also when it is empty.
+
+### Added
+- `scan --diff HEAD` works before the first commit: everything is new.
+- Requirement CP-74 and its tests: `tests/v100_rc6_{execution,acceptance,outputs,static}_tests.rs`, with the recorded output of real runners in `tests/data/rc6_outputs`.
+- `--commit` for `infra manifests`, `import opa` and `import kyverno`. `unbound_tags` in the output of `scan`. `manifest.uncommitted` in verification reports (schema 0.8.3) and `scanned` in acceptance reports (schema 1.1.0). `doctor` names requirement ids that no tag can hold.
+
+### Fixed (follow-up audit)
+- **High, execution:** V8 coverage under tsx (E1); runs without tests (E2); `--affected` and shared files (E3).
+- **High, outputs:** passes counted against namesakes (O1), also across two reports (O4, new in rc.5); subtests all skipped (O2); a class of the same name in another package (O3); a test CodeProof does not know (O5).
+- **High, acceptance:** tool calls and arguments lost from traces (A1); TLC violations behind a prefix or colour (A2); firewall rules known only after apply (A3); short questions not compared for contamination (A4, new in rc.5); keys and logs in the repository that the change itself replaces (A5).
+- **High, static:** supertest requests never sent (S1); JVM callbacks nobody waits for (S2); a requirement taken over by the next test (T1); helpers without a reachable assertion (T3).
+- Medium and low: assertion APIs of chai, Testing Library, Cypress, Selenide, Kluent, testify's function types, wiremock, mockito, goldie and others are known, and Python names are resolved by import; valid tests with a `thrown` flag, named Go subtests and tables filled in another file are no longer refused; Dafny's JSON diagnostics, `--max-age-days`, `--slice-by`, large numbers, repeated trials and `monitor` with repeated ids are read correctly.
+- Two coverage runs in one directory no longer mix, and a killed one loses no report. HTTP contracts end with the answer, not with the time limit. Credentials in test names are redacted.
+
+Test suite growth: being counted.
+
 ## [1.0.0-rc.5] - 2026-12-22
 
 Fourth audit closure. The follow-up audit of rc.4, over the same four areas and with every finding re-checked by an independent verifier, confirmed 63 findings, 17 of them high. **rc.4 did not meet the first 1.0 criterion.** All 17 are fixed with regression tests, as are 43 of the 46 others; the last three are documented limitations ([docs/AUDIT_1.0_RC4.md](docs/AUDIT_1.0_RC4.md)). Four reviewers then attacked the fixes and found some 50 more defects, about a third of them only on the release branch; those are closed or documented too. rc.5 needs an audit of its own. The soak and the external review have not started.
