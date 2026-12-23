@@ -203,6 +203,77 @@ fn a_method_does_not_make_its_namesake_a_coroutine() {
     item("coroutines", 6);
 }
 
+/// A helper that throws an `AssertionError` when its fixture cannot be read, or
+/// in a `default:`, counted as a check, and so did `list.add` when a stub of
+/// the package has an `add` that throws.
+// @req(CP-74)
+#[test]
+fn a_throw_is_a_check_only_when_what_was_given_decides_it() {
+    item("review_throws", 60);
+}
+
+/// A chain assigned to a variable declared before was taken for waited for, as
+/// was every pipeline in a file whose comments name an error hook.
+// @req(CP-74)
+#[test]
+fn a_promise_given_to_a_variable_or_told_of_in_a_comment_is_lost_as_well() {
+    item("review_lost", 30);
+}
+
+/// `orderApprovals.verify(…)` counted as ApprovalTests', and `raises` as
+/// pytest's after it was given another value.
+// @req(CP-74)
+#[test]
+fn a_library_is_known_by_its_import_and_not_by_a_name_like_its_own() {
+    item("review_names", 25);
+}
+
+/// Angular's `waitForAsync` and `fakeAsync` and an AngularJS `$digest()` wait
+/// for the promises of a test; such tests were refused.
+// @req(CP-74)
+#[test]
+fn what_an_angular_zone_or_a_digest_waits_for_is_waited_for() {
+    item("review_zones", 15);
+}
+
+/// `assert r.ok, (r.status_code, r.text)` was refused, and so was the second
+/// operand of a project's own `assert(actual, expected)`.
+// @req(CP-74)
+#[test]
+fn a_message_that_is_worked_out_is_a_message() {
+    item("review_messages", 25);
+}
+
+/// An abstract or extended inner class was said never to run.
+// @req(CP-74)
+#[test]
+fn the_tests_of_an_inner_base_class_run_in_what_extends_it() {
+    item("review_inner", 8);
+}
+
+/// `called_once` of requests-mock is a property that says what it says.
+// @req(CP-74)
+#[test]
+fn called_once_is_refused_on_a_mock_only() {
+    item("review_mocks", 14);
+}
+
+/// A `subscribe` of the project's own class, which calls back at once, was
+/// refused.
+// @req(CP-74)
+#[test]
+fn a_subscribe_of_an_unknown_type_may_call_back_at_once() {
+    item("review_subscribe", 7);
+}
+
+/// A base class imported under another name was said never to run, and one
+/// whose `__init__` keeps pytest from collecting a class passed.
+// @req(CP-74)
+#[test]
+fn a_pytest_base_class_is_followed_through_its_import() {
+    item("review_classes", 15);
+}
+
 /// Such a test does not count for the requirement it is mapped to, whatever
 /// the runner says of it; the one that waits, or that runs, does.
 // @req(CP-74)
@@ -337,5 +408,96 @@ fn the_new_rules_are_linear_in_the_size_of_a_file() {
             large < small * 9 + Duration::from_secs(1),
             "{file}: {small:?}, then {large:?}"
         );
+    }
+}
+
+/// A chain of thousands of links was read again from each of them.
+// @req(CP-74)
+#[test]
+fn a_long_chain_is_read_once() {
+    let time = |name: &str, text: String| {
+        let repo = Repo::new();
+        repo.write(name, &text);
+        let start = Instant::now();
+        repo.json(&["scan", ".", "--format", "json", "--no-cache"]);
+        start.elapsed()
+    };
+    let supertest = |n: usize| {
+        let links = "\n    .expect(200)".repeat(n);
+        format!(
+            "const request = require(\"supertest\");\ntest(\"a\", async () => {{\n  await request(app).get(\"/\"){links};\n}});\n"
+        )
+    };
+    let settings = |n: usize| {
+        let links = "\n    .set(\"a\", \"b\")".repeat(n);
+        format!(
+            "const request = require(\"supertest\");\ntest(\"a\", () => {{\n  request(app).get(\"/\"){links}.expect(200);\n}});\n"
+        )
+    };
+    let promises = |n: usize| {
+        let links = "\n    .then((v) => v + 1)".repeat(n);
+        format!(
+            "test(\"a\", () => {{\n  load(){links}.then((v) => {{ expect(v).toBe(1); }});\n}});\n"
+        )
+    };
+    let java = |start: &str, link: &str, end: &str, n: usize| {
+        let links = link.repeat(n);
+        format!(
+            "import java.util.concurrent.CompletableFuture;\nimport reactor.core.publisher.Mono;\nimport org.junit.jupiter.api.Test;\nclass ATest {{ @Test void a() {{\n    {start}{links}{end};\n}} }}\n"
+        )
+    };
+    let mono = |n: usize| {
+        java(
+            "Mono.just(1)",
+            "\n      .map(v -> v + 1)",
+            ".doOnNext(v -> assertEquals(1, v))",
+            n,
+        )
+    };
+    let future = |n: usize| {
+        java(
+            "load()",
+            "\n      .thenApply(v -> v + 1)",
+            ".thenAccept(v -> assertEquals(1, v))",
+            n,
+        )
+    };
+    let guards = |n: usize| {
+        let cases = "if (KIND) { throw new AssertionError(); } else ".repeat(n);
+        format!(
+            "import org.junit.jupiter.api.Test;\nclass BTest {{ static void paid(int got) {{\n    {cases} {{ }}\n}}\n@Test void a() {{ paid(1); }} }}\n"
+        )
+    };
+    let classes = |n: usize| {
+        let body: String = (0..n)
+            .map(|i| {
+                format!(
+                    "class Test{}(Test{i}):\n    def test_a(self):\n        assert f()\n\n\n",
+                    i + 1
+                )
+            })
+            .collect();
+        format!(
+            "from shop import f\n\n\nclass Test0:\n    def __init__(self):\n        pass\n\n\n{body}"
+        )
+    };
+    type Text<'a> = &'a dyn Fn(usize) -> String;
+    let all: [(&str, Text<'_>, usize); 7] = [
+        ("a.test.js", &supertest, 1000),
+        ("b.test.js", &settings, 1000),
+        ("c.test.js", &promises, 1000),
+        ("ATest.java", &mono, 700),
+        ("CTest.java", &future, 700),
+        ("BTest.java", &guards, 300),
+        ("tests/test_a.py", &classes, 200),
+    ];
+    for (file, text, n) in all {
+        let (small, large) = (time(file, text(n)), time(file, text(4 * n)));
+        // Four times the size: 4 when linear, 16 when quadratic.
+        assert!(
+            large < small * 9 + Duration::from_secs(1),
+            "{file}: {small:?}, then {large:?}"
+        );
+        eprintln!("{file}: {small:?}, then {large:?}");
     }
 }
