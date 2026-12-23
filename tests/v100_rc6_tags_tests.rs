@@ -224,7 +224,10 @@ impl Lang {
             .iter()
             .filter(|t| t.requirement_ids.iter().any(|i| i == "PAY-2"))
             .map(|t| {
-                let n = t.name.trim_start_matches("test_").trim_start_matches("Test");
+                let n = t
+                    .name
+                    .trim_start_matches("test_")
+                    .trim_start_matches("Test");
                 let n = n.strip_prefix(['t', 'T']).unwrap_or(n);
                 n.chars().next().unwrap()
             })
@@ -242,9 +245,12 @@ impl Lang {
     }
 }
 
+/// A name, the tests expected to hold the tag, and how a language writes it.
+type Case<'a> = (&'a str, &'a str, &'a dyn Fn(&Lang) -> Option<String>);
+
 /// Each case: a name, whom the tag is about, and what stands between the two
 /// tests of the file, `None` where the language has no such form.
-fn check(cases: &[(&str, &str, &dyn Fn(&Lang) -> Option<String>)]) {
+fn check(cases: &[Case<'_>]) {
     let mut wrong = Vec::new();
     for l in LANGS {
         for (name, about, middle) in cases {
@@ -358,7 +364,9 @@ fn a_tag_that_speaks_of_something_else_binds_to_nothing() {
         ("see, in brackets", "", &|l| {
             Some(l.c("Zero is a charge (see @req(PAY-2))."))
         }),
-        ("unlike", "", &|l| Some(l.c("Unlike @req(PAY-2), never negative."))),
+        ("unlike", "", &|l| {
+            Some(l.c("Unlike @req(PAY-2), never negative."))
+        }),
         ("does not cover", "", &|l| {
             Some(l.c("Does not cover @req(PAY-2), see issue 12."))
         }),
@@ -371,7 +379,9 @@ fn a_tag_that_speaks_of_something_else_binds_to_nothing() {
         ("tested elsewhere", "", &|l| {
             Some(l.c("@req(PAY-2) is tested in refund_test."))
         }),
-        ("no test", "", &|l| Some(l.c("There is no test for @req(PAY-2)"))),
+        ("no test", "", &|l| {
+            Some(l.c("There is no test for @req(PAY-2)"))
+        }),
         // Controls: prose that says what the code does.
         ("says what is refused", "Z", &|l| {
             Some(l.c("Never refunds more than was paid. @req(PAY-2)"))
@@ -388,7 +398,9 @@ fn a_tag_that_speaks_of_something_else_binds_to_nothing() {
         ("a to-do above", "Z", &|l| {
             Some(l.c("TODO: tidy this up") + &l.c(TAG))
         }),
-        ("an issue number", "Z", &|l| Some(l.c("#12 refunds @req(PAY-2)"))),
+        ("an issue number", "Z", &|l| {
+            Some(l.c("#12 refunds @req(PAY-2)"))
+        }),
         ("covers", "Z", &|l| Some(l.c("Covers req: PAY-2."))),
     ]);
 }
@@ -420,7 +432,10 @@ fn a_tag_that_touches_a_test_is_about_it() {
         }),
         ("block doc", "R", &|l| {
             (!l.hash()).then(|| {
-                format!("/**\n * Refund.\n *\n * @req(PAY-2)\n */\n{}\n", l.t("Refund"))
+                format!(
+                    "/**\n * Refund.\n *\n * @req(PAY-2)\n */\n{}\n",
+                    l.t("Refund")
+                )
             })
         }),
         ("block doc on one line", "R", &|l| {
@@ -464,9 +479,7 @@ fn a_tag_that_touches_a_test_is_about_it() {
             let at = l.body() + 1;
             let row = l.t("Refund");
             let statement = row.lines().nth(l.body()).unwrap().to_string() + "\n";
-            (l.name != "go").then(|| {
-                l.with_row("Refund", at, &(l.c(TAG) + &statement)) + "\n"
-            })
+            (l.name != "go").then(|| l.with_row("Refund", at, &(l.c(TAG) + &statement)) + "\n")
         }),
         ("behind a statement of the body", "R", &|l| {
             let row = l.t("Refund");
@@ -474,7 +487,6 @@ fn a_tag_that_touches_a_test_is_about_it() {
             let row = row.replacen(statement, &format!("{statement} {}", l.c(TAG).trim()), 1);
             Some(row + "\n")
         }),
-        ("above the group", "RZ", &|_| None),
     ]);
 }
 
@@ -513,7 +525,10 @@ fn a_tag_in_a_body_is_about_the_statement_it_touches() {
     // No comment at all: nothing is bound, and nothing to say about it.
     for (lang, statement) in [
         ("go", "\t_ = \"req: PAY-2 pending\"\n"),
-        ("go", "\tt.Run(\"refund req: PAY-2\", func(t *testing.T) { _ = Pay(5) })\n"),
+        (
+            "go",
+            "\tt.Run(\"refund req: PAY-2\", func(t *testing.T) { _ = Pay(5) })\n",
+        ),
         ("js", "  const s = 'req: PAY-2';\n"),
         ("python", "    s = \"req: PAY-2\"\n"),
         ("ruby", "    s = \"@req(PAY-2)\"\n"),
@@ -535,35 +550,145 @@ fn a_tag_in_a_body_is_about_the_statement_it_touches() {
 #[test]
 fn groups_titles_and_docstrings_carry_tags() {
     let cases: &[(&str, &str, &str, &str)] = &[
-        ("js", "a.test.js", "RZ", "// @req(PAY-2)\ndescribe('refund', () => {\n  it('Refund', () => { expect(f(1)).toBe(1); });\n\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n"),
-        ("js", "a.test.js", "RZ", "describe('refund', () => { // @req(PAY-2)\n  it('Refund', () => { expect(f(1)).toBe(1); });\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n"),
-        ("js", "a.test.js", "", "// @req(PAY-2)\n// describe('refund', () => {\n//   it('Refund', () => { expect(f(1)).toBe(1); });\n// });\ndescribe('zero', () => {\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n"),
-        ("js", "a.test.js", "", "// @req(PAY-2)\n\ndescribe('zero', () => {\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n"),
-        ("js", "a.test.js", "R", "it('Refund @req(PAY-2)', () => { expect(f(1)).toBe(1); });\nit('Zero', () => { expect(f(0)).toBe(0); });\n"),
-        ("js", "a.test.js", "R", "it('Refund', () => { expect(f(1)).toBe(1); }); // @req(PAY-2)\nit('Zero', () => { expect(f(0)).toBe(0); });\n"),
-        ("js", "a.test.js", "Z", "/* @req(PAY-2) */ it('Zero', () => { expect(f(0)).toBe(0); });\n"),
-        ("js", "a.test.js", "R", "it('Refund', refund);\nfunction refund() {\n  // @req(PAY-2)\n  expect(f(1)).toBe(1);\n}\n"),
-        ("py", "test_a.py", "RZ", "# @req(PAY-2)\n@pytest.mark.slow\nclass TestRefund:\n    def test_Refund(self):\n        assert f(1) == 1\n\n    def test_Zero(self):\n        assert f(0) == 0\n"),
-        ("py", "test_a.py", "", "# @req(PAY-2)\n# class TestRefund:\n#     def test_Refund(self):\n#         assert f(1) == 1\nclass TestZero:\n    def test_Zero(self):\n        assert f(0) == 0\n"),
-        ("py", "test_a.py", "R", "def test_Refund():\n    \"\"\"Refunds. @req(PAY-2)\"\"\"\n    assert f(1) == 1\n\ndef test_Zero():\n    assert f(0) == 0\n"),
-        ("py", "test_a.py", "", "def test_Refund():\n    \"\"\"Refunds. Does not cover @req(PAY-2)\"\"\"\n    assert f(1) == 1\n"),
-        ("py", "test_a.py", "R", "def test_Refund():\n    assert f(1) == 1  # @req(PAY-2)\ndef test_Zero():\n    assert f(0) == 0\n"),
-        ("java", "src/test/java/ATest.java", "RZ", "/** @req(PAY-2) */\n@Tag(\"slow\")\nclass ATest {\n  @Test void Refund() { assertEquals(1, f(1)); }\n  @Test void Zero() { assertEquals(0, f(0)); }\n}\n"),
-        ("rs", "tests/a.rs", "RZ", "// @req(PAY-2)\nproptest! {\n    #[test]\n    fn Refund(n in 0..9) { prop_assert_eq!(f(n), n); }\n    #[test]\n    fn Zero(n in 0..1) { prop_assert_eq!(f(n), n); }\n}\n"),
-        ("rs", "src/a.rs", "RZ", "// @req(PAY-2)\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn Refund() { assert_eq!(f(1), 1); }\n    #[test]\n    fn Zero() { assert_eq!(f(0), 0); }\n}\n"),
-        ("rs", "tests/a.rs", "R", "// @req(PAY-2)\n#[test]\n\nfn Refund() { assert_eq!(f(1), 1); }\n"),
-        ("go", "a_test.go", "R", "package a\n\nfunc TestRefund(t *testing.T) {\n\t// @req(PAY-2)\n\tt.Run(\"refund\", func(t *testing.T) {\n\t\tif f(1) != 1 {\n\t\t\tt.Fatal(\"bad\")\n\t\t}\n\t})\n}\n"),
-        ("go", "a_test.go", "", "package a\n\nfunc TestZero(t *testing.T) {\n\tif f(0) != 0 {\n\t\tt.Fatal(\"bad\")\n\t}\n\t// @req(PAY-2)\n\n\tt.Run(\"zero\", func(t *testing.T) {})\n}\n"),
-        ("go", "a_test.go", "", "package a\r\n\r\n// @req(PAY-2)\r\n\r\nfunc TestZero(t *testing.T) {\r\n\tif f(0) != 0 {\r\n\t\tt.Fatal(\"bad\")\r\n\t}\r\n}\r\n"),
-        ("rb", "spec/a_spec.rb", "RZ", "# @req(PAY-2)\ndescribe Refund do\n  it \"Refund\" do\n    expect(f(1)).to eq 1\n  end\n\n  it \"Zero\" do\n    expect(f(0)).to eq 0\n  end\nend\n"),
-        ("cs", "ATests.cs", "RZ", "// @req(PAY-2)\n[Collection(\"a\")]\npublic class ATests\n{\n    [Fact] public void Refund() { Assert.Equal(1, F(1)); }\n    [Fact] public void Zero() { Assert.Equal(0, F(0)); }\n}\n"),
+        (
+            "js",
+            "a.test.js",
+            "RZ",
+            "// @req(PAY-2)\ndescribe('refund', () => {\n  it('Refund', () => { expect(f(1)).toBe(1); });\n\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n",
+        ),
+        (
+            "js",
+            "a.test.js",
+            "RZ",
+            "describe('refund', () => { // @req(PAY-2)\n  it('Refund', () => { expect(f(1)).toBe(1); });\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n",
+        ),
+        (
+            "js",
+            "a.test.js",
+            "",
+            "// @req(PAY-2)\n// describe('refund', () => {\n//   it('Refund', () => { expect(f(1)).toBe(1); });\n// });\ndescribe('zero', () => {\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n",
+        ),
+        (
+            "js",
+            "a.test.js",
+            "",
+            "// @req(PAY-2)\n\ndescribe('zero', () => {\n  it('Zero', () => { expect(f(0)).toBe(0); });\n});\n",
+        ),
+        (
+            "js",
+            "a.test.js",
+            "R",
+            "it('Refund @req(PAY-2)', () => { expect(f(1)).toBe(1); });\nit('Zero', () => { expect(f(0)).toBe(0); });\n",
+        ),
+        (
+            "js",
+            "a.test.js",
+            "R",
+            "it('Refund', () => { expect(f(1)).toBe(1); }); // @req(PAY-2)\nit('Zero', () => { expect(f(0)).toBe(0); });\n",
+        ),
+        (
+            "js",
+            "a.test.js",
+            "Z",
+            "/* @req(PAY-2) */ it('Zero', () => { expect(f(0)).toBe(0); });\n",
+        ),
+        (
+            "js",
+            "a.test.js",
+            "R",
+            "it('Refund', refund);\nfunction refund() {\n  // @req(PAY-2)\n  expect(f(1)).toBe(1);\n}\n",
+        ),
+        (
+            "py",
+            "test_a.py",
+            "RZ",
+            "# @req(PAY-2)\n@pytest.mark.slow\nclass TestRefund:\n    def test_Refund(self):\n        assert f(1) == 1\n\n    def test_Zero(self):\n        assert f(0) == 0\n",
+        ),
+        (
+            "py",
+            "test_a.py",
+            "",
+            "# @req(PAY-2)\n# class TestRefund:\n#     def test_Refund(self):\n#         assert f(1) == 1\nclass TestZero:\n    def test_Zero(self):\n        assert f(0) == 0\n",
+        ),
+        (
+            "py",
+            "test_a.py",
+            "R",
+            "def test_Refund():\n    \"\"\"Refunds. @req(PAY-2)\"\"\"\n    assert f(1) == 1\n\ndef test_Zero():\n    assert f(0) == 0\n",
+        ),
+        (
+            "py",
+            "test_a.py",
+            "",
+            "def test_Refund():\n    \"\"\"Refunds. Does not cover @req(PAY-2)\"\"\"\n    assert f(1) == 1\n",
+        ),
+        (
+            "py",
+            "test_a.py",
+            "R",
+            "def test_Refund():\n    assert f(1) == 1  # @req(PAY-2)\ndef test_Zero():\n    assert f(0) == 0\n",
+        ),
+        (
+            "java",
+            "src/test/java/ATest.java",
+            "RZ",
+            "/** @req(PAY-2) */\n@Tag(\"slow\")\nclass ATest {\n  @Test void Refund() { assertEquals(1, f(1)); }\n  @Test void Zero() { assertEquals(0, f(0)); }\n}\n",
+        ),
+        (
+            "rs",
+            "tests/a.rs",
+            "RZ",
+            "// @req(PAY-2)\nproptest! {\n    #[test]\n    fn Refund(n in 0..9) { prop_assert_eq!(f(n), n); }\n    #[test]\n    fn Zero(n in 0..1) { prop_assert_eq!(f(n), n); }\n}\n",
+        ),
+        (
+            "rs",
+            "src/a.rs",
+            "RZ",
+            "// @req(PAY-2)\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn Refund() { assert_eq!(f(1), 1); }\n    #[test]\n    fn Zero() { assert_eq!(f(0), 0); }\n}\n",
+        ),
+        (
+            "rs",
+            "tests/a.rs",
+            "R",
+            "// @req(PAY-2)\n#[test]\n\nfn Refund() { assert_eq!(f(1), 1); }\n",
+        ),
+        (
+            "go",
+            "a_test.go",
+            "R",
+            "package a\n\nfunc TestRefund(t *testing.T) {\n\t// @req(PAY-2)\n\tt.Run(\"refund\", func(t *testing.T) {\n\t\tif f(1) != 1 {\n\t\t\tt.Fatal(\"bad\")\n\t\t}\n\t})\n}\n",
+        ),
+        (
+            "go",
+            "a_test.go",
+            "",
+            "package a\n\nfunc TestZero(t *testing.T) {\n\tif f(0) != 0 {\n\t\tt.Fatal(\"bad\")\n\t}\n\t// @req(PAY-2)\n\n\tt.Run(\"zero\", func(t *testing.T) {})\n}\n",
+        ),
+        (
+            "go",
+            "a_test.go",
+            "",
+            "package a\r\n\r\n// @req(PAY-2)\r\n\r\nfunc TestZero(t *testing.T) {\r\n\tif f(0) != 0 {\r\n\t\tt.Fatal(\"bad\")\r\n\t}\r\n}\r\n",
+        ),
+        (
+            "rb",
+            "spec/a_spec.rb",
+            "RZ",
+            "# @req(PAY-2)\ndescribe Refund do\n  it \"Refund\" do\n    expect(f(1)).to eq 1\n  end\n\n  it \"Zero\" do\n    expect(f(0)).to eq 0\n  end\nend\n",
+        ),
+        (
+            "cs",
+            "ATests.cs",
+            "RZ",
+            "// @req(PAY-2)\n[Collection(\"a\")]\npublic class ATests\n{\n    [Fact] public void Refund() { Assert.Equal(1, F(1)); }\n    [Fact] public void Zero() { Assert.Equal(0, F(0)); }\n}\n",
+        ),
     ];
     let mut wrong = Vec::new();
     for (i, (_, path, about, source)) in cases.iter().enumerate() {
         let l = Lang {
             language: Language::from_path(std::path::Path::new(path)).unwrap(),
             path,
-            ..Lang { ..copy(&LANGS[0]) }
+            ..LANGS[0]
         };
         let got = l.bound(source);
         if got != *about {
@@ -571,10 +696,6 @@ fn groups_titles_and_docstrings_carry_tags() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-fn copy(l: &Lang) -> Lang {
-    Lang { ..*l }
 }
 
 // `req: REQ-1.2` was read as `REQ-1`, and an id with a dot could never be

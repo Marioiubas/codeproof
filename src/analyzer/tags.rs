@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
 /// A tag in a comment that no test of its file is about.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct UnboundTag {
     pub file: String,
     pub line: usize,
@@ -405,8 +405,7 @@ pub fn unbound_tags(files: &[ScannedFile], tests: &[TestCase]) -> Vec<UnboundTag
     let open: Vec<&ScannedFile> = files
         .iter()
         .filter(|f| {
-            let bound: BTreeSet<&String> =
-                of(f).iter().flat_map(|t| &t.requirement_ids).collect();
+            let bound: BTreeSet<&String> = of(f).iter().flat_map(|t| &t.requirement_ids).collect();
             super::extract_requirement_ids(&f.source)
                 .iter()
                 .any(|id| !bound.contains(id))
@@ -433,6 +432,28 @@ pub fn unbound_tags(files: &[ScannedFile], tests: &[TestCase]) -> Vec<UnboundTag
     .flatten()
     .collect();
     out.sort();
+    out
+}
+
+/// What to tell people about `tags`, line by line.
+pub fn unbound_tags_notes(tags: &[UnboundTag]) -> Vec<String> {
+    const SHOWN: usize = 5;
+    let mut out: Vec<String> = tags
+        .iter()
+        .take(SHOWN)
+        .map(|t| {
+            format!(
+                "{}:{}: the tag {} binds to no test: {}",
+                t.file, t.line, t.id, t.why
+            )
+        })
+        .collect();
+    if tags.len() > SHOWN {
+        out.push(format!(
+            "{} more tag(s) bind to no test",
+            tags.len() - SHOWN
+        ));
+    }
     out
 }
 
@@ -642,9 +663,28 @@ fn declares_test(line: &str) -> bool {
     let first = parts.next().unwrap_or("");
     let last = name.rsplit('.').next().unwrap_or("");
     const CALLS: &[&str] = &[
-        "test", "it", "describe", "context", "suite", "specify", "scenario", "feature", "example",
-        "xit", "xtest", "xdescribe", "fit", "fdescribe", "bench", "proptest", "quickcheck",
-        "should", "given", "expect_test", "each", "it_behaves_like",
+        "test",
+        "it",
+        "describe",
+        "context",
+        "suite",
+        "specify",
+        "scenario",
+        "feature",
+        "example",
+        "xit",
+        "xtest",
+        "xdescribe",
+        "fit",
+        "fdescribe",
+        "bench",
+        "proptest",
+        "quickcheck",
+        "should",
+        "given",
+        "expect_test",
+        "each",
+        "it_behaves_like",
     ];
     let is_call = CALLS.contains(&first)
         || (last == "Run" && parts.next().is_some())
@@ -675,16 +715,13 @@ fn is_code(line: &str) -> bool {
     if declares_test(line) || is_closer(line) || line.ends_with([';', '{']) {
         return true;
     }
-    let call = line
-        .split_once('(')
-        .is_some_and(|(callee, _)| {
-            !callee.is_empty()
-                && callee
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '!' | '?'))
-                && !callee.ends_with('.')
-        })
-        && line.ends_with(')');
+    let call = line.split_once('(').is_some_and(|(callee, _)| {
+        !callee.is_empty()
+            && callee
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '!' | '?'))
+            && !callee.ends_with('.')
+    }) && line.ends_with(')');
     let operator = [" == ", " != ", " := ", " = ", " => ", " === "]
         .iter()
         .any(|o| line.contains(o));
@@ -699,9 +736,34 @@ fn is_code(line: &str) -> bool {
 /// A tag's sentence may begin on the row above: `// TODO: write a test for`.
 fn continued(said: &BTreeMap<usize, &str>, row: usize, before: &str) -> String {
     const JOINS: &[&str] = &[
-        "for", "of", "to", "cover", "covers", "covering", "see", "also", "and", "with", "by",
-        "test", "tests", "testing", "verify", "verifies", "verifying", "the", "requirement", "not",
-        "without", "check", "checks", "is", "in", "a", "than", "unlike",
+        "for",
+        "of",
+        "to",
+        "cover",
+        "covers",
+        "covering",
+        "see",
+        "also",
+        "and",
+        "with",
+        "by",
+        "test",
+        "tests",
+        "testing",
+        "verify",
+        "verifies",
+        "verifying",
+        "the",
+        "requirement",
+        "not",
+        "without",
+        "check",
+        "checks",
+        "is",
+        "in",
+        "a",
+        "than",
+        "unlike",
     ];
     if let Some(above) = row.checked_sub(1).and_then(|r| said.get(&r)) {
         let last = above
@@ -722,7 +784,7 @@ fn disclaims(before: &str, after: &str) -> bool {
     let ends = |c: char| matches!(c, '.' | '!' | '?' | ';');
     let sentence_start = before
         .char_indices()
-        .filter(|(i, c)| {
+        .rfind(|(i, c)| {
             ends(*c)
                 && before[i + c.len_utf8()..]
                     .chars()
@@ -730,7 +792,6 @@ fn disclaims(before: &str, after: &str) -> bool {
                     .is_none_or(char::is_whitespace)
         })
         .map(|(i, _)| i + 1)
-        .last()
         .unwrap_or(0);
     let before = before[sentence_start..].trim();
     let sentence_end = after
@@ -751,34 +812,59 @@ fn disclaims(before: &str, after: &str) -> bool {
             .collect()
     };
     let to_do = |s: &str| {
-        words(s)
-            .iter()
-            .any(|w| matches!(w.as_str(), "TODO" | "FIXME" | "XXX" | "TBD" | "WIP" | "HACK"))
-            || {
-                let lower = s.trim_start_matches(['@', '-', ' ']).to_ascii_lowercase();
-                ["todo", "fixme", "wip", "tbd"].iter().any(|m| {
-                    lower
-                        .strip_prefix(m)
-                        .is_some_and(|r| r.is_empty() || r.starts_with([':', '(']))
-                })
-            }
+        words(s).iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "TODO" | "FIXME" | "XXX" | "TBD" | "WIP" | "HACK"
+            )
+        }) || {
+            let lower = s.trim_start_matches(['@', '-', ' ']).to_ascii_lowercase();
+            ["todo", "fixme", "wip", "tbd"].iter().any(|m| {
+                lower
+                    .strip_prefix(m)
+                    .is_some_and(|r| r.is_empty() || r.starts_with([':', '(']))
+            })
+        }
     };
     if to_do(before) || to_do(after.trim_start_matches([':', '-', '–', '—', ',', '(', ' '])) {
         return true;
     }
-    let lower = |s: &str| -> Vec<String> {
-        words(s).iter().map(|w| w.to_ascii_lowercase()).collect()
-    };
+    let lower =
+        |s: &str| -> Vec<String> { words(s).iter().map(|w| w.to_ascii_lowercase()).collect() };
     let (b, a) = (lower(before), lower(after));
     // `See also @req(X)`, `(cf. @req(X))`: what the sentence or the clause
     // begins with, or the word right before the tag.
     const POINTS: &[&str] = &[
-        "see", "cf", "compare", "unlike", "related", "formerly", "previously",
+        "see",
+        "cf",
+        "compare",
+        "unlike",
+        "related",
+        "formerly",
+        "previously",
     ];
     const DENIES: &[&str] = &[
-        "also", "was", "moved", "removed", "deleted", "missing", "blocked", "except", "excluding",
-        "without", "lacks", "not", "no", "never", "pending", "untested", "uncovered", "skips",
-        "skipped", "ignores", "than",
+        "also",
+        "was",
+        "moved",
+        "removed",
+        "deleted",
+        "missing",
+        "blocked",
+        "except",
+        "excluding",
+        "without",
+        "lacks",
+        "not",
+        "no",
+        "never",
+        "pending",
+        "untested",
+        "uncovered",
+        "skips",
+        "skipped",
+        "ignores",
+        "than",
     ];
     let clause = before
         .rsplit(['(', ',', ':', ';', '–', '—'])
@@ -794,9 +880,19 @@ fn disclaims(before: &str, after: &str) -> bool {
         return true;
     }
     let tests = |w: &str| {
-        ["cover", "test", "verif", "check", "exercis", "assert", "validat", "implement", "about"]
-            .iter()
-            .any(|s| w.starts_with(s))
+        [
+            "cover",
+            "test",
+            "verif",
+            "check",
+            "exercis",
+            "assert",
+            "validat",
+            "implement",
+            "about",
+        ]
+        .iter()
+        .any(|s| w.starts_with(s))
     };
     // `does not cover @req(X)`, `@req(X) is not tested yet`. What a denial
     // further from the tag says is what the code does (`does not check
@@ -833,7 +929,10 @@ fn disclaims(before: &str, after: &str) -> bool {
     let elsewhere = matches!(
         a.first().map(String::as_str),
         Some("is" | "are" | "was" | "were" | "lives" | "moved")
-    ) && a.iter().take(4).any(|w| tests(w) || w == "lives" || w == "moved")
+    ) && a
+        .iter()
+        .take(4)
+        .any(|w| tests(w) || w == "lives" || w == "moved")
         && a.iter().take(5).any(|w| matches!(w.as_str(), "in" | "to"));
     denied(&b, &|k| k + 3 >= b.len())
         || denied(&a, &|k| k < 4)
@@ -841,9 +940,8 @@ fn disclaims(before: &str, after: &str) -> bool {
         || wanted(&a)
         || elsewhere
         || a.len() <= 2
-            && a.first().is_some_and(|w| {
-                matches!(w.as_str(), "pending" | "missing" | "later" | "removed")
-            })
+            && a.first()
+                .is_some_and(|w| matches!(w.as_str(), "pending" | "missing" | "later" | "removed"))
 }
 
 /// Each tag of `text`: where it begins, its length, and the ids it names.
@@ -884,7 +982,10 @@ pub(super) fn tags_in(text: &str) -> Vec<(usize, usize, Vec<String>)> {
             let run = &run[..run
                 .find(|c: char| {
                     c.is_whitespace()
-                        || matches!(c, ',' | ';' | '"' | '\'' | '`' | ')' | ']' | '}' | '>' | '*')
+                        || matches!(
+                            c,
+                            ',' | ';' | '"' | '\'' | '`' | ')' | ']' | '}' | '>' | '*'
+                        )
                         || (!c.is_ascii() && !c.is_alphanumeric())
                 })
                 .unwrap_or(run.len())];

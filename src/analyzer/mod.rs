@@ -13,7 +13,7 @@ pub mod rust;
 pub(crate) mod scope;
 mod tags;
 
-pub use tags::{UnboundTag, is_req_id, unbound_tags};
+pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
 
 use crate::config::CodeProofConfig;
 use crate::language::Language;
