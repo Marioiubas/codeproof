@@ -740,3 +740,295 @@ fn an_id_is_read_whole_or_not_at_all() {
         );
     }
 }
+
+/// The tests of a file that `PAY-2` is about, by their names' initials.
+fn bound_in(path: &str, source: &str) -> String {
+    let l = Lang {
+        language: Language::from_path(std::path::Path::new(path)).unwrap(),
+        path: "",
+        ..LANGS[0]
+    };
+    let mut tests = analyze_source(path, l.language, source).unwrap().tests;
+    tests.sort_by_key(|t| t.line);
+    tests
+        .iter()
+        .filter(|t| t.requirement_ids.iter().any(|i| i == "PAY-2"))
+        .filter_map(|t| t.name.trim_start_matches("test_").chars().next())
+        .collect()
+}
+
+// Words of ordinary sentences (missing, removed, pending, must cover, never
+// verify) took the tag from the test they describe.
+// @req(CP-74)
+#[test]
+fn a_tag_in_a_sentence_about_the_code_keeps_its_test() {
+    let about = |text: &str| {
+        let go = LANGS[0].file(&LANGS[0].c(text));
+        LANGS[0].bound(&go)
+    };
+    for text in [
+        "Returns 401 when no header is sent @req(PAY-2)",
+        "Returns 401 when the header is missing @req(PAY-2)",
+        "@req(PAY-2) missing header",
+        "@req(PAY-2): missing header",
+        "@req(PAY-2) removed item",
+        "@req(PAY-2) pending payment",
+        "The cart is empty after the last item was removed. @req(PAY-2)",
+        "The cart is empty after the last item was removed @req(PAY-2)",
+        "Login fails when the account is blocked @req(PAY-2)",
+        "Login fails when the user is deleted (@req(PAY-2))",
+        "Order stays pending @req(PAY-2)",
+        "Compare amounts to the cent @req(PAY-2)",
+        "Related orders are listed @req(PAY-2)",
+        "Previously paid invoices stay paid @req(PAY-2)",
+        "@req(PAY-2): the policy must cover water damage",
+        "@req(PAY-2) Refund must cover fees",
+        "@req(PAY-2): must not validate twice",
+        "@req(PAY-2) Not implemented methods return 405",
+        "@req(PAY-2): never verify with an expired key",
+        "@req(PAY-2): no checks are made for admins",
+        "@req(PAY-2) should test the limit",
+        "@req(PAY-2) Password is not checked twice",
+        "@req(PAY-2): a card number is never validated client-side",
+        "Input without a signature is refused @req(PAY-2)",
+        "@req(PAY-2) was a customer request",
+        "Refund: compare, then post @req(PAY-2)",
+        "@req(PAY-2): amounts are checked in cents",
+        "@req(PAY-2) is verified in the sandbox currency",
+        "@req(PAY-2) The order is moved to the archive",
+        "@req(PAY-2): items are moved to the archive",
+        "A todo item can be closed @req(PAY-2)",
+        "@req(PAY-2) todo list is sorted",
+        "todo (list) is sorted @req(PAY-2)",
+        "Needs two tests of the pin @req(PAY-2)",
+        "Regression for #12: total was wrong when item missing: @req(PAY-2)",
+        "req: PAY-2 missing amount",
+        "Zero is free (see issue 12) @req(PAY-2)",
+        "Tests missing amounts @req(PAY-2)",
+        "The policy does not cover water damage @req(PAY-2)",
+        "Whether it is paid or not @req(PAY-2)",
+        "Missing test data gives a 400 @req(PAY-2)",
+        "@req(PAY-2): disabled accounts cannot pay",
+        "Covers @req(PAY-2), but not @req(PAY-3)",
+        "Is covered by this test: @req(PAY-2)",
+    ] {
+        assert_eq!(about(text), "Z", "{text}");
+    }
+    // Controls: nothing but a disclaimer, or about a test.
+    for text in [
+        "@req(PAY-2) disabled for now",
+        "@req(PAY-2): test disabled, flaky",
+        "Disabled: @req(PAY-2)",
+        "Not covered: @req(PAY-2)",
+        "Not covered: @req(PAY-3), @req(PAY-2)",
+        "@req(PAY-2) not yet",
+        "@req(PAY-2) - no longer tested here",
+        "@req(PAY-2) (moved to refund_test.go)",
+        "@req(PAY-2) temporarily commented out",
+        "@req(PAY-2) disabled until the sandbox is back",
+        "Broken, see JIRA-1: @req(PAY-2)",
+        "Skip @req(PAY-2)",
+        "@req(PAY-2) skipped",
+        "Out of scope: @req(PAY-2)",
+        "Depends on @req(PAY-2)",
+        "Blocks @req(PAY-2)",
+        "Next: @req(PAY-2)",
+        "Used to cover @req(PAY-2)",
+        "Replaces the test of @req(PAY-2)",
+        "Todo: @req(PAY-2)",
+        "todo(sam): @req(PAY-2)",
+        "@req(PAY-2) - deleted",
+        "@req(PAY-2) is missing",
+        "Works without @req(PAY-2)",
+        "Covers everything except @req(PAY-2)",
+        "Covers @req(PAY-3), but not @req(PAY-2)",
+        "See the refund rules in @req(PAY-2)",
+        "The happy path does not cover @req(PAY-2)",
+        "@req(PAY-2) has no test yet",
+        "@req(PAY-2) needs a test",
+        "@req(PAY-2) should be tested",
+        "The test is disabled @req(PAY-2)",
+        "Add a test for refunds @req(PAY-2)",
+        "@req(PAY-2) isn't verified here",
+    ] {
+        assert_eq!(about(text), "", "{text}");
+    }
+}
+
+// A commented-out test on one line, a loop of tests and a row of a table left
+// their tag to the test or the row below.
+// @req(CP-74)
+#[test]
+fn a_commented_out_test_of_any_form_keeps_its_tag() {
+    let js = |old: &str| {
+        (
+            "a.test.js",
+            format!("// @req(PAY-2)\n{old}test('Zero', () => {{\n  assert.equal(f(0), 0);\n}});\n"),
+        )
+    };
+    let rb = |old: &str| {
+        (
+            "spec/a_spec.rb",
+            format!(
+                "describe \"pay\" do\n  # @req(PAY-2)\n{old}  it \"Zero\" do\n    expect(f(0)).to eq 0\n  end\nend\n"
+            ),
+        )
+    };
+    let go = |old: &str| {
+        (
+            "a_test.go",
+            format!(
+                "package a\n\nfunc TestPay(t *testing.T) {{\n\tfor _, c := range []struct{{ in, want int }}{{\n\t\t{{0, 0}},\n\t\t// @req(PAY-2)\n{old}\t\t{{7, 7}},\n\t}} {{\n\t\tif f(c.in) != c.want {{\n\t\t\tt.Fatal(\"bad\")\n\t\t}}\n\t}}\n}}\n"
+            ),
+        )
+    };
+    let py = |old: &str| {
+        (
+            "test_a.py",
+            format!(
+                "def test_Zero():\n    for a, b in [\n        (0, 0),\n        # @req(PAY-2)\n{old}        (1, 1),\n    ]:\n        assert f(a) == b\n"
+            ),
+        )
+    };
+    let java = |old: &str| {
+        (
+            "src/test/java/ATest.java",
+            format!(
+                "class ATest {{\n    @ParameterizedTest\n    @CsvSource({{\n        \"0,0\",\n        // @req(PAY-2)\n{old}        \"1,1\"\n    }})\n    void Zero(int a, int b) {{ assertEquals(b, f(a)); }}\n}}\n"
+            ),
+        )
+    };
+    let cs = |old: &str| {
+        (
+            "ATests.cs",
+            format!(
+                "public class ATests\n{{\n    [Theory]\n    [InlineData(0, 0)]\n    // @req(PAY-2)\n{old}    [InlineData(1, 1)]\n    public void Zero(int a, int b) {{ Assert.Equal(b, F(a)); }}\n}}\n"
+            ),
+        )
+    };
+    let fact = |old: &str| {
+        (
+            "ATests.cs",
+            format!(
+                "public class ATests\n{{\n    // @req(PAY-2)\n{old}    [Fact]\n    public void Zero() {{ Assert.Equal(0, F(0)); }}\n}}\n"
+            ),
+        )
+    };
+    let rs = |old: &str| {
+        (
+            "tests/a.rs",
+            format!(
+                "#[rstest]\n#[case(0, 0)]\n// @req(PAY-2)\n{old}#[case(1, 1)]\nfn Zero(#[case] a: i32, #[case] b: i32) {{ assert_eq!(f(a), b); }}\n"
+            ),
+        )
+    };
+    let kt = |old: &str| {
+        (
+            "src/test/kotlin/ATest.kt",
+            format!(
+                "class ATest : StringSpec({{\n    // @req(PAY-2)\n{old}    \"Zero\" {{\n        f(0) shouldBe 0\n    }}\n}})\n"
+            ),
+        )
+    };
+    // The name of Go's test and of Python's begins with these.
+    for ((path, source), about) in [
+        // Controls: nothing between the tag and what is live.
+        (js(""), "Z"),
+        (rb(""), "Z"),
+        (go(""), "T"),
+        (py(""), "Z"),
+        (java(""), "Z"),
+        (cs(""), "Z"),
+        (fact(""), "Z"),
+        (rs(""), "Z"),
+        (kt(""), "Z"),
+        (
+            js("// for (const n of [-5, -7]) test(`refund ${n}`, () => assert.equal(f(n), n));\n"),
+            "",
+        ),
+        (
+            js("// [-5, -7].forEach((n) => test(`refund ${n}`, () => assert.equal(f(n), n)));\n"),
+            "",
+        ),
+        (js("// test(refundName, same(-5));\n"), ""),
+        (js("// it(name, refund)\n"), ""),
+        (
+            js("// test.only.each`\n//   a | b\n//   ${1} | ${1}\n// `('$a', check);\n"),
+            "",
+        ),
+        (rb("  # it { expect(f(-5)).to eq(-5) }\n"), ""),
+        (rb("  # its(:total) { should eq 5 }\n"), ""),
+        (
+            rb("  # it name do\n  #   expect(f(-5)).to eq(-5)\n  # end\n"),
+            "",
+        ),
+        (go("\t\t// {-5, -5},\n"), ""),
+        (go("\t\t// {in: -5, want: -5}, // refund\n"), ""),
+        (py("        # (-5, -5),\n"), ""),
+        (py("        # pytest.param(-5, -5, id=\"refund\"),\n"), ""),
+        (java("        // \"-5,-5\",\n"), ""),
+        (cs("    // [InlineData(5, -5)]\n"), ""),
+        (
+            fact(
+                "    // [Trait(\"a\", \"b\"), Fact]\n    // public void Refund() => Assert.Equal(1, F(1));\n",
+            ),
+            "",
+        ),
+        (rs("// #[case(5, -5)]\n"), ""),
+        (
+            kt("    // \"refund\" {\n    //     f(5) shouldBe -5\n    // }\n"),
+            "",
+        ),
+        // Controls: prose, an assertion that was replaced, a mark that was
+        // taken off, and an old case above the tag.
+        (js("// test(s) of the smallest amount\n"), "Z"),
+        (
+            js("// The body is:\n// {\n//   \"amount\": 0,\n// }\n"),
+            "Z",
+        ),
+        (js("// (see the price list, page 3),\n"), "Z"),
+        (js("// assert.equal(f(1), 1);\n"), "Z"),
+        (rb("  # it will do\n"), "Z"),
+        (go("\t\t// (the smallest, and largest),\n"), "T"),
+        (py("        # \"one\" and \"two\" are words,\n"), "Z"),
+        (fact("    // [Ignore]\n"), "Z"),
+        (js("// test('Old', () => check(1));\n// @req(PAY-2)\n"), "Z"),
+        (go("\t\t// {-5, -5},\n\t\t// @req(PAY-2)\n"), "T"),
+    ] {
+        assert_eq!(bound_in(path, &source), about, "{source}");
+    }
+}
+
+// Each tag in a body read its whole comment, and each row of it the rest.
+// @req(CP-74)
+#[test]
+fn many_tags_in_one_comment_are_read_in_linear_time() {
+    let forms: [&dyn Fn(usize) -> String; 4] = [
+        &|i| format!("\t// @req(P-{i})\n\t// t.Run(\"x\", func(t *testing.T) {{ check(t, 1) }})\n"),
+        &|i| format!("\t// func TestX(t *testing.T) {{\n\t//   @req(P-{i})\n"),
+        &|i| format!("\t// @req(P-{i})\n"),
+        &|i| format!("{}@req(P-{i})", if i == 0 { "\t// " } else { " " }),
+    ];
+    for (i, form) in forms.iter().enumerate() {
+        let took = |n: usize| {
+            let rows: String = (0..n).map(form).collect();
+            let source = format!(
+                "package a\n\nfunc TestA(t *testing.T) {{\n{rows}\n\tif f(1) != 1 {{\n\t\tt.Fatal(1)\n\t}}\n}}\n"
+            );
+            (0..3)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    analyze_source("a_test.go", Language::Go, &source).unwrap();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let (small, large) = (took(500), took(4000));
+        // Eight times the tags; 64 times were the least before.
+        assert!(
+            large < small * 24 || large.as_millis() < 300,
+            "form {i}: 500 tags {small:?}, 4000 tags {large:?}"
+        );
+    }
+}

@@ -46,7 +46,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    language, with constant folding. Which test a tag is about is decided in
    `analyzer::tags`, by one rule for every language: a tag in a comment binds
    to the test its comment block touches. A blank line ends the block, and so
-   does a test that is commented out. A tag that binds to no test is named by
+   does a test, or a row of its table, that is commented out. A remark that is
+   nothing but a disclaimer (`Disabled: @req(X)`), or says that a test does
+   not cover the requirement, binds to nothing; what a sentence says about the
+   code does not matter. A tag that binds to no test is named by
    `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
    Whether a failed assertion reaches the test is decided in
    `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
