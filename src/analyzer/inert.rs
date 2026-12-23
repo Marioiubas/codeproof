@@ -1278,6 +1278,8 @@ struct Guarded<'t> {
     error: Option<&'t str>,
     /// All the handler asks of the error holds for a failed assertion too.
     any: bool,
+    /// The exceptions the handler takes, unless it takes all.
+    types: Option<&'t str>,
 }
 
 impl Guarded<'_> {
@@ -1653,7 +1655,26 @@ impl<'s> Inert<'s> {
             .guarded
             .iter()
             .filter(|g| !g.may_report(&f))
-            .map(|g| g.code)
+            .flat_map(|g| {
+                // `pytest.fail()` passes through `except AssertionError`.
+                let through = f.fails[f.fails.partition_point(|x| x.at < g.code.0)..]
+                    .iter()
+                    .take_while(|x| x.at < g.code.1)
+                    .filter(|x| {
+                        family == Family::Python
+                            && x.func.is_none()
+                            && !x.text.starts_with("self.")
+                            && !r.type_receives(g.types, x)
+                    })
+                    .map(|x| x.at);
+                let mut parts = vec![g.code];
+                for at in through.take(64) {
+                    let last = parts.len() - 1;
+                    let end = std::mem::replace(&mut parts[last].1, at);
+                    parts.push((at + 1, end));
+                }
+                parts
+            })
             .collect();
         let mut handlers: Vec<OnFailure<'s>> = Vec::new();
         if !f.on_failure.is_empty() && !runs_handlers(body, source, family, helpers) {
@@ -2204,6 +2225,7 @@ fn guard<'t>(code: Span, handler: Node<'t>, r: &Reader<'t, '_>, f: &mut Found<'t
         handler: span(handler),
         error: error.map(|e| node_text(e, r.source)),
         any: r.settles_for_any(handler),
+        types: r.handler_types(handler),
     });
 }
 

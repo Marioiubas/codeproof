@@ -16,7 +16,7 @@
 
 use super::inert::{Span, named};
 use super::node_text;
-use crate::walk::{Links, Visit, preorder};
+use crate::walk::{Links, Visit, preorder, preorder_with};
 use std::collections::HashMap;
 use tree_sitter::Node;
 
@@ -316,6 +316,8 @@ struct Chains<'t, 's> {
     futures: bool,
 }
 
+/// How many variables deep a value is followed, and in how many lambdas a
+/// call may be to be asked about (each is read whole, to its end).
 const DEPTH: usize = 64;
 
 /// The spans of a file's assertions that no test waits for, in order.
@@ -403,7 +405,8 @@ impl<'t, 's> Chains<'t, 's> {
     fn index(&mut self, root: Node<'t>) -> Vec<Node<'t>> {
         let source = self.source;
         let mut calls = Vec::new();
-        preorder(root, |n, _| {
+        preorder_with(root, 0usize, |n, &depth| {
+            let depth = depth + usize::from(is_lambda(n));
             match n.kind() {
                 "identifier" => self.names.entry(node_text(n, source)).or_default().push(n),
                 // Java. `var m = Mono.just(1)` tells its type by its value.
@@ -438,7 +441,9 @@ impl<'t, 's> Chains<'t, 's> {
                     }
                 }
                 "method_invocation" | "call_expression" => {
-                    calls.push(n);
+                    if depth <= DEPTH {
+                        calls.push(n);
+                    }
                     if let Some(c) = self.call(n)
                         && TELLS.contains(&c.name)
                         && let Some(name) = c.object.and_then(|o| self.root(o))
@@ -448,7 +453,7 @@ impl<'t, 's> Chains<'t, 's> {
                 }
                 _ => {}
             }
-            Visit::Descend
+            Some(depth)
         });
         calls
     }

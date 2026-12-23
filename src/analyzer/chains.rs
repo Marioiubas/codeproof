@@ -15,7 +15,7 @@
 
 use super::inert::{Span, is_function, named};
 use super::node_text;
-use crate::walk::{Links, Visit, preorder};
+use crate::walk::{Links, Visit, preorder, preorder_with};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -94,7 +94,9 @@ struct Chains<'t, 's> {
     depth: usize,
 }
 
-/// Where a chain of variables is taken for consumed.
+/// Where a chain of variables is taken for consumed. A call in more functions
+/// than this is not asked about: to read each function whole, however deep
+/// they nest, would take time in the square of the depth.
 const DEPTH: usize = 64;
 
 /// The spans of a file's assertions that no test waits for, in order.
@@ -129,6 +131,14 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
 
 fn is_async(f: Node<'_>) -> bool {
     f.child(0).is_some_and(|c| c.kind() == "async")
+}
+
+fn function_kind(kind: &str) -> bool {
+    is_function(kind)
+        || matches!(
+            kind,
+            "arrow_function" | "function_expression" | "generator_function"
+        )
 }
 
 /// A function written in place, whatever parentheses are around it.
@@ -184,7 +194,8 @@ impl<'t, 's> Chains<'t, 's> {
         let mut calls = Vec::new();
         let mut functions: Vec<(&'s str, Node<'t>)> = Vec::new();
         let source = self.source;
-        preorder(root, |n, _| {
+        preorder_with(root, 0usize, |n, &depth| {
+            let depth = depth + usize::from(function_kind(n.kind()));
             match n.kind() {
                 "identifier" | "shorthand_property_identifier" => {
                     let name = node_text(n, source);
@@ -222,7 +233,9 @@ impl<'t, 's> Chains<'t, 's> {
                     }
                 }
                 "call_expression" => {
-                    calls.push(n);
+                    if depth <= DEPTH {
+                        calls.push(n);
+                    }
                     if let Some(f) = n.child_by_field_name("function")
                         && let Some(name) = first_name(f, source)
                     {
@@ -245,7 +258,7 @@ impl<'t, 's> Chains<'t, 's> {
                 }
                 _ => {}
             }
-            Visit::Descend
+            Some(depth)
         });
         // A name declared twice says nothing.
         let mut seen: HashMap<&str, usize> = HashMap::new();
@@ -758,13 +771,7 @@ impl<'t, 's> Chains<'t, 's> {
     fn around(&self, n: Node<'t>) -> Vec<Node<'t>> {
         self.links
             .ancestors(n)
-            .filter(|p| {
-                is_function(p.kind())
-                    || matches!(
-                        p.kind(),
-                        "arrow_function" | "function_expression" | "generator_function"
-                    )
-            })
+            .filter(|p| function_kind(p.kind()))
             .collect()
     }
 

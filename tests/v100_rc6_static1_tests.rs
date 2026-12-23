@@ -309,6 +309,12 @@ fn the_new_rules_are_linear_in_the_size_of_a_file() {
             "import org.junit.jupiter.api.Test;\nclass ATest {{ @Test void a() {{\n{body}}} }}\n"
         )
     };
+    let nested = |n: usize| {
+        let (open, close) = ("load().thenAccept(v -> ".repeat(n), ")".repeat(n));
+        format!(
+            "import java.util.concurrent.CompletableFuture;\nimport org.junit.jupiter.api.Test;\nclass BTest {{ @Test void a() {{ {open}assertEquals(1, v){close}; }} }}\n"
+        )
+    };
     let flags = |n: usize| {
         let body: String = (0..n)
             .map(|i| format!("  let t{i} = false;\n  try {{ f({i}); }} catch {{ t{i} = true; }}\n  expect(t{i}).toBe(true);\n"))
@@ -316,11 +322,12 @@ fn the_new_rules_are_linear_in_the_size_of_a_file() {
         format!("import {{ f }} from \"../src/f\";\ntest(\"a\", () => {{\n{body}}});\n")
     };
     type Text<'a> = &'a dyn Fn(usize) -> String;
-    let all: [(&str, Text<'_>, usize); 5] = [
+    let all: [(&str, Text<'_>, usize); 6] = [
         ("tests/test_a.py", &tables, 400),
         ("a.test.js", &chains, 500),
         ("b.test.js", &one_chain, 300),
         ("ATest.java", &futures, 500),
+        ("BTest.java", &nested, 400),
         ("c.test.js", &flags, 400),
     ];
     for (file, text, n) in all {

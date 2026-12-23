@@ -4948,6 +4948,55 @@
    "exit": 0,
    "tests": 1,
    "findings": []
+  },
+  "py_ok_fail_passes_except": {
+   "files": {
+    "shop/a.py": "def f(a, b):\n    return a\n",
+    "tests/test_a.py": "import pytest\nimport numpy as np\nfrom shop.a import f\n\n\ndef differ(a, b):\n    try:\n        np.testing.assert_allclose(a, b)\n        pytest.fail(\"equal\")\n    except AssertionError:\n        pass\n\n\ndef test_a():\n    differ(f(1, 2), 2)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_ok_fail_passes_except_exception": {
+   "files": {
+    "shop/a.py": "def f(a, b):\n    return a\n",
+    "tests/test_a.py": "import pytest\nimport numpy as np\nfrom shop.a import f\n\n\ndef differ(a, b):\n    try:\n        np.testing.assert_allclose(a, b)\n        msg = f\"{a}\"\n        pytest.fail(reason=msg)\n    except Exception:\n        pass\n\n\ndef test_a():\n    differ(f(1, 2), 2)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_ok_fail_passes_in_the_test": {
+   "files": {
+    "shop/a.py": "def f(a, b):\n    return a\n",
+    "tests/test_a.py": "import pytest\nimport numpy as np\nfrom shop.a import f\n\n\ndef test_a():\n    try:\n        np.testing.assert_allclose(f(1, 2), 2)\n        pytest.fail(\"equal\")\n    except AssertionError:\n        pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_bad_no_fail_except": {
+   "files": {
+    "shop/a.py": "def f(a, b):\n    return a\n",
+    "tests/test_a.py": "import pytest\nimport numpy as np\nfrom shop.a import f\n\n\ndef differ(a, b):\n    try:\n        np.testing.assert_allclose(a, b)\n        print(a)\n    except AssertionError:\n        pass\n\n\ndef test_a():\n    differ(f(1, 2), 2)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:14"
+   ]
+  },
+  "py_bad_fail_caught": {
+   "files": {
+    "shop/a.py": "def f(a, b):\n    return a\n",
+    "tests/test_a.py": "import pytest\nimport numpy as np\nfrom shop.a import f\n\n\ndef differ(a, b):\n    try:\n        np.testing.assert_allclose(a, b)\n        pytest.fail(\"equal\")\n    except BaseException:\n        pass\n\n\ndef test_a():\n    differ(f(1, 2), 2)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:14"
+   ]
   }
  },
  "S9_stubs": {
