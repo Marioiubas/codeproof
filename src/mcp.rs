@@ -247,6 +247,8 @@ fn annotate_tools(mut tools: Value, cfg: &McpConfig) -> Value {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            // Nothing else is taken: see `check_arguments`.
+            tool["inputSchema"]["additionalProperties"] = json!(false);
             let executes = !cfg.read_only && EXECUTING_TOOLS.contains(&name.as_str());
             tool["annotations"] = json!({
                 "readOnlyHint": !executes,
@@ -380,6 +382,64 @@ fn tool_definitions() -> Value {
     ])
 }
 
+/// Refuses an argument that the tool does not know, or of another type than
+/// it takes: `verifyKey`, or a `verify_key` in a list, was ignored, and the
+/// signature then not checked at all (1.0.0-rc.6 audit). `null` is no
+/// argument, and `_meta` is the protocol's own.
+fn check_arguments(name: &str, params: &Value) -> std::result::Result<(), String> {
+    let tools = tool_definitions();
+    let tool = tools
+        .as_array()
+        .and_then(|l| l.iter().find(|t| t["name"] == name));
+    let known = tool.and_then(|t| t["inputSchema"]["properties"].as_object());
+    let Some(known) = known else {
+        return Ok(());
+    };
+    if let Some((key, _)) = params
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(k, _)| known.contains_key(*k))
+    {
+        return Err(format!("`{key}` of {name} goes into `arguments`"));
+    }
+    let given = match params.get("arguments") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::Object(given)) => given,
+        Some(_) => return Err(format!("the arguments of {name} must be an object")),
+    };
+    for (key, value) in given {
+        if key == "_meta" || value.is_null() {
+            continue;
+        }
+        let shown = crate::term::sanitize(key);
+        let Some(argument) = known.get(key) else {
+            let names: Vec<&str> = known.keys().map(String::as_str).collect();
+            return Err(format!(
+                "{name} has no argument `{shown}`; it takes {}",
+                names.join(", ")
+            ));
+        };
+        let (right, what) = match argument["type"].as_str() {
+            Some("boolean") => (value.is_boolean(), "true or false"),
+            Some("integer") => (value.is_u64(), "a whole number"),
+            _ => (value.is_string(), "a string"),
+        };
+        if !right {
+            return Err(format!("`{shown}` of {name} must be {what}"));
+        }
+        if name == "discover_requirements"
+            && key == "format"
+            && !value
+                .as_str()
+                .is_some_and(|f| ["json", "toml"].iter().any(|k| f.eq_ignore_ascii_case(k)))
+        {
+            return Err(format!("`format` of {name} must be `json` or `toml`"));
+        }
+    }
+    Ok(())
+}
+
 fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Value, (i32, String)> {
     let name = params
         .get("name")
@@ -393,6 +453,7 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
     if !KNOWN_TOOLS.contains(&name) {
         return Err((-32602, format!("Unknown tool: {name}")));
     }
+    check_arguments(name, params).map_err(|e| (-32602, e))?;
     let path_str = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
 
     let call_result: Result<Value> = (|| {
