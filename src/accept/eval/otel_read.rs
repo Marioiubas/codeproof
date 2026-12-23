@@ -26,6 +26,41 @@ use serde_json::{Map, Value};
 pub(super) struct Event {
     pub name: String,
     pub attrs: Map<String, Value>,
+    /// What the SDK says it left out of this event or log record.
+    pub lost: Option<Lost>,
+}
+
+/// What an OpenTelemetry SDK leaves out when it reaches a limit. It counts
+/// what it dropped and says no more: which end of the list goes depends on
+/// the SDK, and the model's answer is as likely to be gone as its question
+/// (1.0.0-rc.6 audit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Lost {
+    SpanAttributes,
+    SpanEvents,
+    EventAttributes,
+    LogAttributes,
+}
+
+impl Lost {
+    /// Why nothing can be concluded from what is missing, and what to do.
+    pub(super) fn why(self) -> String {
+        let (what, limit) = match self {
+            Self::SpanAttributes => ("attributes of a span", "OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT"),
+            Self::SpanEvents => ("events of a span", "OTEL_SPAN_EVENT_COUNT_LIMIT"),
+            Self::EventAttributes => (
+                "attributes of a span's event",
+                "OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT",
+            ),
+            Self::LogAttributes => (
+                "attributes of a log record",
+                "OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT",
+            ),
+        };
+        format!(
+            "the OpenTelemetry SDK dropped {what}, which may have held tool calls or text: set {limit} above its default of 128 where the agent runs, and record the run again"
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -39,6 +74,8 @@ pub(super) struct Span {
     pub status_message: String,
     pub attrs: Map<String, Value>,
     pub events: Vec<Event>,
+    /// What the SDK says it left out of the span itself.
+    pub lost: Option<Lost>,
 }
 
 /// A tool call, from a tool span or from a message of the model.
