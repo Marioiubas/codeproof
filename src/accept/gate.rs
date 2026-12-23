@@ -944,7 +944,7 @@ pub fn bind_evidence(
         .filter(|v| is_commit_id(v))
         .map(str::to_ascii_lowercase);
     let software = report.subject.kind == SubjectKind::Software;
-    let configuration = is_about_configuration(report);
+    let configuration = is_about_configuration(report, commit_id.is_some());
     let about_code = software || configuration;
     if is_acceptance && commit_id.is_none() {
         let from_aegisq = report
@@ -1037,6 +1037,9 @@ pub fn bind_evidence(
             None => {}
         }
     }
+    // The uncommitted files of the scanned tree, if they are still as they
+    // were: the tree is then the one that was scanned, with more in it.
+    let mut kept = None;
     let mut same_tree = false;
     if stale.is_empty()
         && let (Some(root), Some(scanned)) = (&root, &report.scanned)
@@ -1055,7 +1058,11 @@ pub fn bind_evidence(
                 report_path.display()
             )
         })?;
-        same_tree = fresh.config_fresh && fresh.source_fresh && fresh.inputs_fresh != Some(false);
+        if let (Some(files), Some(digest)) = (&scanned.uncommitted, &scanned.uncommitted_digest) {
+            kept = crate::artifact::still_uncommitted(root, files, digest);
+        }
+        same_tree = kept.is_some()
+            || (fresh.config_fresh && fresh.source_fresh && fresh.inputs_fresh != Some(false));
         let commit = commit.as_deref().unwrap_or("not recorded");
         if fresh.config_fresh && !fresh.source_fresh {
             stale.push(format!(
@@ -1066,7 +1073,7 @@ pub fn bind_evidence(
             // Other inputs (test data, scripts): only an edit to a file
             // git tracks counts, so the report itself, a policy or a
             // decision written into the tree afterwards does not.
-            let edited = tracked_edits(root, report_path);
+            let edited = tracked_edits(root, report_path, kept.as_deref().unwrap_or_default());
             if !edited.is_empty() {
                 stale.push(format!(
                     "tracked files under {} changed since the report was written (commit {commit}): {}",
@@ -1089,8 +1096,13 @@ pub fn bind_evidence(
             Some(files) => format!(" ({})", files.join(", ").escape_debug()),
             None => String::new(),
         };
+        let since = if root.is_some() {
+            "and they are not the same any more"
+        } else {
+            "and that tree is not the one judged here"
+        };
         return Ok(Some(format!(
-            "{named} was made on a work tree with uncommitted changes{what}, and that tree is not the one judged here: commit them and verify again"
+            "{named} was made on a work tree with uncommitted changes{what}, {since}: commit them (or list generated code in [project].exclude) and verify again"
         )));
     }
     if !stale.is_empty() {
@@ -1107,14 +1119,17 @@ pub fn bind_evidence(
 
 /// Whether a report judges configuration as it is written in files: a plan
 /// or manifests, or what a policy engine said of them. One that observed a
-/// cluster is about what runs there, which no commit names.
-fn is_about_configuration(report: &AcceptanceReport) -> bool {
-    let from_files = |kind: &str| {
-        super::manifests::SOURCES.contains(&kind)
-            || super::import::policy_engine::SOURCES.contains(&kind)
+/// cluster is about what runs there, which no commit names; if it was
+/// `stated` to be of a commit all the same, it is held to that.
+fn is_about_configuration(report: &AcceptanceReport, stated: bool) -> bool {
+    use super::{import::policy_engine, manifests};
+    let of = |kinds: &[&str]| {
+        let mut sources = report.sources.iter();
+        sources.any(|s| kinds.contains(&s.kind.as_str()))
     };
-    report.sources.iter().any(|s| from_files(&s.kind))
-        && report.checks.iter().any(|c| c.kind == EvidenceKind::Static)
+    let from_files = (of(manifests::SOURCES) || of(policy_engine::SOURCES))
+        && report.checks.iter().any(|c| c.kind == EvidenceKind::Static);
+    from_files || (stated && (of(&[manifests::LIVE]) || of(policy_engine::SOURCES)))
 }
 
 /// States which commit an imported report about code or configuration is
@@ -1131,17 +1146,24 @@ pub fn state_commit(report: &mut AcceptanceReport, commit: &str) -> Result<()> {
 }
 
 /// Tracked files under `root` that differ from `HEAD`, apart from CodeProof's
-/// own `.codeproof/` directory and `report` itself (at most five, then a
-/// count).
-fn tracked_edits(root: &Path, report: &Path) -> Vec<String> {
-    let top = repo_toplevel(root).ok();
+/// own `.codeproof/` directory, `report` itself and those that are as the
+/// report `kept` them (at most five, then a count).
+fn tracked_edits(root: &Path, report: &Path, kept: &[String]) -> Vec<String> {
+    let edits = repo_toplevel(root).and_then(|top| Ok((crate::git::tracked_edits(&top)?, top)));
+    let (mut out, top) = match edits {
+        Ok(found) => found,
+        // Not knowing is not the same as nothing edited.
+        Err(e) => return vec![format!("({e:#}, so local edits are unknown)")],
+    };
+    let top = top.canonical().unwrap_or(top);
     let report = report.canonical().ok();
-    // Not knowing is not the same as nothing edited.
-    let mut out = crate::git::tracked_edits(root)
-        .unwrap_or_else(|e| vec![format!("({e:#}, so local edits are unknown)")]);
-    if let (Some(top), Some(report)) = (&top, &report) {
-        out.retain(|path| top.join(path).canonical().ok().as_ref() != Some(report));
-    }
+    let kept: std::collections::HashSet<&String> = kept.iter().collect();
+    out.retain(|path| {
+        let full = top.join(path);
+        full.starts_with(root)
+            && !kept.contains(path)
+            && (report.is_none() || full.canonical().ok() != report)
+    });
     if out.len() > 5 {
         let more = out.len() - 5;
         out.truncate(5);

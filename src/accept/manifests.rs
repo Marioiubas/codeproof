@@ -45,6 +45,26 @@ use std::path::Path;
 /// The [`SourceRef::kind`]s of files written from one commit.
 pub(crate) const SOURCES: &[&str] = &["kubernetes", "terraform-plan"];
 
+/// The kind of a dump of what runs in a cluster (`kubectl get … -o json`).
+pub(crate) const LIVE: &str = "kubernetes-live";
+
+/// Whether every object comes from an API server, which gives each an id and
+/// a version: such a dump is of no commit.
+fn is_live_dump(root: &Value) -> bool {
+    let mut objects = Vec::new();
+    flatten(root, &mut objects);
+    let from_server = |o: &Value| {
+        ["/metadata/uid", "/metadata/resourceVersion"]
+            .iter()
+            .all(|p| {
+                o.pointer(p)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty())
+            })
+    };
+    !objects.is_empty() && objects.iter().all(from_server)
+}
+
 /// Rule ids, in the order they are reported.
 pub const K8S_RULES: &[&str] = &[
     "run_as_non_root",
@@ -1718,7 +1738,7 @@ pub fn check_with_live(
         .with_context(|| format!("{} is not JSON (`kubectl get … -o json`)", live.display()))?;
     report.checks.extend(kubernetes_drift(&planned, &live_v));
     report.sources.push(SourceRef {
-        kind: "kubernetes-live".into(),
+        kind: LIVE.into(),
         path: live.to_string_lossy().into_owned(),
         digest: format!("sha256:{}", sha256_hex(&raw)),
     });
@@ -1744,7 +1764,7 @@ pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<
     let (checks, kind, limitations) = match &m {
         Manifest::Kubernetes(v) => (
             check_kubernetes(v, opts),
-            "kubernetes",
+            if is_live_dump(v) { LIVE } else { "kubernetes" },
             vec![
                 "Checks the manifest as written; admission controllers, mutating webhooks and namespace defaults can change what runs".to_string(),
                 "Covers the listed rules only; seccomp, AppArmor, volume types and network policies are not checked".to_string(),

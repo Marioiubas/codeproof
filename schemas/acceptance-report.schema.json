@@ -215,6 +215,12 @@
             "array",
             "null"
           ]
+        },
+        "uncommitted_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -376,6 +382,6 @@
   ],
   "title": "AcceptanceReport",
   "type": "object",
-  "x-codeproof-version": "1.0.0",
+  "x-codeproof-version": "1.1.0",
   "x-codeproof-version-field": "schema_version"
 }

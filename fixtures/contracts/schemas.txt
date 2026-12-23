@@ -1,4 +1,4 @@
-acceptance-report.schema.json 1.0.0 sha256:8f92bef7b269884ff2fde8de0b4f021633b30a67049517e5b979d4046a41efa6
+acceptance-report.schema.json 1.1.0 sha256:9e99723726e153dba40d6ac998a60524d327a711dccd5625e499844ce38a251a
 approval.schema.json 2 sha256:f59bacee67e7f6d93c79b698f5fd3a27271ebfd3ac604cf52c0a3b19ace2d719
 decision.schema.json 1.1.0 sha256:480b061aece135f0189b82228758639996aec95672fd76022e70c49c1ca00457
 fleet-report.schema.json codeproof-fleet/1 sha256:d331f918925d3862f9feccd21180cff7fca5baccc1c43567fc8f2c9929a63a62
@@ -8,4 +8,4 @@ log-entry.schema.json codeproof-log/1 sha256:2f590b641077a760e3a79fa43276a44bfa0
 pack-bundle.schema.json codeproof-pack/1 sha256:aea44392e0c6c08ad1e7fe0b64c79bc98e0d7296db43898c7a3318f861da70bf
 pack-manifest.schema.json 1 sha256:d9838962761eb070b0d0d960eae00872a5e7f55aa990250290227e94cf9af534
 policy.schema.json 2 sha256:4c4c2a1247dfb7a185f5712cc4222a0617d541929d2fb3d06cab5e4b3d3313b9
-verification-report.schema.json 0.8.2 sha256:794d17e7898b43e015a861ffe91b427d7e4e7ade903af7c329f6dceea234f45e
+verification-report.schema.json 0.8.3 sha256:37061d5b325789b4325389757cfcb6e8456b8b5c42c1ac0193b5bc121740d803

@@ -224,6 +224,14 @@ pub fn build_artifact_manifest_with_isolation(
     container_runtime: Option<&str>,
     container_image: Option<&str>,
 ) -> ArtifactManifest {
+    let mut uncommitted = uncommitted_files(root, config_path);
+    let uncommitted_digest = uncommitted
+        .as_deref()
+        .filter(|files| !files.is_empty())
+        .and_then(|files| uncommitted_digest(root, files));
+    if let Some(files) = &mut uncommitted {
+        files.truncate(MAX_UNCOMMITTED);
+    }
     ArtifactManifest {
         source_tree_hash: source_tree_hash.to_string(),
         config_digest: compute_config_digest(config_path),
@@ -237,30 +245,93 @@ pub fn build_artifact_manifest_with_isolation(
             container_runtime,
             container_image,
         ),
-        uncommitted: uncommitted_files(root),
+        uncommitted,
+        uncommitted_digest,
     }
 }
 
-/// [`ArtifactManifest::uncommitted`]. Reports, policies and other output
-/// that lies untracked in the tree are not part of what was judged.
-fn uncommitted_files(root: &Path) -> Option<Vec<String>> {
+/// How many of its uncommitted files a report names.
+const MAX_UNCOMMITTED: usize = 20;
+
+/// [`ArtifactManifest::uncommitted`], all of them, as paths from the top of
+/// the work tree. Reports, policies and other output that lies untracked in
+/// the tree are not part of what was judged, nor is source that the project
+/// excludes: packages, generated code.
+fn uncommitted_files(root: &Path, config_path: Option<&Path>) -> Option<Vec<String>> {
     let top = crate::accept::gate::repo_toplevel(root).ok()?;
     let mut out = crate::git::tracked_edits(&top).ok()?;
-    let listed = crate::git::hardened_git(&top)
-        .args(["ls-files", "-z", "--others", "--exclude-standard"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let excludes =
-        crate::analyzer::build_exclude_globset(&crate::config::default_excludes()).ok()?;
-    for path in String::from_utf8_lossy(&listed.stdout).split('\0') {
-        let is_source = crate::language::Language::from_path(Path::new(path)).is_some();
-        if is_source && !excludes.is_match(path) {
-            out.push(path.to_string());
-        }
-    }
-    out.truncate(20);
+    let globs = |patterns: &[String]| crate::analyzer::build_exclude_globset(patterns).ok();
+    let built_in = globs(&crate::config::default_excludes())?;
+    let config = CodeProofConfig::load(root, config_path).ok();
+    let own = config.and_then(|(c, _)| globs(&c.project.exclude));
+    // The project's patterns are relative to its root.
+    let root = root.canonical().ok()?;
+    let below = root.strip_prefix(top.canonical().ok()?).ok()?;
+    let below = match crate::paths::to_slash(below) {
+        at if at.is_empty() => at,
+        at => at + "/",
+    };
+    let excluded = |path: &str| {
+        let in_project = path.strip_prefix(&below);
+        built_in.is_match(path)
+            || in_project.is_some_and(|p| {
+                built_in.is_match(p) || own.as_ref().is_some_and(|own| own.is_match(p))
+            })
+    };
+    let untracked = crate::git::untracked_files(&top).ok()?;
+    out.extend(untracked.into_iter().filter(|path| {
+        crate::language::Language::from_path(Path::new(path)).is_some() && !excluded(path)
+    }));
     Some(out)
+}
+
+/// Digest of `files`, paths from the top of the work tree that holds
+/// `root`, with their content. None when one of them cannot be read.
+fn uncommitted_digest(root: &Path, files: &[String]) -> Option<String> {
+    let top = crate::accept::gate::repo_toplevel(root).ok()?;
+    let mut h = Sha256::new();
+    for rel in files {
+        let path = top.join(rel);
+        let (kind, value) = match file_state(&path) {
+            // A name that is not UTF-8 was not kept as it is.
+            _ if rel.contains(char::REPLACEMENT_CHARACTER) => return None,
+            Some((b"U:", _)) => return None,
+            Some(state) => state,
+            // A submodule at another commit.
+            None if crate::git::is_own_work_tree(&path) => {
+                let head = crate::git::hardened_git_in_submodule(&path)
+                    .args(["rev-parse", "HEAD"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())?;
+                (b"M:", head.stdout)
+            }
+            None => return None,
+        };
+        h.update(kind);
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        h.update(&value);
+        h.update([0u8]);
+    }
+    Some(hex::encode(h.finalize()))
+}
+
+/// The uncommitted files that a report names, when they are still there with
+/// the content they had. The tree is then the commit with the same changes,
+/// whatever else was written into it since.
+pub(crate) fn still_uncommitted(
+    root: &Path,
+    named: &[String],
+    digest: &str,
+) -> Option<Vec<String>> {
+    // A report does not name more than so many.
+    let files = if named.len() < MAX_UNCOMMITTED {
+        named.to_vec()
+    } else {
+        uncommitted_files(root, None)?
+    };
+    (uncommitted_digest(root, &files)? == digest).then_some(files)
 }
 
 /// The files of the project at `src` that its tests may read, relative to
@@ -344,35 +415,9 @@ fn utf8_names(
 pub fn input_tree_digest(src: &Path) -> Result<String> {
     let mut h = Sha256::new();
     for rel in project_files(src)? {
-        let path = src.join(&rel);
-        let (kind, value) = match fs::symlink_metadata(&path) {
-            // Windows spells a link target with `\`; the digest uses `/`
-            // so the same tree hashes the same on every platform.
-            Ok(m) if m.file_type().is_symlink() => {
-                let target = fs::read_link(&path).unwrap_or_default();
-                let target = if cfg!(windows) {
-                    crate::paths::to_slash(&target).into_bytes()
-                } else {
-                    slash_bytes(&target)
-                };
-                (b"L:", target)
-            }
-            Ok(m) if m.is_file() => {
-                // A reserved device name reads as empty.
-                if crate::paths::is_reserved_on_this_platform(&path) {
-                    (b"F:", Sha256::digest(b"").to_vec())
-                } else {
-                    match crate::paths::read(&path) {
-                        Ok(bytes) => (b"F:", Sha256::digest(bytes).to_vec()),
-                        // Not the same as an empty file.
-                        Err(_) => (b"U:", Vec::new()),
-                    }
-                }
-            }
+        let Some((kind, value)) = file_state(&src.join(&rel)) else {
             // Submodule work trees and other directories are not files.
-            Ok(_) => continue,
-            // Tracked but deleted from the work tree.
-            Err(_) => (b"D:", Vec::new()),
+            continue;
         };
         h.update(kind);
         h.update(slash_bytes(&rel));
@@ -381,6 +426,36 @@ pub fn input_tree_digest(src: &Path) -> Result<String> {
         h.update([0u8]);
     }
     Ok(hex::encode(h.finalize()))
+}
+
+/// What is at `path`, for a digest: a mark for its kind, and the digest of
+/// a file's content or a link's target. None for a directory.
+fn file_state(path: &Path) -> Option<(&'static [u8; 2], Vec<u8>)> {
+    Some(match fs::symlink_metadata(path) {
+        // Windows spells a link target with `\`; the digest uses `/`
+        // so the same tree hashes the same on every platform.
+        Ok(m) if m.file_type().is_symlink() => {
+            let target = fs::read_link(path).unwrap_or_default();
+            let target = if cfg!(windows) {
+                crate::paths::to_slash(&target).into_bytes()
+            } else {
+                slash_bytes(&target)
+            };
+            (b"L:", target)
+        }
+        // A reserved device name reads as empty.
+        Ok(m) if m.is_file() && crate::paths::is_reserved_on_this_platform(path) => {
+            (b"F:", Sha256::digest(b"").to_vec())
+        }
+        Ok(m) if m.is_file() => match crate::paths::read(path) {
+            Ok(bytes) => (b"F:", Sha256::digest(bytes).to_vec()),
+            // Not the same as an empty file.
+            Err(_) => (b"U:", Vec::new()),
+        },
+        Ok(_) => return None,
+        // Tracked but deleted from the work tree.
+        Err(_) => (b"D:", Vec::new()),
+    })
 }
 
 /// Computes the canonical SHA-256 integrity digest of `report` without mutating it.

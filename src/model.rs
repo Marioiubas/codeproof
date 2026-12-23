@@ -789,10 +789,15 @@ pub struct ArtifactManifest {
     pub authenticity: String,
     pub environment: EnvironmentManifest,
     /// What of the scanned work tree is not in `git_commit`: tracked files
-    /// that were edited, and source files that git does not track (at most
-    /// 20). Absent when git could not say (1.0.0-rc.6).
+    /// that were edited, and source files that git does not track and the
+    /// project does not exclude (at most 20). Absent when git could not say
+    /// (1.0.0-rc.6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<Vec<String>>,
+    /// Digest of all these files with their content. Absent without any, or
+    /// when one could not be read (1.0.0-rc.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted_digest: Option<String>,
 }
 
 /// Actionable remediation step produced for agents and engineers.
@@ -847,7 +852,7 @@ pub struct ArtifactSignature {
 /// Version of the serialized [`VerificationReport`] format. Bumped when fields
 /// are added or change meaning; readers should accept older versions (new
 /// fields have serde defaults).
-pub const REPORT_SCHEMA_VERSION: &str = "0.8.2";
+pub const REPORT_SCHEMA_VERSION: &str = "0.8.3";
 
 /// Complete, reproducible verification report and artifact schema (see `REPORT_SCHEMA_VERSION`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

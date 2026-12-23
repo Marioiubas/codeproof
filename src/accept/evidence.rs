@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const ACCEPTANCE_SCHEMA_VERSION: &str = "1.0.0";
+pub const ACCEPTANCE_SCHEMA_VERSION: &str = "1.1.0";
 
 /// What kind of evidence a check is. See `ROADMAP.md` §1.
 #[derive(
@@ -265,6 +265,8 @@ pub struct ScannedTree {
     /// The changes among them that bear on the result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted_digest: Option<String>,
 }
 
 /// Seal of an acceptance report: `digest` covers the report with `seal`
@@ -759,6 +761,7 @@ pub fn from_verification_report(report: &VerificationReport) -> AcceptanceReport
         input_tree_digest: report.manifest.input_tree_digest.clone(),
         git_dirty: report.manifest.git_dirty,
         uncommitted: report.manifest.uncommitted.clone(),
+        uncommitted_digest: report.manifest.uncommitted_digest.clone(),
     });
     // The verification's own time (covered by its proof hash), not the time
     // it was loaded: fleet ordering by signed time relies on it.
