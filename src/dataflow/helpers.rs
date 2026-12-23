@@ -182,6 +182,10 @@ pub struct FileHelpers {
     /// `async` tests nobody awaits.
     #[serde(default)]
     pub plain_cases: BTreeSet<String>,
+    /// Where an assertion of this file fails without the test seeing it: in
+    /// a promise nobody waits for. Per file.
+    #[serde(default)]
+    pub lost: Vec<(usize, usize)>,
 }
 
 /// A class a Python file defines.
@@ -2268,6 +2272,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let ahead: String = source[i..].chars().take(200).collect();
                 ahead.contains("expect.assertions(")
             }),
+        lost: crate::analyzer::chains::lost(root, source),
         ..FileHelpers::default()
     };
     // The named functions, in the order they are recorded.
@@ -2326,6 +2331,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 // Only an assertion that is not tautological
                 // (`expect(v).toEqual(v)`) checks something.
                 if js_callee_asserts(text)
+                    && !crate::analyzer::decl::encloses(&h.lost, c, false)
                     && checks_something(c, source, super::assertion::Family::JavaScript)
                 {
                     s.asserts = true;

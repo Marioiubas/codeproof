@@ -540,7 +540,22 @@ fn count_js_assertions<'t>(
     preorder(node, |n, _| {
         let (here, inside) =
             js_assertions_at(n, callback, source, file, test_name, ctx, builders, out);
-        count += inert.credit(n, here);
+        let credited = inert.credit(n, here);
+        count += credited;
+        if here > credited && super::decl::encloses(&ctx.helpers.lost, n, false) {
+            out.findings.push(make_finding(
+                FindingKind::UnawaitedAssertion,
+                Severity::Medium,
+                file,
+                n,
+                test_name,
+                format!(
+                    "Assertion `{}` in `{test_name}` runs in a promise that is neither awaited, returned nor passed on, so its failure does not reach the test",
+                    super::clip_chars(node_text(n, source), 120)
+                ),
+                source,
+            ));
+        }
         if inside { Visit::Descend } else { Visit::Skip }
     });
     count

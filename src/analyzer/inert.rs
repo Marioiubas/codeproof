@@ -1692,6 +1692,14 @@ impl<'s> Inert<'s> {
                 inert.push(whole);
             }
         }
+        // One around the whole body says nothing about the body itself.
+        let first = helpers.lost.partition_point(|s| s.0 < body.start_byte());
+        inert.extend(
+            helpers.lost[first..]
+                .iter()
+                .take_while(|s| s.0 < body.end_byte())
+                .filter(|s| s.1 <= body.end_byte()),
+        );
         inert.extend(idle.finish(body, source, &leaves, &helpers.tables()));
         Inert {
             source,
