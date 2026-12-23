@@ -447,7 +447,7 @@ fn walk<'t>(
                     body: Some(body),
                     via: callee,
                     kind,
-                    extra_text: common::preceding_comments(node, links, source),
+                    extra_text: Vec::new(),
                     hook_asserts: false,
                 };
                 record(t, source, file, h, out, tests);
@@ -485,21 +485,19 @@ fn walk<'t>(
                     _ => (kind, via),
                 }
             }) {
-                let mut extra = common::preceding_comments(node, links, source);
                 let anns = annotations(node, source);
                 // JUnit 4 `@Test(expected = E::class)` fails unless E is thrown.
                 let expects_throw = anns.iter().any(|a| {
                     let c: String = a.chars().filter(|c| !c.is_whitespace()).collect();
                     c.starts_with("@Test(") && c.contains("expected=")
                 });
-                extra.extend(anns);
                 let t = FoundTest {
                     name,
                     node,
                     body: fun_body(node),
                     kind,
                     via,
-                    extra_text: extra,
+                    extra_text: anns,
                     hook_asserts: expects_throw,
                 };
                 record(t, source, file, h, out, tests);

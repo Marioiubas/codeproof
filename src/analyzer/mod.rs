@@ -11,6 +11,9 @@ pub mod python;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
+mod tags;
+
+pub use tags::{UnboundTag, is_req_id, unbound_tags};
 
 use crate::config::CodeProofConfig;
 use crate::language::Language;
@@ -2383,11 +2386,13 @@ fn analyze_source_with_helpers(
                 .then(|| placeholder_lost_to_syntax_errors(root, source))
                 .flatten()
         });
+    let tags = tags::Tags::new(language, root, source);
+    tags.bind(&mut analysis.tests);
     if language != Language::JavaScript
         && language != Language::TypeScript
         && language != Language::Tsx
     {
-        scope::attach(language, root, source, &mut analysis.tests);
+        scope::attach(language, root, source, &tags, &mut analysis.tests);
     }
     if matches!(language, Language::Python | Language::Ruby) {
         mark_redefined_tests(root, source, rel_path, &mut analysis);
@@ -2700,59 +2705,13 @@ pub fn clip_chars(s: &str, max: usize) -> String {
 
 /// Extracts `@req(ID)` and `req: ID` requirement identifiers from comments, titles, or names.
 pub fn extract_requirement_ids(text: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    let lower = text.to_ascii_lowercase();
-    let bytes = text.as_bytes();
-
-    // Scan for `@req(...)`
-    let mut search_from = 0;
-    while let Some(pos) = lower[search_from..].find("@req(") {
-        let abs = search_from + pos + 5;
-        if let Some(end_rel) = text[abs..].find(')') {
-            let inner = &text[abs..abs + end_rel];
-            for token in inner.split(|c: char| c == ',' || c.is_whitespace()) {
-                let cleaned = token.trim().trim_matches(|c| c == '"' || c == '\'');
-                if is_valid_req_id(cleaned) && !ids.iter().any(|existing| existing == cleaned) {
-                    ids.push(cleaned.to_string());
-                }
-            }
-            search_from = abs + end_rel + 1;
-        } else {
-            break;
+    let mut ids: Vec<String> = Vec::new();
+    for id in tags::tags_in(text).into_iter().flat_map(|(_, _, ids)| ids) {
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
-
-    // Scan for `req: ID`
-    let mut idx = 0;
-    while idx + 4 <= bytes.len() {
-        // Compare bytes, not `&str` slices: `idx` may sit inside a multi-byte
-        // UTF-8 character, and slicing a `str` there panics.
-        if bytes.len() - idx >= 4 && bytes[idx..idx + 4].eq_ignore_ascii_case(b"req:") {
-            let after = idx + 4;
-            let rest = text[after..].trim_start();
-            let token: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
-            if is_valid_req_id(&token) && !ids.iter().any(|existing| existing == &token) {
-                ids.push(token);
-            }
-            idx = after;
-        } else {
-            idx += 1;
-        }
-    }
-
     ids
-}
-
-fn is_valid_req_id(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 40
-        && token
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && token.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
 pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {

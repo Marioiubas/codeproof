@@ -25,18 +25,16 @@ pub(crate) fn analyze_with(
     h: &FileHelpers,
     out: &mut FileAnalysis,
 ) {
-    let links = crate::walk::Links::new(root);
     let names = super::decl::GoFileNames::new(root, source);
     preorder(root, |node, _| {
-        walk(node, &links, &names, source, file, is_test_file, h, out)
+        walk(node, &names, source, file, is_test_file, h, out)
     });
 }
 
 /// Reads one node; says whether to read its children.
 #[allow(clippy::too_many_arguments)]
-fn walk<'t>(
-    node: Node<'t>,
-    links: &crate::walk::Links<'t>,
+fn walk(
+    node: Node<'_>,
     go_names: &super::decl::GoFileNames,
     source: &str,
     file: &str,
@@ -78,14 +76,6 @@ fn walk<'t>(
             }
 
             if is_go_test {
-                let mut req_ids = extract_requirement_ids(&fn_name);
-                for comment in collect_preceding_comments(node, links, source) {
-                    for id in extract_requirement_ids(&comment) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
-                }
                 let mut skipped = false;
                 let mut assertions = 0;
                 let suite_type = suite_receiver
@@ -95,11 +85,6 @@ fn walk<'t>(
                     .map(|t| node_text(t, source).trim().trim_start_matches('*').trim());
 
                 if let Some(body) = node.child_by_field_name("body") {
-                    for id in extract_requirement_ids(node_text(body, source)) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
                     let mut receivers = go_test_handles(node, source);
                     if let Some(r) = &suite_receiver {
                         // `s.T().Skip()`.
@@ -162,13 +147,13 @@ fn walk<'t>(
                     reported_as: suite_type
                         .map(|t| h.go_suite_test_names(t, &fn_name))
                         .unwrap_or_default(),
+                    requirement_ids: extract_requirement_ids(&fn_name),
                     name: fn_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     assertions,
                     skipped,
-                    requirement_ids: req_ids,
                     kind: crate::model::TestKind::Normal,
                 });
                 return Visit::Skip;
@@ -661,24 +646,6 @@ fn is_empty_go_block(block: Node<'_>) -> bool {
         }
     }
     true
-}
-
-fn collect_preceding_comments<'t>(
-    node: Node<'t>,
-    links: &crate::walk::Links<'t>,
-    source: &str,
-) -> Vec<String> {
-    let mut comments = Vec::new();
-    let mut cur = links.prev_sibling(node);
-    while let Some(prev) = cur {
-        if prev.kind() == "comment" {
-            comments.push(node_text(prev, source).to_string());
-            cur = links.prev_sibling(prev);
-        } else {
-            break;
-        }
-    }
-    comments
 }
 
 /// `func TestMain(m *testing.M) { m.Run(); os.Exit(0) }`: the process ends

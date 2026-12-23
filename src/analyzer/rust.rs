@@ -129,12 +129,6 @@ fn walk<'t>(
             let tests = super::decl::rust_macro_tests(node, source);
             if !tests.is_empty() {
                 for t in tests {
-                    let mut req_ids = extract_requirement_ids(&t.name);
-                    for id in extract_requirement_ids(node_text(t.body, source)) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
                     // A quickcheck property's `bool` result is its oracle.
                     let assertions =
                         super::decl::rust_token_assertions(t.body, source) + usize::from(t.returns);
@@ -166,13 +160,13 @@ fn walk<'t>(
                         reported_as: Vec::new(),
                         scope: Vec::new(),
                         titles: Vec::new(),
+                        requirement_ids: extract_requirement_ids(&t.name),
                         name: t.name,
                         file: file.to_string(),
                         line: t.start.start_position().row + 1,
                         end_line: t.body.end_position().row + 1,
                         assertions,
                         skipped: t.ignored,
-                        requirement_ids: req_ids,
                         kind: crate::model::TestKind::Parameterised,
                     });
                 }
@@ -194,22 +188,6 @@ fn walk<'t>(
             let should_panic = attrs.iter().any(|a| a.contains("should_panic"));
 
             if is_test_fn {
-                let mut req_ids = extract_requirement_ids(&fn_name);
-                for comment in collect_preceding_comments(node, fam, source) {
-                    for id in extract_requirement_ids(&comment) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
-                }
-                if let Some(body) = node.child_by_field_name("body") {
-                    for id in extract_requirement_ids(node_text(body, source)) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
-                }
-
                 if is_ignored {
                     out.findings.push(make_finding(
                         FindingKind::SkippedTest,
@@ -254,13 +232,13 @@ fn walk<'t>(
                     reported_as: Vec::new(),
                     scope: Vec::new(),
                     titles: Vec::new(),
+                    requirement_ids: extract_requirement_ids(&fn_name),
                     name: fn_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     assertions,
                     skipped: is_ignored,
-                    requirement_ids: req_ids,
                     kind: test_kind.unwrap_or_default(),
                 });
                 return;
@@ -660,22 +638,6 @@ fn collect_preceding_attributes<'t>(node: Node<'t>, fam: &Links<'t>, source: &st
         cur = fam.prev_sibling(prev);
     }
     attrs
-}
-
-fn collect_preceding_comments<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> Vec<String> {
-    let mut comments = Vec::new();
-    let mut cur = fam.prev_sibling(node);
-    while let Some(prev) = cur {
-        match prev.kind() {
-            "line_comment" | "block_comment" => {
-                comments.push(node_text(prev, source).to_string());
-            }
-            "attribute_item" => {}
-            _ => break,
-        }
-        cur = fam.prev_sibling(prev);
-    }
-    comments
 }
 
 fn has_cfg_test_attribute<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> bool {

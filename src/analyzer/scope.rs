@@ -4,6 +4,7 @@
 //! (see [`crate::observed`]).
 
 use super::node_text;
+use super::tags::Tags;
 use crate::language::Language;
 use crate::model::TestCase;
 use crate::walk::{Visit, preorder};
@@ -20,30 +21,6 @@ pub(crate) struct Span {
     pub tags: Vec<String>,
 }
 
-/// The requirement ids in the comment directly above line `row` (from 0),
-/// past the decorators, annotations and attributes between the two.
-pub(super) fn tags_above(lines: &[&str], row: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in lines[..row.min(lines.len())].iter().rev() {
-        let line = line.trim_start();
-        if is_comment_line(line) {
-            for id in super::extract_requirement_ids(line) {
-                if !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-        } else if !line.starts_with(['@', '[']) && !line.starts_with("#[") {
-            break;
-        }
-    }
-    out
-}
-
-fn is_comment_line(line: &str) -> bool {
-    ["//", "/*", "*"].iter().any(|m| line.starts_with(m))
-        || (line.starts_with('#') && !line.starts_with("#["))
-}
-
 /// Adds `ids` to what the test is about.
 pub(super) fn tag(test: &mut TestCase, ids: impl IntoIterator<Item = String>) {
     for id in ids {
@@ -55,15 +32,54 @@ pub(super) fn tag(test: &mut TestCase, ids: impl IntoIterator<Item = String>) {
 
 /// Fills in [`TestCase::scope`] and [`TestCase::titles`]. JavaScript suites
 /// are recorded by its own walker, which knows a project's `describe`s.
-pub(super) fn attach(language: Language, root: Node<'_>, source: &str, tests: &mut [TestCase]) {
+pub(super) fn attach(
+    language: Language,
+    root: Node<'_>,
+    source: &str,
+    tags: &Tags<'_>,
+    tests: &mut [TestCase],
+) {
     if tests.is_empty() || matches!(language, Language::Go) {
         return;
     }
-    let lines: Vec<&str> = source.lines().collect();
+    attach_spans(spans(language, root, source, tags), tests);
+    if matches!(
+        language,
+        Language::Java | Language::Kotlin | Language::CSharp
+    ) {
+        let lines: Vec<&str> = source.lines().collect();
+        for t in tests {
+            t.titles = display_names(&lines, t);
+        }
+    }
+}
+
+/// The rows (from 0) of the outermost modules and classes that hold a test.
+pub(super) fn rows_around_tests(
+    language: Language,
+    root: Node<'_>,
+    source: &str,
+    tests: &[&TestCase],
+) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for s in spans(language, root, source, &Tags::default()) {
+        let inside = out.last().is_some_and(|o| s.end <= o.1 + 1);
+        if !inside && tests.iter().any(|t| (s.start..=s.end).contains(&t.line)) {
+            out.push((s.start - 1, s.end - 1));
+        }
+    }
+    out
+}
+
+fn spans(language: Language, root: Node<'_>, source: &str, tags: &Tags<'_>) -> Vec<Span> {
     let mut spans = Vec::new();
     preorder(root, |n, _| {
         let names = names_of(language, n, source);
-        if !names.is_empty() {
+        // A macro of tests (`proptest! { … }`) has no name of its own.
+        let nameless = language == Language::Rust
+            && n.kind() == "macro_invocation"
+            && !super::decl::rust_macro_tests(n, source).is_empty();
+        if !names.is_empty() || nameless {
             let whole = matches!(
                 n.kind(),
                 "package_declaration" | "package_header" | "file_scoped_namespace_declaration"
@@ -76,30 +92,13 @@ pub(super) fn attach(language: Language, root: Node<'_>, source: &str, tests: &m
                 tags: if whole {
                     Vec::new()
                 } else {
-                    tags_above(&lines, n.start_position().row)
+                    tags.above(n.start_position().row)
                 },
             });
         }
         Visit::Descend
     });
-    attach_spans(spans, tests);
-    if matches!(
-        language,
-        Language::Java | Language::Kotlin | Language::CSharp
-    ) {
-        for t in tests {
-            t.titles = display_names(&lines, t);
-            // A comment between the annotations and the method.
-            let from = t.line.saturating_sub(1).min(lines.len());
-            let to = t.end_line.clamp(from, lines.len());
-            let ids: Vec<String> = lines[from..to]
-                .iter()
-                .filter(|l| is_comment_line(l.trim_start()))
-                .flat_map(|l| super::extract_requirement_ids(l))
-                .collect();
-            tag(t, ids);
-        }
-    }
+    spans
 }
 
 /// Gives each test the names of the spans around it. `spans` are in

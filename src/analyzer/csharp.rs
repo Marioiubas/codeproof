@@ -56,7 +56,6 @@ pub(crate) fn analyze_with<'t>(
                 _ => (kind, via),
             })
         {
-            let mut extra = common::preceding_comments(n, links, source);
             let attrs = attributes(n, source);
             // MSTest `[ExpectedException(typeof(E))]` fails unless E is thrown.
             let expects_throw = attrs.iter().any(|a| {
@@ -72,14 +71,13 @@ pub(crate) fn analyze_with<'t>(
                 .is_some_and(|r| !matches!(node_text(r, source).trim(), "void" | "Task"));
             let expects_result =
                 returns && attrs.iter().any(|a| named_argument(a, &["ExpectedResult"]));
-            extra.extend(attrs);
             let t = FoundTest {
                 name,
                 node: n,
                 body: method_body(n),
                 kind,
                 via,
-                extra_text: extra,
+                extra_text: attrs,
                 hook_asserts: expects_throw || expects_result,
             };
             if let (Some(body), TestKind::Normal | TestKind::Parameterised | TestKind::Focused) =
