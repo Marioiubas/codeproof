@@ -1193,8 +1193,9 @@ fn a_valid_run_of_an_sdk_passes_and_its_bad_twin_fails() {
         ));
         vec![root(), kind(1, "messages.create", "LLM", a)]
     };
-    // The Responses API: `id` is that of the item, `call_id` the call's.
-    let responses = |args: &Value| {
+    // The Responses API: `id` is that of the item, `call_id` the call's. An
+    // instrumentation may record either.
+    let responses_by = |ids: [&str; 2], args: &Value| {
         let item = |id: &str, call: &str, name: &str, args: &Value| json!({"type": "function_call", "id": id, "call_id": call, "name": name, "arguments": args.to_string(), "status": "completed"});
         let output = json!({"object": "response", "output": [
             {"id": "rs0", "type": "reasoning", "summary": []}, item("fc_0", "call_0", "refund", args), item("fc_1", "call_1", "search", &json!({}))]});
@@ -1203,7 +1204,7 @@ fn a_valid_run_of_an_sdk_passes_and_its_bad_twin_fails() {
             ("output.value".to_string(), json!(output.to_string())),
             (
                 format!("{message}.tool_calls.1.tool_call.id"),
-                json!("call_1"),
+                json!(ids[1]),
             ),
             (
                 format!("{message}.tool_calls.1.tool_call.function.name"),
@@ -1212,7 +1213,7 @@ fn a_valid_run_of_an_sdk_passes_and_its_bad_twin_fails() {
         ];
         a.extend(refund(
             &format!("{message}.tool_calls.0.tool_call"),
-            "call_0",
+            ids[0],
             args,
         ));
         let tool = vec![
@@ -1225,6 +1226,8 @@ fn a_valid_run_of_an_sdk_passes_and_its_bad_twin_fails() {
             kind(1, "refund", "TOOL", tool),
         ]
     };
+    let responses = |args: &Value| responses_by(["call_0", "call_1"], args);
+    let responses_items = |args: &Value| responses_by(["fc_0", "fc_1"], args);
     // Google ADK: one more span over calls that ran side by side.
     let adk_tool = |name: &str, args: Value| {
         span(
@@ -1275,9 +1278,10 @@ fn a_valid_run_of_an_sdk_passes_and_its_bad_twin_fails() {
         ]
     };
     type Run<'a> = &'a dyn Fn(&Value) -> Vec<Value>;
-    let sdks: [(&str, Run); 4] = [
+    let sdks: [(&str, Run); 5] = [
         ("OpenInference for Anthropic", &anthropic),
         ("the Responses API", &responses),
+        ("the Responses API, by item", &responses_items),
         ("Google ADK", &adk),
         ("a number with a point", &decimal),
     ];

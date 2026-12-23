@@ -45,6 +45,9 @@ pub(super) struct Span {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Call {
     pub id: String,
+    /// The `id` that OpenAI's Responses API gives the item beside the
+    /// `call_id`. Some instrumentations record this one.
+    pub item: String,
     pub name: String,
     /// The arguments; with `unread`, whatever text there is of them.
     pub args: Value,
@@ -458,6 +461,7 @@ pub(super) fn tool_call(sp: &Span, silent_adk: bool) -> Option<Call> {
         name,
         args,
         unread,
+        ..Call::default()
     })
 }
 
@@ -1008,6 +1012,7 @@ impl Read {
                 name: name.to_string(),
                 args,
                 unread,
+                ..Call::default()
             }
         });
         self.merge(calls.collect());
@@ -1115,7 +1120,7 @@ impl Read {
         for c in calls {
             let same = (0..had).find(|&i| {
                 let d = &self.calls[i];
-                let ids = c.id.is_empty() || d.id.is_empty() || c.id == d.id;
+                let ids = c.id.is_empty() || d.id.is_empty() || c.shares_id(d);
                 !taken[i] && ids && c.may_be(d)
             });
             match same {
@@ -1245,7 +1250,7 @@ impl Read {
                 let ids = if c.id.is_empty() || d.id.is_empty() {
                     c.id != d.id
                 } else {
-                    c.id == d.id
+                    c.shares_id(d)
                 };
                 let same = ids && c.may_be(d);
                 if same {
@@ -1259,14 +1264,21 @@ impl Read {
 }
 
 impl Call {
+    /// Whether two records with an id each name the same call by it.
+    fn shares_id(&self, other: &Call) -> bool {
+        self.id == other.id || self.id == other.item || self.item == other.id
+    }
+
     /// Takes over what `other`, another record of the same call, knows.
     pub(super) fn complete(&mut self, other: Call) {
         if self.unread.is_some() && other.unread.is_none() {
             self.args = other.args;
             self.unread = None;
         }
-        if self.id.is_empty() {
+        // The `call_id` is the one that the tool's own span has.
+        if self.id.is_empty() || self.id == other.item {
             self.id = other.id;
+            self.item = other.item;
         }
     }
 }
@@ -1403,6 +1415,7 @@ fn call_in(
         m,
         &["call_id", "toolCallId", "toolUseId", "tool_call_id", "id"],
     );
+    let item = text(m, &["id"]);
     if name.is_empty() {
         let known = provider.filter(|_| !is_call_kind);
         return Some(match known {
@@ -1412,6 +1425,7 @@ fn call_in(
                 let args = args.map(|(k, v)| (k.clone(), v.clone())).collect();
                 Ok(Call {
                     id,
+                    item,
                     name: tool.to_string(),
                     args: Value::Object(args),
                     unread: None,
@@ -1426,7 +1440,9 @@ fn call_in(
     // Gemini leaves them out for a call without any.
     let none = Value::Object(Map::new());
     let args = args.or_else(|| matches!(key, "functionCall" | "function_call").then_some(&none));
-    Some(Ok(made(id, name, args)))
+    let mut call = made(id, name, args);
+    call.item = item;
+    Some(Ok(call))
 }
 
 fn made(id: String, name: String, args: Option<&Value>) -> Call {
@@ -1442,6 +1458,7 @@ fn made(id: String, name: String, args: Option<&Value>) -> Call {
         name,
         args,
         unread,
+        ..Call::default()
     }
 }
 
