@@ -54,11 +54,15 @@ impl Dir {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        self.git_in("repo", args)
+    }
+
+    fn git_in(&self, dir: &str, args: &[&str]) -> String {
         let o = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
             .args(args)
-            .current_dir(self.path("repo"))
+            .current_dir(self.path(dir))
             .output()
             .unwrap();
         assert!(o.status.success(), "git {args:?}: {o:?}");
@@ -67,9 +71,13 @@ impl Dir {
 
     /// Commits everything in `repo`, and the id of that commit.
     fn commit(&self) -> String {
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-qm", "c"]);
-        self.git(&["rev-parse", "HEAD"])
+        self.commit_in("repo")
+    }
+
+    fn commit_in(&self, dir: &str) -> String {
+        self.git_in(dir, &["add", "-A"]);
+        self.git_in(dir, &["commit", "-qm", "c"]);
+        self.git_in(dir, &["rev-parse", "HEAD"])
     }
 
     /// A fresh key pair: the public key's text and its id.
@@ -2032,6 +2040,192 @@ fn a_change_does_not_choose_the_keys_it_is_judged_with() {
     }
 }
 
+/// Only the first link of a chain was looked at, and a log that a link or a
+/// submodule had led to before the change counted as one that is new. What a
+/// checkout does to line ends, or a branch behind its base, is no rewriting.
+// @req(CP-74)
+#[test]
+fn a_change_does_not_lead_the_gate_to_another_key_or_log() {
+    let d = Dir::new();
+    let (ci, ci_id) = d.key("ci");
+    let (other, other_id) = d.key("other");
+    let revoke = |log: &str, id: &str| {
+        let rev = json!({"revoked_key_ids": [id], "reason": "leak"});
+        std::fs::create_dir_all(d.path(log).parent().unwrap()).unwrap();
+        d.write("rev.json", rev.to_string()).ok(&[
+            "audit",
+            "append",
+            log,
+            "--kind",
+            "revocation",
+            "rev.json",
+        ]);
+    };
+    d.write("repo/audit/x", "");
+    d.git_in("repo/audit", &["init", "-q"]);
+    revoke("repo/audit/log.jsonl", &other_id);
+    let older = d.commit_in("repo/audit");
+    revoke("repo/audit/log.jsonl", &ci_id);
+    d.commit_in("repo/audit");
+    revoke("repo/log.jsonl", &other_id);
+    d.write("repo/keys/2026/ci.pem", &ci)
+        .write("repo/fixtures/ci.pem", &other)
+        .write("repo/a.txt", "1\n");
+    d.git(&["init", "-q", "-b", "main"]);
+    d.commit();
+    d.git(&["tag", "base"]);
+    let outside = public("ci");
+    // Strict, on what the change has made of `repo`.
+    let gate = |signer: &str, key: &str, log: Option<&str>, base: &str| {
+        d.sealed("e.json", signer);
+        let policy = "[policy]\nname = \"p\"\n[[rules]]\nid = \"r\"\nchecks = \"m.*\"\n";
+        d.write("p.toml", policy);
+        let digest = codeproof::accept::evidence::sha256_hex(policy.as_bytes());
+        let digest = format!("sha256:{digest}");
+        let mut args = vec!["gate", "--strict", "--policy", "p.toml", "--repo", "repo"];
+        args.extend(["--policy-digest", &digest, "--report", "e.json"]);
+        args.extend(["--diff", base, "--evidence-key", key]);
+        args.extend(log.iter().flat_map(|l| ["--log", l]));
+        d.run(&args)
+    };
+    let edit = |n: u32| d.write("repo/a.txt", format!("{n}\n")).commit();
+    let back = || {
+        d.git(&["checkout", "-qf", "main"]);
+        d.git(&["reset", "-q", "--hard", "base"]);
+        d.git(&["clean", "-ffdq"]);
+        d.git_in("repo/audit", &["checkout", "-qf", "HEAD"]);
+    };
+
+    // A log in a submodule.
+    let log = Some("repo/audit/log.jsonl");
+    edit(2);
+    let (code, out) = gate("ci", &outside, log, "base");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("was revoked"), "{out}");
+    let newest = d.git_in("repo/audit", &["rev-parse", "HEAD"]);
+    d.git_in("repo/audit", &["checkout", "-q", &older]);
+    d.commit();
+    let (code, out) = gate("ci", &outside, log, "base");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("removed or rewritten"), "{out}");
+    // Its own appends are none, there too.
+    d.git(&["tag", "older"]);
+    edit(3);
+    for _ in 0..2 {
+        let (code, out) = gate("ci", &outside, log, "older");
+        assert_eq!(code, 0, "{out}");
+    }
+    d.git_in("repo/audit", &["checkout", "-qf", &newest]);
+    back();
+
+    // Other line ends than in the commit, and the gate's own entries.
+    edit(2);
+    let lines = std::fs::read_to_string(d.path("repo/log.jsonl")).unwrap();
+    d.write("repo/log.jsonl", lines.replace('\n', "\r\n"));
+    for _ in 0..2 {
+        let (code, out) = gate("ci", &outside, Some("repo/log.jsonl"), "base");
+        assert_eq!(code, 0, "{out}");
+    }
+    back();
+    // The log has grown since the branch left.
+    d.git(&["checkout", "-qb", "feature"]);
+    edit(2);
+    d.git(&["checkout", "-q", "main"]);
+    revoke("repo/log.jsonl", &other_id);
+    d.commit();
+    d.git(&["checkout", "-q", "feature"]);
+    for (base, want) in [("main", 2), ("base", 0)] {
+        let (code, out) = gate("ci", &outside, Some("repo/log.jsonl"), base);
+        assert_eq!(code, want, "{base}: {out}");
+        assert_eq!(out.contains("behind main"), want == 2, "{out}");
+        d.git(&["checkout", "-qf", "."]);
+    }
+    d.write("repo/log.jsonl", "").commit();
+    let (code, out) = gate("ci", &outside, Some("repo/log.jsonl"), "main");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("removed or rewritten"), "{out}");
+    back();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        revoke("repo/logs/2026.jsonl", &ci_id);
+        for (link, to) in [
+            ("repo/logs/current.jsonl", "2026.jsonl"),
+            ("repo/log-dir", "logs"),
+            ("repo/keys/current", "active"),
+            ("repo/keys/active", "2026"),
+            ("repo/first.pem", "keys/second.pem"),
+            ("repo/keys/second.pem", "2026/ci.pem"),
+            ("repo/round", "round"),
+            ("outside.pem", "repo/keys/second.pem"),
+        ] {
+            symlink(to, d.path(link)).unwrap();
+        }
+        d.commit();
+        d.git(&["tag", "-f", "base"]);
+        let relink = |link: &str, to: &str| {
+            std::fs::remove_file(d.path(link)).unwrap();
+            symlink(to, d.path(link)).unwrap();
+            d.commit();
+        };
+        // (the key's path, the link of the change, and where that then leads)
+        for (key, link, to) in [
+            (
+                "repo/keys/current/ci.pem",
+                "repo/keys/active",
+                "../fixtures",
+            ),
+            (
+                "repo/keys/current/ci.pem",
+                "repo/keys/current",
+                "../fixtures",
+            ),
+            (
+                "repo/first.pem",
+                "repo/keys/second.pem",
+                "../fixtures/ci.pem",
+            ),
+            ("outside.pem", "repo/keys/second.pem", "../fixtures/ci.pem"),
+        ] {
+            edit(2);
+            for (signer, want) in [("ci", 0), ("other", 1)] {
+                let (code, out) = gate(signer, key, None, "base");
+                assert_eq!(code, want, "{key}, {signer}: {out}");
+            }
+            relink(link, to);
+            let (code, out) = gate("other", key, None, "base");
+            assert_eq!(code, 2, "{key}, {link}: {out}");
+            assert!(out.contains("is reached through"), "{out}");
+            back();
+        }
+        edit(2);
+        let (code, out) = gate("ci", "repo/round", None, "base");
+        assert_eq!(code, 2, "{out}");
+        for (log, link) in [
+            ("repo/logs/current.jsonl", "repo/logs/current.jsonl"),
+            ("repo/log-dir/current.jsonl", "repo/log-dir"),
+        ] {
+            edit(3);
+            let (code, out) = gate("ci", &outside, Some(log), "base");
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("was revoked"), "{out}");
+            std::fs::remove_file(d.path(link)).unwrap();
+            revoke(log, &other_id);
+            d.commit();
+            let (code, out) = gate("ci", &outside, Some(log), "base");
+            assert_eq!(code, 2, "{log}: {out}");
+            assert!(out.contains("was a link"), "{out}");
+            back();
+        }
+        // One that is new holds nothing that could be missed.
+        revoke("repo/new/log.jsonl", &other_id);
+        d.commit();
+        let (code, out) = gate("ci", &outside, Some("repo/new/log.jsonl"), "base");
+        assert_eq!(code, 0, "{out}");
+    }
+}
+
 /// The API is given the changed paths and no base to read an older key from.
 // @req(CP-74)
 #[test]
@@ -2101,7 +2295,11 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             .write("repo/test_lib.py", "from lib import add\n\n# @req(R1)\ndef test_add():\n    assert add(2, 2) == 4\n")
             .write("repo/.gitignore", ".codeproof/\n")
             .write("repo/run.sh", "grep -q good data.txt && grep -q 'a + b' lib.py || exit 1\necho 'test_lib.py::test_add PASSED'\necho '===== 1 passed in 0.01s ====='\n")
-            .write("repo/codeproof.toml", "[project]\nname = \"p\"\ntest_command = \"sh run.sh\"\n[[requirements]]\nid = \"R1\"\ntitle = \"adds\"\nfiles = [\"lib.py\"]\ntests = [\"R1\"]\n");
+            .write("repo/codeproof.toml", "[project]\nname = \"p\"\ntest_command = \"sh run.sh\"\n[[requirements]]\nid = \"R1\"\ntitle = \"adds\"\nfiles = [\"lib.py\"]\ntests = [\"R1\"]\n".replace("name = \"p\"", "name = \"p\"\nexclude = [\"gen/**\"]"));
+        // A repository in the repository: git records its commit only.
+        d.write("repo/sub/x.py", "a = 1\n");
+        d.git_in("repo/sub", &["init", "-q"]);
+        d.commit_in("repo/sub");
         d.git(&["init", "-q"]);
         d.commit();
         d.git(&["tag", "base"]);
@@ -2133,6 +2331,7 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
         let mut repo = "repo";
         if elsewhere {
             d.git(&["clone", "-q", ".", "../other"]);
+            d.git(&["clone", "-q", "sub", "../other/sub"]);
             std::fs::rename(d.path("repo"), d.path("gone")).unwrap();
             repo = "other";
         }
@@ -2155,6 +2354,20 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
     };
     let source: Step = &|d| {
         d.write("repo/helper.py", "x = 1\n");
+    };
+    let generated: Step = &|d| {
+        d.write("repo/gen/a_pb2.py", "X = 1\n");
+    };
+    let many: Step = &|d| {
+        for n in 0..30 {
+            d.write(&format!("repo/lib/web/m{n}.js"), "x = 1;\n");
+        }
+    };
+    let in_sub: Step = &|d| {
+        d.write("repo/sub/helper.py", "b = 2\n");
+    };
+    let nested: Step = &|d| {
+        d.git(&["clone", "-q", "sub", "nested"]);
     };
     let no_source: Step = &|d| std::fs::remove_file(d.path("repo/helper.py")).unwrap();
     for (case, committed, before, after, elsewhere, want) in [
@@ -2234,6 +2447,87 @@ fn a_report_of_a_tree_with_uncommitted_changes_is_not_one_of_its_commit() {
             true,
             1,
         ),
+        (
+            "the same, with results written later",
+            same,
+            source,
+            more_results,
+            false,
+            0,
+        ),
+        (
+            "an edit, with results written later",
+            ("repo/lib.py", BAD),
+            fixed,
+            more_results,
+            false,
+            0,
+        ),
+        (
+            "an edit, and another one later",
+            ("repo/lib.py", BAD),
+            fixed,
+            &|d: &Dir| {
+                d.write("repo/data.txt", "good, too\n");
+            },
+            false,
+            1,
+        ),
+        (
+            "generated code that the project excludes",
+            same,
+            generated,
+            more_results,
+            false,
+            0,
+        ),
+        ("the same without it", same, generated, nothing, true, 0),
+        (
+            "more files than a report names",
+            same,
+            many,
+            more_results,
+            false,
+            0,
+        ),
+        (
+            "one of them removed",
+            same,
+            many,
+            &|d: &Dir| std::fs::remove_file(d.path("repo/lib/web/m29.js")).unwrap(),
+            false,
+            1,
+        ),
+        (
+            "a source file in a submodule",
+            same,
+            in_sub,
+            more_results,
+            false,
+            0,
+        ),
+        ("the same without it", same, in_sub, nothing, true, 1),
+        (
+            "an edit in a submodule, taken back",
+            same,
+            &|d: &Dir| {
+                d.write("repo/sub/x.py", "a = 2\n");
+            },
+            &|d: &Dir| {
+                d.write("repo/sub/x.py", "a = 1\n");
+            },
+            false,
+            1,
+        ),
+        (
+            "a repository that lies in the tree",
+            same,
+            nested,
+            more_results,
+            false,
+            0,
+        ),
+        ("the same without it", same, nested, nothing, true, 1),
     ] {
         for (form, (code, out)) in ["direct", "converted"]
             .iter()
@@ -2320,6 +2614,45 @@ fn configuration_evidence_belongs_to_a_commit() {
         .report(&["infra", "manifests", "k8s.json", "--commit", &head])
         .1;
     assert_eq!(k8s["subject"]["version"], *head);
+    // `kubectl get` prints what an API server holds: no commit made that.
+    let object = |metadata: Value| {
+        json!({"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": {
+            "securityContext": {"runAsNonRoot": true, "seccompProfile": {"type": "RuntimeDefault"}},
+            "containers": [{"name": "c", "image": format!("r/x@sha256:{}", "a".repeat(64)),
+                "resources": {"limits": {"cpu": "1", "memory": "1Gi"}, "requests": {"cpu": "1", "memory": "1Gi"}},
+                "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}, "readOnlyRootFilesystem": true}}]}})
+    };
+    let written = object(json!({"name": "a"}));
+    let live = object(json!({"name": "b", "uid": "8d1f", "resourceVersion": "77"}));
+    let only_uid = object(json!({"name": "b", "uid": "8d1f"}));
+    for (case, items, commit, want) in [
+        ("files", json!([written]), Some(&head), 0),
+        ("files, no commit", json!([written]), None, 1),
+        ("live objects", json!([live]), None, 0),
+        (
+            "live objects, an older commit",
+            json!([live]),
+            Some(&old),
+            1,
+        ),
+        (
+            "live objects, no such commit",
+            json!([live]),
+            Some(&absent),
+            1,
+        ),
+        ("a file among them", json!([live, written]), None, 1),
+        ("an id alone", json!([only_uid]), None, 1),
+        ("nothing", json!([]), None, 1),
+    ] {
+        d.write(
+            "live.json",
+            json!({"kind": "List", "items": items}).to_string(),
+        );
+        let make = ["infra", "manifests", "live.json"];
+        let (code, _, out) = gated(&make, "k8s.Pod.*", commit.map(String::as_str));
+        assert_eq!(code, want, "{case}: {out}");
+    }
 }
 
 /// `Golden/x` was no change to `golden/x`, which it is where file names are
@@ -2726,13 +3059,107 @@ fn a_kyverno_summary_that_counts_more_than_is_listed_is_not_ignored() {
     }
 }
 
-/// Two files whose names read the same as a check id shared one id, and
-/// `monitor` compared both with the first: the second could begin to fail.
+/// Files whose names read the same as a check id were given ids of their own
+/// for a while, and the one spelled like the id kept it: a rule that names
+/// the id of a file then judged another file that the change added.
+// @req(CP-74)
+#[test]
+fn a_file_does_not_take_the_check_id_of_another() {
+    let d = Dir::new();
+    d.key("ci");
+    d.write("repo/a.txt", "1\n");
+    d.git(&["init", "-q"]);
+    d.commit();
+    d.git(&["tag", "base"]);
+    d.write("repo/a.txt", "2\n");
+    let head = d.commit();
+    let conftest = |files: &[(&str, bool)]| -> Value {
+        let of = |(f, good): &(&str, bool)| {
+            let failures = if *good {
+                json!([])
+            } else {
+                json!([{"msg": "no"}])
+            };
+            json!({"filename": f, "namespace": "main", "successes": 1, "failures": failures})
+        };
+        files.iter().map(of).collect()
+    };
+    let opa = |queries: &[(&str, bool)]| {
+        let of = |(q, good): &(&str, bool)| {
+            let value = if *good { json!([]) } else { json!(["no"]) };
+            json!({"expressions": [{"text": q, "value": value}]})
+        };
+        json!({"result": queries.iter().map(of).collect::<Vec<_>>()})
+    };
+    let kyverno = |rules: &[(&str, bool)]| {
+        let of = |(p, good): &(&str, bool)| {
+            let result = if *good { "pass" } else { "fail" };
+            json!({"policy": p, "rule": "r", "result": result, "resources": [{"kind": "Pod", "name": "a"}]})
+        };
+        json!({"kind": "PolicyReport", "metadata": {"name": "x"}, "results": rules.iter().map(of).collect::<Vec<_>>()})
+    };
+    type Make<'a> = &'a dyn Fn(&[(&str, bool)]) -> Value;
+    for (engine, make, id, name, same, other) in [
+        (
+            "opa",
+            &conftest as Make,
+            "policy.conftest.deploy_prod.yaml.main",
+            "deploy/prod.yaml",
+            "deploy_prod.yaml",
+            "other.yaml",
+        ),
+        (
+            "opa",
+            &opa,
+            "policy.opa.data.main.deny_a_",
+            "data.main.deny[a]",
+            "data.main.deny_a_",
+            "data.main.deny[b]",
+        ),
+        (
+            "kyverno",
+            &kyverno,
+            "policy.kyverno.a_b.r",
+            "a/b",
+            "a_b",
+            "c",
+        ),
+    ] {
+        for (case, results, want) in [
+            ("alone, good", vec![(name, true)], 0),
+            ("alone, bad", vec![(name, false)], 1),
+            ("bad beside another", vec![(name, false), (other, true)], 1),
+            (
+                "good beside a bad one",
+                vec![(name, true), (other, false)],
+                0,
+            ),
+            (
+                "bad beside its namesake",
+                vec![(name, false), (same, true)],
+                1,
+            ),
+            ("in the other order", vec![(same, true), (name, false)], 1),
+            ("both good", vec![(name, true), (same, true)], 0),
+        ] {
+            d.write("in.json", make(&results).to_string());
+            d.run(&[
+                "import", engine, "in.json", "--commit", &head, "-o", "e.json",
+            ]);
+            d.ok(&["seal", "e.json", "--sign-key", &private("ci")]);
+            let (code, out) = strict(&d, "repo", id, "e.json", &[]);
+            assert_eq!(code, want, "{name}, {case}: {out}");
+        }
+    }
+}
+
+/// Two files whose names read the same as a check id share it, and `monitor`
+/// compared both with the first: the second could begin to fail.
 // @req(CP-74)
 #[test]
 fn checks_with_one_id_are_compared_one_by_one() {
     let d = Dir::new();
-    let conftest = |files: &[(&str, bool)], to: &str| -> Vec<String> {
+    let conftest = |files: &[(&str, bool)], to: &str| {
         let failures = |good: bool| {
             if good {
                 json!([])
@@ -2747,10 +3174,6 @@ fn checks_with_one_id_are_compared_one_by_one() {
         d.write("c.json", json!(docs).to_string());
         let r = d.report(&["import", "opa", "c.json"]).1;
         d.write(to, r.to_string());
-        let checks = r["checks"].as_array().unwrap().iter();
-        checks
-            .map(|c| c["id"].as_str().unwrap().to_string())
-            .collect()
     };
     let drift = |now: &[(&str, bool)]| {
         conftest(now, "now.json");
@@ -2762,16 +3185,18 @@ fn checks_with_one_id_are_compared_one_by_one() {
             "now.json",
         ])
     };
-    // A name alone keeps the id it had.
-    assert_eq!(
-        conftest(&[("a/b.yaml", true)], "x.json"),
-        ["policy.conftest.a_b.yaml.main"]
-    );
-    let ids = conftest(&[("a/b.yaml", true), ("a_b.yaml", true)], "base.json");
-    assert_ne!(ids[0], ids[1]);
-    assert_eq!(ids[1], "policy.conftest.a_b.yaml.main");
-    let turned = conftest(&[("a_b.yaml", true), ("a/b.yaml", true)], "x.json");
-    assert_eq!([&turned[1], &turned[0]], [&ids[0], &ids[1]], "in any order");
+    // One that is new does not stand for one that was there.
+    conftest(&[("a/b.yaml", true)], "base.json");
+    for (now, want) in [
+        (&[("a/b.yaml", true), ("a_b.yaml", true)][..], 0),
+        (&[("a/b.yaml", false), ("a_b.yaml", true)], 1),
+        (&[("a_b.yaml", true), ("a/b.yaml", false)], 1),
+        (&[("a/b.yaml", false), ("c.yaml", true)], 1),
+    ] {
+        let (code, r) = drift(now);
+        assert_eq!(code, want, "{now:?}: {r}");
+    }
+    conftest(&[("a/b.yaml", true), ("a_b.yaml", true)], "base.json");
     for (now, want) in [
         ([("a/b.yaml", true), ("a_b.yaml", true)], 0),
         ([("a_b.yaml", true), ("a/b.yaml", true)], 0),
@@ -2866,38 +3291,110 @@ fn a_report_made_twice_does_not_stand_for_another() {
             &proposer,
         ])
     };
-    for (case, subjects, fresh, want) in [
+    let usual = ["run1/staging.json", "run1/prod.json"];
+    let shards = ["run1/shard1.json", "run1/shard12.json"];
+    for (case, subjects, before, fresh, want) in [
         (
             "both made again",
             ["infra", "infra"],
+            usual,
             [("run2/staging.json", 0), ("run2/prod.json", 1)],
             0,
         ),
         (
             "under their own names",
             ["staging", "prod"],
+            usual,
             [("x.json", 0), ("y.json", 1)],
             0,
         ),
         (
             "one of them twice",
             ["infra", "infra"],
+            usual,
             [("run2/staging.json", 0), ("run2/staging2.json", 0)],
+            3,
+        ),
+        (
+            "twice, in a directory named after the other",
+            ["infra", "infra"],
+            usual,
+            [
+                ("prod-infra/run2/staging.json", 0),
+                ("prod-infra/run2/staging2.json", 0),
+            ],
+            3,
+        ),
+        (
+            "twice, one of them in such a directory",
+            ["infra", "infra"],
+            usual,
+            [("prod/staging.json", 0), ("run2/staging.json", 0)],
+            3,
+        ),
+        (
+            "both, in such a directory",
+            ["infra", "infra"],
+            usual,
+            [("prod/staging.json", 0), ("prod/prod.json", 1)],
+            0,
+        ),
+        (
+            "both, with a number",
+            ["infra", "infra"],
+            usual,
+            [("staging2.json", 0), ("prod2.json", 1)],
+            0,
+        ),
+        (
+            "numbered ones",
+            ["infra", "infra"],
+            shards,
+            [("run2/shard1.json", 0), ("run2/shard12.json", 1)],
+            0,
+        ),
+        (
+            "the second twice",
+            ["infra", "infra"],
+            shards,
+            [("run2/shard12.json", 1), ("run3/shard12.json", 1)],
+            3,
+        ),
+        (
+            "told apart by their directories",
+            ["infra", "infra"],
+            ["run1/linux/report.json", "run1/windows/report.json"],
+            [
+                ("run2/linux/report.json", 0),
+                ("run2/windows/report.json", 1),
+            ],
+            0,
+        ),
+        (
+            "one without a word of its own",
+            ["infra", "infra"],
+            ["run1/report.json", "run1/report-prod.json"],
+            [("run2/report.json", 0), ("run2/report-prod.json", 1)],
+            0,
+        ),
+        (
+            "and only the other made again",
+            ["infra", "infra"],
+            ["run1/report.json", "run1/report-prod.json"],
+            [("run2/report-prod.json", 1), ("run3/report-prod.json", 1)],
             3,
         ),
         (
             "under their own names, one twice",
             ["staging", "prod"],
+            usual,
             [("x.json", 0), ("y.json", 0)],
             1,
         ),
     ] {
-        made("run1/staging.json", subjects[0], false, 1);
-        made("run1/prod.json", subjects[1], false, 2);
-        assert_eq!(
-            gate(["run1/staging.json", "run1/prod.json"], "original.json"),
-            1
-        );
+        made(before[0], subjects[0], false, 1);
+        made(before[1], subjects[1], false, 2);
+        assert_eq!(gate(before, "original.json"), 1);
         for (n, (to, of)) in fresh.iter().enumerate() {
             made(to, subjects[*of], true, 10 + n as u32);
         }
