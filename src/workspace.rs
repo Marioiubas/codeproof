@@ -10,7 +10,8 @@
 //! `verify --affected <base>` verifies only the members a change affects:
 //! those with a changed file under them, and, through `depends_on`, every
 //! member that depends on one of those, transitively. A symbolic link that
-//! git tracks is such a dependency by itself: see [`linked_members`].
+//! git tracks is such a dependency by itself, or, outside every member, one
+//! of all: see [`linked_members`].
 //!
 //! Nothing outside the members is verified, so source files outside every
 //! member (with `--affected`: changed source files outside every member,
@@ -196,12 +197,15 @@ pub fn affected_members(ws: &WorkspaceConfig, changed: &[String]) -> BTreeMap<St
 /// through one, and the reason: `a/rates.json -> ../b/rates.json` reads what
 /// is `b`'s, whether or not `depends_on` says so (1.0.0-rc.6 audit). A link
 /// to a directory reads all that is in it, further links included.
+///
+/// And one such link that is in no member, if there is one: any of them can
+/// read it there.
 fn linked_members(
     root: &Path,
     ws: &WorkspaceConfig,
     changed: &[String],
-) -> Result<BTreeMap<String, String>> {
-    let mut out = BTreeMap::new();
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let (mut out, mut unowned) = (BTreeMap::new(), None);
     let links = crate::git::tracked_links(root).context("could not list the links git tracks")?;
     // One that the change adds is not tracked yet, perhaps.
     let added = changed.iter().map(std::path::PathBuf::from);
@@ -212,8 +216,9 @@ fn linked_members(
         .map(|p| crate::paths::to_slash(&p))
         .collect();
     if links.is_empty() {
-        return Ok(out);
+        return Ok((out, unowned));
     }
+    let only_documentation = changed.iter().all(|c| is_documentation(c));
     let top = crate::paths::canonicalize(root)?;
     // By each path that a link leads to or through, the links that do.
     let mut leading: BTreeMap<String, Vec<&String>> = BTreeMap::new();
@@ -248,10 +253,12 @@ fn linked_members(
                 let (link, to) = (crate::term::sanitize(link), crate::term::sanitize(&to));
                 format!("the link {link} leads to a change: {to}")
             });
+        } else if !only_documentation && !is_documentation(link) {
+            unowned.get_or_insert_with(|| link.clone());
         }
         found.extend(below(link).into_iter().map(|l| (l, to.clone())));
     }
-    Ok(out)
+    Ok((out, unowned))
 }
 
 /// `a/b/c`, then `a/b`, then `a`.
@@ -370,12 +377,13 @@ pub fn verify_workspace(
                 .cloned()
                 .collect();
             let outside = crate::git_diff::changed_files_outside(root, base)?;
+            let (linked, unowned_link) = linked_members(root, ws, &changed)?;
             let shared = changed
                 .iter()
                 .filter(|f| !owned_by_member(ws, f) && !unowned.contains(f))
                 .chain(&outside)
-                .find(|f| !is_documentation(f));
-            let linked = linked_members(root, ws, &changed)?;
+                .find(|f| !is_documentation(f))
+                .or(unowned_link.as_ref());
             let mut affected = affected_from(ws, &changed, linked);
             if let Some(f) = shared {
                 for m in &ws.members {

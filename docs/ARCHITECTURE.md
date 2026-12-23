@@ -122,8 +122,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   (`git diff --name-only --no-renames` plus untracked files) and closes the
   set of affected members over dependents. A symbolic link that git tracks
   in one member and that leads into another, also through further links, is
-  such an edge by itself (1.0.0-rc.7); a link out of the repository is not
-  followed. Source files outside every
+  such an edge by itself (1.0.0-rc.7). One in no member that leads to a
+  change reaches all, as any member can read it there; a link out of the
+  workspace is not followed. Source files outside every
   member (with `--affected`, changed ones and the root config) make a
   passing workspace INCONCLUSIVE. Any other changed file outside the
   members, such as shared data, a lock file or a runner's settings, also
