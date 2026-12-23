@@ -897,3 +897,153 @@ fn what_is_not_read_in_a_trace_is_said() {
     let r = d.agent(CONTRACTS, &doc.to_string());
     assert_eq!(verdict(&r, "agent.contract.forbid"), "fail", "{r}");
 }
+
+// -------------------------------------------------------------- datasets
+
+/// The length of an item was that of all its fields together, so a system
+/// prompt, choices or an answer made a question too short to be looked for
+/// count as checked; and a system prompt that was in the corpus itself made
+/// a copy of every item.
+// @req(CP-74)
+#[test]
+fn a_question_too_short_to_be_looked_for_is_not_called_clean() {
+    let d = Dir::new();
+    let system =
+        "You are a careful assistant that answers briefly and only with the exact name asked for.";
+    let short = [
+        "What is the capital of France?",
+        "Which river flows through Cairo?",
+        "Who wrote Emma?",
+    ];
+    let long = [
+        "Explain in two sentences why the harbour of the old town closes every winter",
+        "Describe how a lathe is set up before the first cut is made in brass",
+        "Name three reasons why bread made with rye rises less than bread made with wheat",
+    ];
+    let copied = short.join("\n");
+    let other = "Roses are cut back late in winter, before the first leaves come out again.";
+    let clean = "Tulips want a dry and sunny place, and are planted in autumn for the spring.";
+    let framed = format!("{system}\n{other}");
+    let seven = "What is the capital city of France?";
+    type Item<'a> = &'a dyn Fn(&str) -> Value;
+    let forms: [(&str, Item); 8] = [
+        ("alone", &|q| json!({"question": q})),
+        (
+            "under a system prompt",
+            &|q| json!({"system": system, "question": q, "expected": "x"}),
+        ),
+        (
+            "as messages",
+            &|q| json!({"messages": [{"role": "system", "content": system}, {"role": "user", "content": q}]}),
+        ),
+        (
+            "as a conversation",
+            &|q| json!({"conversations": [{"from": "system", "value": system}, {"from": "human", "value": q}, {"from": "gpt", "value": other}]}),
+        ),
+        (
+            "in a template",
+            &|q| json!({"prompt": format!("{system}\n\nQuestion: {q}\nAnswer:")}),
+        ),
+        (
+            "under an instruction",
+            &|q| json!({"instruction": system, "input": q, "output": "x"}),
+        ),
+        (
+            "with choices",
+            &|q| json!({"question": q, "choices": [format!("{q} one of the many"), "the second of all of them"]}),
+        ),
+        (
+            "with a note",
+            &|q| json!({"data": {"question": q, "explanation": format!("{q} {other}")}}),
+        ),
+    ];
+    let check = |items: Vec<Value>, corpus: &str| {
+        let lines = items.into_iter().enumerate().map(|(i, mut v)| {
+            v["id"] = json!(i);
+            v.to_string()
+        });
+        d.write("d.jsonl", lines.collect::<Vec<_>>().join("\n"))
+            .write("c.txt", corpus);
+        let args = [
+            "eval",
+            "dataset",
+            "--dataset",
+            "d.jsonl",
+            "--against",
+            "c.txt",
+        ];
+        let (_, r) = d.report(&args);
+        (verdict(&r, "dataset.contamination"), r)
+    };
+    for (case, item) in forms {
+        for (questions, corpus, want) in [
+            (&short, &copied, "inconclusive"),
+            (&long, &long[1].to_string(), "inconclusive"),
+            (&long, &clean.to_string(), "pass"),
+            (&long, &copied, "pass"),
+        ] {
+            let (got, r) = check(questions.iter().map(|q| item(q)).collect(), corpus);
+            assert_eq!(got, want, "{case}, {corpus}: {r}");
+        }
+        // The system prompt is in the corpus: no copy of any item.
+        if case.starts_with("under") || case == "as messages" {
+            let (got, r) = check(long.iter().map(|q| item(q)).collect(), &framed);
+            assert_eq!(got, "pass", "{case}: {r}");
+        }
+    }
+    for (case, items, corpus, want) in [
+        (
+            "seven words and an answer",
+            vec![json!({"question": seven, "answer": "Paris"})],
+            seven,
+            "inconclusive",
+        ),
+        (
+            "about a passage of its own",
+            vec![
+                json!({"question": short[0], "context": long[0]}),
+                json!({"question": short[1], "context": long[1]}),
+            ],
+            other,
+            "pass",
+        ),
+        (
+            "that passage copied",
+            vec![
+                json!({"question": short[0], "context": long[0]}),
+                json!({"question": short[1], "context": long[1]}),
+            ],
+            long[0],
+            "inconclusive",
+        ),
+        (
+            "the same item twice",
+            vec![
+                json!({"instruction": long[0]}),
+                json!({"instruction": long[0]}),
+            ],
+            long[0],
+            "inconclusive",
+        ),
+        (
+            "one passage for all, copied",
+            vec![
+                json!({"question": long[0], "context": other}),
+                json!({"question": long[1], "context": other}),
+            ],
+            other,
+            "inconclusive",
+        ),
+        (
+            "a zero-width space and a soft hyphen",
+            vec![
+                json!({"question": long[0].replace("harbour", "har\u{200b}bour").replace("winter", "win\u{ad}ter")}),
+            ],
+            long[0],
+            "inconclusive",
+        ),
+    ] {
+        let (got, r) = check(items, corpus);
+        assert_eq!(got, want, "{case}: {r}");
+    }
+}

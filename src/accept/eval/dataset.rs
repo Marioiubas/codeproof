@@ -14,7 +14,9 @@
 //! least one word n-gram (default 8 words) with any declared corpus file,
 //! such as training data or few-shot prompts. Overlap above the limit makes
 //! the evaluation untrustworthy, so the check is inconclusive, not failed:
-//! the model may be fine, but this dataset cannot show it.
+//! the model may be fine, but this dataset cannot show it. So is an item
+//! whose question is shorter than that: a copy of it could not be seen.
+//! A system prompt, choices or an answer beside it do not make it longer.
 //!
 //! Paraphrases slip past n-grams, so a second, semantic check compares
 //! embeddings. CodeProof does not run an embedding model: the vectors are
@@ -33,7 +35,7 @@ use crate::accept::evidence::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,6 +85,18 @@ impl Default for DatasetCheckOptions {
 }
 
 fn words(s: &str) -> Vec<String> {
+    // Marks that show nothing (a soft hyphen, a zero-width space) stand in
+    // the middle of a word without ending it.
+    const UNSEEN: &[char] = &[
+        '\u{ad}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
+    ];
+    let bare;
+    let s = if s.contains(UNSEEN) {
+        bare = s.replace(UNSEEN, "");
+        &bare
+    } else {
+        s
+    };
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
@@ -119,43 +133,111 @@ fn item_text(v: &Value) -> String {
     parts.join("\n")
 }
 
-/// What a model is given and scored on, under the names datasets use for
-/// it; everything if none of them is there. `item_text` keeps to the names
-/// that `text_sha256` is defined over.
-fn prompt_text(v: &Value) -> String {
-    const KEYS: &[&str] = &[
-        "system",
-        "context",
-        "passage",
-        "instruction",
-        "instructions",
-        "messages",
-        "conversations",
-        "input",
-        "prompt",
-        "question",
-        "problem",
-        "query",
-        "text",
-        "choices",
-        "options",
-        "expected",
-        "answer",
-        "output",
-        "response",
-        "completion",
-        "solution",
-        "target",
-        "reference",
-    ];
-    let mut parts = Vec::new();
-    for x in KEYS.iter().filter_map(|k| v.get(*k)) {
-        leaves(x, &mut parts);
+/// What a text of an item is for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    /// The system prompt.
+    System,
+    /// An instruction, which is the question or stands before each of them.
+    Instruction,
+    /// The question and what it is about.
+    Question,
+    /// Choices and answers: a copy of the question lacks them.
+    Beside,
+    /// Under a name that says nothing.
+    Other,
+}
+
+/// What the name of a field says about its text.
+fn named(field: &str) -> Part {
+    match field.to_ascii_lowercase().as_str() {
+        "system" | "system_prompt" | "system_message" => Part::System,
+        "instruction" | "instructions" => Part::Instruction,
+        "context" | "passage" | "input" | "inputs" | "prompt" | "question" | "problem"
+        | "query" | "text" | "messages" | "conversations" | "conversation" => Part::Question,
+        "choices" | "options" | "expected" | "answer" | "answers" | "output" | "response"
+        | "completion" | "solution" | "target" | "reference" => Part::Beside,
+        _ => Part::Other,
     }
-    if parts.is_empty() {
-        leaves(v, &mut parts);
+}
+
+/// The texts of an item with what they are for, by the names datasets use.
+fn parts_of(v: &Value, part: Part, out: &mut Vec<(Part, String)>) {
+    let m = match v {
+        Value::Null => return,
+        Value::String(s) => return out.push((part, s.clone())),
+        Value::Array(a) => return a.iter().for_each(|x| parts_of(x, part, out)),
+        Value::Object(m) => m,
+        other => return out.push((part, other.to_string())),
+    };
+    let author = ["role", "from"]
+        .iter()
+        .find_map(|k| m.get(*k).and_then(Value::as_str));
+    let within = match author {
+        Some("system" | "developer") => Part::System,
+        Some("user" | "human") => Part::Question,
+        Some(_) => Part::Beside,
+        None => part,
+    };
+    for (k, x) in m {
+        let part = match named(k) {
+            Part::Other if author.is_some() && ["role", "from"].contains(&k.as_str()) => continue,
+            Part::Other => within,
+            // The text of a message, or of an answer.
+            Part::Question if within != Part::Other => within,
+            p => p,
+        };
+        parts_of(x, part, out);
     }
-    parts.join("\n")
+}
+
+/// The lines that stand in more than half of the items: a system prompt or
+/// a template, which says nothing about any one of them.
+fn shared_lines(items: &[Vec<(Part, String)>]) -> HashSet<Vec<String>> {
+    let mut seen: HashMap<Vec<String>, usize> = HashMap::new();
+    for item in items {
+        let lines: HashSet<Vec<String>> = item
+            .iter()
+            .filter(|(p, _)| !matches!(p, Part::Beside | Part::Other))
+            .flat_map(|(_, t)| t.lines().map(words))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for l in lines {
+            *seen.entry(l).or_default() += 1;
+        }
+    }
+    seen.retain(|_, n| *n > 1 && *n * 2 > items.len());
+    seen.into_keys().collect()
+}
+
+/// `text` without the lines in `shared`.
+fn own_lines(text: &str, shared: &HashSet<Vec<String>>) -> String {
+    let own = text.lines().filter(|l| !shared.contains(&words(l)));
+    own.collect::<Vec<_>>().join("\n")
+}
+
+/// How many words in a row an item asks in: the longest of its questions
+/// and passages, without what most items share. Fewer than an n-gram has,
+/// and a copy of it in a corpus cannot be seen.
+fn question_length(item: &[(Part, String)], shared: &HashSet<Vec<String>>) -> usize {
+    let longest = |parts: &[Part], shared: &HashSet<Vec<String>>| {
+        item.iter()
+            .filter(|(p, _)| parts.contains(p))
+            .map(|(_, t)| words(&own_lines(t, shared)).len())
+            .max()
+            .unwrap_or(0)
+    };
+    let asks = [Part::Question, Part::Instruction];
+    let none = HashSet::new();
+    [
+        longest(&asks, shared),
+        // The same question in most items is a question all the same.
+        longest(&asks, &none),
+        longest(&[Part::System, Part::Beside, Part::Other], shared),
+    ]
+    .into_iter()
+    .find(|n| *n > 0)
+    .unwrap_or(0)
 }
 
 /// The word n-grams of a corpus file: of its raw text and, where it holds
@@ -663,18 +745,45 @@ pub fn check_dataset(
         }
         let mut contaminated = 0usize;
         let mut too_short = 0usize;
-        for v in &items {
-            let mut all = Vec::new();
-            leaves(v, &mut all);
+        let mut parts = vec![Vec::new(); items.len()];
+        for (v, parts) in items.iter().zip(&mut parts) {
+            parts_of(v, Part::Other, parts);
+        }
+        let shared = shared_lines(&parts);
+        for parts in &parts {
+            // A system prompt that most items share may well be in the
+            // corpus too: that is no copy of an item.
+            let framed = parts.iter().any(|(p, t)| {
+                matches!(p, Part::Question | Part::Instruction)
+                    && !words(&own_lines(t, &shared)).is_empty()
+            });
+            let of = |keep: &dyn Fn(Part) -> bool| {
+                let texts = parts.iter().filter(|(p, _)| keep(*p));
+                let texts = texts.map(|(p, t)| match p {
+                    Part::System | Part::Instruction if framed => own_lines(t, &shared),
+                    _ => t.clone(),
+                });
+                texts.collect::<Vec<_>>().join("\n")
+            };
             // Any field may hold what the model sees; the order in which
             // they follow one another differs.
-            let texts = [item_text(v), prompt_text(v), all.join("\n")];
+            let order = [
+                Part::System,
+                Part::Instruction,
+                Part::Question,
+                Part::Beside,
+                Part::Other,
+            ];
+            let texts = [
+                order.map(|part| of(&|p| p == part)).join("\n"),
+                of(&|_| true),
+            ];
             if texts
                 .iter()
                 .any(|t| ngrams(&words(t), n).any(|g| grams.contains(&g)))
             {
                 contaminated += 1;
-            } else if words(&texts[1]).len() < n {
+            } else if question_length(parts, &shared) < n {
                 too_short += 1;
             }
         }
@@ -696,7 +805,7 @@ pub fn check_dataset(
         .measure("ngram", n as f64);
         if too_short > 0 {
             c = c.reason(format!(
-                "{too_short} item(s) are shorter than {n} words and could not be checked"
+                "{too_short} item(s) ask in fewer than {n} words and could not be checked"
             ));
         }
         c = if share > opts.max_overlap {
