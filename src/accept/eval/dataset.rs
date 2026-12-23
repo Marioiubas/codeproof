@@ -17,6 +17,8 @@
 //! the model may be fine, but this dataset cannot show it. So is an item
 //! whose question is shorter than that: a copy of it could not be seen.
 //! A system prompt, choices or an answer beside it do not make it longer.
+//! An item without a question of its own under a name known here is asked
+//! by its other texts (`sentence`, `premise`, `review`).
 //!
 //! Paraphrases slip past n-grams, so a second, semantic check compares
 //! embeddings. CodeProof does not run an embedding model: the vectors are
@@ -156,7 +158,8 @@ fn named(field: &str) -> Part {
         "context" | "passage" | "input" | "inputs" | "prompt" | "question" | "problem"
         | "query" | "text" | "messages" | "conversations" | "conversation" => Part::Question,
         "choices" | "options" | "expected" | "answer" | "answers" | "output" | "response"
-        | "completion" | "solution" | "target" | "reference" => Part::Beside,
+        | "completion" | "solution" | "target" | "reference" | "label" | "labels" | "category"
+        | "explanation" | "rationale" | "reasoning" => Part::Beside,
         _ => Part::Other,
     }
 }
@@ -191,14 +194,15 @@ fn parts_of(v: &Value, part: Part, out: &mut Vec<(Part, String)>) {
     }
 }
 
-/// The lines that stand in more than half of the items: a system prompt or
-/// a template, which says nothing about any one of them.
-fn shared_lines(items: &[Vec<(Part, String)>]) -> HashSet<Vec<String>> {
+/// The lines that stand in more than half of the items, in the texts that
+/// `of` takes: a system prompt or a template, which says nothing about any
+/// one of them.
+fn shared_lines(items: &[Vec<(Part, String)>], of: impl Fn(Part) -> bool) -> HashSet<Vec<String>> {
     let mut seen: HashMap<Vec<String>, usize> = HashMap::new();
     for item in items {
         let lines: HashSet<Vec<String>> = item
             .iter()
-            .filter(|(p, _)| !matches!(p, Part::Beside | Part::Other))
+            .filter(|(p, _)| of(*p))
             .flat_map(|(_, t)| t.lines().map(words))
             .filter(|w| !w.is_empty())
             .collect();
@@ -212,14 +216,27 @@ fn shared_lines(items: &[Vec<(Part, String)>]) -> HashSet<Vec<String>> {
 
 /// `text` without the lines in `shared`.
 fn own_lines(text: &str, shared: &HashSet<Vec<String>>) -> String {
+    if shared.is_empty() {
+        return text.to_string();
+    }
     let own = text.lines().filter(|l| !shared.contains(&words(l)));
     own.collect::<Vec<_>>().join("\n")
 }
 
 /// How many words in a row an item asks in: the longest of its questions
 /// and passages, without what most items share. Fewer than an n-gram has,
-/// and a copy of it in a corpus cannot be seen.
-fn question_length(item: &[(Part, String)], shared: &HashSet<Vec<String>>) -> usize {
+/// and a copy of it in a corpus cannot be seen. An item that has no question
+/// of its own under a known name asks it under another one (`sentence`,
+/// `premise`); there, `shared_beside` is what most items share.
+fn question_length(
+    item: &[(Part, String)],
+    shared: &HashSet<Vec<String>>,
+    shared_beside: &HashSet<Vec<String>>,
+) -> usize {
+    // An id, a label or a path is one word.
+    let unnamed = |p: Part, t: &str| p == Part::Other && t.trim().contains(char::is_whitespace);
+    let unnamed = item.iter().filter(|(p, t)| unnamed(*p, t));
+    let unnamed = unnamed.map(|(_, t)| words(&own_lines(t, shared_beside)).len());
     let longest = |parts: &[Part], shared: &HashSet<Vec<String>>| {
         item.iter()
             .filter(|(p, _)| parts.contains(p))
@@ -231,6 +248,7 @@ fn question_length(item: &[(Part, String)], shared: &HashSet<Vec<String>>) -> us
     let none = HashSet::new();
     [
         longest(&asks, shared),
+        unnamed.max().unwrap_or(0),
         // The same question in most items is a question all the same.
         longest(&asks, &none),
         longest(&[Part::System, Part::Beside, Part::Other], shared),
@@ -749,7 +767,8 @@ pub fn check_dataset(
         for (v, parts) in items.iter().zip(&mut parts) {
             parts_of(v, Part::Other, parts);
         }
-        let shared = shared_lines(&parts);
+        let shared = shared_lines(&parts, |p| !matches!(p, Part::Beside | Part::Other));
+        let shared_beside = shared_lines(&parts, |p| p == Part::Other);
         for parts in &parts {
             // A system prompt that most items share may well be in the
             // corpus too: that is no copy of an item.
@@ -775,15 +794,26 @@ pub fn check_dataset(
                 Part::Other,
             ];
             let texts = [
-                order.map(|part| of(&|p| p == part)).join("\n"),
+                order
+                    .map(|part| of(&|p| p == part))
+                    .into_iter()
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 of(&|_| true),
             ];
+            // Mostly they are in that order already.
+            let texts = if texts[0] == texts[1] {
+                &texts[..1]
+            } else {
+                &texts[..]
+            };
             if texts
                 .iter()
                 .any(|t| ngrams(&words(t), n).any(|g| grams.contains(&g)))
             {
                 contaminated += 1;
-            } else if question_length(parts, &shared) < n {
+            } else if question_length(parts, &shared, &shared_beside) < n {
                 too_short += 1;
             }
         }
