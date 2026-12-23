@@ -48,6 +48,16 @@ const LIBRARIES: [&str; 15] = [
     "jax",
 ];
 
+/// What every value is equal to.
+const ANYTHING: &str = "unittest.mock.ANY";
+
+/// Whether an operand at `at` is `unittest.mock.ANY`.
+pub fn is_anything(names: &Names, operand: &str, at: usize) -> bool {
+    let operand = operand.trim();
+    matches!(operand, "mock.ANY" | ANYTHING)
+        || (operand.ends_with("ANY") && canonical(names, operand, at) == ANYTHING)
+}
+
 /// The names a file imports from the libraries, wherever it does so.
 pub fn imported(root: Node<'_>, source: &str) -> Names {
     let mut out = BTreeMap::new();
@@ -106,7 +116,7 @@ pub fn imported(root: Node<'_>, source: &str) -> Names {
             }
         }
     }
-    out.retain(|local, full| known(full) && !twice.contains(local));
+    out.retain(|local, full| (known(full) || full == ANYTHING) && !twice.contains(local));
     let mut names = Names {
         stands_for: out,
         hidden: BTreeMap::new(),

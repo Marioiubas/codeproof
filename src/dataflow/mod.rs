@@ -13,6 +13,7 @@ use tree_sitter::Node;
 
 pub mod assertion;
 mod csharp;
+pub(crate) mod defs;
 mod go;
 pub(crate) mod go_tables;
 pub mod helpers;
@@ -20,12 +21,14 @@ mod java;
 pub mod js_names;
 mod kotlin;
 pub mod library_types;
+pub(crate) mod nearest;
 mod outcome;
 pub mod owners;
 pub mod py_names;
 mod python;
 mod ruby;
 mod rust;
+pub(crate) mod shared;
 mod ts;
 
 pub use csharp::*;

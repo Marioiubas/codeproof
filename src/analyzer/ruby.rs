@@ -90,7 +90,7 @@ pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     Some(match recv {
         Some(r) => format!(
             "{}.{m}",
-            crate::dataflow::helpers::as_written(node_text(r, source))
+            crate::dataflow::helpers::receiver_as_written(node_text(r, source))
         ),
         None => m.to_string(),
     })
@@ -445,7 +445,7 @@ fn record<'t>(
         file,
         Family::Ruby,
         &|n| {
-            if written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c)) {
+            if written_callee(n, source).is_some_and(|c| h.hollow_at(&c, n)) {
                 return Assertion::No;
             }
             assertion_at(n, source)
@@ -603,6 +603,9 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             {
                 if reach.counts(c) {
                     s.fails();
+                    if c.kind() == "super" {
+                        s.calls.insert(("super".into(), crate::dataflow::defs::ANY));
+                    }
                 }
                 return;
             }
@@ -620,6 +623,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             if let Some((f, None)) = call_parts(c, source) {
                 s.callees.insert(f.to_string());
             }
+            s.calls.insert((w.clone(), crate::dataflow::defs::ANY));
             s.sites.insert(w);
         },
         common::CallSummary::merge,
@@ -630,8 +634,16 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 .is_some_and(|x| node_text(x, source).starts_with("test_"))
     });
     h.owners = owners;
+    let mut judged = std::collections::BTreeMap::new();
     for (n, name) in methods {
         let s = &summaries[&n.id()];
+        let mut does = s.judged(n, source, false, |c| h.owners.imports(c));
+        // `super` is the method of this name, one class up.
+        let above = ("super".to_string(), crate::dataflow::defs::ANY);
+        if does.calls.remove(&above) {
+            does.calls.insert((format!("super.{name}"), above.1));
+        }
+        judged.insert(n.start_byte(), does);
         h.note_calls(within.get(&n.id()), &name, s);
         if s.asserts {
             // Kept as well: `assert_paid` may turn out to check nothing.
@@ -643,5 +655,6 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
     }
     crate::dataflow::helpers::note_receivers(&mut h, root, source);
+    h.defs = crate::dataflow::defs::Defs::read(Family::Ruby, root, source, judged);
     h
 }

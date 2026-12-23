@@ -2,7 +2,8 @@
 //! what the helper was given decides (`if (got != 100) throw …`). A helper
 //! that reads a fixture throws the same error in its `catch`, and a `switch`
 //! throws it in its `default:`; neither checks anything about the code under
-//! test. Java, Kotlin and C#.
+//! test. Java, Kotlin, C# and JavaScript, where a plain `Error` is thrown for
+//! the same (see [`Guards::compares`]).
 
 use super::node_text;
 use crate::walk::{Links, Visit, fact, preorder};
@@ -17,6 +18,8 @@ pub(crate) struct Guards<'t, 's> {
     /// By function, block or condition: read once for all of its throws.
     functions: RefCell<HashMap<usize, Option<HashSet<&'s str>>>>,
     left: RefCell<HashMap<usize, (usize, Option<bool>)>>,
+    /// The conditions that compare two values.
+    compared: RefCell<HashMap<(usize, bool), bool>>,
     judged: RefCell<HashMap<usize, bool>>,
     climbed: RefCell<HashMap<usize, bool>>,
 }
@@ -34,6 +37,11 @@ fn is_function(kind: &str) -> bool {
             | "setter"
             | "compact_constructor_declaration"
             | "static_initializer"
+            | "arrow_function"
+            | "function_expression"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
             | "class_body"
             | "enum_body"
     )
@@ -49,6 +57,9 @@ fn is_lambda(kind: &str) -> bool {
     )
 }
 
+/// How far up a throw's condition is looked for, and how far down a block.
+const DEPTH: usize = 64;
+
 /// What a call of the environment starts with: whether a fixture is there
 /// says nothing about the code under test.
 const ENVIRONMENT: &[&str] = &[
@@ -60,6 +71,9 @@ const ENVIRONMENT: &[&str] = &[
     "GetManifestResource",
     "Class.forName",
     "Locale.",
+    "process.",
+    "fs.",
+    "path.",
 ];
 
 /// Classes of the platforms: what they say is not about the code under test.
@@ -106,6 +120,7 @@ impl<'t, 's> Guards<'t, 's> {
             functions: RefCell::default(),
             left: RefCell::default(),
             judged: RefCell::default(),
+            compared: RefCell::default(),
             climbed: RefCell::default(),
         }
     }
@@ -162,6 +177,117 @@ impl<'t, 's> Guards<'t, 's> {
         answer
     }
 
+    /// JavaScript: whether what decides about a `throw` compares two values.
+    /// A plain `Error` is also how a function refuses an argument it cannot
+    /// work with: `if (!db) throw new Error("no database")`, and `if (mode
+    /// !== "fast")`, but in one that is called a check.
+    pub fn compares(&self, throw: Node<'t>) -> bool {
+        let mut child = throw;
+        let mut decides: Option<Node<'t>> = None;
+        for p in self.links.ancestors(throw).take(DEPTH) {
+            if is_function(p.kind()) {
+                let Some(c) = decides else { return false };
+                let key = (c.id(), self.is_named_check(p));
+                if let Some(known) = self.compared.borrow().get(&key) {
+                    return *known;
+                }
+                let answer = self.is_comparison(c, key.1);
+                self.compared.borrow_mut().insert(key, answer);
+                return answer;
+            }
+            if decides.is_none() {
+                decides = matches!(p.kind(), "if_statement" | "ternary_expression")
+                    .then(|| p.child_by_field_name("condition"))
+                    .flatten()
+                    .filter(|c| c.id() != child.id());
+            }
+            // `if (a === b) return; throw …`
+            if decides.is_none() && p.kind() == "statement_block" {
+                let mut w = p.walk();
+                decides = p
+                    .named_children(&mut w)
+                    .take(DEPTH)
+                    .take_while(|c| c.id() != child.id())
+                    .filter(|c| c.kind() == "if_statement")
+                    .filter_map(|c| c.child_by_field_name("condition"))
+                    .last();
+            }
+            child = p;
+        }
+        false
+    }
+
+    /// `assertPaid(status)`, `const isPaid = (status) => …`
+    fn is_named_check(&self, function: Node<'t>) -> bool {
+        let name = function.child_by_field_name("name").or_else(|| {
+            let p = self.links.parent(function)?;
+            p.child_by_field_name("name")
+                .or_else(|| p.child_by_field_name("key"))
+                .or_else(|| p.child_by_field_name("left"))
+        });
+        let name = name.map_or("", |n| self.text(n));
+        let name = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+        [
+            "assert", "check", "ensure", "equal", "expect", "is", "must", "same", "should",
+            "verify",
+        ]
+        .iter()
+        .any(|w| name.starts_with(w))
+    }
+
+    fn is_comparison(&self, condition: Node<'t>, is_check: bool) -> bool {
+        let literal = |n: Node<'_>| {
+            matches!(
+                n.kind(),
+                "number" | "string" | "true" | "false" | "null" | "undefined" | "unary_expression"
+            ) || self.text(n) == "undefined"
+        };
+        // `typeof a`, `null`: whether there is something, and of what kind.
+        let idle = |n: Node<'_>| {
+            let t = self.text(n);
+            matches!(t, "null" | "undefined")
+                || t.starts_with("typeof")
+                || t.starts_with("arguments")
+        };
+        let mut found = false;
+        preorder(condition, |n, _| {
+            found |= match n.kind() {
+                "binary_expression" => {
+                    let part = |name: &str| n.child_by_field_name(name);
+                    let operator = part("operator").map_or("", |o| self.text(o));
+                    let equality = matches!(operator, "===" | "!==" | "==" | "!=");
+                    let order = matches!(operator, "<" | ">" | "<=" | ">=");
+                    match (part("left"), part("right")) {
+                        (Some(l), Some(r)) if (equality || order) && !idle(l) && !idle(r) => {
+                            let property =
+                                |o: Node<'_>| is_check || (equality && o.kind() != "identifier");
+                            match (literal(l), literal(r)) {
+                                (true, true) => false,
+                                (true, false) => property(r),
+                                (false, true) => property(l),
+                                (false, false) => true,
+                            }
+                        }
+                        _ => false,
+                    }
+                }
+                // `isDeepStrictEqual(a, b)`, `a.equals(b)`
+                "call_expression" => {
+                    let given = n
+                        .child_by_field_name("arguments")
+                        .map_or(0, |a| a.named_child_count());
+                    let method = n
+                        .child_by_field_name("function")
+                        .is_some_and(|f| f.kind() == "member_expression");
+                    given + usize::from(method) >= 2
+                }
+                _ => false,
+            };
+            if found { Visit::Stop } else { Visit::Descend }
+        });
+        found
+    }
+
     /// What `p` says about a throw in its part `child`, if anything.
     fn at(&self, p: Node<'t>, child: Node<'t>, given: &HashSet<&'s str>) -> Option<bool> {
         let judge = |n: Option<Node<'t>>| n.is_some_and(|n| self.judge(n, given)).then_some(true);
@@ -213,16 +339,19 @@ impl<'t, 's> Guards<'t, 's> {
             | "switch_rule"
             | "switch_section"
             | "switch_expression_arm"
+            | "switch_default"
             | "when_entry" => {
                 let mut w = p.walk();
                 let unknown = p
                     .children(&mut w)
                     .take_while(|c| c.id() != child.id())
                     .any(|c| {
-                        matches!(
-                            c.kind(),
-                            "default" | "else" | "default_switch_label" | "discard"
-                        ) || (c.kind() == "switch_label" && self.text(c).starts_with("default"))
+                        p.kind() == "switch_default"
+                            || matches!(
+                                c.kind(),
+                                "default" | "else" | "default_switch_label" | "discard"
+                            )
+                            || (c.kind() == "switch_label" && self.text(c).starts_with("default"))
                     });
                 // `when { got != 100 -> throw … }`
                 let own = p.kind() == "when_entry" && judge(p.named_child(0)).is_some();
@@ -246,9 +375,8 @@ impl<'t, 's> Guards<'t, 's> {
                 }
                 self.expects_failure(p, body, given).then_some(true)
             }
-            "block" | "statements" | "function_body" | "constructor_body" | "lambda_literal" => {
-                self.follows_return(p, child, given).then_some(true)
-            }
+            "block" | "statement_block" | "statements" | "function_body" | "constructor_body"
+            | "lambda_literal" => self.follows_return(p, child, given).then_some(true),
             _ => None,
         }
     }
@@ -467,6 +595,28 @@ impl<'t, 's> Guards<'t, 's> {
                 return Visit::Skip;
             }
             match kind {
+                // JavaScript's `(a, { b }, c = 1)`, `a => …`
+                "formal_parameters" | "arrow_function" => {
+                    let from = match n.child_by_field_name("parameter") {
+                        Some(one) => one,
+                        None if kind == "formal_parameters" => n,
+                        None => return Visit::Descend,
+                    };
+                    preorder(from, |c, _| {
+                        if matches!(
+                            c.kind(),
+                            "identifier" | "shorthand_property_identifier_pattern"
+                        ) {
+                            given.insert(self.text(c));
+                        }
+                        // Java's have parameters of their own kind.
+                        if c.kind() == "formal_parameter" || c.kind() == "type_annotation" {
+                            Visit::Skip
+                        } else {
+                            Visit::Descend
+                        }
+                    });
+                }
                 "formal_parameter"
                 | "spread_parameter"
                 | "parameter"

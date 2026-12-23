@@ -633,7 +633,7 @@ fn assertions_at(
         // googletest's `verify_that!` returns the outcome: dropped, it
         // checks nothing.
         let library_assert = (crate::dataflow::helpers::rust_assertion_macro(last)
-            && !h.is_hollow_macro(last))
+            && !h.hollow_macro_at(last, node))
             || (last.starts_with("verify_") && !is_dropped(node, source));
         // `ensure!(got == 3)` returns the error the test then fails with.
         let ensures = last == "ensure"
@@ -656,12 +656,12 @@ fn assertions_at(
         }
         let assert2 = matches!(last, "check" | "let_assert")
             && h.rust_libs.contains("assert2")
-            && !h.is_hollow_macro(last);
+            && !h.hollow_macro_at(last, node);
         let library_assert = library_assert || assert2;
         if ensures {
             count += 1;
         }
-        if !is_assert && (h.asserting_macros.contains(macro_name) || library_assert) {
+        if !is_assert && (h.macro_asserts_at(macro_name, node) || library_assert) {
             count += 1;
         }
         if is_assert {
@@ -683,7 +683,7 @@ fn assertions_at(
 
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && (h.is_asserting_call(node_text(func, source).trim())
+        && (h.asserts_at(node_text(func, source).trim(), node)
             || is_library_check(node, source, &h.rust_libs))
     {
         count += 1;

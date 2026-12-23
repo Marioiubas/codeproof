@@ -11,6 +11,7 @@
 //! stored index instead of rebuilding it. Any other change is a miss.
 
 use super::{Abstention, FileBindings, LanguageStats, SymbolIndex};
+use crate::dataflow::defs::Verdict;
 use crate::language::Language;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -101,6 +102,9 @@ pub fn index_key(parts: &[KeyPart<'_>]) -> String {
     hex::encode(h.finalize())
 }
 
+/// Where a call is, and what it was judged.
+type Judged = ((u32, u32), Verdict);
+
 /// What is stored: the index and the outside files it depends on.
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -109,6 +113,8 @@ struct Stored {
     imports: BTreeMap<String, BTreeSet<String>>,
     stats: BTreeMap<String, LanguageStats>,
     abstentions: Vec<Abstention>,
+    /// By file: where a call is, and its verdict.
+    verdicts: BTreeMap<String, Vec<Judged>>,
 }
 
 /// Language-family names live for the whole process; a stored index names
@@ -145,6 +151,11 @@ pub fn load(cache: &crate::analysis_cache::AnalysisCache, key: &str) -> Option<S
             .map(|(k, v)| (intern(&k), v))
             .collect(),
         abstentions: stored.abstentions,
+        verdicts: stored
+            .verdicts
+            .into_iter()
+            .map(|(f, v)| (f, v.into_iter().collect()))
+            .collect(),
     })
 }
 
@@ -168,6 +179,11 @@ pub fn store(
             .map(|(k, v)| ((*k).to_string(), v.clone()))
             .collect(),
         abstentions: ix.abstentions.clone(),
+        verdicts: ix
+            .verdicts
+            .iter()
+            .map(|(f, v)| (f.clone(), v.iter().map(|(k, v)| (*k, *v)).collect()))
+            .collect(),
     };
     cache.put_kind("index", key, &stored);
 }

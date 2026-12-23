@@ -665,7 +665,7 @@ fn go_assertions_at(
             && !allows_no_call(node, source);
         if is_testing_failure
             || expects
-            || (!own.contains(fn_txt) && h.is_asserting_call(fn_txt))
+            || (!own.contains(fn_txt) && h.asserts_at(fn_txt, node))
             || is_library_check(fn_txt, source)
             || names.is_suite_run(fn_txt, first_arg)
         {

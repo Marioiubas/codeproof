@@ -11,7 +11,7 @@
 //! which can fail, so it is never a tautology.
 
 /// The language an assertion is written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Family {
     Python,
     JavaScript,
@@ -106,6 +106,18 @@ pub fn check_always_passes(family: Family, check: &Check) -> bool {
     }
 }
 
+/// The two operands a check requires to be equal, `assert a == b` included.
+pub fn compared(check: Check) -> Option<(String, String)> {
+    match check {
+        Check::Equal(a, b) => Some((a, b)),
+        Check::Truthy(e) => {
+            let (a, equal, b) = split_comparison(Family::Python, strip_parens(e.trim()))?;
+            equal.then(|| (a.trim().to_string(), b.trim().to_string()))
+        }
+        _ => None,
+    }
+}
+
 /// Reads an assertion statement, call or macro into a [`Check`].
 pub fn parse(family: Family, text: &str) -> Option<Check> {
     let text = text.trim().trim_end_matches(';').trim();
@@ -146,6 +158,30 @@ fn parse_kotlin(text: &str) -> Option<Check> {
         } else {
             Check::NotEqual(a, b)
         });
+    }
+    // MockK: `verify(atLeast = 0) { mail.send(any()) }`.
+    if let Some((callee, args, _)) = split_call(text)
+        && matches!(callee.trim(), "verify" | "coVerify")
+    {
+        let args: Vec<String> = split_args(args)
+            .iter()
+            .map(|a| a.replace(' ', ""))
+            .collect();
+        if args.iter().any(|a| a == "atLeast=0") && !args.iter().any(|a| a.starts_with("atMost")) {
+            return Some(Check::Truthy("true".into()));
+        }
+    }
+    // `assertTrue { true }`, `assertTrue("message") { true }`
+    if let Some((callee, body)) = text.strip_suffix('}').and_then(|t| t.split_once('{')) {
+        let callee = callee.split('(').next().unwrap_or("").trim();
+        let said = matches!(last_segment(callee), "assertTrue" | "assertFalse" | "check");
+        let body = body.trim();
+        if said && !body.contains(['{', '\n', ';']) && !callee.contains(' ') {
+            return Some(match last_segment(callee) {
+                "assertFalse" => Check::Falsy(body.to_string()),
+                _ => Check::Truthy(body.to_string()),
+            });
+        }
     }
     // `assertEquals(expected = 1, actual = x)`: drop the argument names,
     // then read it as JUnit. Named arguments may come in either order;
@@ -196,6 +232,10 @@ fn parse_csharp(text: &str) -> Option<Check> {
         return None;
     }
     let args = split_args(args);
+    // Moq: `m.Verify(x => x.Send(), Times.AtLeast(0))`.
+    if callee_ng.ends_with(".Verify") && args.last().is_some_and(|a| *a == "Times.AtLeast(0)") {
+        return Some(Check::Truthy("true".into()));
+    }
     // Shouldly: `subject.ShouldBe(x)`.
     if let Some((subject, method)) = callee_ng.rsplit_once('.')
         && matches!(
@@ -366,6 +406,11 @@ fn parse_python(text: &str) -> Option<Check> {
         "assertNotEqual" | "assertNotEquals" | "assertIsNot" | "assertNotAlmostEqual" => {
             pair().map(|(a, b)| Check::NotEqual(a, b))
         }
+        "assertGreaterEqual" => pair().map(|(a, b)| Check::Truthy(format!("{a} >= {b}"))),
+        "assertGreater" => pair().map(|(a, b)| Check::Truthy(format!("{a} > {b}"))),
+        "assertLessEqual" => pair().map(|(a, b)| Check::Truthy(format!("{a} <= {b}"))),
+        "assertLess" => pair().map(|(a, b)| Check::Truthy(format!("{a} < {b}"))),
+        "assertIn" => pair().map(|(a, b)| Check::Truthy(format!("{a} in {b}"))),
         "assertTrue" | "assert_" => Some(Check::Truthy(args.first()?.to_string())),
         "assertFalse" => Some(Check::Falsy(args.first()?.to_string())),
         _ => None,
@@ -477,6 +522,11 @@ fn parse_js_chain(actual: &str, rest: &str) -> Option<Check> {
         "toBeGreaterThanOrEqual" | "least" | "gte" => {
             Check::Truthy(format!("{} >= {}", actual.trim(), arg?))
         }
+        "toBeGreaterThan" | "above" | "gt" => {
+            Check::Truthy(format!("{} > {}", actual.trim(), arg?))
+        }
+        // `expect([r]).toContain(r)`
+        "toContain" => Check::Truthy(format!("{}.includes({})", actual.trim(), arg?)),
         _ => return None,
     };
     Some(if negated { check.negated() } else { check })
@@ -509,6 +559,10 @@ fn parse_java(text: &str) -> Option<Check> {
     let (callee, args, rest) = split_call(text)?;
     let method = last_segment(callee);
     let args = split_args(args);
+    // Mockito: `verify(mail, atLeast(0)).send(x)`.
+    if method == "verify" && args.iter().skip(1).any(|a| last_segment(a) == "atLeast(0)") {
+        return Some(Check::Truthy("true".into()));
+    }
     if matches!(method, "assertThat" | "that" | "assertWithMessage") && !rest.trim().is_empty() {
         // AssertJ / Truth: `assertThat(a).isEqualTo(b)`, possibly after
         // `.as("…")` or `assertWithMessage("…").that(a)`.
@@ -543,6 +597,14 @@ fn parse_java(text: &str) -> Option<Check> {
             "isNotEqualTo" | "isNotSameAs" => Some(Check::NotEqual(subject, arg)),
             "isTrue" => Some(Check::Equal(subject, "true".into())),
             "isFalse" => Some(Check::Equal(subject, "false".into())),
+            // One of what is given is the subject.
+            "isIn" if split_args(&arg).iter().any(|a| same_operand(a, &subject)) => {
+                Some(Check::Truthy("true".into()))
+            }
+            "isGreaterThanOrEqualTo" | "isAtLeast" => {
+                Some(Check::Truthy(format!("{subject} >= {arg}")))
+            }
+            "isGreaterThan" => Some(Check::Truthy(format!("{subject} > {arg}"))),
             _ => None,
         };
     }
@@ -714,12 +776,25 @@ fn truth_at(family: Family, expr: &str, depth: usize) -> Option<bool> {
         let equal = if same_operand(l, r) {
             Some(true)
         } else {
-            literal_equal(l, r)
+            literal_equal(l, r).or_else(|| {
+                // `len(x) != -1`, `r == approx(r)`
+                let negative = |n: &str| number(n).is_some_and(|n| n < 0.0);
+                if (is_length(l) && negative(r)) || (is_length(r) && negative(l)) {
+                    return Some(false);
+                }
+                let about = |e: &'_ str, o: &str| {
+                    approximated(e).is_some_and(|inner| same_operand(inner, o))
+                };
+                (family == Family::Python && (about(l, r) || about(r, l))).then_some(true)
+            })
         }?;
         return Some(if op { equal } else { !equal });
     }
     if let Some(holds) = length_against_zero(e) {
         return Some(holds);
+    }
+    if is_among(family, e) {
+        return Some(true);
     }
     if family != Family::Python
         && let Some(rest) = e.strip_prefix('!')
@@ -811,15 +886,71 @@ fn condition_key(family: Family, e: &str) -> Option<(String, bool)> {
     pure(on).then(|| (norm(e), holds))
 }
 
-/// `len(x) >= 0` and `x.length >= 0` always hold, and `len(x) < 0` never
+/// What `pytest.approx(x)` is about.
+fn approximated(e: &str) -> Option<&str> {
+    let (callee, args, after) = split_call(e.trim())?;
+    (matches!(callee.trim(), "approx" | "pytest.approx") && after.trim().is_empty())
+        .then(|| split_args(args).first().copied())
+        .flatten()
+}
+
+/// `r in [r]`, `[r].includes(r)`: looked for in a list that is written with
+/// it.
+fn is_among(family: Family, e: &str) -> bool {
+    let (list, sought) = match family {
+        Family::Python => match split_top(e, &[" in "]) {
+            // `r not in [r]`
+            Some((l, _)) if l.trim_end().ends_with(" not") => return false,
+            Some((l, r)) => (r.trim(), l.trim()),
+            None => return false,
+        },
+        Family::JavaScript => {
+            let Some((list, rest)) = split_top(e, &[".includes("]) else {
+                return false;
+            };
+            let Some(sought) = rest.strip_suffix(')') else {
+                return false;
+            };
+            (list.trim(), sought.trim())
+        }
+        _ => return false,
+    };
+    let inner = [('[', ']'), ('(', ')'), ('{', '}')]
+        .iter()
+        .find_map(|(open, close)| list.strip_prefix(*open)?.strip_suffix(*close));
+    // `(r)` is `r`; and a dictionary is asked for its keys.
+    inner.is_some_and(|i| {
+        !(list.starts_with('(') && !i.contains(','))
+            && !(list.starts_with('{') && i.contains(':'))
+            && split_args(i).iter().any(|a| same_operand(a, sought))
+    })
+}
+
+/// `len(x) >= 0` and `x.length > -1` always hold, and `len(x) < 0` never
 /// does: a length is not negative. `None` for any other expression.
 fn length_against_zero(e: &str) -> Option<bool> {
     let (l, op, r) = [" >= ", " < ", " <= ", " > "]
         .iter()
         .find_map(|op| split_top(e, &[op]).map(|(l, r)| (l.trim(), op.trim(), r.trim())))?;
-    match (op, is_length(l), r, l, is_length(r)) {
-        (">=", true, "0", _, _) | ("<=", _, _, "0", true) => Some(true),
-        ("<", true, "0", _, _) | (">", _, _, "0", true) => Some(false),
+    // As if the length came first.
+    let (op, to) = if is_length(l) {
+        (op, number(r)?)
+    } else if is_length(r) {
+        let turned = match op {
+            ">=" => "<=",
+            "<=" => ">=",
+            "<" => ">",
+            _ => "<",
+        };
+        (turned, number(l)?)
+    } else {
+        return None;
+    };
+    match op {
+        ">=" if to <= 0.0 => Some(true),
+        ">" if to < 0.0 => Some(true),
+        "<" if to <= 0.0 => Some(false),
+        "<=" if to < 0.0 => Some(false),
         _ => None,
     }
 }

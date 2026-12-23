@@ -8,6 +8,11 @@
 //! of the expression go? A statement, `void`, `forEach` or a variable that
 //! nothing reads drops it, and the assertion with it.
 //!
+//! An RxJS subscriber is told of a value the same way, and what it throws
+//! is thrown again outside the test. A runner on Node fails with it; Jest's
+//! jsdom prints it and carries on, so there the assertion is lost too (see
+//! [`Chains::subscribed`]).
+//!
 //! Whatever is undecided is consumed: the promise is an argument of an
 //! unknown function, is stored in a field, or a callback calls a parameter
 //! of the function around it (`done`, `resolve`, tape's `t`) or changes a
@@ -122,6 +127,8 @@ struct Chains<'t, 's> {
     flushed: super::flushed::Flushed<'s>,
     /// How many variables and functions deep [`Chains::value`] is.
     depth: usize,
+    /// What a subscriber throws is lost.
+    uncaught: bool,
 }
 
 /// Where a chain of variables is taken for consumed. A call in more functions
@@ -131,9 +138,11 @@ const DEPTH: usize = 64;
 
 /// The spans of a file's assertions that no test waits for, in order.
 pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
-    if ![".then(", ".expect(", "async", ".catch("]
-        .iter()
-        .any(|w| source.contains(w))
+    let uncaught = source.contains(".subscribe(") && super::setup::loses_uncaught(source);
+    if !uncaught
+        && ![".then(", ".expect(", "async", ".catch("]
+            .iter()
+            .any(|w| source.contains(w))
     {
         return Vec::new();
     }
@@ -155,6 +164,7 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         factories: RefCell::default(),
         ends: HashMap::new(),
         depth: 0,
+        uncaught,
     };
     let calls = c.index(root);
     let queued = c.queues();
@@ -360,8 +370,15 @@ impl<'t, 's> Chains<'t, 's> {
         const RUNNERS: &[&str] = &["protractor", "webdriverio", "@wdio/", "cypress"];
         ["cy", "Cypress", "protractor", "browser"].iter().any(|w| {
             self.names.get(w).is_some_and(|at| {
-                // An import comes first, a parameter anywhere.
+                // An import comes first, a parameter anywhere. `typeof cy`
+                // asks whether there is one.
                 !self.declared.contains_key(w)
+                    && at.iter().take(256).any(|u| {
+                        !self
+                            .links
+                            .parent(*u)
+                            .is_some_and(|p| self.text(p).starts_with("typeof "))
+                    })
                     && at.iter().take(256).all(|u| {
                         !self.links.ancestors(*u).take(8).any(|p| {
                             matches!(
@@ -441,6 +458,7 @@ impl<'t, 's> Chains<'t, 's> {
                     }
                 }
             }
+            "subscribe" if self.uncaught => self.subscribed(call, lost),
             "expect" if self.is_expectation(call) => {
                 // `req.expect(200); await req;`: the request is the
                 // variable's.
@@ -460,6 +478,97 @@ impl<'t, 's> Chains<'t, 's> {
             }
             _ => {}
         }
+    }
+
+    /// Records what the callbacks of an RxJS subscription lose: a subscriber
+    /// that throws, and an operator that does (`tap(v => expect(v)…)`) when
+    /// the subscriber tells nobody how it went.
+    fn subscribed(&self, call: Node<'t>, lost: &mut Vec<Span>) {
+        let Some((object, _)) = self.method(call) else {
+            return;
+        };
+        // `client.subscribe("prices", message => …)`
+        if arguments(call)
+            .first()
+            .is_some_and(|a| matches!(a.kind(), "string" | "template_string" | "number"))
+        {
+            return;
+        }
+        // The calls of the chain, `load().pipe(…)`.
+        let chain: Vec<Node<'t>> = std::iter::successors(Some(object), |n| {
+            self.method(*n).map(|(o, _)| o).or_else(|| {
+                (n.kind() == "member_expression")
+                    .then(|| n.child_by_field_name("object"))
+                    .flatten()
+            })
+        })
+        .take(DEPTH)
+        .collect();
+        if !self.observable(object, &chain) {
+            return;
+        }
+        // The subscriber: `next, error, complete`, or an object with them.
+        let mut next = Vec::new();
+        let mut rest = Vec::new();
+        for (i, a) in arguments(call).into_iter().enumerate() {
+            if a.kind() != "object" {
+                if i == 0 { &mut next } else { &mut rest }.push(a);
+                continue;
+            }
+            for p in named(a) {
+                let (name, value) = match p.kind() {
+                    "pair" => (p.child_by_field_name("key"), p.child_by_field_name("value")),
+                    "method_definition" => (p.child_by_field_name("name"), Some(p)),
+                    // `{ ...observer }`, `{ next }`
+                    _ => (None, Some(p)),
+                };
+                let first = name.is_some_and(|n| self.text(n) == "next");
+                if first { &mut next } else { &mut rest }.extend(value);
+            }
+        }
+        let inline = |n: Node<'t>| function(n).or((n.kind() == "method_definition").then_some(n));
+        // Whether a callback says how it went, as far as can be seen.
+        let tells = |n: &Node<'t>| match inline(*n) {
+            Some(f) => self.last_tell(f).is_some(),
+            None => !matches!(n.kind(), "null" | "undefined" | "comment"),
+        };
+        // Before RxJS 7 a subscriber that throws hears of nothing more.
+        let ended = super::setup::current().rxjs_ends && rest.iter().any(tells);
+        if !ended {
+            for f in next.iter().chain(&rest).filter_map(|n| inline(*n)) {
+                lost.extend(self.untold(f));
+            }
+        }
+        if next.iter().chain(&rest).any(tells) {
+            return;
+        }
+        for piped in chain {
+            if !self.method(piped).is_some_and(|(_, m)| m == "pipe") {
+                continue;
+            }
+            for operator in arguments(piped) {
+                for f in arguments(operator).into_iter().filter_map(function) {
+                    lost.extend(self.untold(f));
+                }
+            }
+        }
+    }
+
+    /// Whether what is subscribed to is an RxJS observable: the file or the
+    /// chain says so, or it is what a function of a project with RxJS gives
+    /// back. A Redux store throws what its listener throws.
+    fn observable(&self, object: Node<'t>, chain: &[Node<'t>]) -> bool {
+        let name = self.text(object);
+        let has = |words: &[&str]| words.iter().any(|w| self.source.contains(w));
+        if name.to_lowercase().ends_with("store") && has(&["redux", "zustand", "createStore"]) {
+            return false;
+        }
+        name.trim_end_matches("()").ends_with('$')
+            || chain
+                .iter()
+                .any(|c| self.method(*c).is_some_and(|(_, m)| m == "pipe"))
+            || has(&["\"rxjs", "'rxjs", "\"@angular/", "'@angular/"])
+            || (super::setup::current().rxjs && object.kind() == "call_expression")
     }
 
     /// The object and the name of a method called.

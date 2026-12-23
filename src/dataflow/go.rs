@@ -361,7 +361,7 @@ pub(super) fn record_go_helper_assertion<'a>(
         .child_by_field_name("arguments")
         .and_then(|a| a.named_child(0))
         .map(|a| node_text(a, source));
-    if !state.helpers.is_asserting_call(callee)
+    if !state.helpers.asserts_at(callee, call)
         && !state.names.is_suite_run(callee, first_arg)
         && !crate::analyzer::go::is_library_check(callee, source)
     {
@@ -561,7 +561,7 @@ pub(super) fn go_ignored_prod_symbol(
     let fn_txt = node_text(func, source).trim();
     // gomock: `m.EXPECT().Save(x).Times(1)` sets an expectation; its result
     // is only there to be chained on.
-    if helpers.returns_nothing(fn_txt) || fn_txt.contains(".EXPECT().") {
+    if helpers.nothing_at(fn_txt, call) || fn_txt.contains(".EXPECT().") {
         return None;
     }
     if let Some((pkg, method)) = fn_txt.split_once('.') {

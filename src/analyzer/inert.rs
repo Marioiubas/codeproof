@@ -743,7 +743,7 @@ impl<'s> Reader<'s, '_> {
             ]
             .contains(&last.as_str())
             || lower == "t.error"
-            || self.helpers.is_asserting_call(text)
+            || self.helpers.asserts_at(text, n)
     }
 
     /// A call that only writes its arguments out (`console.log(e)`,
@@ -1318,6 +1318,19 @@ impl Guarded<'_> {
     }
 }
 
+/// Kotlin: whether what the last line of the function given to `call` comes
+/// to is dropped.
+fn drops_the_value(call: Node<'_>, statement: bool, source: &str) -> bool {
+    let head = short(call, source);
+    let name = head.split(['(', '{', '<', ' ']).next().unwrap_or(head);
+    match name.rsplit('.').next().unwrap_or(name) {
+        "runTest" | "runBlocking" | "runBlockingTest" | "runComposeUiTest" | "testApplication"
+        | "launch" | "repeat" => true,
+        "run" | "let" | "with" | "coroutineScope" | "supervisorScope" | "withContext" => statement,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct At {
     /// Directly in a class or object body: its functions are methods, which
@@ -1340,6 +1353,12 @@ struct At {
     endless: bool,
     /// The whole of an expression statement.
     bare: bool,
+    /// Kotlin: given to a call that drops the function's value, such as
+    /// `runTest`.
+    unit: bool,
+    /// Kotlin: directly in such a function, or before the last line of
+    /// another, whose value is what that line is: from there on.
+    line: Option<usize>,
     /// Where a function is part of the code around it.
     inline: Inline,
 }
@@ -1544,6 +1563,8 @@ impl<'s> Inert<'s> {
             looped: false,
             endless: false,
             bare: false,
+            unit: false,
+            line: None,
             inline: Inline::No,
         };
         preorder_with(body, top, |n, at: &At| {
@@ -1574,7 +1595,8 @@ impl<'s> Inert<'s> {
             if r.reports_failure(n) {
                 f.reports.push(n.start_byte());
             }
-            if super::hollow::is_hollow(n, at.statement, source, family, helpers) {
+            let alone = at.statement || at.line.is_some_and(|last| n.start_byte() < last);
+            if super::hollow::is_hollow(n, alone, source, family, helpers) {
                 f.inert.push(span(n));
             }
             if let Some(how) = voice.fails(n, at.bare, None, source) {
@@ -1648,6 +1670,22 @@ impl<'s> Inert<'s> {
                         && n.child_by_field_name("condition")
                             .is_some_and(|c| literal_condition(c, source) == Some(true))),
                 bare: kind == "expression_statement",
+                unit: family == Family::Kotlin
+                    && match kind {
+                        "call_expression" | "binary_expression" => {
+                            drops_the_value(n, alone, source)
+                        }
+                        "annotated_lambda" | "value_arguments" | "value_argument" => at.unit,
+                        _ => false,
+                    },
+                line: (kind == "lambda_literal").then(|| {
+                    let count = n.named_child_count();
+                    let last = n.named_child(count.saturating_sub(1));
+                    match last {
+                        Some(l) if !at.unit => l.start_byte(),
+                        _ => n.end_byte(),
+                    }
+                }),
                 inline: at.inline.within(n, source, family),
             })
         });

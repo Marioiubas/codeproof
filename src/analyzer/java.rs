@@ -424,7 +424,7 @@ fn java_calls_imported_asserting(call: Node<'_>, source: &str, h: &FileHelpers) 
                 ),
                 None => name.to_string(),
             };
-            if h.is_asserting_call(&callee) && h.imported_asserting.contains(&callee) {
+            if h.asserts_at(&callee, c) && h.imported_asserting.contains(&callee) {
                 return true;
             }
         }
