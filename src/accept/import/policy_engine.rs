@@ -557,8 +557,34 @@ fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
         };
         checks.push(c.verdict(verdict));
     }
+    part_namesakes(&mut checks, rules.keys());
     withhold_for_summary(reports, kind, &mut checks);
     checks
+}
+
+/// Policy `a.b` with rule `c` and policy `a` with rule `b.c` read the same as
+/// an id. The one with the worst verdict keeps it, so that a rule which names
+/// the id never judges a pass in place of a failure; the others get a digest
+/// of their names appended.
+fn part_namesakes<'a>(checks: &mut [Check], names: impl Iterator<Item = &'a (String, String)>) {
+    let rank = |v: CheckVerdict| match v {
+        CheckVerdict::Fail => 0,
+        CheckVerdict::Inconclusive => 1,
+        CheckVerdict::Info => 2,
+        CheckVerdict::Pass => 3,
+    };
+    let mut worst: BTreeMap<String, (u8, usize)> = BTreeMap::new();
+    for (i, c) in checks.iter().enumerate() {
+        let at = (rank(c.verdict), i);
+        let first = worst.entry(c.id.clone()).or_insert(at);
+        *first = at.min(*first);
+    }
+    for ((i, c), (policy, rule)) in checks.iter_mut().enumerate().zip(names) {
+        if worst.get(&c.id).is_some_and(|(_, owner)| *owner != i) {
+            let digest = sha256_hex(format!("{policy}\0{rule}").as_bytes());
+            c.id = format!("{}~{}", c.id, &digest[..12]);
+        }
+    }
 }
 
 /// A PolicyReport also counts its results. When it counts more that went
