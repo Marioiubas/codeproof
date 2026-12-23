@@ -71,6 +71,8 @@ pub(super) fn is_java_assertion_call(
     helpers: &helpers::FileHelpers,
 ) -> bool {
     let mut cur = Some(call);
+    // Further down the chain is a link that is not known to check nothing.
+    let mut linked = false;
     while let Some(c) = cur.filter(|c| c.kind() == "method_invocation") {
         if let Some(n) = c.child_by_field_name("name") {
             let name = node_text(n, source).trim();
@@ -104,18 +106,25 @@ pub(super) fn is_java_assertion_call(
                 && c.child_by_field_name("object").is_some_and(|o| {
                     o.kind() == "identifier" && node_text(o, source).trim() == "expect"
                 });
-            // The project's own, with nothing in its body that checks.
-            let hollow = !helpers.hollow.is_empty()
-                && helpers.is_hollow_call(&match c.child_by_field_name("object") {
+            // The project's own, with nothing in its body that checks; and
+            // what starts a chain of only such.
+            let receiver = c.child_by_field_name("object");
+            if helpers.may_be_own(name)
+                && receiver.is_none_or(|o| o.byte_range().len() <= super::owners::LONGEST)
+            {
+                let written = match receiver {
                     Some(o) => {
                         format!("{}.{name}", helpers::as_written(node_text(o, source)))
                     }
                     None => name.to_string(),
-                });
-            if hollow {
-                cur = c.child_by_field_name("object");
-                continue;
+                };
+                if helpers.is_hollow_call(&written) || !linked && helpers.starts_own_chain(&written)
+                {
+                    cur = receiver;
+                    continue;
+                }
             }
+            linked = true;
             if is_java_assertion_name(name)
                 || on_expect_rule
                 || on_checker

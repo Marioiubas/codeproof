@@ -97,7 +97,7 @@ pub(crate) fn analyze_with<'t>(
                 file,
                 Family::CSharp,
                 &|x| {
-                    if unawaited(x, links, source, h.records_failures) {
+                    if unawaited(x, links, source, h.records_failures) || is_hollow(x, source, h) {
                         return Assertion::No;
                     }
                     assertion_in(x, source, &memo)
@@ -428,6 +428,12 @@ pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     Some(crate::dataflow::helpers::as_written(text))
 }
 
+/// Whether `n` calls a method of the project that checks nothing.
+pub(crate) fn is_hollow(n: Node<'_>, source: &str, h: &FileHelpers) -> bool {
+    !h.hollow.is_empty()
+        && written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c) || h.starts_own_chain(&c))
+}
+
 fn has_modifier(n: Node<'_>, source: &str, word: &str) -> bool {
     let mut w = n.walk();
     n.children(&mut w)
@@ -587,6 +593,10 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         Family::CSharp,
         &settings,
     );
+    let (owners, within) = crate::dataflow::owners::Owners::read(root, source, |n| {
+        n.kind() == "method_declaration" && test_attribute(n, source).is_some()
+    });
+    h.owners = owners;
     for n in methods {
         let name = method_name(n, source);
         let returns = n
@@ -602,27 +612,49 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let mut asserts = false;
         let guard = crate::dataflow::helpers::only_throws(body);
         let mut callees = std::collections::BTreeSet::new();
-        let mut sites = std::collections::BTreeSet::new();
+        let mut s = common::CallSummary::default();
         for c in common::descendants(body) {
-            let throws = matches!(c.kind(), "throw_statement" | "throw_expression")
-                && crate::dataflow::helpers::throws_assertion_error(node_text(c, source));
+            let raises = matches!(c.kind(), "throw_statement" | "throw_expression");
+            if raises && reach.counts(c) {
+                s.fails();
+            }
+            let throws =
+                raises && crate::dataflow::helpers::throws_assertion_error(node_text(c, source));
             if c.kind() != "invocation_expression" && !throws || !reach.counts(c) {
                 continue;
             }
             // Only tautological assertions (`Assert.Equal(v, v)`) assert
             // nothing.
-            asserts |= (throws && !guard)
-                || (matches!(assertion_in(c, source, &memo), Assertion::Yes)
-                    && crate::dataflow::helpers::checks_something(c, source, Family::CSharp));
+            let checks = matches!(assertion_in(c, source, &memo), Assertion::Yes)
+                && crate::dataflow::helpers::checks_something(c, source, Family::CSharp);
+            asserts |= (throws && !guard) || checks;
             if let Some(w) = written_callee(c, source) {
+                // A tautology is no way to fail.
+                if checks || crate::dataflow::helpers::checks_something(c, source, Family::CSharp) {
+                    s.may_fail(&w, checks);
+                }
                 callees.insert(w.rsplit('.').next().unwrap_or(&w).to_string());
-                sites.insert(w);
+                s.sites.insert(w);
             }
+        }
+        let owner = within.get(&n.id());
+        h.note_calls(owner, &name, &s);
+        // One that calls its parameter runs what the test passed.
+        let params = n
+            .child_by_field_name("parameters")
+            .map_or("", |p| node_text(p, source));
+        let given = params
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|w| callees.contains(w));
+        if given {
+            h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
+        } else if !matches!(returns, "void" | "Task" | "ValueTask" | "bool") {
+            h.note_returned(&name, &s, owner.is_some_and(|o| o == returns));
         }
         if asserts {
             h.asserting.insert(name);
         } else {
-            h.record_call_sites(&name, sites);
+            h.record_call_sites(&name, s.sites);
             h.record_calls(&name, callees);
         }
     }

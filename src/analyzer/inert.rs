@@ -1896,6 +1896,18 @@ fn read<'t>(n: Node<'t>, at: At, r: &Reader<'t, '_>, f: &mut Found<'t>) {
             None => {}
         }
     }
+    // C#: what `#if false` holds is not compiled.
+    if kind == "preproc_if"
+        && let Some(c) = n.child_by_field_name("condition")
+        && literal_condition(c, source) == Some(false)
+    {
+        let other = n.child_by_field_name("alternative").map(|a| a.id());
+        let dead = named(n);
+        let dead = dead
+            .into_iter()
+            .filter(|k| k.id() != c.id() && Some(k.id()) != other);
+        f.inert.extend(dead.map(span));
+    }
     match kind {
         "return_statement" | "return" | "jump_expression" | "return_expression" => {
             f.returns.push(n.start_byte());

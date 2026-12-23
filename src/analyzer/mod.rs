@@ -5,6 +5,7 @@ pub mod common;
 pub mod csharp;
 pub mod decl;
 pub mod go;
+mod go_main;
 mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;

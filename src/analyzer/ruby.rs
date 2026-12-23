@@ -596,8 +596,9 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         root,
         &targets,
         |c, s: &mut common::CallSummary| {
-            // A block the test passed, and Ruby's bare `raise`.
-            if c.kind() == "yield"
+            // A block the test passed, what an override replaces, and
+            // Ruby's bare `raise`.
+            if matches!(c.kind(), "yield" | "super")
                 || (c.kind() == "identifier" && matches!(node_text(c, source), "raise" | "flunk"))
             {
                 if reach.counts(c) {
@@ -623,9 +624,15 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         },
         common::CallSummary::merge,
     );
+    let (owners, within) = crate::dataflow::owners::Owners::read(root, source, |n| {
+        matches!(n.kind(), "method")
+            && n.child_by_field_name("name")
+                .is_some_and(|x| node_text(x, source).starts_with("test_"))
+    });
+    h.owners = owners;
     for (n, name) in methods {
         let s = &summaries[&n.id()];
-        h.note_ways(&name, s.ways.iter().cloned());
+        h.note_calls(within.get(&n.id()), &name, s);
         if s.asserts {
             // Kept as well: `assert_paid` may turn out to check nothing.
             h.record_calls(&name, s.callees.clone());

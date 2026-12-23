@@ -128,6 +128,30 @@ fn a_projects_own_helper_is_judged_by_what_it_does() {
     cases("helpers", 100);
 }
 
+// An empty `verify` in a fake made Mockito's `verify(repo)` worthless: a call
+// was the project's wherever the project had a function of that name.
+// @req(CP-74)
+#[test]
+fn a_librarys_assertion_is_not_a_fakes_method_of_the_same_name() {
+    cases("visible_names", 29);
+}
+
+// A helper that fails by `unreachable!()`, or an override of `assert_equal`
+// that calls `super`, was taken for one that checks nothing.
+// @req(CP-74)
+#[test]
+fn a_helper_that_can_fail_keeps_its_credit() {
+    cases("ways_to_fail", 8);
+}
+
+// `assertThat(order).isPaid()`, `x shouldBePaid 5` and `x.ShouldBePaid()`
+// kept their credit when the project's own `isPaid` had been emptied.
+// @req(CP-74)
+#[test]
+fn an_emptied_step_of_the_projects_own_chain_checks_nothing() {
+    cases("fluent", 16);
+}
+
 // `t.Run("a", testA)` was reported as checking nothing, though `testA` does.
 // @req(CP-74)
 #[test]
@@ -150,11 +174,12 @@ fn a_table_whose_address_is_taken_may_be_filled() {
 }
 
 // A `TestMain` that never calls `m.Run`, or keeps its result and exits 0,
-// was not reported: no test of the package could fail.
+// was not reported: no test of the package could fail. Nor was one whose
+// `m.Run` stands below a `return` or in a block comment.
 // @req(CP-74)
 #[test]
 fn a_test_main_that_cannot_fail_is_reported() {
-    cases("go_test_main", 12);
+    cases("go_test_main", 29);
 }
 
 // A closure of the test was given the credit of the package's function of

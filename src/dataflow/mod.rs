@@ -19,6 +19,7 @@ mod java;
 pub mod js_names;
 mod kotlin;
 mod outcome;
+pub mod owners;
 pub mod py_names;
 mod python;
 mod ruby;
