@@ -47,11 +47,19 @@ pub(crate) struct Said {
     may_have_run: bool,
     may_be_none: bool,
     listed: bool,
-    /// The commands that npm, yarn and others print before they run them.
+    /// The commands that npm, yarn and others print before they run them, and
+    /// how many scripts of each name.
     echoed: Plan,
-    echoes: usize,
+    echoes: BTreeMap<String, usize>,
+    /// Surefire was run, and it counted.
+    surefire: bool,
+    surefire_counts: bool,
+    /// Gradle ran a task that is not known to only build.
+    other_task: bool,
     /// Some of the output was not read.
     unread: bool,
+    /// What the lines before say of the next one.
+    around: Around,
 }
 
 impl Said {
@@ -72,12 +80,68 @@ impl Said {
         self.may_have_run |= part.may_have_run;
         self.may_be_none |= part.may_be_none;
         self.listed |= part.listed;
+        self.surefire |= part.surefire;
+        self.surefire_counts |= part.surefire_counts;
+        self.other_task |= part.other_task;
         self.unread = true;
+    }
+
+    /// Reads one line, for what it says by itself or together with those just
+    /// before it. Every line goes through here, whether it is kept or not, so
+    /// that a long output says no other than a short one. Returns whether it
+    /// is Node's sum.
+    fn read(&mut self, raw: &str, mut node: Option<&mut NodeFiles<'_>>) -> bool {
+        let from_go = go_json(raw.trim());
+        let line = from_go.as_deref().unwrap_or(raw).trim();
+        if !WORDS.is_match(line) {
+            debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
+            return false;
+        }
+        if let Some(says) = self.around.says(line) {
+            self.add(says);
+        }
+        // The logs of a task that ran before are not shown again.
+        self.ran |= line.contains("cache hit, suppressing logs");
+        self.surefire |= SUREFIRE_GOAL.is_match(line);
+        // Maven names the goal, and Surefire that finds no test says no more.
+        self.surefire_counts |= line.contains("Tests run:");
+        self.other_task |= GRADLE_TASK.captures(line).is_some_and(|c| {
+            !matches!(&c[2], "NO-SOURCE" | "SKIPPED") && !GRADLE_BUILDS.is_match(&c[1])
+        });
+        for says in says_with_name(line) {
+            // Node counts a file as a test if nothing in it ran.
+            if says == Says::Ran && node.as_deref_mut().is_some_and(|n| n.only_files(line)) {
+                self.may_be_none = true;
+            } else {
+                self.add(says);
+            }
+        }
+        NODE.is_match(line)
+    }
+
+    /// Whether a runner says of its whole run that it was empty.
+    fn none(&self) -> bool {
+        self.none || self.surefire && !self.surefire_counts
+    }
+
+    fn echo(&mut self, name: &str, command: &str) {
+        *self.echoes.entry(name.to_string()).or_default() += 1;
+        self.echoed.add(plan(command));
+    }
+
+    /// Whether each of these scripts has printed what is in it.
+    fn has_told(&self, scripts: &[String]) -> bool {
+        let mut left = self.echoes.clone();
+        !self.unread
+            && scripts.iter().all(|s| {
+                left.get_mut(s)
+                    .is_some_and(|n| n.checked_sub(1).map(|fewer| *n = fewer).is_some())
+            })
     }
 
     /// Whether a test ran, as far as this output tells.
     pub(crate) fn some_ran(&self) -> bool {
-        self.ran || self.may_have_run && !self.none
+        self.ran || self.may_have_run && !self.none()
     }
 }
 
@@ -100,17 +164,16 @@ pub(crate) fn no_test_ran_by(
 /// Whether no test ran, by what was asked for and what was said of it.
 pub(crate) fn none_ran(command: &str, said: &Said) -> bool {
     let mut asked = plan(command);
+    asked.other |= asked == Plan::default();
+    if !asked.scripts.is_empty() || asked.other {
+        asked.add(said.echoed.clone());
+    }
     // A script is what it printed that it runs. One that did not say so
     // (yarn 2 does not) can be anything.
-    let scripts = asked.scripts + said.echoed.scripts;
-    let told = said.echoes >= scripts && !said.unread;
-    asked.other |= scripts > 0 && !told || asked == Plan::default();
-    if scripts > 0 || asked.other {
-        asked = asked.and(said.echoed);
-    }
+    asked.other |= !said.has_told(&asked.scripts);
     if !asked.other && asked.has_listing() {
         let none = if asked.leaves_out {
-            !said.ran && !said.may_have_run
+            !said.ran && !said.may_have_run && !said.other_task
         } else {
             asked.dry || !said.ran
         };
@@ -120,18 +183,7 @@ pub(crate) fn none_ran(command: &str, said: &Said) -> bool {
     }
     // What was listed is no news beside a part that does more.
     let listed = said.listed && !asked.has_listing();
-    !said.ran && (said.none || !said.may_have_run && (said.may_be_none || listed))
-}
-
-/// Whether one line, taken alone, says that tests ran, or that none did.
-fn line_says(line: &str, said: &mut Said) {
-    let text = crate::term::strip_ansi(line);
-    for says in says_with_name(text.trim()) {
-        said.add(says);
-    }
-    if TAP_POINT.is_match(&text) && !TAP_NO_RUN.is_match(&text) {
-        said.may_have_run = true;
-    }
+    !said.ran && (said.none() || !said.may_have_run && (said.may_be_none || listed))
 }
 
 /// Reads whole lines of an output that are not kept. Only those are looked
@@ -146,7 +198,11 @@ pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
         let end = end.map_or(lines.len(), |i| m.end() + i);
         // No runner writes a sum that long.
         let line = &lines[start..end.min(start + MAX_LINE)];
-        line_says(&String::from_utf8_lossy(line), said);
+        let line = String::from_utf8_lossy(line);
+        let line = crate::term::strip_ansi(&line);
+        said.read(&line, None);
+        // Which of the points is a suite's is not told here: in doubt, none.
+        said.may_have_run |= TAP_POINT.is_match(&line) && !TAP_NO_RUN.is_match(&line);
         looked_at += 1;
         from = end;
     }
@@ -167,47 +223,23 @@ fn says_with_name(line: &str) -> impl Iterator<Item = Says> {
 /// Reads what a run printed. `root` is where it ran.
 pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
     let mut said = Said::default();
-    let (mut surefire, mut surefire_counts) = (false, false);
     let mut node = NodeFiles::new(root);
     for text in [stdout, stderr] {
         let text = crate::term::strip_ansi(text);
         let mut tap = Tap::default();
-        let mut around = Around::default();
         let mut echo = Echo::default();
+        said.around = Around::default();
         for raw in text.lines() {
             echo.read(raw, &mut said);
-            if let Some(says) = around.says(raw.trim()) {
-                said.add(says);
-            }
             node.read(raw);
             tap.read(raw, &node);
-            let from_go = go_json(raw.trim());
-            let line = from_go.as_deref().unwrap_or(raw).trim();
-            if !WORDS.is_match(line) {
-                debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
-                continue;
-            }
-            // The logs of a task that ran before are not shown again.
-            said.ran |= line.contains("cache hit, suppressing logs");
-            surefire |= SUREFIRE_GOAL.is_match(line);
-            surefire_counts |= line.contains("Tests run:");
-            tap.has_sum |= NODE.is_match(line);
-            for says in says_with_name(line) {
-                // Node counts a file as a test if nothing in it ran.
-                if says == Says::Ran && node.only_files(line) {
-                    said.may_be_none = true;
-                } else {
-                    said.add(says);
-                }
-            }
+            tap.has_sum |= said.read(raw, Some(&mut node));
         }
         echo.end(&mut said);
         if let Some(says) = tap.says() {
             said.add(says);
         }
     }
-    // Maven names the goal, and Surefire that finds no test says no more.
-    said.none |= surefire && !surefire_counts;
     said
 }
 
@@ -229,25 +261,26 @@ impl<'a> Echo<'a> {
             self.end(said);
         }
         if let Some(command) = raw.strip_prefix("$ ") {
-            said.echoes += 1;
-            said.echoed = said.echoed.and(plan(command));
+            said.echo("", command);
         }
     }
 
     fn end(&mut self, said: &mut Said) {
+        // `x@1.0.0 test`, with the directory after it in pnpm, or `test`.
         let named = usize::from(self.block.len() > 1);
         let command = self.block.split_off(named).join("\n");
-        self.block.clear();
+        let mut words = self.block.first().unwrap_or(&"").split_whitespace();
+        let (first, second) = (words.next().unwrap_or(""), words.next());
         if !command.is_empty() {
-            said.echoes += 1;
-            said.echoed = said.echoed.and(plan(&command));
+            said.echo(second.unwrap_or(first), &command);
         }
+        self.block.clear();
     }
 }
 
 /// Sums that are only those of a runner below something else that it prints.
 /// A wrapper may well write `1 skipped`, too.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 struct Around {
     playwright: bool,
     ava: bool,
@@ -456,13 +489,40 @@ impl<'a> NodeFiles<'a> {
 const MAX_LOOKED_FOR: usize = 1000;
 
 /// Whether the file declares tests with `node:test`, though none of them ran.
-/// One that is called `name`, as the file is, did.
+/// One that is called `name`, as the file is, did, and so may one of a file
+/// that asks for its own name.
 fn declares_node_tests(file: &Path, name: &str) -> bool {
     let last = name.rsplit('/').next().unwrap_or(name);
     crate::analyzer::read_source_lossy(file).is_ok_and(|source| {
         let named = |q: char| source.contains(&format!("{last}{q}"));
-        !['\'', '"', '`'].into_iter().any(named) && takes_node_tests(file, &source, 0)
+        !['\'', '"', '`'].into_iter().any(named)
+            && !OWN_NAME.is_match(&source)
+            && takes_node_tests(file, &source, 0)
     })
+}
+
+/// A script without its comments, and without the strings and templates that
+/// talk about `node:test`: only a string that is nothing else can import it.
+/// `None` if it cannot be read.
+fn code_of(file: &Path, source: &str) -> Option<String> {
+    let language = crate::language::Language::from_path(file)?;
+    let tree = crate::analyzer::parse_guarded(language, source).ok()?;
+    let mut code = source.as_bytes().to_vec();
+    crate::walk::preorder(tree.root_node(), |n, _| {
+        let text = &source[n.byte_range()];
+        let talks = match n.kind() {
+            "string" | "template_string" => {
+                text.contains("node:test") && text.len() > "'node:test'".len()
+            }
+            kind => kind.contains("comment"),
+        };
+        if talks {
+            code[n.byte_range()].fill(b' ');
+            return crate::walk::Visit::Skip;
+        }
+        crate::walk::Visit::Descend
+    });
+    String::from_utf8(code).ok()
 }
 
 /// Whether `source` takes from `node:test` what declares a test, itself or
@@ -472,14 +532,20 @@ fn takes_node_tests(file: &Path, source: &str, depth: usize) -> bool {
         let words = names.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'));
         words.map(str::to_string).collect()
     };
+    if !NODE_TEST.is_match(source) && !NODE_IMPORT.is_match(source) {
+        return false;
+    }
+    let Some(source) = code_of(file, source) else {
+        return false;
+    };
+    const OTHER: &[&str] = &[
+        "", "type", "mock", "before", "after", "run", "assert", "snapshot",
+    ];
     let mut others = 0;
-    for c in NODE_IMPORT.captures_iter(source) {
+    for c in NODE_IMPORT.captures_iter(&source) {
         let names = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
         let (names, from) = (words(names), &c[3]);
         if from == "node:test" {
-            const OTHER: &[&str] = &[
-                "", "type", "mock", "before", "after", "run", "assert", "snapshot",
-            ];
             if names.iter().any(|w| !OTHER.contains(&w.as_str())) {
                 return true;
             }
@@ -500,7 +566,12 @@ fn takes_node_tests(file: &Path, source: &str, depth: usize) -> bool {
         }
     }
     // `require("node:test")("adds", …)`, and what else is not an import.
-    NODE_TEST.find_iter(source).count() > others
+    // `require("node:test").mock` is none either.
+    let uses = NODE_TEST.find_iter(&source).filter(|m| {
+        let member = NODE_MEMBER.captures(&source[m.end()..]);
+        !member.is_some_and(|c| OTHER.contains(&&c[1]))
+    });
+    uses.count() > others
 }
 
 /// Whether `go test -v` names no test, though packages passed: a `TestMain`
@@ -580,7 +651,17 @@ pattern!(
     NODE_IMPORT,
     r#"(?:import\s+([^;'"`]*?)\s+from\s*|(?:const|let|var)\s+([^;=]*?)\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*)['"`](node:test|\.{1,2}/[^'"`\s]+)['"`]\s*\)?(?:\s*(?:;|\n|$))"#
 );
-pattern!(NODE_TEST, r#"['"`]node:test['"`]"#);
+// Any use of it, and what is taken from it on the spot.
+pattern!(
+    NODE_TEST,
+    r#"(?:\bfrom|\b(?:require|import|getBuiltinModule)\s*\()\s*['"`]node:test['"`]"#
+);
+pattern!(NODE_MEMBER, r"^\s*\)\s*\.\s*(\w+)");
+// What a file calls itself.
+pattern!(
+    OWN_NAME,
+    r"\b__filename\b|\bimport\s*\.\s*meta\b|\.\s*filename\b|\bprocess\s*\.\s*argv\b"
+);
 pattern!(TAP_SKIP, r"(?i)#\s*skip");
 // Of a test that is yet to do, a failure is no failure.
 pattern!(TAP_NO_RUN, r"(?i)#\s*(?:skip|todo)");
@@ -668,6 +749,12 @@ pattern!(
     r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)"
 );
 pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
+pattern!(GRADLE_TASK, r"^> Task (\S+) *(\S*)$");
+// Of any other, a build may well be the one that runs its tests (`smoke`).
+pattern!(
+    GRADLE_BUILDS,
+    r"(?:^|:)(?:(?:compile|process|generate|lint|checkstyle|pmd|spotbugs|spotless|detekt|ktlint|merge|package|assemble|bundle)(?:[A-Z]\w*)?|\w*(?:[cC]lasses|[jJ]ar|[wW]ar|[zZ]ip|[tT]ar|[jJ]avadoc|Scripts)|build|clean|check|installDist)$"
+);
 pattern!(DOTNET, r"\bPassed: +(\d+)\b");
 pattern!(DENO, r"^(?:ok|FAILED) \| (\d+) passed.* \| (\d+) failed\b");
 pattern!(BUN, r"^Ran (\d+) tests? across ");
@@ -720,6 +807,14 @@ const LISTED: &[&str] = &["The following Tests are available:", "Listing tests:"
 /// A word of each rule there is, so that most lines need no other look.
 const WORDS_OF_RULES: &[&str] = &[
     "\u{1b}[",
+    // Of the lines around one, too: see `Around`.
+    "Running ",
+    "PHPUnit ",
+    "Available ",
+    "Test ",
+    "Total Tests: ",
+    "\"tests\": ",
+    "─",
     "Ran ",
     " run:",
     "Tests ",

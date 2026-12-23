@@ -8,7 +8,7 @@
 //! counts.
 
 /// What the parts of a command do, in all.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
     /// A runner that only lists or compiles.
     pub lists: bool,
@@ -18,9 +18,9 @@ pub(crate) struct Plan {
     pub leaves_out: bool,
     /// Anything else: a run, or what is not known.
     pub other: bool,
-    /// How many scripts of a package it runs. npm and yarn print what is in
-    /// them.
-    pub scripts: usize,
+    /// The scripts of a package that it runs, by name, or without one if yarn
+    /// or Bun runs them. All of these print what is in them.
+    pub scripts: Vec<String>,
 }
 
 impl Plan {
@@ -29,17 +29,15 @@ impl Plan {
         dry: false,
         leaves_out: false,
         other: true,
-        scripts: 0,
+        scripts: Vec::new(),
     };
 
-    pub(crate) fn and(self, next: Self) -> Self {
-        Self {
-            lists: self.lists || next.lists,
-            dry: self.dry || next.dry,
-            leaves_out: self.leaves_out || next.leaves_out,
-            other: self.other || next.other,
-            scripts: self.scripts + next.scripts,
-        }
+    pub(crate) fn add(&mut self, next: Self) {
+        self.lists |= next.lists;
+        self.dry |= next.dry;
+        self.leaves_out |= next.leaves_out;
+        self.other |= next.other;
+        self.scripts.extend(next.scripts);
     }
 
     /// Whether some part ran no test, whatever the others did.
@@ -65,10 +63,30 @@ pub(crate) fn plan(command: &str) -> Plan {
     let Some(parts) = split(command) else {
         return Plan::OTHER;
     };
-    parts
-        .iter()
-        .map(|p| part(p))
-        .fold(Plan::default(), Plan::and)
+    let mut all = Plan::default();
+    for (words, piped) in &parts {
+        // Nor is the pipe behind `(…)` known to pass on what they print.
+        let mut plan = if *piped && words.is_empty() {
+            Plan::OTHER
+        } else {
+            part(words)
+        };
+        // What a script prints of itself is not to be seen then, and that of
+        // another could be taken for it.
+        if !plan.scripts.is_empty() && (*piped || redirects_output(words)) {
+            plan = Plan::OTHER;
+        }
+        all.add(plan);
+    }
+    all
+}
+
+/// Whether anything but the errors goes elsewhere.
+fn redirects_output(words: &[Word]) -> bool {
+    words.iter().any(|w| {
+        let errors = ["2>>", "2>"].iter().find_map(|p| w.text.strip_prefix(p));
+        errors.unwrap_or(&w.text).contains('>')
+    })
 }
 
 /// A word, and whether it was in quotes: then it is no option, but what one
@@ -78,9 +96,10 @@ struct Word {
     quoted: bool,
 }
 
-/// The simple commands of a line, or `None` if a quote does not end.
-fn split(command: &str) -> Option<Vec<Vec<Word>>> {
-    let mut parts = vec![Vec::new()];
+/// The simple commands of a line, and whether their output goes into the
+/// next one; or `None` if a quote does not end.
+fn split(command: &str) -> Option<Vec<(Vec<Word>, bool)>> {
+    let mut parts = vec![(Vec::new(), false)];
     let mut word: Option<Word> = None;
     let mut chars = command.chars().peekable();
     let mut before = ' ';
@@ -93,9 +112,11 @@ fn split(command: &str) -> Option<Vec<Vec<Word>>> {
             if c == '\\' {
                 chars.next();
             }
-            parts.last_mut()?.extend(word.take());
+            let part = parts.last_mut()?;
+            part.0.extend(word.take());
             if ends {
-                parts.push(Vec::new());
+                part.1 = c == '|' && before != '|' && next != Some('|');
+                parts.push((Vec::new(), false));
             }
         } else if c == '#' && word.is_none() {
             while chars.peek().is_some_and(|c| *c != '\n') {
@@ -120,7 +141,7 @@ fn split(command: &str) -> Option<Vec<Vec<Word>>> {
         }
         before = c;
     }
-    parts.last_mut()?.extend(word);
+    parts.last_mut()?.0.extend(word);
     Some(parts)
 }
 
@@ -216,29 +237,37 @@ fn part(words: &[Word]) -> Plan {
             break;
         }
     }
-    if matches!(first, "npm" | "pnpm" | "yarn" | "bun") && is_script(first, &words[1..]) {
+    if matches!(first, "npm" | "pnpm" | "yarn" | "bun")
+        && let Some(name) = script_of(first, &words[1..])
+    {
         return Plan {
-            scripts: 1,
+            scripts: vec![name],
             ..Plan::default()
         };
     }
     Plan::OTHER
 }
 
-/// Whether these are the words of `npm test`, `yarn run unit` and the like.
-/// With an option it may run in several packages, or without a word.
-fn is_script(manager: &str, words: &[Word]) -> bool {
-    let mut own = words.iter().take_while(|w| w.text != "--");
-    if own.clone().any(|w| w.text.starts_with('-')) {
-        return false;
+/// The script that `npm test`, `yarn run unit` and the like run. With an
+/// option it may run in several packages, or without a word.
+fn script_of(manager: &str, words: &[Word]) -> Option<String> {
+    let mut own = words
+        .iter()
+        .map(|w| w.text.as_str())
+        .take_while(|w| *w != "--");
+    if own.clone().any(|w| w.starts_with('-')) {
+        return None;
     }
-    match own.next().map_or("", |w| w.text.as_str()) {
-        "run" | "run-script" => own.next().is_some(),
-        "test" => manager != "bun",
-        "t" | "tst" => manager == "npm",
-        "" | "exec" | "dlx" | "x" | "workspace" | "workspaces" => false,
-        _ => manager == "yarn",
-    }
+    let name = match own.next()? {
+        "run" | "run-script" => own.next()?,
+        "test" if manager != "bun" => "test",
+        "t" | "tst" if manager == "npm" => "test",
+        "exec" | "dlx" | "x" | "workspace" | "workspaces" => return None,
+        name if manager == "yarn" => name,
+        _ => return None,
+    };
+    let says_which = matches!(manager, "npm" | "pnpm");
+    Some(if says_which { name } else { "" }.to_string())
 }
 
 /// `./node_modules/.bin/jest` and `jest.cmd` are `jest`.
@@ -444,6 +473,16 @@ mod tests {
             ("npm ci && npm test", "a script"),
             ("npm test --workspaces", "other"),
             ("npm run jest", "a script"),
+            ("npm test 2>&1", "a script"),
+            ("npm test 2> err || true", "a script"),
+            ("npm test > log", "other"),
+            ("npm test>log", "other"),
+            ("npm test &> log", "other"),
+            ("npm test | grep x", "other"),
+            ("(npm test) | grep x", "a script, other"),
+            ("(npm test) > log", "a script, other"),
+            ("sh -c 'npm test' > log", "other"),
+            ("jest --listTests > log", "lists"),
             ("yarn jest --listTests", "lists"),
             ("echo a # pytest", ""),
             ("sh test.sh", "other"),
@@ -451,11 +490,11 @@ mod tests {
             let p = plan(command);
             let mut got = Vec::new();
             for (is, what) in [
+                (p.scripts.len() == 1, "a script"),
                 (p.other, "other"),
                 (p.lists, "lists"),
                 (p.dry, "dry"),
                 (p.leaves_out, "leaves out"),
-                (p.scripts == 1, "a script"),
             ] {
                 got.extend(is.then_some(what));
             }
