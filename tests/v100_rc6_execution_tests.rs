@@ -92,6 +92,7 @@ fn script(path: &Path, text: &str) {
 }
 
 /// A report in which the first `hit` of the ten lines were executed.
+#[cfg(unix)]
 fn lcov(hit: usize) -> String {
     let lines: String = [1, 2, 3, 6, 7, 8, 9, 11, 12, 13]
         .iter()
@@ -271,6 +272,7 @@ fn a_directory_without_a_coverage_document_is_an_error() {
 }
 
 /// A project whose coverage command is `command`.
+#[cfg(unix)]
 fn coverage_repo(command: &str) -> Repo {
     let r = Repo::new();
     r.write("src/calc.py", "def used(a):\n    b = a + 1\n    return b\n\n\ndef unused(a):\n    x = a * 2\n    if x > 10:\n        x = x - 3\n    else:\n        x = x + 4\n    y = x * x\n    return y\n");
