@@ -104,6 +104,18 @@ pub(super) fn is_java_assertion_call(
                 && c.child_by_field_name("object").is_some_and(|o| {
                     o.kind() == "identifier" && node_text(o, source).trim() == "expect"
                 });
+            // The project's own, with nothing in its body that checks.
+            let hollow = !helpers.hollow.is_empty()
+                && helpers.is_hollow_call(&match c.child_by_field_name("object") {
+                    Some(o) => {
+                        format!("{}.{name}", helpers::as_written(node_text(o, source)))
+                    }
+                    None => name.to_string(),
+                });
+            if hollow {
+                cur = c.child_by_field_name("object");
+                continue;
+            }
             if is_java_assertion_name(name)
                 || on_expect_rule
                 || on_checker
@@ -157,13 +169,27 @@ fn is_java_library_check(name: &str, call: Node<'_>, source: &str) -> bool {
             after(&["await", "given", "with"])
         }
         // `rule.check(classes)` on an `ArchRule` made before.
-        "check" => {
-            // Imports come before the first class.
-            let end = source.find("class ").unwrap_or(source.len());
-            after(&["should"]) || source[..end].contains("import com.tngtech.archunit.")
+        "check" => after(&["should"]) || imports_from(source, "com.tngtech.archunit."),
+        // Selenide's `$("#price").shouldHave(text("100"))`.
+        _ if name.starts_with("should") => {
+            ["should", "shouldBe", "shouldHave", "shouldNot"]
+                .iter()
+                .filter_map(|p| name.strip_prefix(p))
+                .any(|rest| rest.is_empty() || matches!(rest, "Be" | "Have" | "Size"))
+                && call.child_by_field_name("object").is_some()
+                && imports_from(source, "com.codeborne.selenide.")
         }
         _ => false,
     }
+}
+
+/// Whether a Java file imports something from a package.
+fn imports_from(source: &str, package: &str) -> bool {
+    // Imports come before the first class.
+    let end = source.find("class ").unwrap_or(source.len());
+    ["import ", "import static "]
+        .iter()
+        .any(|i| source[..end].contains(&format!("{i}{package}")))
 }
 
 /// True if a lambda passed to this call (or to any call of its chain)
@@ -191,20 +217,23 @@ fn java_lambda_asserts(call: Node<'_>, source: &str, helpers: &helpers::FileHelp
 /// Receivers whose `verify*`/`expect*` methods are assertions.
 fn is_java_assertion_library(receiver: &str) -> bool {
     let base = receiver.rsplit('.').next().unwrap_or(receiver);
-    matches!(
-        base,
-        "Mockito"
-            | "BDDMockito"
-            | "EasyMock"
-            | "PowerMockito"
-            | "Truth"
-            | "Truth8"
-            | "Assertions"
-            | "Assert"
-            | "Assume"
-            | "StepVerifier"
-            | "MockMvcResultMatchers"
-    )
+    // ApprovalTests' `Approvals`, `JsonApprovals`, `CombinationApprovals`.
+    base.ends_with("Approvals")
+        || matches!(
+            base,
+            "Mockito"
+                | "BDDMockito"
+                | "EasyMock"
+                | "PowerMockito"
+                | "Truth"
+                | "Truth8"
+                | "Assertions"
+                | "Assert"
+                | "Assume"
+                | "StepVerifier"
+                | "WireMock"
+                | "MockMvcResultMatchers"
+        )
 }
 
 /// Collects identifiers that escape or are mutated within a test body.
@@ -409,6 +438,8 @@ pub(super) struct JavaTestState<'a> {
     /// literal (`count++`, `list.add(x)`, `new Writer(buffer)`, lambdas).
     escaped: BTreeSet<String>,
     env: BTreeMap<String, ValueOrigin>,
+    /// What each variable was last set to, as written.
+    written: super::outcome::Written<'a>,
     asserted_identifiers: BTreeSet<String>,
     assertions: Vec<AssertionRecord<'a>>,
     ignored_calls: Vec<(Node<'a>, String, Vec<String>)>,
@@ -430,6 +461,7 @@ pub(super) fn analyze_java_test_body<'a>(
         helpers,
         escaped,
         env: BTreeMap::new(),
+        written: BTreeMap::new(),
         asserted_identifiers: BTreeSet::new(),
         assertions: Vec::new(),
         ignored_calls: Vec::new(),
@@ -544,6 +576,11 @@ fn java_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut JavaTestState<'a>)
                     && let Some(name_node) = ch.child_by_field_name("name")
                 {
                     let name = node_text(name_node, source).trim().to_string();
+                    state.written.insert(
+                        node_text(name_node, source).trim(),
+                        ch.child_by_field_name("value")
+                            .map_or("", |v| node_text(v, source).trim()),
+                    );
                     let origin = ch
                         .child_by_field_name("value")
                         .map(|v| eval_java_expr(v, source, state))
@@ -563,6 +600,10 @@ fn java_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut JavaTestState<'a>)
                         ) {
                             let origin = eval_java_expr(right, source, state);
                             let name = node_text(left, source).trim().to_string();
+                            state.written.insert(
+                                node_text(left, source).trim(),
+                                node_text(right, source).trim(),
+                            );
                             state.env.insert(name, origin);
                         }
                     }
@@ -605,8 +646,20 @@ fn java_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut JavaTestState<'a>)
         | "enhanced_for_statement"
         | "while_statement"
         | "try_statement"
+        | "try_with_resources_statement"
         | "block" => {
             let before = state.env.clone();
+            // `thrown`, set where the calls of the `try` threw, is theirs.
+            let told = if stmt.kind().starts_with("try") {
+                super::outcome::told(stmt, source, &state.written)
+            } else {
+                Vec::new()
+            };
+            let decided = if told.is_empty() {
+                ValueOrigin::LocalPure
+            } else {
+                java_try_origin(stmt, source, state)
+            };
             let mut w = stmt.walk();
             for ch in stmt.named_children(&mut w) {
                 if ch.kind() == "block" {
@@ -622,9 +675,39 @@ fn java_stmt<'a>(stmt: Node<'a>, source: &'a str, state: &mut JavaTestState<'a>)
                     *cur = prev.join(*cur);
                 }
             }
+            for name in told {
+                if let Some(cur) = state.env.get_mut(name) {
+                    *cur = cur.join(decided);
+                }
+            }
         }
         _ => {}
     }
+}
+
+/// What the calls in the body of a `try` come from.
+fn java_try_origin(stmt: Node<'_>, source: &str, state: &JavaTestState<'_>) -> ValueOrigin {
+    let mut origin = ValueOrigin::LocalPure;
+    let parts = [
+        stmt.child_by_field_name("resources"),
+        stmt.child_by_field_name("body"),
+    ];
+    for part in parts.into_iter().flatten() {
+        crate::walk::preorder(part, |n, _| match n.kind() {
+            "object_creation_expression" => {
+                origin = origin.join(eval_java_expr(n, source, state));
+                Visit::Skip
+            }
+            // An assertion's operands are what it is about.
+            "method_invocation" if !is_java_assertion_call(n, source, state.helpers) => {
+                origin = origin.join(eval_java_expr(n, source, state));
+                Visit::Skip
+            }
+            "throw_statement" => Visit::Skip,
+            _ => Visit::Descend,
+        });
+    }
+    origin
 }
 
 pub(super) fn is_java_assertion_name(name: &str) -> bool {

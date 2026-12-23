@@ -1,0 +1,1040 @@
+//! Java and Kotlin: assertions in the functions given to a lazy or
+//! asynchronous pipeline that nobody waits for.
+//!
+//! An assertion in `thenAccept`, `doOnNext`, `map` or `subscribe` fails
+//! inside the future, publisher or stream: the failure becomes its result.
+//! The test sees it only when the result is asked for. As in
+//! [`super::chains`], one question decides it, [`Chains::value`]: where does
+//! the value of the pipeline go? It is dropped as a statement, in a variable
+//! nothing reads, and by `subscribe`, whose own failure goes to a global
+//! hook. Any call that is not known to give the pipeline back (`block`,
+//! `join`, `get`, `test`, `collect`, a helper's name) consumes it.
+//!
+//! Undecided is consumed. So is a callback that, after its assertion, tells
+//! the code around it (`latch.countDown()`, `seen.set(p)`), and an error
+//! handler that keeps the error.
+
+use super::inert::{Span, named};
+use super::node_text;
+use crate::walk::{Links, Visit, preorder, preorder_with};
+use std::collections::HashMap;
+use tree_sitter::Node;
+
+/// Operators of futures, publishers and streams that no eager type shares.
+const LAZY: &[&str] = &[
+    // CompletionStage
+    "acceptEither",
+    "acceptEitherAsync",
+    "applyToEither",
+    "applyToEitherAsync",
+    "exceptionally",
+    "exceptionallyAsync",
+    "exceptionallyCompose",
+    "runAfterBoth",
+    "runAfterBothAsync",
+    "runAfterEither",
+    "runAfterEitherAsync",
+    "thenAccept",
+    "thenAcceptAsync",
+    "thenAcceptBoth",
+    "thenAcceptBothAsync",
+    "thenApply",
+    "thenApplyAsync",
+    "thenCombine",
+    "thenCombineAsync",
+    "thenCompose",
+    "thenComposeAsync",
+    "thenRun",
+    "thenRunAsync",
+    "whenComplete",
+    "whenCompleteAsync",
+    // Reactor, RxJava, Mutiny
+    "concatMap",
+    "concatMapEager",
+    "concatMapSingle",
+    "doAfterNext",
+    "doAfterSuccess",
+    "doAfterTerminate",
+    "doFinally",
+    "doFirst",
+    "doOnCancel",
+    "doOnComplete",
+    "doOnDispose",
+    "doOnEach",
+    "doOnError",
+    "doOnEvent",
+    "doOnNext",
+    "doOnRequest",
+    "doOnSubscribe",
+    "doOnSuccess",
+    "doOnTerminate",
+    "flatMapCompletable",
+    "flatMapMany",
+    "flatMapMaybe",
+    "flatMapPublisher",
+    "flatMapSequential",
+    "flatMapSingle",
+    "flatMapObservable",
+    "onErrorMap",
+    "onErrorResume",
+    "onErrorResumeNext",
+    "onErrorReturn",
+    "switchMap",
+    "zipWhen",
+    // Streams
+    "peek",
+];
+
+/// Operators whose name an eager type may have too (`Optional.map`): these
+/// need to be known to belong to a pipeline.
+const SHARED: &[&str] = &[
+    "call",
+    "filter",
+    "flatMap",
+    "flatMapIterable",
+    "handle",
+    "handleAsync",
+    "invoke",
+    "map",
+    "mapNotNull",
+    "mapToInt",
+    "mapToLong",
+    "mapToDouble",
+    "mapToObj",
+    "onCompletion",
+    "onEach",
+    "onStart",
+    "transform",
+    "zipWith",
+    "takeWhile",
+    "dropWhile",
+    "takeUntil",
+    "scan",
+];
+
+/// Operators that take no assertion, but give the pipeline back.
+const PASSES: &[&str] = &[
+    "boxed",
+    "cache",
+    "cast",
+    "checkpoint",
+    "collectList",
+    "collectMap",
+    "completeOnTimeout",
+    "concatWith",
+    "contextWrite",
+    "defaultIfEmpty",
+    "delayElement",
+    "delayElements",
+    "delaySubscription",
+    "distinct",
+    "distinctUntilChanged",
+    "flowOn",
+    "limit",
+    "limitRate",
+    "log",
+    "mergeWith",
+    "name",
+    "observeOn",
+    "ofType",
+    "onBackpressureBuffer",
+    "onBackpressureDrop",
+    "onBackpressureLatest",
+    "onErrorComplete",
+    "onErrorContinue",
+    "onErrorStop",
+    "onItem",
+    "onFailure",
+    "orTimeout",
+    "parallel",
+    "publishOn",
+    "repeat",
+    "retry",
+    "retryWhen",
+    "sequential",
+    "skip",
+    "sorted",
+    "startWith",
+    "subscribeOn",
+    "switchIfEmpty",
+    "tag",
+    "take",
+    "then",
+    "thenEmpty",
+    "thenMany",
+    "thenReturn",
+    "timeout",
+    "toFlowable",
+    "toFlux",
+    "toMono",
+    "toObservable",
+    "unordered",
+];
+
+/// Where a pipeline is started and its result given to a hook.
+const ENDS: &[&str] = &["subscribe", "blockingSubscribe", "addCallback"];
+
+/// Types a pipeline starts from.
+const TYPES: &[&str] = &[
+    "Completable",
+    "CompletableFuture",
+    "CompletionStage",
+    "DoubleStream",
+    "Flow",
+    "Flowable",
+    "Flux",
+    "IntStream",
+    "LongStream",
+    "Maybe",
+    "Mono",
+    "Multi",
+    "Observable",
+    "ParallelFlux",
+    "Publisher",
+    "Sequence",
+    "SharedFlow",
+    "Single",
+    "StateFlow",
+    "Stream",
+    "Uni",
+];
+
+/// Calls that start one from something else.
+const STARTS: &[&str] = &[
+    "asFlow",
+    "asSequence",
+    "flow",
+    "flowOf",
+    "generateSequence",
+    "parallelStream",
+    "sequenceOf",
+    "stream",
+];
+
+/// Functions given to these run when the pipeline does, or on a pool.
+const MAKES: &[&str] = &[
+    "defer",
+    "fromAction",
+    "fromCallable",
+    "fromRunnable",
+    "fromSupplier",
+    "runAsync",
+    "supplyAsync",
+];
+
+const SCHEDULES: &[&str] = &[
+    "schedule",
+    "scheduleAtFixedRate",
+    "scheduleWithFixedDelay",
+    "submit",
+];
+
+/// Operators that run after a failure as well.
+const ALWAYS: &[&str] = &[
+    "doAfterTerminate",
+    "doFinally",
+    "doFirst",
+    "doOnRequest",
+    "doOnSubscribe",
+    "doOnTerminate",
+];
+
+/// Methods through which a callback tells the test something.
+const TELLS: &[&str] = &[
+    "accept",
+    "add",
+    "addAll",
+    "append",
+    "arrive",
+    "arriveAndDeregister",
+    "cancel",
+    "compareAndSet",
+    "complete",
+    "completeExceptionally",
+    "completeNow",
+    "countDown",
+    "failNow",
+    "flag",
+    "getAndIncrement",
+    "getAndSet",
+    "incrementAndGet",
+    "increment",
+    "interrupt",
+    "notify",
+    "notifyAll",
+    "offer",
+    "onComplete",
+    "onNext",
+    "plusAssign",
+    "put",
+    "push",
+    "release",
+    "resume",
+    "send",
+    "set",
+    "signal",
+    "signalAll",
+    "tryEmitValue",
+    "trySend",
+    "tryEmitNext",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Dropped,
+    Consumed,
+}
+
+struct Call<'t, 's> {
+    node: Node<'t>,
+    object: Option<Node<'t>>,
+    name: &'s str,
+    args: Vec<Node<'t>>,
+}
+
+struct Tell<'t, 's> {
+    node: Node<'t>,
+    name: &'s str,
+}
+
+struct Declared<'s> {
+    at: usize,
+    /// Its type as written, or how its value starts.
+    ty: &'s str,
+}
+
+struct Chains<'t, 's> {
+    source: &'s str,
+    links: Links<'t>,
+    names: HashMap<&'s str, Vec<Node<'t>>>,
+    declared: HashMap<&'s str, Vec<Declared<'s>>>,
+    tells: Vec<Tell<'t, 's>>,
+    known: HashMap<usize, Value>,
+    depth: usize,
+    /// The file imports a reactive library.
+    reactive: bool,
+    futures: bool,
+}
+
+/// How many variables deep a value is followed, and in how many lambdas a
+/// call may be to be asked about (each is read whole, to its end).
+const DEPTH: usize = 64;
+
+/// The spans of a file's assertions that no test waits for, in order.
+pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
+    let used = |list: &[&str]| list.iter().any(|w| source.contains(w));
+    if !(used(LAZY) || used(ENDS) || used(MAKES) || used(SCHEDULES) || used(TYPES) || used(STARTS))
+        // Where a failure nobody asks for goes is changed for the file.
+        || used(&["onErrorDropped", "setErrorHandler", "ncaughtExceptionHandler"])
+    {
+        return Vec::new();
+    }
+    let mut c = Chains {
+        source,
+        links: Links::new(root),
+        names: HashMap::new(),
+        declared: HashMap::new(),
+        tells: Vec::new(),
+        known: HashMap::new(),
+        depth: 0,
+        reactive: used(&[
+            "reactor.",
+            "io.reactivex",
+            "io.smallrye.mutiny",
+            "coroutines.flow",
+        ]),
+        futures: used(&[
+            "java.util.concurrent",
+            "CompletableFuture",
+            "CompletionStage",
+        ]),
+    };
+    let mut lost = Vec::new();
+    for call in c.index(root) {
+        c.read(call, &mut lost);
+    }
+    super::decl::outermost(lost)
+}
+
+fn is_lambda(n: Node<'_>) -> bool {
+    matches!(
+        n.kind(),
+        "lambda_expression" | "lambda_literal" | "anonymous_function"
+    )
+}
+
+/// The value of a Kotlin argument: `x`, `onNext = x`.
+fn argument(n: Node<'_>) -> Node<'_> {
+    match n.kind() {
+        "value_argument" | "annotated_lambda" => named(n).last().copied().unwrap_or(n),
+        _ => n,
+    }
+}
+
+/// The names a lambda gives what it takes.
+fn takes<'s>(lambda: Node<'_>, source: &'s str) -> Vec<&'s str> {
+    let given = lambda.child_by_field_name("parameters").or_else(|| {
+        named(lambda)
+            .into_iter()
+            .find(|c| c.kind() == "lambda_parameters")
+    });
+    let Some(given) = given else {
+        return vec!["it"];
+    };
+    let mut out = Vec::new();
+    preorder(given, |n, _| {
+        if n.kind() == "identifier" {
+            out.push(node_text(n, source));
+        }
+        Visit::Descend
+    });
+    out
+}
+
+/// `Mono<Integer>` and `reactor.core.publisher.Mono<Integer>` are `Mono`.
+fn base_type(ty: &str) -> &str {
+    let ty = ty.split(['<', '(', '?']).next().unwrap_or(ty).trim();
+    ty.rsplit('.').next().unwrap_or(ty)
+}
+
+impl<'t, 's> Chains<'t, 's> {
+    fn text(&self, n: Node<'t>) -> &'s str {
+        node_text(n, self.source).trim()
+    }
+
+    fn index(&mut self, root: Node<'t>) -> Vec<Node<'t>> {
+        let source = self.source;
+        let mut calls = Vec::new();
+        preorder_with(root, 0usize, |n, &depth| {
+            let depth = depth + usize::from(is_lambda(n));
+            match n.kind() {
+                "identifier" => self.names.entry(node_text(n, source)).or_default().push(n),
+                // Java. `var m = Mono.just(1)` tells its type by its value.
+                "variable_declarator" | "formal_parameter" => {
+                    if let Some(name) = n.child_by_field_name("name") {
+                        let ty = n
+                            .child_by_field_name("type")
+                            .or_else(|| self.links.parent(n)?.child_by_field_name("type"))
+                            .filter(|t| node_text(*t, source) != "var")
+                            .or_else(|| n.child_by_field_name("value"));
+                        self.declare(name, ty);
+                    }
+                }
+                // Kotlin.
+                "variable_declaration" | "parameter" | "class_parameter" => {
+                    let kids = named(n);
+                    if let Some(name) = kids.iter().find(|c| c.kind() == "identifier") {
+                        let ty = kids.iter().find(|c| c.kind().ends_with("type")).copied();
+                        let value = || {
+                            let p = self.links.parent(n)?;
+                            let last = named(p).last().copied()?;
+                            (p.kind() == "property_declaration" && last != n).then_some(last)
+                        };
+                        let ty = ty.or_else(value);
+                        self.declare(*name, ty);
+                    }
+                }
+                "assignment_expression" | "assignment" | "update_expression" => {
+                    let target = n.child_by_field_name("left").or_else(|| n.named_child(0));
+                    if let Some(name) = target.and_then(|t| self.root(t)) {
+                        self.tells.push(Tell { node: n, name });
+                    }
+                }
+                "method_invocation" | "call_expression" => {
+                    if depth <= DEPTH {
+                        calls.push(n);
+                    }
+                    if let Some(c) = self.call(n)
+                        && TELLS.contains(&c.name)
+                        && let Some(name) = c.object.and_then(|o| self.root(o))
+                    {
+                        self.tells.push(Tell { node: n, name });
+                    }
+                }
+                _ => {}
+            }
+            Some(depth)
+        });
+        calls
+    }
+
+    fn declare(&mut self, name: Node<'t>, ty: Option<Node<'t>>) {
+        let ty = ty.map_or("", |t| {
+            let t = self.text(t);
+            t.lines().next().unwrap_or(t)
+        });
+        self.declared
+            .entry(self.text(name))
+            .or_default()
+            .push(Declared {
+                at: name.start_byte(),
+                ty,
+            });
+    }
+
+    /// The name an expression starts with: `err` of `err.set`, `seen[0]`;
+    /// `this.err` is `err`.
+    fn root(&self, n: Node<'t>) -> Option<&'s str> {
+        let mut n = n;
+        loop {
+            n = match n.kind() {
+                "identifier" => return Some(self.text(n)),
+                "field_access" | "navigation_expression" => {
+                    let kids = named(n);
+                    let first = *kids.first()?;
+                    if matches!(first.kind(), "this" | "this_expression") {
+                        return kids.get(1).map(|k| self.text(*k));
+                    }
+                    first
+                }
+                "array_access"
+                | "index_expression"
+                | "parenthesized_expression"
+                | "directly_assignable_expression" => n.named_child(0)?,
+                "method_invocation" => n.child_by_field_name("object")?,
+                "call_expression" => n.named_child(0)?,
+                _ => return None,
+            };
+        }
+    }
+
+    fn call(&self, n: Node<'t>) -> Option<Call<'t, 's>> {
+        if n.kind() == "method_invocation" {
+            return Some(Call {
+                node: n,
+                object: n.child_by_field_name("object"),
+                name: self.text(n.child_by_field_name("name")?),
+                args: named(n.child_by_field_name("arguments")?),
+            });
+        }
+        if n.kind() != "call_expression" {
+            return None;
+        }
+        let kids = named(n);
+        let mut f = *kids.first()?;
+        let mut args: Vec<Node<'t>> = Vec::new();
+        let mut given = |list: &[Node<'t>]| {
+            for k in list {
+                match k.kind() {
+                    "value_arguments" => args.extend(named(*k).into_iter().map(argument)),
+                    "annotated_lambda" => args.push(argument(*k)),
+                    _ => {}
+                }
+            }
+        };
+        // `f(a) { … }` is `f(a)` called with the lambda.
+        if f.kind() == "call_expression"
+            && kids.get(1).is_some_and(|k| k.kind() == "annotated_lambda")
+        {
+            let inner = named(f);
+            given(&inner[1..]);
+            f = *inner.first()?;
+        }
+        given(&kids[1..]);
+        let (object, name) = match f.kind() {
+            "navigation_expression" => {
+                let parts = named(f);
+                (parts.first().copied(), *parts.last()?)
+            }
+            "identifier" => (None, f),
+            _ => return None,
+        };
+        Some(Call {
+            node: n,
+            object,
+            name: self.text(name),
+            args,
+        })
+    }
+
+    /// Records what is lost of the functions given to `node`.
+    fn read(&mut self, node: Node<'t>, lost: &mut Vec<Span>) {
+        // Read as part of the call around it.
+        if self.links.parent(node).is_some_and(|p| {
+            p.kind() == "call_expression"
+                && p.named_child(0) == Some(node)
+                && p.named_child(1)
+                    .is_some_and(|k| k.kind() == "annotated_lambda")
+        }) {
+            return;
+        }
+        let Some(call) = self.call(node) else { return };
+        let lambdas: Vec<Node<'t>> = call
+            .args
+            .iter()
+            .copied()
+            .filter(|a| is_lambda(*a))
+            .collect();
+        if lambdas.is_empty() {
+            return;
+        }
+        let ends = ENDS.contains(&call.name)
+            || (call.name == "with"
+                && call
+                    .object
+                    .and_then(|o| self.call(o))
+                    .is_some_and(|c| c.name == "subscribe"));
+        let holds = if ends {
+            self.of_pipeline(&call) || self.is_last_statement(node)
+        } else {
+            LAZY.contains(&call.name)
+                || (SHARED.contains(&call.name) && self.of_pipeline(&call))
+                || self.makes(&call)
+        };
+        if !holds || self.runs_at_once(node) {
+            return;
+        }
+        for l in &lambdas {
+            // `.subscribe(p -> …, err::set)`
+            let others: Vec<Node<'t>> = call.args.iter().copied().filter(|a| a != l).collect();
+            let kept = ends && self.told(call.name, &others);
+            if !kept && (ends || self.value(node) == Value::Dropped) {
+                let from = self.last_tell(*l).unwrap_or(l.start_byte());
+                if from < l.end_byte() {
+                    lost.push((from, l.end_byte()));
+                }
+            }
+        }
+    }
+
+    /// `Mono.fromCallable(() -> …)`, `pool.submit(() -> …)`.
+    fn makes(&self, call: &Call<'t, 's>) -> bool {
+        let Some(object) = call.object.map(|o| self.text(o)) else {
+            return false;
+        };
+        if MAKES.contains(&call.name) {
+            return TYPES.contains(&base_type(object));
+        }
+        SCHEDULES.contains(&call.name) && {
+            let r = object.to_ascii_lowercase();
+            ["exec", "pool", "service", "scheduler", "timer"]
+                .iter()
+                .any(|w| r.contains(w))
+        }
+    }
+
+    /// Whether the receiver of `call` is known to be a future, a publisher
+    /// or a stream.
+    fn of_pipeline(&self, call: &Call<'t, 's>) -> bool {
+        let mut at = call.object;
+        let mut through_call = false;
+        while let Some(o) = at {
+            if let Some(c) = self.call(o) {
+                if LAZY.contains(&c.name)
+                    || STARTS.contains(&c.name)
+                    || matches!(c.name, "onItem" | "onFailure" | "publishOn" | "subscribeOn")
+                {
+                    return true;
+                }
+                if matches!(
+                    c.name,
+                    "listOf" | "setOf" | "mapOf" | "arrayOf" | "toList" | "toSet"
+                ) {
+                    return false;
+                }
+                through_call = true;
+                at = c.object;
+                continue;
+            }
+            let text = self.text(o);
+            let name = self.root(o).unwrap_or(text);
+            if TYPES.contains(&base_type(text)) || TYPES.contains(&base_type(name)) {
+                return true;
+            }
+            if text.contains("Optional") {
+                return false;
+            }
+            let ty = self
+                .declared
+                .get(name)
+                .and_then(|d| d[..d.partition_point(|x| x.at < o.start_byte())].last())
+                .map_or("", |d| base_type(d.ty));
+            if TYPES.contains(&ty) || ty.ends_with("Subject") || ty.ends_with("Processor") {
+                return true;
+            }
+            if ty.contains("Optional") {
+                return false;
+            }
+            break;
+        }
+        let kotlin = call.node.kind() == "call_expression";
+        match call.name {
+            "map" | "filter" | "flatMap" => self.reactive && !kotlin && through_call,
+            "onEach" => self.reactive && through_call,
+            "handle" | "handleAsync" => {
+                self.futures
+                    && through_call
+                    && call
+                        .args
+                        .iter()
+                        .any(|a| is_lambda(*a) && takes(*a, self.source).len() == 2)
+            }
+            n if ENDS.contains(&n) => {
+                self.reactive
+                    && (through_call
+                        // `bus.subscribe(…); bus.publish(…);`
+                        || call.object.and_then(|o| self.root(o)).is_none_or(|r| {
+                            !self.used_after(r, call.node)
+                        }))
+            }
+            _ => false,
+        }
+    }
+
+    /// Nothing in its function runs after `n`, a statement.
+    fn is_last_statement(&self, n: Node<'t>) -> bool {
+        let mut s = n;
+        loop {
+            let Some(p) = self.links.parent(s) else {
+                return false;
+            };
+            match p.kind() {
+                "expression_statement"
+                | "local_variable_declaration"
+                | "variable_declarator"
+                | "property_declaration" => s = p,
+                "block" => {
+                    return named(p).last().is_some_and(|l| *l == s)
+                        && self.links.parent(p).is_some_and(|f| {
+                            matches!(f.kind(), "method_declaration" | "function_body")
+                        });
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// `Schedulers.immediate()` anywhere in the chain around `n`.
+    fn runs_at_once(&self, n: Node<'t>) -> bool {
+        self.source.contains("Schedulers.immediate(") && {
+            let mut top = n;
+            while let Some(p) = self.links.parent(top).filter(|p| {
+                matches!(
+                    p.kind(),
+                    "method_invocation" | "call_expression" | "navigation_expression"
+                )
+            }) {
+                top = p;
+            }
+            self.text(top).contains("Schedulers.immediate(")
+        }
+    }
+
+    fn value(&mut self, n: Node<'t>) -> Value {
+        if self.depth > DEPTH {
+            return Value::Consumed;
+        }
+        self.depth += 1;
+        let v = self.follow(n);
+        self.depth -= 1;
+        v
+    }
+
+    /// What becomes of the pipeline `n` is.
+    fn follow(&mut self, n: Node<'t>) -> Value {
+        let mut path = Vec::new();
+        let mut n = n;
+        let v = loop {
+            if let Some(v) = self.known.get(&n.id()) {
+                break *v;
+            }
+            path.push(n.id());
+            self.known.insert(n.id(), Value::Consumed);
+            let Some(p) = self.links.parent(n) else {
+                break Value::Consumed;
+            };
+            let next = match p.kind() {
+                "parenthesized_expression" => Ok(p),
+                "expression_statement" => Err(Value::Dropped),
+                "method_invocation" if p.child_by_field_name("object") == Some(n) => self.step(p),
+                "navigation_expression" if p.named_child(0) == Some(n) => {
+                    match self
+                        .links
+                        .parent(p)
+                        .filter(|c| c.kind() == "call_expression" && c.named_child(0) == Some(p))
+                    {
+                        // `x.subscribe(a) { … }`
+                        Some(c) => {
+                            let outer = self.links.parent(c).filter(|o| {
+                                o.kind() == "call_expression" && o.named_child(0) == Some(c)
+                            });
+                            self.step(outer.unwrap_or(c))
+                        }
+                        None => Err(Value::Consumed),
+                    }
+                }
+                "variable_declarator" if p.child_by_field_name("value") == Some(n) => {
+                    match p.child_by_field_name("name") {
+                        Some(name) => Err(self.variable(name)),
+                        None => Err(Value::Consumed),
+                    }
+                }
+                "property_declaration" => {
+                    let declared = named(p)
+                        .into_iter()
+                        .find(|c| c.kind() == "variable_declaration")
+                        .filter(|d| *d != n)
+                        .and_then(|d| d.named_child(0));
+                    match declared {
+                        Some(name) => Err(self.variable(name)),
+                        None => Err(Value::Consumed),
+                    }
+                }
+                "lambda_expression" => self.lambda_value(p),
+                "lambda_literal" => {
+                    if named(p).last() == Some(&n) {
+                        self.lambda_value(p)
+                    } else {
+                        Err(Value::Dropped)
+                    }
+                }
+                // Kotlin: a statement, or the value of what is around it.
+                "block" => {
+                    let last = named(p).last() == Some(&n);
+                    match self.links.parent(p) {
+                        Some(q)
+                            if last
+                                && matches!(
+                                    q.kind(),
+                                    "if_expression" | "when_entry" | "try_expression"
+                                ) =>
+                        {
+                            Ok(q)
+                        }
+                        _ => Err(Value::Dropped),
+                    }
+                }
+                "if_expression" if p.child_by_field_name("condition") != Some(n) => Ok(p),
+                "when_entry" => self.links.parent(p).ok_or(Value::Consumed),
+                _ => Err(Value::Consumed),
+            };
+            match next {
+                Ok(q) => n = q,
+                Err(v) => break v,
+            }
+        };
+        for k in path {
+            self.known.insert(k, v);
+        }
+        v
+    }
+
+    /// What calling a method on a pipeline does with its failure: `Ok` when
+    /// the result of the call stands for it.
+    fn step(&mut self, node: Node<'t>) -> Result<Node<'t>, Value> {
+        let Some(call) = self.call(node) else {
+            return Err(Value::Consumed);
+        };
+        // Mutiny's `subscribe().with(…)`.
+        if call.name == "subscribe" && call.args.is_empty() {
+            let after = self
+                .links
+                .parent(node)
+                .and_then(|p| {
+                    if p.kind() == "navigation_expression" {
+                        self.links.parent(p)
+                    } else {
+                        Some(p)
+                    }
+                })
+                .and_then(|p| self.call(p))
+                .filter(|c| c.object == Some(node));
+            return Err(match after {
+                Some(c) if c.name == "with" && !self.told(c.name, &c.args) => Value::Dropped,
+                Some(c) if c.name == "dispose" => Value::Dropped,
+                Some(_) => Value::Consumed,
+                None => Value::Dropped,
+            });
+        }
+        let known =
+            LAZY.contains(&call.name) || SHARED.contains(&call.name) || PASSES.contains(&call.name);
+        let ends = ENDS.contains(&call.name);
+        if (!known && !ends) || self.told(call.name, &call.args) {
+            return Err(Value::Consumed);
+        }
+        if ends { Err(Value::Dropped) } else { Ok(node) }
+    }
+
+    /// Whether one of the functions given to an operator tells the test
+    /// that the pipeline came through, or what went wrong.
+    fn told(&self, method: &str, args: &[Node<'t>]) -> bool {
+        if ALWAYS.contains(&method) {
+            return false;
+        }
+        args.iter().any(|a| {
+            if is_lambda(*a) {
+                let Some(_) = self.last_tell(*a) else {
+                    return false;
+                };
+                // Given the result or the error, it has to look at the error.
+                let both = matches!(
+                    method,
+                    "whenComplete" | "whenCompleteAsync" | "handle" | "handleAsync" | "doOnEvent"
+                );
+                return !both
+                    || takes(*a, self.source).get(1).is_some_and(|e| {
+                        self.names.get(e).is_some_and(|at| {
+                            let i = at.partition_point(|u| u.start_byte() < a.start_byte());
+                            at[i..]
+                                .iter()
+                                .take_while(|u| u.start_byte() < a.end_byte())
+                                .nth(1)
+                                .is_some()
+                        })
+                    });
+            }
+            match a.kind() {
+                "method_reference" | "callable_reference" | "navigation_expression" => {
+                    let kids = named(*a);
+                    let first = kids.first().map_or("", |k| self.text(*k));
+                    let last = kids.last().map_or("", |k| self.text(*k));
+                    // `this::keep` may do anything.
+                    kids.len() < 2
+                        || matches!(first, "this" | "super")
+                        || (TELLS.contains(&last) && !first.starts_with(char::is_uppercase))
+                }
+                // A subscriber or a consumer of the test's own; but not the
+                // stream an operator is given to join.
+                "identifier" | "object_creation_expression" | "object_literal" => {
+                    ENDS.contains(&method) || method == "with"
+                }
+                "method_invocation" | "call_expression" => ENDS.contains(&method),
+                _ => false,
+            }
+        })
+    }
+
+    /// The value of a lambda whose last expression it is.
+    fn lambda_value(&mut self, lambda: Node<'t>) -> Result<Node<'t>, Value> {
+        let mut e = lambda;
+        while let Some(p) = self.links.parent(e).filter(|p| {
+            matches!(
+                p.kind(),
+                "argument_list" | "value_arguments" | "value_argument" | "annotated_lambda"
+            )
+        }) {
+            e = p;
+        }
+        let Some(node) = self.links.parent(e) else {
+            return Err(Value::Consumed);
+        };
+        match self.call(node).map_or("", |c| c.name) {
+            "forEach" | "forEachOrdered" | "runTest" | "repeat" | "apply" | "also" | "launch" => {
+                Err(Value::Dropped)
+            }
+            "run" | "let" | "with" | "runBlocking" | "withContext" | "coroutineScope" => Ok(node),
+            _ => Err(Value::Consumed),
+        }
+    }
+
+    fn variable(&mut self, name: Node<'t>) -> Value {
+        let text = self.text(name);
+        let Some(scope) = self.method(name) else {
+            return Value::Consumed;
+        };
+        let uses: Vec<Node<'t>> = self.uses(text, name.end_byte(), scope.end_byte());
+        if uses.len() > 256 {
+            return Value::Consumed;
+        }
+        for u in uses {
+            // `m = m.map(…)` and `x.m`: something else.
+            if self.value(u) == Value::Consumed {
+                return Value::Consumed;
+            }
+        }
+        Value::Dropped
+    }
+
+    fn uses(&self, name: &str, from: usize, until: usize) -> Vec<Node<'t>> {
+        self.names.get(name).map_or(Vec::new(), |at| {
+            let i = at.partition_point(|u| u.start_byte() < from);
+            at[i..]
+                .iter()
+                .take_while(|u| u.start_byte() < until)
+                .copied()
+                .collect()
+        })
+    }
+
+    /// The method around `n`; not a field's initialiser.
+    fn method(&self, n: Node<'t>) -> Option<Node<'t>> {
+        self.links.ancestors(n).find(|p| {
+            matches!(
+                p.kind(),
+                "method_declaration" | "function_declaration" | "constructor_declaration"
+            )
+        })
+    }
+
+    /// Whether the test looks at `name` after `n`. Waiting for it and
+    /// ignoring the answer (`latch.await(1, SECONDS);`) is not looking.
+    fn used_after(&self, name: &str, n: Node<'t>) -> bool {
+        let Some(scope) = self.method(n) else {
+            return true;
+        };
+        self.uses(name, n.end_byte(), scope.end_byte())
+            .into_iter()
+            .take(64)
+            .any(|u| {
+                let ignored = self
+                    .links
+                    .ancestors(u)
+                    .take(2)
+                    .filter_map(|c| self.call(c))
+                    .find(|c| c.name == "await" && c.object == Some(u) && !c.args.is_empty())
+                    .and_then(|c| self.links.parent(c.node))
+                    .is_some_and(|p| matches!(p.kind(), "expression_statement" | "block"));
+                !ignored
+            })
+    }
+
+    /// Where in `lambda` it last tells the test something.
+    fn last_tell(&self, lambda: Node<'t>) -> Option<usize> {
+        let (start, end) = (lambda.start_byte(), lambda.end_byte());
+        let from = self.tells.partition_point(|t| t.node.start_byte() < start);
+        let until = self.tells.partition_point(|t| t.node.start_byte() < end);
+        if from == until {
+            return None;
+        }
+        let own = takes(lambda, self.source);
+        self.tells[from..until]
+            .iter()
+            .rev()
+            .take(4096)
+            .filter(|t| {
+                if own.contains(&t.name)
+                    // Run whether the assertion held or not.
+                    || self
+                        .links
+                        .ancestors(t.node)
+                        .take_while(|p| *p != lambda)
+                        .any(|p| matches!(p.kind(), "finally_clause" | "finally_block"))
+                {
+                    return false;
+                }
+                let declared = self.declared.get(t.name).and_then(|d| {
+                    let i = d.partition_point(|x| x.at < t.node.start_byte());
+                    d[..i].last().map(|x| x.at)
+                });
+                let method = self.method(lambda);
+                match (declared, method) {
+                    (Some(at), _) if at >= start => false,
+                    // The test's own variable: read once this ran?
+                    (Some(at), Some(m))
+                        if at >= m.start_byte()
+                            && m.child_by_field_name("body")
+                                .or_else(|| {
+                                    named(m).into_iter().find(|c| c.kind() == "function_body")
+                                })
+                                .is_some_and(|b| at >= b.start_byte()) =>
+                    {
+                        self.used_after(t.name, lambda)
+                    }
+                    // A parameter, a field, or inherited.
+                    _ => true,
+                }
+            })
+            .map(|t| t.node.end_byte())
+            .max()
+    }
+}

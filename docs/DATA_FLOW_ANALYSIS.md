@@ -79,6 +79,7 @@ Some placeholder-shaped code says why it is that way. In those cases it is not r
 - **Conditional skips (CP002)**: a skip that applies only under a condition is not a skipped test. Examples: `@pytest.mark.skipif(...)`, a Go `t.Skip()` inside an `if`, `switch` or `select`, and Java's `@DisabledOnOs` or `@DisabledIf`. Only an unconditional skip is reported: `@pytest.mark.skip` or `@unittest.skip` on the test or its class, `pytestmark = pytest.mark.skip` on the module or class, a top-level `pytest.skip()`, `self.skipTest()` or `raise SkipTest(...)` in a Python test body, a top-level `t.Skip()`, and `@Disabled`, `@Ignore` or NUnit/MSTest `[Ignore]` on the test or its class.
 - **Repeated calls (CP004)**: comparing an expression with itself is tautological only when the expression contains no call. `f() == f()` evaluates `f` twice and checks that its result is repeatable, so it is not reported.
 - **Completion handoffs (CP003)**: in a mocha test that takes a `done` callback, passing `done` to another call (`server.close(done)`) or as an object value (`{ end: done }`) counts as an assertion. Calling `done()` directly, or passing it to `setTimeout`, `setImmediate`, `process.nextTick` or `queueMicrotask`, does not count.
+- **What a `try` tells (CP009)**: in Java, JavaScript and TypeScript, a variable that is set differently when a call in a `try` throws and when it does not comes from the calls in that `try`: `let threw = false; try { load(); } catch { threw = true; }`, then an assertion on `threw`.
 
 ## Cross-File TS/JS Test-Helper Resolution
 

@@ -83,22 +83,6 @@ fn walk<'t>(
                     && super::decl::jvm_enclosing_class_skip(node, links, source, "java").is_some());
 
             if is_test_method {
-                let mut req_ids = extract_requirement_ids(&method_name);
-                for comment in collect_preceding_comments(node, links, source) {
-                    for id in extract_requirement_ids(&comment) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
-                }
-                if let Some(body) = node.child_by_field_name("body") {
-                    for id in extract_requirement_ids(node_text(body, source)) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
-                }
-
                 if is_skipped {
                     out.findings.push(make_finding(
                         FindingKind::SkippedTest,
@@ -158,13 +142,13 @@ fn walk<'t>(
                     reported_as: Vec::new(),
                     scope: Vec::new(),
                     titles: Vec::new(),
+                    requirement_ids: extract_requirement_ids(&method_name),
                     name: method_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     assertions,
                     skipped: is_skipped,
-                    requirement_ids: req_ids,
                     kind: test_kind.unwrap_or_default(),
                 });
                 return None;
@@ -206,6 +190,18 @@ fn walk<'t>(
                             format!("Java method `{method_name}` has an empty body"),
                             source,
                         ));
+                    } else if is_generated_stub(body, source) {
+                        out.findings.push(make_finding(
+                            FindingKind::PlaceholderImpl,
+                            Severity::Critical,
+                            file,
+                            node,
+                            &method_name,
+                            format!(
+                                "Java method `{method_name}` only contains the stub its IDE generated"
+                            ),
+                            source,
+                        ));
                     } else {
                         preorder(body, |n, _| {
                             prod_issues_at(n, source, file, &method_name, is_override, out);
@@ -219,6 +215,24 @@ fn walk<'t>(
         _ => {}
     }
     Some(in_interface)
+}
+
+/// `// TODO Auto-generated method stub` with `return null;`, as Eclipse
+/// writes it. A method that returns nothing may be meant to do nothing.
+fn is_generated_stub(body: Node<'_>, source: &str) -> bool {
+    let mut w = body.walk();
+    let (comments, code): (Vec<_>, Vec<_>) = body
+        .named_children(&mut w)
+        .partition(|c| c.kind().contains("comment"));
+    code.len() == 1
+        && code[0].kind() == "return_statement"
+        && code[0].named_child(0).is_some_and(|v| {
+            matches!(node_text(v, source), "null" | "false" | "true" | "''")
+                || node_text(v, source).parse::<f64>().is_ok()
+        })
+        && comments
+            .iter()
+            .any(|c| node_text(*c, source).contains("Auto-generated method stub"))
 }
 
 /// Reports a placeholder throw or a swallowed exception at one node of a
@@ -387,24 +401,6 @@ fn is_empty_java_block(block: Node<'_>) -> bool {
         }
     }
     true
-}
-
-fn collect_preceding_comments<'t>(
-    node: Node<'t>,
-    links: &crate::walk::Links<'t>,
-    source: &str,
-) -> Vec<String> {
-    let mut comments = Vec::new();
-    let mut cur = links.prev_sibling(node);
-    while let Some(prev) = cur {
-        if prev.kind() == "line_comment" || prev.kind() == "block_comment" {
-            comments.push(node_text(prev, source).to_string());
-            cur = links.prev_sibling(prev);
-        } else {
-            break;
-        }
-    }
-    comments
 }
 
 /// True if this call, or one of its chain, is a call the symbol index

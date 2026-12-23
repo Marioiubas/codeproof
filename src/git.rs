@@ -398,7 +398,7 @@ fn list_tracked(
 
 /// Whether git, started in `dir`, answers for `dir` itself: with a broken
 /// `.git` there it would walk up and answer for the superproject instead.
-fn is_own_work_tree(dir: &Path) -> bool {
+pub(crate) fn is_own_work_tree(dir: &Path) -> bool {
     let top = hardened_git_in_submodule(dir)
         .args(["rev-parse", "--show-toplevel"])
         .output();

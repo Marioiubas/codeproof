@@ -18,6 +18,15 @@ pub(super) struct FileSymbolTable {
     local_decl_helpers: BTreeSet<String>,
     /// Module specifiers explicitly mocked via `vi.mock(...)` / `jest.mock(...)`.
     mocked_modules: BTreeSet<String>,
+    /// What the names of assertion modules stand for.
+    names: super::js_names::JsNames,
+}
+
+impl FileSymbolTable {
+    /// A callee by its library's name: `expect` for `chai.expect`.
+    fn dealias<'s>(&self, text: &'s str) -> std::borrow::Cow<'s, str> {
+        super::helpers::js_dealias(&self.names.aliases, text)
+    }
 }
 
 /// Runs conservative intraprocedural data-flow analysis on TypeScript/JS test files.
@@ -39,7 +48,10 @@ pub fn analyze_ts_dataflow_with_helpers(
 }
 
 pub(super) fn collect_file_symbols(root: Node<'_>, source: &str) -> FileSymbolTable {
-    let mut table = FileSymbolTable::default();
+    let mut table = FileSymbolTable {
+        names: super::js_names::read(root, source),
+        ..FileSymbolTable::default()
+    };
     let mut cursor = root.walk();
     for child in root.children(&mut cursor) {
         match child.kind() {
@@ -323,6 +335,8 @@ pub(super) struct DataflowState<'a> {
     file: &'a str,
     helper_exports: &'a BTreeMap<(String, String), ValueOrigin>,
     env: BTreeMap<String, ValueOrigin>,
+    /// What each variable was last set to, as written.
+    written: super::outcome::Written<'a>,
     mock_vars: BTreeSet<String>,
     test_mocked_modules: BTreeSet<String>,
     tainted_by_callback_or_receiver: BTreeSet<String>,
@@ -349,6 +363,7 @@ pub(super) fn analyze_test_body<'a>(
         file,
         helper_exports,
         env: BTreeMap::new(),
+        written: BTreeMap::new(),
         mock_vars: BTreeSet::new(),
         test_mocked_modules,
         tainted_by_callback_or_receiver: BTreeSet::new(),
@@ -547,6 +562,13 @@ fn statement<'a>(
                     for id in ids {
                         state.env.insert(id, origin);
                     }
+                    if name_node.kind() == "identifier" {
+                        let value = decl.child_by_field_name("value");
+                        state.written.insert(
+                            node_text(name_node, source).trim(),
+                            value.map_or("undefined", |v| node_text(v, source).trim()),
+                        );
+                    }
                     if let Some(val) = decl.child_by_field_name("value") {
                         mark_callback_captures(val, source, state);
                         collect_assertions_in_node(val, source, symbols, state);
@@ -564,6 +586,17 @@ fn statement<'a>(
         | "try_statement" | "catch_clause" | "statement_block" => {
             // Conservatively collect assertions and mark reassigned variables inside branches as Unknown.
             let before_env = state.env.clone();
+            // `thrown`, set where the calls of the `try` threw, is theirs.
+            let told = if stmt.kind() == "try_statement" {
+                super::outcome::told(stmt, source, &state.written)
+            } else {
+                Vec::new()
+            };
+            let decided = if told.is_empty() {
+                ValueOrigin::LocalPure
+            } else {
+                try_origin(stmt, source, symbols, state)
+            };
             let mut cursor = stmt.walk();
             for child in stmt.named_children(&mut cursor) {
                 if child.kind() == "statement_block" {
@@ -579,6 +612,11 @@ fn statement<'a>(
                     *cur = prev.join(*cur);
                 }
             }
+            for name in told {
+                if let Some(cur) = state.env.get_mut(name) {
+                    *cur = cur.join(decided);
+                }
+            }
         }
         "return_statement" => {
             collect_assertions_in_node(stmt, source, symbols, state);
@@ -587,6 +625,29 @@ fn statement<'a>(
             collect_assertions_in_node(stmt, source, symbols, state);
         }
     }
+}
+
+/// What the calls in the body of a `try` come from.
+fn try_origin(
+    stmt: Node<'_>,
+    source: &str,
+    symbols: &FileSymbolTable,
+    state: &DataflowState<'_>,
+) -> ValueOrigin {
+    let mut origin = ValueOrigin::LocalPure;
+    let Some(body) = stmt.child_by_field_name("body") else {
+        return origin;
+    };
+    crate::walk::preorder(body, |n, _| match n.kind() {
+        // An assertion's operands are what it is about.
+        "call_expression" | "new_expression" if !is_assertion_call(n, source, symbols) => {
+            origin = origin.join(eval_expr(n, source, symbols, state));
+            Visit::Skip
+        }
+        "throw_statement" => Visit::Skip,
+        _ => Visit::Descend,
+    });
+    origin
 }
 
 pub(super) fn handle_expression_statement<'a>(
@@ -604,6 +665,12 @@ pub(super) fn handle_expression_statement<'a>(
         )
     {
         let rhs_origin = eval_expr(right, source, symbols, state);
+        if left.kind() == "identifier" {
+            state.written.insert(
+                node_text(left, source).trim(),
+                node_text(right, source).trim(),
+            );
+        }
         let mut lhs_ids = Vec::new();
         collect_pattern_identifiers(left, source, &mut lhs_ids);
         // `obj.k = v` changes one part of `obj`: the rest keeps its origin.
@@ -620,7 +687,7 @@ pub(super) fn handle_expression_statement<'a>(
         return;
     }
 
-    if is_assertion_call(inner, source) {
+    if is_assertion_call(inner, source, symbols) {
         collect_assertions_in_node(inner, source, symbols, state);
         return;
     }
@@ -821,15 +888,15 @@ pub(super) fn bare_call_production_symbol(
     None
 }
 
-pub(super) fn is_assertion_call(node: Node<'_>, source: &str) -> bool {
+pub(super) fn is_assertion_call(node: Node<'_>, source: &str, symbols: &FileSymbolTable) -> bool {
     if node.kind() != "call_expression" {
         return false;
     }
     let Some(func) = node.child_by_field_name("function") else {
         return false;
     };
-    let fn_text = node_text(func, source).trim();
-    if fn_text.starts_with("expect(") {
+    let fn_text = symbols.dealias(node_text(func, source).trim());
+    if fn_text.starts_with("expect(") || symbols.names.checks(node) {
         return true;
     }
     fn_text == "assert"
@@ -863,10 +930,10 @@ fn record_assertion_call<'a>(
     symbols: &FileSymbolTable,
     state: &mut DataflowState<'a>,
 ) -> bool {
-    if is_assertion_call(node, source)
+    if is_assertion_call(node, source, symbols)
         && let Some(func) = node.child_by_field_name("function")
     {
-        let fn_text = node_text(func, source).trim();
+        let fn_text = symbols.dealias(node_text(func, source).trim());
         let full_text = node_text(node, source);
         let mut ids = Vec::new();
         collect_identifiers_in_subtree(node, source, &mut ids);
@@ -878,8 +945,17 @@ fn record_assertion_call<'a>(
             return true;
         }
 
+        if symbols.names.checks(node) {
+            state.assertions.push(AssertionRecord {
+                node,
+                origin: ValueOrigin::Unknown,
+                text: full_text,
+            });
+            return true;
+        }
+
         if fn_text.starts_with("expect(") {
-            if let Some(expect_call) = find_root_expect_call(node, source)
+            if let Some(expect_call) = find_root_expect_call(node, source, symbols)
                 && let Some(args) = expect_call.child_by_field_name("arguments")
             {
                 let mut w = args.walk();
@@ -944,13 +1020,17 @@ fn record_assertion_call<'a>(
     false
 }
 
-pub(super) fn find_root_expect_call<'a>(mut node: Node<'a>, source: &str) -> Option<Node<'a>> {
+pub(super) fn find_root_expect_call<'a>(
+    mut node: Node<'a>,
+    source: &str,
+    symbols: &FileSymbolTable,
+) -> Option<Node<'a>> {
     loop {
         if node.kind() == "call_expression"
             && let Some(func) = node.child_by_field_name("function")
         {
             let txt = node_text(func, source).trim();
-            if txt == "expect" {
+            if symbols.dealias(txt) == "expect" {
                 return Some(node);
             }
             node = func;
@@ -1593,6 +1673,7 @@ pub(super) fn classify_ts_exported_helper_fn(
         file: rel_path,
         helper_exports: prev_exports,
         env: BTreeMap::new(),
+        written: BTreeMap::new(),
         mock_vars: BTreeSet::new(),
         test_mocked_modules: BTreeSet::new(),
         tainted_by_callback_or_receiver: BTreeSet::new(),

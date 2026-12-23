@@ -992,6 +992,8 @@ impl<'a> Rb<'a> {
 
     fn is_assertion(&self, n: Node<'_>) -> bool {
         matches!(assertion_at(n, self.source), Assertion::Yes)
+            && !crate::analyzer::ruby::written_callee(n, self.source)
+                .is_some_and(|c| self.h.is_hollow_call(&c))
     }
 
     fn expr_stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)

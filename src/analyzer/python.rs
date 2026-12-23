@@ -70,18 +70,15 @@ fn walk<'t>(
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
-                let mut tagged_text: Vec<String> = collect_preceding_comments(node, fam, source);
-                if let Some(body) = node.child_by_field_name("body") {
-                    tagged_text.push(node_text(body, source).to_string());
-                    // One on the first line of the body stands before it.
-                    let mut before = fam.prev_sibling(body);
-                    while let Some(c) = before.filter(|c| c.kind() == "comment") {
-                        tagged_text.push(node_text(c, source).to_string());
-                        before = fam.prev_sibling(c);
-                    }
-                }
-                for text in &tagged_text {
-                    for id in extract_requirement_ids(text) {
+                // A docstring is prose about the test, as a comment is.
+                let docstring = node
+                    .child_by_field_name("body")
+                    .and_then(|b| b.named_child(0))
+                    .filter(|s| s.kind() == "expression_statement")
+                    .and_then(|s| s.named_child(0))
+                    .filter(|s| s.kind() == "string");
+                if let Some(doc) = docstring {
+                    for id in super::tags::ids_in_prose(node_text(doc, source), true) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
                         }
@@ -349,6 +346,24 @@ fn python_assertions_at(
     out: &mut FileAnalysis,
 ) -> (usize, bool) {
     let mut count = 0;
+    let called = node
+        .child_by_field_name("function")
+        .map_or("", |f| node_text(f, source).trim());
+    if let Some((subject, value)) = super::hollow::misplaced(node, called, source, Family::Python) {
+        out.findings.push(make_finding(
+            FindingKind::TautologicalAssertion,
+            Severity::High,
+            file,
+            node,
+            fn_name,
+            format!(
+                "`{}` in `{fn_name}` only checks whether `{subject}` is truthy: `{value}` is its message, not the value to compare with",
+                super::clip_chars(node_text(node, source).trim(), 120)
+            ),
+            source,
+        ));
+        return (0, false);
+    }
 
     match node.kind() {
         "assert_statement" => {
@@ -383,7 +398,7 @@ fn python_assertions_at(
             let helper = node
                 .child_by_field_name("function")
                 .is_some_and(|f| h.is_asserting_call(node_text(f, source).trim()));
-            if crate::dataflow::helpers::python_call_asserts(text) || helper {
+            if crate::dataflow::helpers::python_call_asserts(node, source, &h.py_names) || helper {
                 if !helper && assertion::is_tautological(Family::Python, text) {
                     out.findings.push(make_finding(
                         FindingKind::TautologicalAssertion,
@@ -403,36 +418,6 @@ fn python_assertions_at(
         _ => {}
     }
     (count, true)
-}
-
-/// Comment lines directly above a test function (above its decorators, if
-/// any), where `# @req(ID)` tags are conventionally written.
-fn collect_preceding_comments<'t>(
-    fn_node: Node<'t>,
-    fam: &crate::walk::Links<'t>,
-    source: &str,
-) -> Vec<String> {
-    let anchor = match fam.parent(fn_node) {
-        Some(p) if p.kind() == "decorated_definition" => p,
-        _ => fn_node,
-    };
-    let mut comments = Vec::new();
-    // Only a contiguous comment block ending on the line just above counts.
-    let mut next_row = anchor.start_position().row;
-    // The comment above the first statement of a class belongs to the class,
-    // not to its body, and comes after the class's `:`.
-    let mut cur = fam
-        .prev_sibling(anchor)
-        .or_else(|| fam.parent(anchor).and_then(|b| fam.prev_sibling(b)));
-    while let Some(prev) = cur {
-        if prev.kind() != "comment" || prev.end_position().row + 1 != next_row {
-            break;
-        }
-        comments.push(node_text(prev, source).to_string());
-        next_row = prev.start_position().row;
-        cur = fam.prev_sibling(prev);
-    }
-    comments
 }
 
 fn collect_python_decorators<'t>(
@@ -605,10 +590,25 @@ fn is_placeholder_python_block(block: Node<'_>, source: &str) -> bool {
                 && s.named_child(0).is_some_and(|c| c.kind() == "string"))
         })
         .collect();
-    if meaningful.len() != 1 {
+    // `log.warning("not yet")` before `raise NotImplementedError` does not
+    // make it an implementation.
+    let is_log = |s: &Node<'_>| {
+        s.kind() == "expression_statement"
+            && s.named_child(0)
+                .filter(|c| c.kind() == "call")
+                .and_then(|c| c.child_by_field_name("function"))
+                .is_some_and(|f| {
+                    let f = node_text(f, source);
+                    let from = f.split('.').next().unwrap_or("").trim_start_matches('_');
+                    f == "print" || matches!(from, "log" | "logger" | "logging" | "LOG" | "LOGGER")
+                })
+    };
+    let Some((&only, before)) = meaningful.split_last() else {
+        return false;
+    };
+    if !(before.is_empty() || only.kind() == "raise_statement" && before.iter().all(is_log)) {
         return false;
     }
-    let only = meaningful[0];
     match only.kind() {
         "pass_statement" => true,
         "expression_statement" => node_text(only, source).trim() == "...",

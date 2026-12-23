@@ -325,9 +325,108 @@ fn changed_in(
         }
         for path in output.stdout.split(|b| *b == 0) {
             if !path.is_empty() {
-                files.insert(String::from_utf8_lossy(path).replace('\\', "/"));
+                let path = String::from_utf8_lossy(path).replace('\\', "/");
+                // `nested/`: an untracked repository, listed as one entry.
+                files.insert(path.trim_end_matches('/').to_string());
             }
         }
     }
     Ok(files)
+}
+
+/// The files that changed submodules held at the base of a change.
+#[derive(Debug, Default)]
+pub struct SubmodulesBefore {
+    /// Path (relative to the project root) and content.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Submodules whose files git could not give: not checked out any more,
+    /// or fetched without the commit the base names.
+    pub unreadable: Vec<String>,
+}
+
+/// Reads, for each submodule of `commit` that is among the `changed` paths,
+/// the files it had there that are `wanted`.
+pub fn changed_submodules(
+    root: &Path,
+    commit: &str,
+    changed: &std::collections::BTreeSet<String>,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<SubmodulesBefore> {
+    let mut before = SubmodulesBefore::default();
+    let (_, links) = tree_entries(crate::git::hardened_git(root), commit)
+        .with_context(|| format!("Failed to list the files of {commit}"))?;
+    let mut pending: Vec<(String, String, usize)> = links
+        .into_iter()
+        .filter(|(path, _)| changed.contains(path))
+        .map(|(path, at)| (path, at, 0))
+        .collect();
+    while let Some((path, at, depth)) = pending.pop() {
+        let dir = root.join(&path);
+        let entries = (depth < MAX_NESTED_SUBMODULES && crate::git::is_own_work_tree(&dir))
+            .then(|| tree_entries(crate::git::hardened_git_in_submodule(&dir), &at))
+            .flatten();
+        let Some((files, links)) = entries else {
+            before.unreadable.push(path);
+            continue;
+        };
+        for (file, blob) in files {
+            let file = format!("{path}/{file}");
+            if !wanted(&file) {
+                continue;
+            }
+            let out = crate::git::hardened_git_in_submodule(&dir)
+                .args(["cat-file", "blob", &blob])
+                .output()
+                .ok()
+                .filter(|o| o.status.success());
+            match out {
+                Some(out) => before.files.push((file, out.stdout)),
+                None => {
+                    before.unreadable.push(path.clone());
+                    break;
+                }
+            }
+        }
+        pending.extend(
+            links
+                .into_iter()
+                .map(|(sub, at)| (format!("{path}/{sub}"), at, depth + 1)),
+        );
+    }
+    before.unreadable.sort();
+    before.unreadable.dedup();
+    Ok(before)
+}
+
+/// How deep submodules may nest for [`changed_submodules`] to follow them.
+const MAX_NESTED_SUBMODULES: usize = 8;
+
+/// Path and object of each entry of a tree.
+type Entries = Vec<(String, String)>;
+
+/// The files and the submodules in the tree of `commit`, by path. `None`
+/// when git does not have it.
+fn tree_entries(mut git: std::process::Command, commit: &str) -> Option<(Entries, Entries)> {
+    let out = git
+        .args(["ls-tree", "-r", "-z", commit])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let (mut files, mut links) = (Vec::new(), Vec::new());
+    for entry in out.stdout.split(|b| *b == 0) {
+        // `<mode> <type> <object>\t<path>`
+        let entry = String::from_utf8_lossy(entry);
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut meta = meta.split(' ');
+        let (mode, object) = (meta.next()?, meta.nth(1)?.to_string());
+        match mode {
+            "160000" => links.push((path.to_string(), object)),
+            // A link's blob is its target.
+            "120000" => {}
+            _ => files.push((path.to_string(), object)),
+        }
+    }
+    Some((files, links))
 }
