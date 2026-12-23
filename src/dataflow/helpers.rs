@@ -1912,7 +1912,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         if kept {
             h.note_ways(&name, [BY_ITSELF.to_string()]);
         }
-        if s.asserts {
+        if s.is_check(body) {
             // Kept as well: `assertPaid` may turn out to check nothing.
             h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
@@ -1935,6 +1935,40 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     }
     note_receivers(&mut h, root, source);
     h
+}
+
+/// Whether a function does nothing but throw. A stub that must not be called
+/// does that (`add(E e) { throw new AssertionError("not used"); }`): it
+/// checks nothing, and shares its name with what it stands in for.
+pub(crate) fn only_throws(body: Node<'_>) -> bool {
+    let mut n = body;
+    loop {
+        if matches!(n.kind(), "throw_statement" | "throw_expression") {
+            return true;
+        }
+        let mut w = n.walk();
+        if n.kind() == "jump_expression" {
+            return n
+                .children(&mut w)
+                .next()
+                .is_some_and(|c| c.kind() == "throw");
+        }
+        if !matches!(
+            n.kind(),
+            "block"
+                | "statements"
+                | "function_body"
+                | "expression_statement"
+                | "arrow_expression_clause"
+        ) {
+            return false;
+        }
+        let first = n
+            .named_children(&mut w)
+            .find(|c| !c.kind().contains("comment"));
+        let Some(first) = first else { return false };
+        n = first;
+    }
 }
 
 /// `throw new AssertionError(…)`, or another of the frameworks' own.

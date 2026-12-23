@@ -600,6 +600,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let Some(body) = method_body(n) else { continue };
         let mut asserts = false;
+        let guard = crate::dataflow::helpers::only_throws(body);
         let mut callees = std::collections::BTreeSet::new();
         let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(body) {
@@ -610,7 +611,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             }
             // Only tautological assertions (`Assert.Equal(v, v)`) assert
             // nothing.
-            asserts |= throws
+            asserts |= (throws && !guard)
                 || (matches!(assertion_in(c, source, &memo), Assertion::Yes)
                     && crate::dataflow::helpers::checks_something(c, source, Family::CSharp));
             if let Some(w) = written_callee(c, source) {

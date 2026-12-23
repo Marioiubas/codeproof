@@ -242,6 +242,8 @@ impl ChainMemo {
 #[derive(Default)]
 pub(crate) struct CallSummary {
     pub asserts: bool,
+    /// It throws an assertion's error (`if (…) throw new AssertionError()`).
+    pub throws_failure: bool,
     pub callees: std::collections::BTreeSet<String>,
     pub sites: std::collections::BTreeSet<String>,
     /// How it might fail a test: see `FileHelpers::fails_by`.
@@ -269,12 +271,18 @@ impl CallSummary {
     /// It holds `statement`, a `throw` whose exception reaches the test.
     pub fn throws(&mut self, statement: &str) {
         self.fails();
-        self.asserts |= crate::dataflow::helpers::throws_assertion_error(statement);
+        self.throws_failure |= crate::dataflow::helpers::throws_assertion_error(statement);
+    }
+
+    /// Whether the function whose body this is asserts something.
+    pub fn is_check(&self, body: Node<'_>) -> bool {
+        self.asserts || self.throws_failure && !crate::dataflow::helpers::only_throws(body)
     }
 
     /// Adds what a body nested in this one calls.
     pub fn merge(&mut self, inner: &Self) {
         self.asserts |= inner.asserts;
+        self.throws_failure |= inner.throws_failure;
         self.callees.extend(inner.callees.iter().cloned());
         self.sites.extend(inner.sites.iter().cloned());
         self.ways.extend(inner.ways.iter().cloned());

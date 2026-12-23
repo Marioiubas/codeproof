@@ -2408,5 +2408,121 @@
    "tests": 1,
    "findings": []
   }
+ },
+ "stubs": {
+  "java_stub_throws": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n}\n",
+    "src/test/java/shop/StubTest.java": "package shop;\n\nimport java.util.AbstractList;\n\nclass Stub extends AbstractList<Integer> {\n  @Override\n  public boolean add(Integer e) {\n    throw new AssertionError(\"not used\");\n  }\n\n  @Override\n  public Integer get(int i) { return 0; }\n\n  @Override\n  public int size() { return 0; }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  @Test\n  void pays() {\n    List<Integer> all = new ArrayList<>();\n    all.add(Pay.price());\n  }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:pays"
+   ]
+  },
+  "java_stub_throws_ctl": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n}\n",
+    "src/test/java/shop/StubTest.java": "package shop;\n\nimport java.util.AbstractList;\n\nclass Stub extends AbstractList<Integer> {\n  @Override\n  public boolean add(Integer e) {\n    throw new AssertionError(\"not used\");\n  }\n\n  @Override\n  public Integer get(int i) { return 0; }\n\n  @Override\n  public int size() { return 0; }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  @Test\n  void pays() {\n    List<Integer> all = new ArrayList<>();\n    all.add(Pay.price());\n    assertEquals(100, all.get(0));\n  }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_throws_if": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(int got) {\n    if (got != 100) throw new AssertionError(\"got \" + got);\n  }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_throws_last": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(int got) {\n    if (got == 100) return;\n    throw new AssertionError(\"got \" + got);\n  }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_stub_throws": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\n",
+    "src/test/kotlin/shop/Stub.kt": "package shop\n\nclass Stub : AbstractMutableList<Int>() {\n    override val size = 0\n    override fun get(index: Int) = 0\n    override fun add(element: Int): Boolean {\n        throw AssertionError(\"not used\")\n    }\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun pays() {\n        val all = mutableListOf<Int>()\n        all.add(price())\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:pays"
+   ]
+  },
+  "kotlin_stub_is_throw": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\n",
+    "src/test/kotlin/shop/Stub.kt": "package shop\n\nclass Stub : AbstractMutableList<Int>() {\n    override val size = 0\n    override fun get(index: Int) = 0\n    override fun add(element: Int): Boolean = throw AssertionError(\"not used\")\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun pays() {\n        val all = mutableListOf<Int>()\n        all.add(price())\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:pays"
+   ]
+  },
+  "kotlin_stub_ctl": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\n",
+    "src/test/kotlin/shop/Stub.kt": "package shop\n\nclass Stub : AbstractMutableList<Int>() {\n    override val size = 0\n    override fun get(index: Int) = 0\n    override fun add(element: Int): Boolean = throw AssertionError(\"not used\")\n}\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun pays() {\n        val all = mutableListOf<Int>()\n        all.add(price())\n        assertEquals(100, all[0])\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_throws_if": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun paid(got: Int) {\n    if (got != 100) throw AssertionError(\"got $got\")\n}\n\nclass PayTest {\n    @Test\n    fun pays() {\n        paid(price())\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "csharp_stub_throws": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/Stub.cs": "using Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class Stub {\n    public void Add(int e) {\n        throw new XunitException(\"not used\");\n    }\n}\n",
+    "tests/PayTests.cs": "using System.Collections.Generic;\nusing Xunit;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    [Fact]\n    public void Pays() {\n        var all = new List<int>();\n        all.Add(Pay.Price());\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:Pays"
+   ]
+  },
+  "csharp_stub_is_throw": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/Stub.cs": "using Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class Stub {\n    public void Add(int e) => throw new XunitException(\"not used\");\n}\n",
+    "tests/PayTests.cs": "using System.Collections.Generic;\nusing Xunit;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    [Fact]\n    public void Pays() {\n        var all = new List<int>();\n        all.Add(Pay.Price());\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:Pays"
+   ]
+  },
+  "csharp_stub_ctl": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/Stub.cs": "using Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class Stub {\n    public void Add(int e) => throw new XunitException(\"not used\");\n}\n",
+    "tests/PayTests.cs": "using System.Collections.Generic;\nusing Xunit;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    [Fact]\n    public void Pays() {\n        var all = new List<int>();\n        all.Add(Pay.Price());\n        Assert.Equal(100, all[0]);\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "csharp_throws_if": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Paid(int got) {\n        if (got != 100) throw new XunitException(\"got \" + got);\n    }\n\n    [Fact]\n    public void Pays() {\n        Paid(Pay.Price());\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  }
  }
 }

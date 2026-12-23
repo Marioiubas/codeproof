@@ -392,3 +392,11 @@ fn many_empty_tables_are_read_in_linear_time() {
     let large = time(4_000);
     assert!(large < small * 12, "1000 in {small:?}, 4000 in {large:?}");
 }
+
+// `add(E e) { throw new AssertionError("not used"); }` in a test double made
+// every `list.add(x)` of the repository an assertion. Found in gson.
+// @req(CP-74)
+#[test]
+fn a_stub_that_only_throws_is_no_check() {
+    cases("stubs", 12);
+}

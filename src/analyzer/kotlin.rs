@@ -799,7 +799,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         if !leaves_nothing_to_check(n, source) || s.callees.iter().any(given) {
             h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
         }
-        if s.asserts {
+        if s.is_check(body) {
             // Kept as well: `assertPaid` may turn out to check nothing.
             h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
