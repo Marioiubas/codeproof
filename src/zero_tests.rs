@@ -6,11 +6,15 @@
 //! whole output counts, as one module without tests is no news beside
 //! another that ran some.
 //!
+//! What a runner states of the run as a whole decides, wherever it stands: a
+//! single point that says `ok` can be that of a suite, or of a test that is
+//! yet to do. Such lines only speak where no sum does ([`Says::MayHaveRun`]).
+//!
 //! Tests that were only listed or compiled did not run either, whether the
 //! output says so (`1 test collected`), or the command, as it is given or as
 //! npm repeats it (`> jest --listTests`).
 
-use crate::listing::{Asked, asked_all};
+use crate::listing::{Plan, plan};
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,8 +23,16 @@ use std::sync::LazyLock;
 /// What a line says of the tests that ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Says {
+    /// The sum of a runner: some did. Or a package that passed.
     Ran,
+    /// Its sum: none did.
     NoneRan,
+    /// Something passed, which can be less than a test.
+    MayHaveRun,
+    /// None did, but another runner may have said less of its own.
+    MayBeNone,
+    /// Tests were listed or compiled.
+    Listed,
 }
 
 fn some(ran: bool) -> Option<Says> {
@@ -28,16 +40,50 @@ fn some(ran: bool) -> Option<Says> {
 }
 
 /// What a whole output says.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Said {
-    pub ran: bool,
-    pub none: bool,
+    ran: bool,
+    none: bool,
+    may_have_run: bool,
+    may_be_none: bool,
+    listed: bool,
+    /// The commands that npm, yarn and others print before they run them.
+    echoed: Plan,
+    echoes: usize,
+    /// Some of the output was not read.
+    unread: bool,
+}
+
+impl Said {
+    fn add(&mut self, says: Says) {
+        match says {
+            Says::Ran => self.ran = true,
+            Says::NoneRan => self.none = true,
+            Says::MayHaveRun => self.may_have_run = true,
+            Says::MayBeNone => self.may_be_none = true,
+            Says::Listed => self.listed = true,
+        }
+    }
+
+    /// Adds what a part says that is not kept, and was not read as closely.
+    pub(crate) fn add_cut(&mut self, part: &Said, all_read: bool) {
+        self.ran |= part.ran || !all_read;
+        self.none |= part.none;
+        self.may_have_run |= part.may_have_run;
+        self.may_be_none |= part.may_be_none;
+        self.listed |= part.listed;
+        self.unread = true;
+    }
+
+    /// Whether a test ran, as far as this output tells.
+    pub(crate) fn some_ran(&self) -> bool {
+        self.ran || self.may_have_run && !self.none
+    }
 }
 
 /// Whether the output says that no test ran, and nothing in it that some did.
 pub(crate) fn no_test_ran(stdout: &str, stderr: &str) -> bool {
-    let said = said(None, stdout, stderr);
-    said.none && !said.ran
+    none_ran("", &said(None, stdout, stderr))
 }
 
 /// The same of the output of `command`, run in `root`, by what was asked for
@@ -48,40 +94,74 @@ pub(crate) fn no_test_ran_by(
     stdout: &str,
     stderr: &str,
 ) -> bool {
-    none_ran(command, said(root, stdout, stderr)) || go_named_no_test(command, stdout, stderr)
+    none_ran(command, &said(root, stdout, stderr)) || go_named_no_test(command, stdout, stderr)
 }
 
 /// Whether no test ran, by what was asked for and what was said of it.
-pub(crate) fn none_ran(command: &str, said: Said) -> bool {
-    match asked_all(command) {
-        Asked::Nothing => true,
-        Asked::NoTests => !said.ran,
-        Asked::ToRun | Asked::Unknown => said.none && !said.ran,
+pub(crate) fn none_ran(command: &str, said: &Said) -> bool {
+    let mut asked = plan(command);
+    // A script is what it printed that it runs. One that did not say so
+    // (yarn 2 does not) can be anything.
+    let scripts = asked.scripts + said.echoed.scripts;
+    let told = said.echoes >= scripts && !said.unread;
+    asked.other |= scripts > 0 && !told || asked == Plan::default();
+    if scripts > 0 || asked.other {
+        asked = asked.and(said.echoed);
     }
+    if !asked.other && asked.has_listing() {
+        let none = if asked.leaves_out {
+            !said.ran && !said.may_have_run
+        } else {
+            asked.dry || !said.ran
+        };
+        if none {
+            return true;
+        }
+    }
+    // What was listed is no news beside a part that does more.
+    let listed = said.listed && !asked.has_listing();
+    !said.ran && (said.none || !said.may_have_run && (said.may_be_none || listed))
 }
 
 /// Whether one line, taken alone, says that tests ran, or that none did.
-pub(crate) fn line_says(line: &str) -> Said {
+fn line_says(line: &str, said: &mut Said) {
     let text = crate::term::strip_ansi(line);
-    let mut said = Said::default();
-    for (_, says) in says_with_name(text.trim()) {
-        said.ran |= says == Says::Ran;
-        said.none |= says == Says::NoneRan;
+    for says in says_with_name(text.trim()) {
+        said.add(says);
     }
-    // Of TAP, a sum below may only know those that were skipped.
-    said.ran |= TAP_POINT.is_match(&text) && !TAP_SKIP.is_match(&text);
-    said
+    if TAP_POINT.is_match(&text) && !TAP_NO_RUN.is_match(&text) {
+        said.may_have_run = true;
+    }
 }
 
-/// What a line says, and whether it does so behind the name of a package:
-/// with several, that may stand before it.
-fn says_with_name(line: &str) -> impl Iterator<Item = (bool, Says)> {
+/// Reads whole lines of an output that are not kept. Only those are looked
+/// at that hold a word some rule needs. Returns how many that were.
+pub(crate) fn read_lines(lines: &[u8], said: &mut Said) -> usize {
+    let mut looked_at = 0;
+    let mut from = 0;
+    while let Some(m) = WORDS_BYTES.find_at(lines, from) {
+        let start = lines[..m.start()].iter().rposition(|b| *b == b'\n');
+        let start = start.map_or(0, |i| i + 1).max(from);
+        let end = lines[m.end()..].iter().position(|b| *b == b'\n');
+        let end = end.map_or(lines.len(), |i| m.end() + i);
+        // No runner writes a sum that long.
+        let line = &lines[start..end.min(start + MAX_LINE)];
+        line_says(&String::from_utf8_lossy(line), said);
+        looked_at += 1;
+        from = end;
+    }
+    looked_at
+}
+
+pub(crate) const MAX_LINE: usize = 64 * 1024;
+
+/// What a line says, also behind the name of a package: with several, that
+/// may stand before it.
+fn says_with_name(line: &str) -> impl Iterator<Item = Says> {
     let without_name = [&*PACKAGE, &*PACKAGE_TASK]
         .into_iter()
-        .filter_map(move |p| p.find(line).map(|m| (true, &line[m.end()..])));
-    std::iter::once((false, line))
-        .chain(without_name)
-        .filter_map(|(named, l)| Some((named, says(l)?)))
+        .filter_map(move |p| p.find(line).map(|m| &line[m.end()..]));
+    std::iter::once(line).chain(without_name).filter_map(says)
 }
 
 /// Reads what a run printed. `root` is where it ran.
@@ -92,91 +172,117 @@ pub(crate) fn said(root: Option<&Path>, stdout: &str, stderr: &str) -> Said {
     for text in [stdout, stderr] {
         let text = crate::term::strip_ansi(text);
         let mut tap = Tap::default();
-        let mut go = GoList::default();
-        // The command that npm, yarn and others print first only lists.
-        let mut listing = false;
+        let mut around = Around::default();
+        let mut echo = Echo::default();
         for raw in text.lines() {
-            let from_go = go_json(raw.trim());
-            let line = from_go.as_deref().unwrap_or(raw).trim();
-            // The logs of a task that ran before are not shown again.
-            if line.contains("cache hit, suppressing logs") {
-                said.ran = true;
+            echo.read(raw, &mut said);
+            if let Some(says) = around.says(raw.trim()) {
+                said.add(says);
             }
-            if let Some(command) = raw.strip_prefix("> ").or(raw.strip_prefix("$ ")) {
-                listing = asked_all(command) == Asked::Nothing;
-                said.none |= listing;
-            }
-            surefire |= SUREFIRE_GOAL.is_match(line);
-            surefire_counts |= line.contains("Tests run:");
             node.read(raw);
             tap.read(raw, &node);
-            let listed = go.only_listed(line);
-            for (named, says) in says_with_name(line) {
-                match says {
-                    Says::NoneRan => said.none = true,
-                    // Node counts a file as a test if nothing in it ran.
-                    Says::Ran if node.only_files(line) => said.none = true,
-                    Says::Ran if !named && (listing || listed) => said.none = true,
-                    Says::Ran => said.ran = true,
+            let from_go = go_json(raw.trim());
+            let line = from_go.as_deref().unwrap_or(raw).trim();
+            if !WORDS.is_match(line) {
+                debug_assert!(says_with_name(line).next().is_none(), "no word for {line}");
+                continue;
+            }
+            // The logs of a task that ran before are not shown again.
+            said.ran |= line.contains("cache hit, suppressing logs");
+            surefire |= SUREFIRE_GOAL.is_match(line);
+            surefire_counts |= line.contains("Tests run:");
+            tap.has_sum |= NODE.is_match(line);
+            for says in says_with_name(line) {
+                // Node counts a file as a test if nothing in it ran.
+                if says == Says::Ran && node.only_files(line) {
+                    said.may_be_none = true;
+                } else {
+                    said.add(says);
                 }
             }
         }
-        match tap.said() {
-            Some(Says::Ran) if !listing => said.ran = true,
-            Some(_) => said.none = true,
-            None => {}
+        echo.end(&mut said);
+        if let Some(says) = tap.says() {
+            said.add(says);
         }
     }
     // Maven names the goal, and Surefire that finds no test says no more.
     said.none |= surefire && !surefire_counts;
-    said.none |= only_a_list(stdout, stderr);
     said
 }
 
-/// Whether there is nothing in the output but a list of files or what else a
-/// runner prints in place of a run: its help, or its version. A line of its
-/// configuration file is enough for either.
-fn only_a_list(stdout: &str, stderr: &str) -> bool {
-    let texts = [stdout, stderr].map(crate::term::strip_ansi);
-    let lines = || {
-        let lines = texts.iter().flat_map(|t| t.lines());
-        lines
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with("> ") && !l.starts_with("$ "))
-    };
-    let Some(first) = lines().next() else {
-        return false;
-    };
-    USAGE.is_match(first)
-        || VERSION.is_match(first) && lines().nth(1).is_none()
-        // `pytest --co -qq`.
-        || lines().all(|l| PYTEST_FILE.is_match(l))
-        // `jest --listTests`.
-        || lines().all(|l| {
-            NODE_FILE.is_match(l) && Path::new(l).is_absolute() && Path::new(l).is_file()
-        })
-}
-
-/// `go test -list`: names, and below them the package, without `PASS`.
+/// The commands of scripts, as they are printed before they run: by npm and
+/// pnpm in a line of its own below the name of the script, both after `> `,
+/// and by yarn after `$ `.
 #[derive(Default)]
-struct GoList {
-    names: usize,
-    other: usize,
+struct Echo<'a> {
+    block: Vec<&'a str>,
 }
 
-impl GoList {
-    /// Whether the package on this line had its tests listed.
-    fn only_listed(&mut self, line: &str) -> bool {
-        if GO_PACKAGE.is_match(line) || line.starts_with("?   \t") {
-            let before = std::mem::take(self);
-            return before.names > 0 && before.other == 0;
+impl<'a> Echo<'a> {
+    fn read(&mut self, raw: &'a str, said: &mut Said) {
+        if let Some(line) = raw.strip_prefix("> ") {
+            self.block.push(line);
+            return;
         }
-        if GO_NAME.is_match(line) {
-            self.names += 1;
-        } else if !line.is_empty() && !line.starts_with("{\"") {
-            self.other += 1;
+        if !self.block.is_empty() {
+            self.end(said);
         }
-        false
+        if let Some(command) = raw.strip_prefix("$ ") {
+            said.echoes += 1;
+            said.echoed = said.echoed.and(plan(command));
+        }
+    }
+
+    fn end(&mut self, said: &mut Said) {
+        let named = usize::from(self.block.len() > 1);
+        let command = self.block.split_off(named).join("\n");
+        self.block.clear();
+        if !command.is_empty() {
+            said.echoes += 1;
+            said.echoed = said.echoed.and(plan(&command));
+        }
+    }
+}
+
+/// Sums that are only those of a runner below something else that it prints.
+/// A wrapper may well write `1 skipped`, too.
+#[derive(Default)]
+struct Around {
+    playwright: bool,
+    ava: bool,
+    ctest: bool,
+    phpunit: bool,
+    mocha: bool,
+}
+
+impl Around {
+    fn says(&mut self, line: &str) -> Option<Says> {
+        let mocha = std::mem::replace(&mut self.mocha, false);
+        match line.as_bytes().first()? {
+            b'R' => self.playwright |= PLAYWRIGHT_STARTS.is_match(line),
+            b'P' => self.phpunit |= line.starts_with("PHPUnit "),
+            b'T' if CTEST_NAME.is_match(line) => self.ctest = true,
+            b'T' if self.ctest && CTEST_LISTED.is_match(line) => return Some(Says::Listed),
+            b'A' if self.phpunit && PHPUNIT_LISTED.is_match(line) => return Some(Says::Listed),
+            b'"' if line.starts_with("\"tests\": ") => self.mocha = true,
+            b'"' if mocha && let Some(c) = MOCHA_PASSES.captures(line) => {
+                return Some(if c[1].bytes().any(|b| b != b'0') {
+                    Says::Ran
+                } else {
+                    Says::MayBeNone
+                });
+            }
+            b'1'..=b'9' if self.playwright && PLAYWRIGHT_SKIPPED.is_match(line) => {
+                return Some(Says::MayBeNone);
+            }
+            b'1'..=b'9' if self.ava && AVA_SKIPPED.is_match(line) => {
+                return Some(Says::MayBeNone);
+            }
+            0xe2 => self.ava |= line == "─",
+            _ => {}
+        }
+        None
     }
 }
 
@@ -186,7 +292,12 @@ struct Tap {
     plan: bool,
     empty_plan: bool,
     skipped: bool,
-    ran: bool,
+    todo: bool,
+    ran: usize,
+    /// The last point was counted.
+    last_ran: bool,
+    /// Node's own sum is there, which knows more than the points.
+    has_sum: bool,
     /// How far in the last line of TAP was: a point that stands further out
     /// than the one before it is the sum of those.
     indent: usize,
@@ -205,8 +316,14 @@ impl Tap {
             }
             return;
         }
+        // The end of the points below one, or of anything that is printed.
         if line == "}" {
-            self.indent = indent;
+            self.indent = self.indent.min(indent);
+            return;
+        }
+        // Node says of a point what it was.
+        if line == "type: 'suite'" && std::mem::take(&mut self.last_ran) {
+            self.ran -= 1;
             return;
         }
         let Some(rest) = line
@@ -218,18 +335,24 @@ impl Tap {
         };
         let sum = indent < self.indent || rest.ends_with('{');
         self.indent = indent;
-        if TAP_SKIP.is_match(rest) {
-            self.skipped = true;
-        } else if !sum && !(indent == 0 && node.last_was_a_file()) {
-            self.ran = true;
+        self.last_ran = false;
+        if TAP_NO_RUN.is_match(rest) {
+            self.skipped |= TAP_SKIP.is_match(rest);
+            self.todo |= !TAP_SKIP.is_match(rest);
+        } else if !sum && !(indent == 0 && node.last_was_one) {
+            self.last_ran = true;
+            self.ran += 1;
         }
     }
 
-    fn said(&self) -> Option<Says> {
-        if self.plan && self.ran {
-            return Some(Says::Ran);
+    fn says(&self) -> Option<Says> {
+        if self.has_sum || !self.plan {
+            None
+        } else if self.ran > 0 {
+            Some(Says::MayHaveRun)
+        } else {
+            (self.empty_plan || self.skipped && !self.todo).then_some(Says::MayBeNone)
         }
-        (self.plan && (self.empty_plan || self.skipped)).then_some(Says::NoneRan)
     }
 }
 
@@ -285,10 +408,6 @@ impl<'a> NodeFiles<'a> {
         self.files += usize::from(self.last_was_one);
     }
 
-    fn last_was_a_file(&self) -> bool {
-        self.last_was_one
-    }
-
     /// Whether this line is Node's sum, and counts nothing but such files.
     fn only_files(&mut self, line: &str) -> bool {
         let Some(c) = NODE.captures(line).filter(|c| &c[1] == "pass") else {
@@ -326,7 +445,7 @@ impl<'a> NodeFiles<'a> {
             let named = same.filter(|f| f.ends_with(&name));
             named.map(|f| root.join(f)).collect()
         };
-        let left_out = !files.is_empty() && files.iter().all(|f| declares_node_tests(f));
+        let left_out = !files.is_empty() && files.iter().all(|f| declares_node_tests(f, &name));
         self.left_out.insert(name, left_out);
         left_out
     }
@@ -336,22 +455,52 @@ impl<'a> NodeFiles<'a> {
 /// each is compared with every file of its last name.
 const MAX_LOOKED_FOR: usize = 1000;
 
-/// Whether the file takes from `node:test` what declares a test.
-fn declares_node_tests(file: &Path) -> bool {
-    let Ok(source) = crate::analyzer::read_source_lossy(file) else {
-        return false;
-    };
-    NODE_IMPORT.captures_iter(&source).any(|c| {
-        let names = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
-        names
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-            .any(|w| {
-                !matches!(
-                    w,
-                    "" | "type" | "mock" | "before" | "after" | "run" | "assert" | "snapshot"
-                )
-            })
+/// Whether the file declares tests with `node:test`, though none of them ran.
+/// One that is called `name`, as the file is, did.
+fn declares_node_tests(file: &Path, name: &str) -> bool {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    crate::analyzer::read_source_lossy(file).is_ok_and(|source| {
+        let named = |q: char| source.contains(&format!("{last}{q}"));
+        !['\'', '"', '`'].into_iter().any(named) && takes_node_tests(file, &source, 0)
     })
+}
+
+/// Whether `source` takes from `node:test` what declares a test, itself or
+/// from a file of the project that does.
+fn takes_node_tests(file: &Path, source: &str, depth: usize) -> bool {
+    let words = |names: &str| -> Vec<String> {
+        let words = names.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'));
+        words.map(str::to_string).collect()
+    };
+    let mut others = 0;
+    for c in NODE_IMPORT.captures_iter(source) {
+        let names = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+        let (names, from) = (words(names), &c[3]);
+        if from == "node:test" {
+            const OTHER: &[&str] = &[
+                "", "type", "mock", "before", "after", "run", "assert", "snapshot",
+            ];
+            if names.iter().any(|w| !OTHER.contains(&w.as_str())) {
+                return true;
+            }
+            others += 1;
+        } else if depth < 3
+            && names
+                .iter()
+                .any(|w| matches!(w.as_str(), "test" | "it" | "describe" | "suite"))
+            && let Some((at, inner)) = ["", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]
+                .iter()
+                .map(|end| file.with_file_name(format!("{from}{end}")))
+                .filter(|p| p.is_file())
+                .find_map(|p| Some((crate::analyzer::read_source_lossy(&p).ok()?, p)))
+                .map(|(text, p)| (p, text))
+            && takes_node_tests(&at, &inner, depth + 1)
+        {
+            return true;
+        }
+    }
+    // `require("node:test")("adds", …)`, and what else is not an import.
+    NODE_TEST.find_iter(source).count() > others
 }
 
 /// Whether `go test -v` names no test, though packages passed: a `TestMain`
@@ -426,12 +575,16 @@ pattern!(NODE_SPEC_POINT, r"^✔ (.+) \(\d+(?:\.\d+)?ms\)$");
 pattern!(NODE_TAP_POINT, r"^ok \d+ - (.+)$");
 pattern!(NODE_JUNIT_POINT, r#"^\t<testcase name="([^"]+)""#);
 pattern!(NODE_FILE, r"\.[cm]?[jt]sx?$");
+// An import of `node:test`, or of a file beside.
 pattern!(
     NODE_IMPORT,
-    r#"(?:import\s+([^;'"]*?)\s+from\s*|(?:const|let|var)\s+([^;=]*?)\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*)['"]node:test['"]"#
+    r#"(?:import\s+([^;'"`]*?)\s+from\s*|(?:const|let|var)\s+([^;=]*?)\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*)['"`](node:test|\.{1,2}/[^'"`\s]+)['"`]\s*\)?(?:\s*(?:;|\n|$))"#
 );
-pattern!(TAP_POINT, r"^\s*(?:not )?ok \d+\b");
+pattern!(NODE_TEST, r#"['"`]node:test['"`]"#);
 pattern!(TAP_SKIP, r"(?i)#\s*skip");
+// Of a test that is yet to do, a failure is no failure.
+pattern!(TAP_NO_RUN, r"(?i)#\s*(?:skip|todo)");
+pattern!(TAP_POINT, r"^\s*(?:not )?ok \d+\b");
 // Mocha: `1 passing (5ms)`.
 pattern!(MOCHA, r"^(\d+) (passing|failing)\b");
 // Jest: `Tests: 1 skipped, 2 passed, 3 total`; Vitest: `Tests  1 passed (1)`.
@@ -454,22 +607,27 @@ pattern!(
     PYTEST_COLLECTED,
     r"^(?:=+ )?(?:no|\d+(?:/\d+)?) tests? collected\b.* in \d"
 );
-pattern!(PYTEST_FILE, r"^\S+\.py: \d+$");
-pattern!(PLAYWRIGHT, r"^(\d+) (?:passed \(|flaky$)");
+// AVA.
+pattern!(AVA, r"^([1-9]\d*) tests? passed$");
 // Playwright and AVA, if nothing passed: `2 skipped`, `1 test skipped`.
-pattern!(SKIPPED, r"^\d+ (?:tests? )?skipped$");
-pattern!(AVA, r"^(\d+) tests? (?:passed|failed)$");
-// Mocha's reporters for programs.
+pattern!(PLAYWRIGHT, r"^(\d+) passed \(");
+pattern!(PLAYWRIGHT_FLAKY, r"^[1-9]\d* flaky$");
 pattern!(
-    MOCHA_JSON,
-    r#"^(?:\["end",\{.*)?"passes": ?(\d+),?(?:$|"pending")"#
+    PLAYWRIGHT_STARTS,
+    r"^Running \d+ tests? using \d+ workers?\b"
 );
+pattern!(PLAYWRIGHT_SKIPPED, r"^\d+ skipped$");
+pattern!(AVA_SKIPPED, r"^\d+ tests? skipped$");
+// Mocha's reporters for programs.
+pattern!(MOCHA_PASSES, r#"^"passes": (\d+),$"#);
+pattern!(MOCHA_STREAM, r#"^\["end",\{.*"passes": ?(\d+)[,}]"#);
 // JUnit's format on the console.
 pattern!(SUITE, r"<testsuites?\b([^>]*)>");
 pattern!(SUITE_TESTS, r#"\btests="(\d+)""#);
 pattern!(SUITE_SKIPPED, r#"\b(?:skipped|disabled)="(\d+)""#);
 pattern!(KARMA, r"^Executed (\d+) of \d+ ");
 pattern!(CUCUMBER, r"^(\d+) scenarios?(?: \((.*)\))?$");
+pattern!(PASSED, r"\b(\d+) passed\b");
 pattern!(BEHAVE, r"^(\d+) scenarios? passed, (\d+) failed");
 pattern!(
     BUSTED,
@@ -480,38 +638,16 @@ pattern!(EXUNIT_NONE, r"^0 tests, 0 failures\b");
 // `cargo test --no-run`, and `cargo test -- --list`.
 pattern!(CARGO_COMPILED, r"^Executable (?:unittests )?\S+ \(.+\)$");
 pattern!(CARGO_LISTED, r"^\d+ tests?, \d+ benchmarks?$");
-pattern!(GO_NAME, r"^(?:Test|Benchmark|Fuzz|Example)\w*$");
 pattern!(GRADLE_DRY, r"^:(?:\S+:)?(?:test|\w+Tests?) SKIPPED$");
+// `ctest -N`: `Test #1: adds`, and `Total Tests: 1`.
+pattern!(CTEST_NAME, r"^Test +#\d+: ");
 pattern!(CTEST_LISTED, r"^Total Tests: \d+$");
 pattern!(PLAYWRIGHT_LISTED, r"^Total: \d+ tests? in \d+ files?$");
 pattern!(
     PHPUNIT_LISTED,
-    r"^Available tests?(?:\(s\)| suites?| suite\(s\)| groups?| group\(s\)| files?)?:$"
+    r"^Available (?:tests?|test suites?|groups?)(?:\(s\))?:$"
 );
 pattern!(TURBO, r"^Tasks: +0 successful, 0 total$");
-// Of a runner by its name: a script may well check what the program under
-// test prints for `--help` or `--version`.
-pattern!(
-    USAGE,
-    r"^(?i:usage): (?:\S*python\S* -m )?(?:pytest|py\.test|unittest|jest|mocha|vitest|rspec|phpunit|ctest|nose2)\b"
-);
-pattern!(
-    VERSION,
-    r"^(?i)(?:pytest|jest|mocha|vitest|rspec|phpunit|ctest version|playwright)[ /@]v?\d+\.\d+"
-);
-// `No tests found related to files changed since last commit.` and the like.
-// Not `No tests ran longer than 5 s`.
-pattern!(
-    NO_TESTS,
-    r"(?xi) ^\W* (?: (?:error|info|warn(?:ing)?|note|there\ (?:are|were)) \b :? \ * )?
-      no\ (?: (?:matching|related|stale|unit|e2e|integration|relevant|new|changed|affected)\ )?
-      (?: tests? | specs? | examples? | scenarios?
-        | tests?\ (?:files?|suites?|cases?|targets?|classes|modules?) )
-      (?: \ (?:were|was|are|have\ been) )?
-      \ (?: (?:found|executed|collected|selected|discovered|matched|matching|match|available)\b
-        | to\ (?:run|execute)\b
-        | (?:ran|run) (?: \W*$ | [.,!;:(] | \ (?:in|for|because)\ ) )"
-);
 pattern!(NONE_FOUND, r"^No .+ found, exiting with code 0");
 // Minitest and test-unit.
 pattern!(
@@ -561,18 +697,109 @@ const NONE: &[&str] = &[
     "No examples found.",
     "No test is available in ",
     "No test matches the given testcase filter",
+];
+
+/// The same, by runners that may stand beside others.
+const MAY_BE_NONE: &[&str] = &[
+    // Jest.
+    "No tests found related to files changed since ",
     "No failed test found.",
-    "All tests skipped.",
-    "The following Tests are available:",
-    "Listing tests:",
-    // `pytest --markers`.
-    "@pytest.mark.filterwarnings(warning): ",
+    // Prove.
     "Result: NOTESTS",
+    // `mix test`, and Swift.
+    "There are no tests to run",
+    "No matching test cases were run",
     // Turborepo, Nx and pnpm, if a change touches no package.
     "No tasks were executed",
     "No tasks were run",
     "No projects matched the filters",
 ];
+
+const LISTED: &[&str] = &["The following Tests are available:", "Listing tests:"];
+
+/// A word of each rule there is, so that most lines need no other look.
+const WORDS_OF_RULES: &[&str] = &[
+    "\u{1b}[",
+    "Ran ",
+    " run:",
+    "Tests ",
+    "Tests:",
+    "tests ran",
+    "TESTS",
+    " passing",
+    " failing",
+    " passed",
+    " failed",
+    " flaky",
+    " skipped",
+    " SKIPPED",
+    "Passed:",
+    "Executed ",
+    "Test run with",
+    "[=====",
+    "test result:",
+    "scenario",
+    "success",
+    " assertions",
+    " example",
+    "OK (",
+    "surefire",
+    "failsafe",
+    "# pass",
+    "# fail",
+    "\u{2139} ",
+    "<!-- ",
+    "> Task :",
+    "ok\t",
+    "ok \t",
+    "ok  \t",
+    "\"Output\"",
+    "--- PASS",
+    "--- FAIL",
+    "cache hit",
+    " in 0",
+    " in 1",
+    " in 2",
+    " in 3",
+    " in 4",
+    " in 5",
+    " in 6",
+    " in 7",
+    " in 8",
+    " in 9",
+    "ok 0",
+    "ok 1",
+    "ok 2",
+    "ok 3",
+    "ok 4",
+    "ok 5",
+    "ok 6",
+    "ok 7",
+    "ok 8",
+    "ok 9",
+    "exiting with code",
+    "numPassedTests",
+    "\"passes\"",
+    "<testsuite",
+    "Files=",
+    "0 tests, 0 failures",
+    "Executable ",
+    " benchmark",
+    " tests in ",
+    " test in ",
+    "Tasks: ",
+    "collected",
+];
+
+fn words_of_rules() -> String {
+    let all = [WORDS_OF_RULES, NONE, MAY_BE_NONE, LISTED].concat();
+    let all: Vec<String> = all.iter().map(|w| regex::escape(w)).collect();
+    all.join("|")
+}
+
+static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(&words_of_rules()).expect("a pattern"));
+static WORDS_BYTES: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| regex::bytes::Regex::new(&words_of_rules()).expect("a pattern"));
 
 /// Whether one of the numbers of `passed` and `failed` in `counts` is not 0.
 fn any(counts: &str) -> bool {
@@ -582,30 +809,18 @@ fn any(counts: &str) -> bool {
 }
 
 fn says(line: &str) -> Option<Says> {
+    sum(line).or_else(|| less_than_a_sum(line))
+}
+
+fn number(c: &regex::Captures<'_>, i: usize) -> usize {
+    c.get(i).map_or(0, |m| m.as_str().parse().unwrap_or(1))
+}
+
+/// What a runner says of its whole run.
+fn sum(line: &str) -> Option<Says> {
     if NONE.iter().any(|s| line.contains(s)) {
         return Some(Says::NoneRan);
     }
-    for p in [
-        &*NO_TESTS,
-        &*NONE_FOUND,
-        &*PYTEST_COLLECTED,
-        &*SKIPPED,
-        &*EXUNIT_NONE,
-        &*CARGO_COMPILED,
-        &*CARGO_LISTED,
-        &*GRADLE_DRY,
-        &*CTEST_LISTED,
-        &*PLAYWRIGHT_LISTED,
-        &*PHPUNIT_LISTED,
-        &*TURBO,
-    ] {
-        if p.is_match(line) {
-            return Some(Says::NoneRan);
-        }
-    }
-    let number = |c: &regex::Captures<'_>, i: usize| -> usize {
-        c.get(i).map_or(0, |m| m.as_str().parse().unwrap_or(1))
-    };
     // The first number is of the tests that ran.
     for p in [
         &*UNITTEST,
@@ -618,18 +833,13 @@ fn says(line: &str) -> Option<Says> {
         &*SWIFT_TESTING,
         &*GTEST,
         &*CTEST,
-        &*AVA,
-        &*KARMA,
-        &*PROVE,
-        &*JEST_JSON,
-        &*MOCHA_JSON,
     ] {
         if let Some(c) = p.captures(line) {
             return some(number(&c, 1) > 0);
         }
     }
     // Any of them is.
-    for p in [&*CARGO, &*DENO, &*SCALA, &*BEHAVE, &*BUSTED] {
+    for p in [&*CARGO, &*DENO, &*SCALA] {
         if let Some(c) = p.captures(line) {
             return some((1..c.len()).any(|i| number(&c, i) > 0));
         }
@@ -641,23 +851,11 @@ fn says(line: &str) -> Option<Says> {
         }
     }
     if let Some(c) = PHPUNIT.captures(line) {
-        return some(number(&c, 1) + number(&c, 2) > number(&c, 3));
-    }
-    if let Some(c) = CUCUMBER.captures(line) {
-        let how = c.get(2).map(|m| m.as_str());
-        return match how {
-            Some(how) => some(any(how)),
-            None => (number(&c, 1) == 0).then_some(Says::NoneRan),
+        return match number(&c, 1) + number(&c, 2) {
+            0 => Some(Says::NoneRan),
+            n if n > number(&c, 3) => Some(Says::Ran),
+            _ => Some(Says::MayBeNone),
         };
-    }
-    let mut suites = SUITE.captures_iter(line).filter_map(|c| {
-        let tests: usize = SUITE_TESTS.captures(&c[1])?[1].parse().ok()?;
-        let skipped = SUITE_SKIPPED.captures_iter(&c[1]);
-        let skipped: usize = skipped.filter_map(|s| s[1].parse::<usize>().ok()).sum();
-        Some(tests > skipped)
-    });
-    if let Some(first) = suites.next() {
-        return some(first || suites.any(|ran| ran));
     }
     for p in [&*JEST, &*VITEST, &*PYTEST] {
         if let Some(c) = p.captures(line) {
@@ -682,4 +880,110 @@ fn says(line: &str) -> Option<Says> {
         return Some(Says::Ran);
     }
     None
+}
+
+/// What else is said (1.0.0-rc.7). Only a number of tests that passed is as
+/// good as a sum: nothing here may make a run pass of which a runner says
+/// that it was empty.
+fn less_than_a_sum(line: &str) -> Option<Says> {
+    let passed = |n: usize| Some(if n > 0 { Says::Ran } else { Says::MayBeNone });
+    if MAY_BE_NONE.iter().any(|s| line.contains(s)) {
+        return Some(Says::MayBeNone);
+    }
+    if LISTED.iter().any(|s| line.contains(s)) {
+        return Some(Says::Listed);
+    }
+    for p in [&*NONE_FOUND, &*EXUNIT_NONE, &*TURBO] {
+        if p.is_match(line) {
+            return Some(Says::MayBeNone);
+        }
+    }
+    for p in [
+        &*PYTEST_COLLECTED,
+        &*CARGO_COMPILED,
+        &*CARGO_LISTED,
+        &*GRADLE_DRY,
+        &*PLAYWRIGHT_LISTED,
+    ] {
+        if p.is_match(line) {
+            return Some(Says::Listed);
+        }
+    }
+    if AVA.is_match(line) || PLAYWRIGHT_FLAKY.is_match(line) {
+        return Some(Says::Ran);
+    }
+    for p in [&*JEST_JSON, &*MOCHA_STREAM] {
+        if let Some(c) = p.captures(line) {
+            return passed(number(&c, 1));
+        }
+    }
+    if let Some(c) = CUCUMBER.captures(line) {
+        let how = c.get(2).map_or("", |m| m.as_str());
+        return match PASSED.captures(how) {
+            Some(p) => passed(number(&p, 1)),
+            None if any(how) => None,
+            None => (number(&c, 1) == 0 || !how.is_empty()).then_some(Says::MayBeNone),
+        };
+    }
+    // Passed, and failed: then another decides.
+    for p in [&*BEHAVE, &*BUSTED] {
+        if let Some(c) = p.captures(line) {
+            let failed = (2..c.len()).any(|i| number(&c, i) > 0);
+            return if failed { None } else { passed(number(&c, 1)) };
+        }
+    }
+    // These count what did not pass, too.
+    for p in [&*KARMA, &*PROVE] {
+        if let Some(c) = p.captures(line) {
+            return Some(if number(&c, 1) > 0 {
+                Says::MayHaveRun
+            } else {
+                Says::MayBeNone
+            });
+        }
+    }
+    let suites = SUITE.captures_iter(line).filter_map(|c| {
+        let tests: usize = SUITE_TESTS.captures(&c[1])?[1].parse().ok()?;
+        let skipped = SUITE_SKIPPED.captures_iter(&c[1]);
+        let skipped: usize = skipped.filter_map(|s| s[1].parse::<usize>().ok()).sum();
+        Some(tests > skipped)
+    });
+    suites.reduce(|a, b| a || b).map(|ran| {
+        if ran {
+            Says::MayHaveRun
+        } else {
+            Says::MayBeNone
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_lines_that_can_say_something_are_looked_at() {
+        // By the number of lines, not by the time: the machine may be busy.
+        let look = |text: &str| {
+            let mut said = Said::default();
+            (read_lines(text.as_bytes(), &mut said), said)
+        };
+        for noise in ["x\n", "\n", "GET /pay 200 12ms\n", "é ▶ … done\n"] {
+            let many = noise.repeat(200_000);
+            let (looked_at, said) = look(&format!("{many}# pass 0\n{many}"));
+            assert_eq!(looked_at, 1, "{noise}");
+            assert!(said.none && !said.ran, "{noise}");
+        }
+        // Each line that can is looked at once, whatever it holds.
+        let (looked_at, said) = look(&"1 passed, 2 passed in 0.1s\n".repeat(1000));
+        assert_eq!(looked_at, 1000);
+        assert!(said.ran);
+        // Of a line without end only the start.
+        let (looked_at, said) = look(&"no tests ran ".repeat(100_000));
+        assert_eq!(looked_at, 1);
+        assert!(said.none);
+        // The first and the last line are whole ones.
+        assert!(look("3 passed in 0.1s").1.ran);
+        assert!(look("x\n3 passed in 0.1s").1.ran);
+    }
 }

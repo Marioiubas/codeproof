@@ -3,61 +3,242 @@
 //!
 //! Such a run ends well and says nothing of it (`go test -c`), or counts what
 //! it listed as if it had run (`mocha --dry-run`). The words of a command are
-//! read as they stand, never expanded: what cannot be told is
-//! [`Asked::Unknown`], and then only the output counts.
+//! read as they stand, never expanded. One part that is not known, or that
+//! may run something, and nothing is said of the whole: then only the output
+//! counts.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Asked {
-    Unknown,
-    ToRun,
-    /// Whatever is printed, no test ran.
-    Nothing,
-    /// The tests were left out, unless the output says that others ran.
-    NoTests,
+/// What the parts of a command do, in all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Plan {
+    /// A runner that only lists or compiles.
+    pub lists: bool,
+    /// One that then prints a sum as if the tests had run.
+    pub dry: bool,
+    /// A build that leaves its tests out.
+    pub leaves_out: bool,
+    /// Anything else: a run, or what is not known.
+    pub other: bool,
+    /// How many scripts of a package it runs. npm and yarn print what is in
+    /// them.
+    pub scripts: usize,
 }
 
-/// What a whole command line asks for. One part that lists the tests says
-/// nothing of a part that runs them.
-pub(crate) fn asked_all(command: &str) -> Asked {
-    // The words may come from another command.
-    if command.contains('`') || command.contains("$(") {
-        return Asked::Unknown;
-    }
-    let mut all = Asked::Unknown;
-    for part in command.split(['\n', ';', '&', '|']) {
-        match asked(part) {
-            None => {}
-            Some(Asked::Unknown | Asked::ToRun) => return Asked::Unknown,
-            Some(Asked::NoTests) => all = Asked::NoTests,
-            Some(Asked::Nothing) if all == Asked::Unknown => all = Asked::Nothing,
-            Some(Asked::Nothing) => {}
+impl Plan {
+    const OTHER: Self = Self {
+        lists: false,
+        dry: false,
+        leaves_out: false,
+        other: true,
+        scripts: 0,
+    };
+
+    pub(crate) fn and(self, next: Self) -> Self {
+        Self {
+            lists: self.lists || next.lists,
+            dry: self.dry || next.dry,
+            leaves_out: self.leaves_out || next.leaves_out,
+            other: self.other || next.other,
+            scripts: self.scripts + next.scripts,
         }
     }
-    all
+
+    /// Whether some part ran no test, whatever the others did.
+    pub(crate) fn has_listing(&self) -> bool {
+        self.lists || self.dry || self.leaves_out
+    }
 }
 
-/// What one simple command asks for, or `None` if it runs nothing at all.
-fn asked(part: &str) -> Option<Asked> {
-    let words: Vec<&str> = part
-        .split_whitespace()
-        .map(|w| w.trim_matches(['"', '\'', '(', ')']))
-        .filter(|w| !w.is_empty())
-        .skip_while(|w| {
-            // `CI=1 jest`
-            w.split_once('=').is_some_and(|(name, _)| {
-                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-        })
-        .collect();
-    let first = words.first()?;
-    if matches!(
-        *first,
-        "cd" | "echo" | "export" | "set" | "true" | ":" | "mkdir" | "cat" | "tee" | "source" | "."
-    ) {
-        return None;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    ToRun,
+    Lists,
+    DryRun,
+    LeavesOut,
+}
+
+/// Reads a whole command line.
+pub(crate) fn plan(command: &str) -> Plan {
+    // The words may come from another command.
+    if command.contains('`') || command.contains("$(") {
+        return Plan::OTHER;
     }
-    let found = (0..words.len()).find_map(|i| runner(name_of(words[i]), &words[i + 1..]));
-    Some(found.unwrap_or(Asked::Unknown))
+    let Some(parts) = split(command) else {
+        return Plan::OTHER;
+    };
+    parts
+        .iter()
+        .map(|p| part(p))
+        .fold(Plan::default(), Plan::and)
+}
+
+/// A word, and whether it was in quotes: then it is no option, but what one
+/// is given (`-k "not --co"`).
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
+/// The simple commands of a line, or `None` if a quote does not end.
+fn split(command: &str) -> Option<Vec<Vec<Word>>> {
+    let mut parts = vec![Vec::new()];
+    let mut word: Option<Word> = None;
+    let mut chars = command.chars().peekable();
+    let mut before = ' ';
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        // `2>&1` and `&>log` are no ends.
+        let redirects = c == '&' && (before == '>' || next == Some('>'));
+        let ends = matches!(c, '\n' | ';' | '|' | '(' | ')') || c == '&' && !redirects;
+        if ends || c.is_whitespace() || c == '\\' && next == Some('\n') {
+            if c == '\\' {
+                chars.next();
+            }
+            parts.last_mut()?.extend(word.take());
+            if ends {
+                parts.push(Vec::new());
+            }
+        } else if c == '#' && word.is_none() {
+            while chars.peek().is_some_and(|c| *c != '\n') {
+                chars.next();
+            }
+        } else {
+            let w = word.get_or_insert(Word {
+                text: String::new(),
+                quoted: false,
+            });
+            if matches!(c, '"' | '\'') {
+                w.quoted = true;
+                loop {
+                    match chars.next()? {
+                        q if q == c => break,
+                        inner => w.text.push(inner),
+                    }
+                }
+            } else {
+                w.text.push(c);
+            }
+        }
+        before = c;
+    }
+    parts.last_mut()?.extend(word);
+    Some(parts)
+}
+
+/// What stands before a runner and runs just that.
+const WRAPPERS: &[&str] = &[
+    "npx",
+    "bunx",
+    "pnpx",
+    "env",
+    "time",
+    "nice",
+    "exec",
+    "command",
+    "xvfb-run",
+    "poetry",
+    "pipenv",
+    "uv",
+    "pdm",
+    "hatch",
+    "rye",
+    "run",
+    "bundle",
+    "python",
+    "python2",
+    "python3",
+    "py",
+    "coverage",
+    "php",
+    "node",
+    "ruby",
+    "sudo",
+    "cross-env",
+    "dotenv",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+];
+
+/// What one simple command does.
+fn part(words: &[Word]) -> Plan {
+    let sets = |w: &Word| {
+        // `CI=1 jest`
+        w.text.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    };
+    let start = words.iter().position(|w| !sets(w)).unwrap_or(words.len());
+    let words = &words[start..];
+    let Some(first) = words.first().map(|w| w.text.as_str()) else {
+        return Plan::default();
+    };
+    let second = words.get(1).map_or("", |w| w.text.as_str());
+    let harmless = match first {
+        "cd" | "echo" | "printf" | "export" | "set" | "true" | ":" | "mkdir" | "cat" | "tee" => {
+            true
+        }
+        "source" | "." => second.ends_with("/activate"),
+        "npm" | "pnpm" | "yarn" | "pip" | "pip3" => matches!(second, "ci" | "install" | "i"),
+        _ => false,
+    };
+    if harmless {
+        return Plan::default();
+    }
+    if let ("sh" | "bash" | "dash" | "zsh", [_, option, script]) = (name_of(first), words) {
+        let runs = option.text.starts_with('-') && option.text.ends_with('c');
+        return if runs {
+            plan(&script.text)
+        } else {
+            Plan::OTHER
+        };
+    }
+    for (i, word) in words.iter().enumerate() {
+        let name = name_of(&word.text);
+        // `npm run jest` is a script that may be anything.
+        let scripts = first == "npm" && !matches!(second, "exec" | "x");
+        if !scripts && let Some(asked) = runner(name, &words[i + 1..]) {
+            let mut plan = Plan::default();
+            match asked {
+                Asked::ToRun => plan.other = true,
+                Asked::Lists => plan.lists = true,
+                Asked::DryRun => plan.dry = true,
+                Asked::LeavesOut => plan.leaves_out = true,
+            }
+            return plan;
+        }
+        let passes = WRAPPERS.contains(&name)
+            || word.text.starts_with('-')
+            || word.text.bytes().all(|b| b.is_ascii_digit())
+            || sets(word)
+            || scripts && i == 1;
+        if !passes {
+            break;
+        }
+    }
+    if matches!(first, "npm" | "pnpm" | "yarn" | "bun") && is_script(first, &words[1..]) {
+        return Plan {
+            scripts: 1,
+            ..Plan::default()
+        };
+    }
+    Plan::OTHER
+}
+
+/// Whether these are the words of `npm test`, `yarn run unit` and the like.
+/// With an option it may run in several packages, or without a word.
+fn is_script(manager: &str, words: &[Word]) -> bool {
+    let mut own = words.iter().take_while(|w| w.text != "--");
+    if own.clone().any(|w| w.text.starts_with('-')) {
+        return false;
+    }
+    match own.next().map_or("", |w| w.text.as_str()) {
+        "run" | "run-script" => own.next().is_some(),
+        "test" => manager != "bun",
+        "t" | "tst" => manager == "npm",
+        "" | "exec" | "dlx" | "x" | "workspace" | "workspaces" => false,
+        _ => manager == "yarn",
+    }
 }
 
 /// `./node_modules/.bin/jest` and `jest.cmd` are `jest`.
@@ -70,7 +251,12 @@ fn name_of(word: &str) -> &str {
 }
 
 /// What `name` is asked for by the words after it, if it is a test runner.
-fn runner(name: &str, words: &[&str]) -> Option<Asked> {
+fn runner(name: &str, all: &[Word]) -> Option<Asked> {
+    let plain = |w: &Word| if w.quoted { "" } else { w.text.as_str() }.to_string();
+    let all: Vec<String> = all.iter().map(plain).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    // What follows `--` is for another program (`tox -- -l`), or a file.
+    let words = all.split(|w| *w == "--").next().unwrap_or(&[]);
     // The options, `--key=value` by its key.
     let options = || {
         words
@@ -80,7 +266,8 @@ fn runner(name: &str, words: &[&str]) -> Option<Asked> {
     let any = |of: &[&str]| options().any(|w| of.contains(&w));
     let sub = words.first().copied().unwrap_or("");
     let help = any(&["--help", "--version"]);
-    let nothing = match name {
+    let dry = any(&["--dry-run"]);
+    let lists = match name {
         "pytest" | "py.test" => {
             help || any(&[
                 "--co",
@@ -108,18 +295,12 @@ fn runner(name: &str, words: &[&str]) -> Option<Asked> {
             ])
         }
         "vitest" => help || sub == "list" || any(&["--clearCache", "-h", "-v"]),
-        "mocha" => {
-            help || any(&[
-                "--dry-run",
-                "--list-interfaces",
-                "--list-reporters",
-                "-h",
-                "-V",
-            ])
-        }
+        "mocha" if dry => return Some(Asked::DryRun),
+        "mocha" => help || any(&["--list-interfaces", "--list-reporters", "-h", "-V"]),
         "playwright" => help || any(&["--list", "-h", "-V"]),
-        "cucumber-js" | "cucumber" | "behave" => help || any(&["--dry-run", "-d", "-h"]),
-        "rspec" => help || any(&["--dry-run", "--init", "-h", "-v"]),
+        "cucumber-js" | "cucumber" | "behave" => help || dry || any(&["-d", "-h"]),
+        "rspec" if dry => return Some(Asked::DryRun),
+        "rspec" => help || any(&["--init", "-h", "-v"]),
         "phpunit" => help || any(&["-h"]) || options().any(|w| w.starts_with("--list-")),
         "bats" => help || any(&["--count", "-c", "-h", "-v"]),
         "prove" => help || any(&["--dry", "-D", "-h", "-V"]),
@@ -138,11 +319,17 @@ fn runner(name: &str, words: &[&str]) -> Option<Asked> {
                 .zip(own().skip(1))
                 .any(|(w, next)| matches!(w.trim_start_matches('-'), "exec") && idle(next))
                 || flags().any(|w| w.strip_prefix("exec=").is_some_and(idle));
-            replaced
-                || flags().any(|w| {
+            let is = |of: &[&str]| {
+                flags().any(|w| {
                     let (key, value) = w.split_once('=').unwrap_or((w, ""));
-                    matches!(key, "c" | "n" | "list" | "test.list") && value != "false"
+                    of.contains(&key) && value != "false"
                 })
+            };
+            // Of these it says `ok` for each package.
+            if replaced || is(&["list", "test.list"]) {
+                return Some(Asked::DryRun);
+            }
+            is(&["c", "n"])
         }
         "cargo" => {
             let sub = words.iter().find(|w| !w.starts_with(['+', '-']));
@@ -150,25 +337,43 @@ fn runner(name: &str, words: &[&str]) -> Option<Asked> {
             if !nextest && !matches!(sub, Some(&("test" | "t"))) {
                 return None;
             }
-            let own = words.iter().take_while(|w| **w != "--");
-            let mut to_tests = words.iter().skip_while(|w| **w != "--");
+            let mut to_tests = all.iter().skip_while(|w| **w != "--");
             help || any(&["--no-run", "-h"])
                 || to_tests.any(|w| *w == "--list")
                 || nextest
-                    && own
+                    && words
+                        .iter()
                         .skip_while(|w| **w != "nextest")
                         .nth(1)
                         .is_some_and(|w| matches!(*w, "list" | "archive" | "show-config"))
         }
         "gradle" | "gradlew" => {
-            let left_out = words
-                .windows(2)
-                .filter(|w| matches!(w[0], "-x" | "--exclude-task"))
-                .any(|w| w[1].rsplit(':').next() == Some("test"));
-            if left_out {
-                return Some(Asked::NoTests);
+            if dry || help || any(&["-m", "-h", "-v"]) {
+                return Some(Asked::Lists);
             }
-            help || any(&["--dry-run", "-m", "-h", "-v"])
+            let is_test = |w: &str| w.rsplit(':').next() == Some("test");
+            let mut left_out = false;
+            let mut known = true;
+            let mut words = words.iter();
+            while let Some(w) = words.next() {
+                match *w {
+                    "-x" | "--exclude-task" => left_out |= words.next().is_some_and(|w| is_test(w)),
+                    // Then it does not name what else it ran.
+                    "-q" | "--quiet" => known = false,
+                    w if w.starts_with('-') => {}
+                    w => {
+                        known &= matches!(
+                            w.rsplit(':').next(),
+                            Some("build" | "assemble" | "clean" | "check" | "classes" | "jar")
+                        );
+                    }
+                }
+            }
+            return Some(if left_out && known {
+                Asked::LeavesOut
+            } else {
+                Asked::ToRun
+            });
         }
         "mvn" | "mvnw" => {
             let left_out = words.iter().any(|w| {
@@ -177,8 +382,10 @@ fn runner(name: &str, words: &[&str]) -> Option<Asked> {
                     value.is_some_and(|v| v.is_empty() || v == "=true")
                 })
             });
-            if left_out {
-                return Some(Asked::NoTests);
+            // `exec:java` can run anything.
+            let goal = |w: &&str| !w.starts_with('-') && w.contains(':');
+            if left_out && !words.iter().any(goal) {
+                return Some(Asked::LeavesOut);
             }
             help
         }
@@ -190,17 +397,13 @@ fn runner(name: &str, words: &[&str]) -> Option<Asked> {
         "tox" => help || any(&["--listenvs", "-l", "--notest", "-h"]),
         "nox" => help || any(&["--list", "-l", "-h"]),
         // Not runners, unless they only check the syntax, or only print.
-        "make" | "gmake" if any(&["-n", "--dry-run", "--just-print", "--recon"]) => true,
+        "make" | "gmake" if dry || any(&["-n", "--just-print", "--recon"]) => true,
         "node" if matches!(sub, "--check" | "-c") => true,
         "php" if sub == "-l" => true,
         "ruby" if matches!(sub, "-c" | "-wc" | "-cw") => true,
         _ => return None,
     };
-    Some(if nothing {
-        Asked::Nothing
-    } else {
-        Asked::ToRun
-    })
+    Some(if lists { Asked::Lists } else { Asked::ToRun })
 }
 
 #[cfg(test)]
@@ -210,25 +413,53 @@ mod tests {
     #[test]
     fn a_command_is_read_as_it_stands() {
         for (command, wanted) in [
-            ("python3 -m pytest --co", Asked::Nothing),
-            ("cd api && CI=1 npx jest --listTests", Asked::Nothing),
-            ("jest --listTests | xargs jest", Asked::Unknown),
-            ("jest $(jest --listTests)", Asked::Unknown),
-            ("go test -c && ./pay.test", Asked::Unknown),
-            ("go test -n 1 -args", Asked::Nothing),
-            ("go test ./... -args -n", Asked::Unknown),
-            ("pytest -n 4 -v", Asked::Unknown),
-            ("cargo test --no-run && cargo test", Asked::Unknown),
-            ("cargo +nightly test -- --list", Asked::Nothing),
-            ("cargo nextest list", Asked::Nothing),
-            ("cargo nextest run list", Asked::Unknown),
-            ("./gradlew build -x test", Asked::NoTests),
-            ("mvn -DskipTests=false verify", Asked::Unknown),
-            ("ruby -c a.rb; ruby test_a.rb", Asked::Unknown),
-            ("make -n test", Asked::Nothing),
-            ("sh test.sh", Asked::Unknown),
+            ("python3 -m pytest --co", "lists"),
+            ("cd api && CI=1 npx jest --listTests", "lists"),
+            ("jest --listTests | xargs jest", "other, lists"),
+            ("jest $(jest --listTests)", "other"),
+            ("jest -t 'shows --help'", "other"),
+            ("jest -t 'a; b", "other"),
+            ("sh -c 'pytest --co -q 2>&1 | tee log'", "lists"),
+            ("./ci.sh pytest --co", "other"),
+            ("docker run x pytest --co", "other"),
+            ("go test -c && ./pay.test", "other, lists"),
+            ("go test -n 1 -args", "lists"),
+            ("go test ./... -args -n", "other"),
+            ("go test -list .", "dry"),
+            ("pytest -n 4 -v", "other"),
+            ("cargo test --no-run && cargo test", "other, lists"),
+            ("cargo +nightly test -- --list", "lists"),
+            ("cargo nextest list", "lists"),
+            ("cargo nextest run list", "other"),
+            ("tox -- -l", "other"),
+            ("tox -l", "lists"),
+            ("./gradlew build -x test", "leaves out"),
+            ("./gradlew -q build -x test", "other"),
+            ("./gradlew -x test :app:integrationTest", "other"),
+            ("mvn -DskipTests verify", "leaves out"),
+            ("mvn -DskipTests=false verify", "other"),
+            ("mvn -DskipTests compile exec:java", "other"),
+            ("ruby -c a.rb; ruby test_a.rb", "other, lists"),
+            ("make -n test", "lists"),
+            ("npm ci && npm test", "a script"),
+            ("npm test --workspaces", "other"),
+            ("npm run jest", "a script"),
+            ("yarn jest --listTests", "lists"),
+            ("echo a # pytest", ""),
+            ("sh test.sh", "other"),
         ] {
-            assert_eq!(asked_all(command), wanted, "{command}");
+            let p = plan(command);
+            let mut got = Vec::new();
+            for (is, what) in [
+                (p.other, "other"),
+                (p.lists, "lists"),
+                (p.dry, "dry"),
+                (p.leaves_out, "leaves out"),
+                (p.scripts == 1, "a script"),
+            ] {
+                got.extend(is.then_some(what));
+            }
+            assert_eq!(got.join(", "), wanted, "{command}");
         }
     }
 }

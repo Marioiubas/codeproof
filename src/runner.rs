@@ -377,10 +377,9 @@ pub(crate) fn run_command_leaving_out(
             cut => {
                 let mut said = crate::zero_tests::said(Some(working_dir), &stdout, &stderr);
                 for c in cut.iter().flatten() {
-                    said.ran |= c.said.ran || !c.all_read;
-                    said.none |= c.said.none;
+                    said.add_cut(&c.said, c.all_read);
                 }
-                crate::zero_tests::none_ran(command, said)
+                crate::zero_tests::none_ran(command, &said)
             }
         };
 
@@ -715,32 +714,33 @@ struct Cut {
     all_read: bool,
 }
 
-/// How much of a part that is not kept is read, and how much of a line in
-/// it: no runner writes a sum that long.
+/// How much of a part that is not kept is read.
 const MAX_READ_OF_CUT: usize = 64 * 1024 * 1024;
-const MAX_LINE_OF_CUT: usize = 64 * 1024;
 
 impl Cut {
     fn read(&mut self, bytes: &[u8]) {
-        for part in bytes.split_inclusive(|b| *b == b'\n') {
-            self.read = self.read.saturating_add(part.len());
-            if self.read > MAX_READ_OF_CUT {
-                self.all_read = false;
-                return;
-            }
-            let room = MAX_LINE_OF_CUT.saturating_sub(self.line.len());
-            self.line.extend_from_slice(&part[..part.len().min(room)]);
-            if part.ends_with(b"\n") {
-                self.end_line();
-            }
+        use crate::zero_tests::{MAX_LINE, read_lines};
+        self.read = self.read.saturating_add(bytes.len());
+        if self.read > MAX_READ_OF_CUT {
+            self.all_read = false;
+            return;
         }
+        let Some(first) = bytes.iter().position(|b| *b == b'\n') else {
+            self.keep(bytes);
+            return;
+        };
+        self.keep(&bytes[..first]);
+        read_lines(&std::mem::take(&mut self.line), &mut self.said);
+        let last = bytes.iter().rposition(|b| *b == b'\n').unwrap_or(first);
+        read_lines(&bytes[first..last], &mut self.said);
+        self.keep(&bytes[last + 1..]);
+        debug_assert!(self.line.len() <= MAX_LINE);
     }
 
-    fn end_line(&mut self) {
-        let says = crate::zero_tests::line_says(&String::from_utf8_lossy(&self.line));
-        self.said.ran |= says.ran;
-        self.said.none |= says.none;
-        self.line.clear();
+    fn keep(&mut self, of_line: &[u8]) {
+        let room = crate::zero_tests::MAX_LINE.saturating_sub(self.line.len());
+        self.line
+            .extend_from_slice(&of_line[..of_line.len().min(room)]);
     }
 }
 

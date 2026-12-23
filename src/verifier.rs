@@ -648,7 +648,7 @@ fn run_baseline_tests(
     // from the copy, as that is where the run wrote them.
     let (exec, workspace) = run_command_keeping_workspace(cmd, root, policy, None, &[])?;
     // Whether the console says that a test ran, whatever the results files do.
-    let on_console = crate::zero_tests::said(Some(root), &exec.stdout, &exec.stderr).ran;
+    let on_console = crate::zero_tests::said(Some(root), &exec.stdout, &exec.stderr).some_ran();
     let mut summary = exec.into_summary_in(cmd, Some(root));
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
