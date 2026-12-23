@@ -43,8 +43,12 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    `enabled = false`, xUnit's `Skip = "…"`) stays in code. What an
    assertion checks (equal, not equal, truthy, falsy) is read once in
    `dataflow::assertion`, whose single rule decides CP004 for every API and
-   language, with constant folding. `analyzer` also
-   contains per-file panics so one bad file cannot abort a run.
+   language, with constant folding. Which test a tag is about is decided in
+   `analyzer::tags`, by one rule for every language: a tag in a comment binds
+   to the test its comment block touches. A blank line ends the block, and so
+   does a test that is commented out. A tag that binds to no test is named by
+   `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
+   `analyzer` also contains per-file panics so one bad file cannot abort a run.
 3. **Data-flow** (`dataflow`, one module per language): tracks where each
    asserted value comes from inside a test (production call, local constant,
    mock) for CP009, CP012 and CP013. Assertion helpers are resolved within

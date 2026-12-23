@@ -457,7 +457,7 @@ fn walk<'t>(
                     body: Some(body),
                     via: callee,
                     kind,
-                    extra_text: common::preceding_comments(node, links, source),
+                    extra_text: Vec::new(),
                     hook_asserts: false,
                 };
                 record(t, source, file, h, out, tests);
@@ -495,21 +495,19 @@ fn walk<'t>(
                     _ => (kind, via),
                 }
             }) {
-                let mut extra = common::preceding_comments(node, links, source);
                 let anns = annotations(node, source);
                 // JUnit 4 `@Test(expected = E::class)` fails unless E is thrown.
                 let expects_throw = anns.iter().any(|a| {
                     let c: String = a.chars().filter(|c| !c.is_whitespace()).collect();
                     c.starts_with("@Test(") && c.contains("expected=")
                 });
-                extra.extend(anns);
                 let t = FoundTest {
                     name,
                     node,
                     body: fun_body(node),
                     kind,
                     via,
-                    extra_text: extra,
+                    extra_text: anns,
                     hook_asserts: expects_throw,
                 };
                 record(t, source, file, h, out, tests);
@@ -557,6 +555,9 @@ fn record<'t>(
                 {
                     return Assertion::Yes;
                 }
+            }
+            if written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c)) {
+                return Assertion::No;
             }
             assertion_in(n, source, &memo)
         },
@@ -723,24 +724,48 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         .filter_map(|n| fun_body(*n))
         .map(|b| b.id())
         .collect();
+    let none = FileHelpers {
+        lost: h.lost.clone(),
+        ..FileHelpers::default()
+    };
+    let reach = super::inert::Reach::new(
+        funs.iter().filter_map(|n| fun_body(*n)).collect(),
+        source,
+        Family::Kotlin,
+        &none,
+    );
     let summaries = crate::walk::fold_subtrees(
         root,
         &bodies,
         |c, s: &mut common::CallSummary| {
+            if matches!(c.kind(), "jump_expression" | "throw_expression")
+                && node_text(c, source).trim_start().starts_with("throw")
+                && reach.counts(c)
+            {
+                s.throws(node_text(c, source));
+            }
+            let call = call_parts(c, source);
+            let asserts = matches!(assertion_in(c, source, &memo), Assertion::Yes);
+            if (call.is_none() && !asserts) || !reach.counts(c) {
+                return;
+            }
             // Only an assertion that is not tautological
             // (`assertEquals(v, v)`) checks something; a chain is read at
             // its end.
-            if matches!(assertion_in(c, source, &memo), Assertion::Yes)
-                && !super::decl::encloses(&h.lost, c, false)
-                && !crate::dataflow::helpers::is_chain_receiver(c, source)
-                && crate::dataflow::helpers::checks_something(c, source, Family::Kotlin)
-            {
+            let checks = crate::dataflow::helpers::checks_something(c, source, Family::Kotlin);
+            if asserts && !crate::dataflow::helpers::is_chain_receiver(c, source) && checks {
                 s.asserts = true;
             }
-            if let Some((f, _)) = call_parts(c, source) {
+            if let Some((f, _)) = call {
                 s.callees.insert(f.to_string());
+            } else if checks {
+                // `x shouldBe y`.
+                s.fails();
             }
             if let Some(w) = written_callee(c, source) {
+                if checks {
+                    s.may_fail(&w, asserts);
+                }
                 s.sites.insert(w);
             }
         },
@@ -755,7 +780,28 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let Some(body) = fun_body(n) else { continue };
         let s = &summaries[&body.id()];
+        h.note_ways(&name, s.ways.iter().cloned());
+        let given = n
+            .child_by_field_name("parameters")
+            .or_else(|| {
+                let mut w = n.walk();
+                n.children(&mut w)
+                    .find(|c| c.kind() == "function_value_parameters")
+            })
+            .map_or("", |p| node_text(p, source));
+        // One that returns something leaves the check to its caller, and one
+        // that calls its parameter (`block()`) runs what the test passed.
+        let given = |c: &String| {
+            given
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|w| w == c)
+        };
+        if !leaves_nothing_to_check(n, source) || s.callees.iter().any(given) {
+            h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
+        }
         if s.asserts {
+            // Kept as well: `assertPaid` may turn out to check nothing.
+            h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, s.sites.clone());
@@ -766,9 +812,14 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h
 }
 
-/// A function declared with no return value: a block body with no return
-/// type, or `: Unit`. An expression body (`fun f() = x`) returns `x`.
-pub(crate) fn returns_nothing(fun: Node<'_>, source: &str) -> bool {
+/// One that returns nothing, or a boolean that a caller of an `assertPaid`
+/// would not look at.
+fn leaves_nothing_to_check(fun: Node<'_>, source: &str) -> bool {
+    returns_nothing(fun, source) || return_type(fun, source) == Some("Boolean")
+}
+
+/// The return type a function declares.
+fn return_type<'s>(fun: Node<'_>, source: &'s str) -> Option<&'s str> {
     let mut w = fun.walk();
     let kids: Vec<Node<'_>> = fun.children(&mut w).collect();
     let ty = kids
@@ -777,9 +828,15 @@ pub(crate) fn returns_nothing(fun: Node<'_>, source: &str) -> bool {
         .skip(1)
         .take_while(|c| c.kind() != "function_body")
         .skip_while(|c| c.kind() != ":")
-        .nth(1);
-    match ty {
-        Some(t) => node_text(*t, source).trim() == "Unit",
+        .nth(1)?;
+    Some(node_text(*ty, source).trim())
+}
+
+/// A function declared with no return value: a block body with no return
+/// type, or `: Unit`. An expression body (`fun f() = x`) returns `x`.
+pub(crate) fn returns_nothing(fun: Node<'_>, source: &str) -> bool {
+    match return_type(fun, source) {
+        Some(t) => t == "Unit",
         None => {
             fun_body(fun).is_some_and(|b| b.named_child(0).is_some_and(|c| c.kind() == "block"))
         }

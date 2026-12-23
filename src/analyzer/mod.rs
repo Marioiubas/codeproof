@@ -15,6 +15,9 @@ pub mod python;
 pub mod ruby;
 pub mod rust;
 pub(crate) mod scope;
+mod tags;
+
+pub use tags::{UnboundTag, is_req_id, unbound_tags, unbound_tags_notes};
 
 use crate::config::CodeProofConfig;
 use crate::language::Language;
@@ -1300,7 +1303,10 @@ pub fn declared_test_modules(files: &[ScannedFile]) -> std::collections::BTreeSe
     // until nothing new turns up (each file at most once).
     let mut queue: Vec<&ScannedFile> = files
         .iter()
-        .filter(|f| f.language == Language::Rust && f.source.contains("cfg(test)"))
+        .filter(|f| {
+            // `#[cfg(all(test, unix))]` as well.
+            f.language == Language::Rust && f.source.contains("cfg") && f.source.contains("test")
+        })
         .collect();
     let mut done: BTreeSet<&str> = BTreeSet::new();
     while let Some(f) = queue.pop() {
@@ -1373,7 +1379,7 @@ fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
                         .chars()
                         .filter(|ch| !ch.is_whitespace())
                         .collect();
-                    cfg_test |= t == "#[cfg(test)]";
+                    cfg_test |= crate::language::rust_cfg_is_test(&t);
                     path_attr |= t.starts_with("#[path");
                     continue;
                 }
@@ -1565,19 +1571,30 @@ pub fn analyze_repo_with(
     Ok((files, analyses, stats))
 }
 
+/// What [`findings_caused_elsewhere`] found.
+#[derive(Debug, Default)]
+pub struct CausedElsewhere {
+    /// The findings that were not there before the change.
+    pub findings: Vec<Finding>,
+    /// Changed submodules whose earlier files git could not give. With any,
+    /// `findings` holds every finding: none is known to be old.
+    pub unreadable: Vec<String>,
+}
+
 /// The findings of `analyses` in files the change since `base` leaves alone
 /// that were not there before it: what the change does to code elsewhere,
 /// such as a test whose shared helper no longer asserts anything. Those files
-/// are analysed again beside the base's version of each changed file.
+/// are analysed again beside the base's version of each changed file, those of
+/// a changed submodule included.
 pub fn findings_caused_elsewhere(
     root: &Path,
     config: &CodeProofConfig,
     files: &[ScannedFile],
     findings: &[Finding],
     base: &str,
-) -> Result<Vec<Finding>> {
+) -> Result<CausedElsewhere> {
     if findings.is_empty() {
-        return Ok(Vec::new());
+        return Ok(CausedElsewhere::default());
     }
     let commit = crate::git::resolve_commit(root, base)?;
     let changed: std::collections::BTreeSet<String> = crate::git_diff::changed_files(root, base)?
@@ -1586,17 +1603,41 @@ pub fn findings_caused_elsewhere(
     let excludes = build_exclude_globset(&config.project.exclude)?;
     let built_in = config.project.exclude == crate::config::default_excludes();
     let options = default_analysis_options();
-    let of_base: Vec<(&String, Language)> = changed
-        .iter()
-        // A tracked file is left out only by an exclude the project wrote.
-        .filter(|p| built_in || !excludes.is_match(p))
-        .filter_map(|p| Some((p, Language::from_path(Path::new(p))?)))
-        .collect();
+    // A tracked file is left out only by an exclude the project wrote.
+    let read = |p: &str| {
+        (built_in || !excludes.is_match(p))
+            .then(|| Language::from_path(Path::new(p)))
+            .flatten()
+    };
+    let of_base: Vec<(&String, Language)> =
+        changed.iter().filter_map(|p| Some((p, read(p)?))).collect();
+    // git names a changed submodule, not the files in it.
+    let is_changed = |path: &str| {
+        std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(dir, _)| dir))
+            .any(|p| changed.contains(p))
+    };
     let mut before: Vec<ScannedFile> = files
         .iter()
-        .filter(|f| !changed.contains(&f.rel_path))
+        .filter(|f| !is_changed(&f.rel_path))
         .cloned()
         .collect();
+    let submodules =
+        crate::git_diff::changed_submodules(root, &commit, &changed, |p| read(p).is_some())?;
+    if !submodules.unreadable.is_empty() {
+        // What they held cannot be compared: nothing is said to be old.
+        return Ok(CausedElsewhere {
+            findings: findings.to_vec(),
+            unreadable: submodules.unreadable,
+        });
+    }
+    before.extend(submodules.files.into_iter().filter_map(|(path, bytes)| {
+        Some(ScannedFile {
+            abs_path: root.join(&path),
+            language: read(&path)?,
+            rel_path: path,
+            source: source_lossy(bytes),
+        })
+    }));
     before.extend(
         par_map(&of_base, options.jobs, |(path, language)| {
             let out = crate::git::hardened_git(root)
@@ -1621,11 +1662,14 @@ pub fn findings_caused_elsewhere(
         .iter()
         .flat_map(|a| a.findings.iter().map(key))
         .collect();
-    Ok(findings
-        .iter()
-        .filter(|f| !old.contains(&key(f)))
-        .cloned()
-        .collect())
+    Ok(CausedElsewhere {
+        findings: findings
+            .iter()
+            .filter(|f| !old.contains(&key(f)))
+            .cloned()
+            .collect(),
+        unreadable: Vec::new(),
+    })
 }
 
 fn analyze_files(
@@ -2076,6 +2120,7 @@ impl PackageIndex {
                         h.moves_receiver.clear();
                         h.throws.clear();
                         h.uncond_calls.clear();
+                        h.fails_by.retain(|n, _| n.ends_with('!'));
                     }
                     Share::All => {}
                 }
@@ -2084,6 +2129,7 @@ impl PackageIndex {
                 // a call names is unknown.
                 if let Some(sym) = &file_syms {
                     h.asserting.retain(|n| !sym.redefined.contains(n));
+                    h.fails_by.retain(|n, _| !sym.redefined.contains(n));
                 }
                 if h.is_empty() {
                     continue;
@@ -2430,11 +2476,13 @@ fn analyze_source_with_helpers(
                 .then(|| placeholder_lost_to_syntax_errors(root, source))
                 .flatten()
         });
+    let tags = tags::Tags::new(language, root, source);
+    tags.bind(&mut analysis.tests);
     if language != Language::JavaScript
         && language != Language::TypeScript
         && language != Language::Tsx
     {
-        scope::attach(language, root, source, &mut analysis.tests);
+        scope::attach(language, root, source, &tags, &mut analysis.tests);
     }
     if matches!(language, Language::Python | Language::Ruby) {
         mark_redefined_tests(root, source, rel_path, &mut analysis);
@@ -2567,7 +2615,10 @@ fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
 /// no list of rules, or one that names it. A list that is never closed names
 /// no rule. A rule named without brackets (`codeproof:ignore: CP005`) limits
-/// the marker as well: it must not come to cover every rule.
+/// the marker as well: it must not come to cover every rule. Nor must a
+/// misspelt one: what stands in parentheses, or first and looks like a rule
+/// (`assertionles_test`, `CP0O3`), covers nothing when no rule has that name.
+/// Any other text is a reason: `codeproof:ignore: the helper asserts`.
 fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
     let names =
         |tag: &str, k: &FindingKind| tag == k.slug() || tag == k.rule_id().to_ascii_lowercase();
@@ -2589,7 +2640,23 @@ fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
             tag.trim() == kind.slug() || tag.trim() == kind.rule_id().to_ascii_lowercase()
         });
     }
-    true
+    let first = rest
+        .trim_start_matches([':', '=', ' ', '\t'])
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | ')' | '*'))
+        .next()
+        .unwrap_or("");
+    !first.starts_with('(') && !looks_like_a_rule(first)
+}
+
+/// Whether a word is written as a rule is: a slug's words joined by `_`, or
+/// `cp` and three more characters, one of them a digit.
+fn looks_like_a_rule(word: &str) -> bool {
+    let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    plain
+        && (word.trim_matches('_').contains('_')
+            || word.strip_prefix("cp").is_some_and(|n| {
+                (2..=4).contains(&n.len()) && n.contains(|c: char| c.is_ascii_digit())
+            }))
 }
 
 /// Scans production files for high-confidence hardcoded secret patterns.
@@ -2764,59 +2831,13 @@ pub fn clip_chars(s: &str, max: usize) -> String {
 
 /// Extracts `@req(ID)` and `req: ID` requirement identifiers from comments, titles, or names.
 pub fn extract_requirement_ids(text: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    let lower = text.to_ascii_lowercase();
-    let bytes = text.as_bytes();
-
-    // Scan for `@req(...)`
-    let mut search_from = 0;
-    while let Some(pos) = lower[search_from..].find("@req(") {
-        let abs = search_from + pos + 5;
-        if let Some(end_rel) = text[abs..].find(')') {
-            let inner = &text[abs..abs + end_rel];
-            for token in inner.split(|c: char| c == ',' || c.is_whitespace()) {
-                let cleaned = token.trim().trim_matches(|c| c == '"' || c == '\'');
-                if is_valid_req_id(cleaned) && !ids.iter().any(|existing| existing == cleaned) {
-                    ids.push(cleaned.to_string());
-                }
-            }
-            search_from = abs + end_rel + 1;
-        } else {
-            break;
+    let mut ids: Vec<String> = Vec::new();
+    for id in tags::tags_in(text).into_iter().flat_map(|(_, _, ids)| ids) {
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
-
-    // Scan for `req: ID`
-    let mut idx = 0;
-    while idx + 4 <= bytes.len() {
-        // Compare bytes, not `&str` slices: `idx` may sit inside a multi-byte
-        // UTF-8 character, and slicing a `str` there panics.
-        if bytes.len() - idx >= 4 && bytes[idx..idx + 4].eq_ignore_ascii_case(b"req:") {
-            let after = idx + 4;
-            let rest = text[after..].trim_start();
-            let token: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
-            if is_valid_req_id(&token) && !ids.iter().any(|existing| existing == &token) {
-                ids.push(token);
-            }
-            idx = after;
-        } else {
-            idx += 1;
-        }
-    }
-
     ids
-}
-
-fn is_valid_req_id(token: &str) -> bool {
-    !token.is_empty()
-        && token.len() <= 40
-        && token
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && token.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
 pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {

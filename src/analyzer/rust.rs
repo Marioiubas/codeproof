@@ -129,12 +129,6 @@ fn walk<'t>(
             let tests = super::decl::rust_macro_tests(node, source);
             if !tests.is_empty() {
                 for t in tests {
-                    let mut req_ids = extract_requirement_ids(&t.name);
-                    for id in extract_requirement_ids(node_text(t.body, source)) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
                     // A quickcheck property's `bool` result is its oracle.
                     let assertions =
                         super::decl::rust_token_assertions(t.body, source) + usize::from(t.returns);
@@ -166,13 +160,13 @@ fn walk<'t>(
                         reported_as: Vec::new(),
                         scope: Vec::new(),
                         titles: Vec::new(),
+                        requirement_ids: extract_requirement_ids(&t.name),
                         name: t.name,
                         file: file.to_string(),
                         line: t.start.start_position().row + 1,
                         end_line: t.body.end_position().row + 1,
                         assertions,
                         skipped: t.ignored,
-                        requirement_ids: req_ids,
                         kind: crate::model::TestKind::Parameterised,
                     });
                 }
@@ -194,22 +188,6 @@ fn walk<'t>(
             let should_panic = attrs.iter().any(|a| a.contains("should_panic"));
 
             if is_test_fn {
-                let mut req_ids = extract_requirement_ids(&fn_name);
-                for comment in collect_preceding_comments(node, fam, source) {
-                    for id in extract_requirement_ids(&comment) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
-                }
-                if let Some(body) = node.child_by_field_name("body") {
-                    for id in extract_requirement_ids(node_text(body, source)) {
-                        if !req_ids.contains(&id) {
-                            req_ids.push(id);
-                        }
-                    }
-                }
-
                 if is_ignored {
                     out.findings.push(make_finding(
                         FindingKind::SkippedTest,
@@ -227,9 +205,8 @@ fn walk<'t>(
                 // A `#[quickcheck]` property returning `bool`/`TestResult`
                 // is checked through its result.
                 // So is a `#[test_case(input => expected)]` result.
-                let property_result = attrs.iter().any(|a| {
-                    a.contains("quickcheck") || (a.contains("test_case") && a.contains("=>"))
-                }) && node.child_by_field_name("return_type").is_some();
+                let returns = node.child_by_field_name("return_type").is_some();
+                let property_result = attrs.iter().any(|a| attribute_checks(a, returns));
                 let mut assertions = usize::from(should_panic) + usize::from(property_result);
                 if let Some(body) = node.child_by_field_name("body") {
                     assertions +=
@@ -254,13 +231,13 @@ fn walk<'t>(
                     reported_as: Vec::new(),
                     scope: Vec::new(),
                     titles: Vec::new(),
+                    requirement_ids: extract_requirement_ids(&fn_name),
                     name: fn_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,
                     end_line: node.end_position().row + 1,
                     assertions,
                     skipped: is_ignored,
-                    requirement_ids: req_ids,
                     kind: test_kind.unwrap_or_default(),
                 });
                 return;
@@ -501,8 +478,14 @@ fn returns_err(node: Node<'_>, source: &str) -> bool {
 
 /// Checks a library makes without an assertion's name: assert_cmd's
 /// `cmd.assert().success()`, mockall's `m.expect_save().times(1)` (checked
-/// when the mock drops) and trybuild's `t.compile_fail(…)`.
-pub(crate) fn is_library_check(call: Node<'_>, source: &str) -> bool {
+/// when the mock drops), wiremock's `Mock::given(…).expect(1)` (the same),
+/// trybuild's `t.compile_fail(…)`, and what only the libraries the file
+/// names (`libs`) mean by it: mockito's bare `m.assert()`.
+pub(crate) fn is_library_check(
+    call: Node<'_>,
+    source: &str,
+    libs: &std::collections::BTreeSet<String>,
+) -> bool {
     fn method<'t>(c: Node<'t>, source: &str) -> Option<(String, Node<'t>)> {
         let f = c
             .child_by_field_name("function")
@@ -511,8 +494,16 @@ pub(crate) fn is_library_check(call: Node<'_>, source: &str) -> bool {
         Some((name.to_string(), f.child_by_field_name("value")?))
     }
     let Some((name, receiver)) = method(call, source) else {
-        return false;
+        // `quickcheck(prop as fn(i32) -> bool)`.
+        return libs.contains("quickcheck")
+            && call.child_by_field_name("function").is_some_and(|f| {
+                matches!(
+                    node_text(f, source),
+                    "quickcheck" | "quickcheck::quickcheck"
+                )
+            });
     };
+    let named = |libraries: &[&str]| libraries.iter().any(|l| libs.contains(*l));
     let on = method(receiver, source).map(|(n, _)| n).unwrap_or_default();
     let args = call
         .child_by_field_name("arguments")
@@ -520,17 +511,74 @@ pub(crate) fn is_library_check(call: Node<'_>, source: &str) -> bool {
     match name.as_str() {
         "success" | "failure" | "code" | "interrupted" | "stdout" | "stderr" => on == "assert",
         // `times(0..)` holds whatever happens.
-        "times" => {
-            on.starts_with("expect_")
-                && args.is_some_and(|a| {
-                    let a: String = a.chars().filter(|c| !c.is_whitespace()).collect();
-                    !matches!(a.as_str(), "(0..)" | "(..)")
-                })
+        "times" => on.starts_with("expect_") && args.is_some_and(bounds),
+        // `Mock::given(…).respond_with(…).expect(1).mount(&server)`.
+        "expect" if named(&["wiremock"]) => {
+            args.is_some_and(bounds) && {
+                let mut link = Some(receiver);
+                let mut found = false;
+                for _ in 0..8 {
+                    let Some((n, on)) = link.and_then(|l| method(l, source)) else {
+                        break;
+                    };
+                    found |= n == "respond_with";
+                    link = Some(on);
+                }
+                found
+            }
         }
-        // trybuild names the files to compile.
-        "compile_fail" => args.is_some_and(|a| a.ends_with(".rs\")")),
+        // trybuild and trycmd name the files to run.
+        "compile_fail" | "pass" => args.is_some_and(|a| a.ends_with(".rs\")")),
+        "case" if named(&["trycmd"]) => true,
+        "quickcheck" => named(&["quickcheck"]),
+        // assert_cmd's `cmd.assert()` alone checks nothing.
+        "assert" => {
+            args == Some("()") && named(&["mockito", "httpmock"]) && !named(&["assert_cmd"])
+        }
+        "assert_async" | "assert_hits" | "assert_hits_async" | "assert_calls"
+        | "assert_calls_async" => named(&["mockito", "httpmock"]),
+        "assert_eq" | "assert_debug_eq" => named(&["expect_test"]),
         _ => false,
     }
+}
+
+/// Whether a count (`(1)`, `(2..)`) can fail to hold: `(0..)` cannot.
+fn bounds(args: &str) -> bool {
+    let a: String = args.chars().filter(|c| !c.is_whitespace()).collect();
+    !matches!(a.as_str(), "(0..)" | "(..)")
+}
+
+/// The libraries whose checks have names too common to go by alone.
+pub(crate) const NAMED_LIBRARIES: &[&str] = &[
+    "assert2",
+    "assert_cmd",
+    "expect_test",
+    "httpmock",
+    "mockito",
+    "quickcheck",
+    "trycmd",
+    "wiremock",
+];
+
+/// Whether an attribute of a test checks what the test returns or that it
+/// panics: `#[quickcheck]`, `#[test_case(5 => -5)]`,
+/// `#[test_case(-1 => panics "negative")]`.
+pub(crate) fn attribute_checks(attr: &str, returns: bool) -> bool {
+    let case = attr
+        .contains("test_case")
+        .then(|| attr.rsplit_once("=>"))
+        .flatten();
+    (returns && (attr.contains("quickcheck") || case.is_some()))
+        || case.is_some_and(|(_, expected)| expected.trim_start().starts_with("panics"))
+}
+
+/// A macro that keeps what it is given as tokens or text: an assertion in it
+/// is not run there.
+fn only_quotes(last: &str) -> bool {
+    matches!(
+        last,
+        "quote" | "quote_spanned" | "parse_quote" | "stringify" | "concat" | "compile_error"
+    )
 }
 
 /// Whether the value of `node` goes nowhere: `verify_that!(…);`,
@@ -584,7 +632,8 @@ fn assertions_at(
         let last = macro_name.rsplit("::").next().unwrap_or(macro_name);
         // googletest's `verify_that!` returns the outcome: dropped, it
         // checks nothing.
-        let library_assert = crate::dataflow::helpers::rust_assertion_macro(last)
+        let library_assert = (crate::dataflow::helpers::rust_assertion_macro(last)
+            && !h.is_hollow_macro(last))
             || (last.starts_with("verify_") && !is_dropped(node, source));
         // `ensure!(got == 3)` returns the error the test then fails with.
         let ensures = last == "ensure"
@@ -593,10 +642,16 @@ fn assertions_at(
                 .filter(|c| !c.is_whitespace())
                 .collect::<String>()
                 .contains("ensure!(true");
-        // The branches of `tokio::select!` are tokens to the grammar.
-        if matches!(last, "select" | "join" | "try_join") {
+        // What a macro is given is tokens to the grammar: the branches of
+        // `tokio::select!`, the body of `proptest!(|(c in 0..9)| {…})` and of
+        // `insta::with_settings!({…}, {…})`.
+        if !is_assert && !library_assert && !only_quotes(last) && !h.is_hollow_macro(last) {
             count += super::decl::rust_token_assertions(node, source);
         }
+        let assert2 = matches!(last, "check" | "let_assert")
+            && h.rust_libs.contains("assert2")
+            && !h.is_hollow_macro(last);
+        let library_assert = library_assert || assert2;
         if ensures {
             count += 1;
         }
@@ -622,7 +677,8 @@ fn assertions_at(
 
     if node.kind() == "call_expression"
         && let Some(func) = node.child_by_field_name("function")
-        && (h.is_asserting_call(node_text(func, source).trim()) || is_library_check(node, source))
+        && (h.is_asserting_call(node_text(func, source).trim())
+            || is_library_check(node, source, &h.rust_libs))
     {
         count += 1;
     }
@@ -660,22 +716,6 @@ fn collect_preceding_attributes<'t>(node: Node<'t>, fam: &Links<'t>, source: &st
         cur = fam.prev_sibling(prev);
     }
     attrs
-}
-
-fn collect_preceding_comments<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> Vec<String> {
-    let mut comments = Vec::new();
-    let mut cur = fam.prev_sibling(node);
-    while let Some(prev) = cur {
-        match prev.kind() {
-            "line_comment" | "block_comment" => {
-                comments.push(node_text(prev, source).to_string());
-            }
-            "attribute_item" => {}
-            _ => break,
-        }
-        cur = fam.prev_sibling(prev);
-    }
-    comments
 }
 
 fn has_cfg_test_attribute<'t>(node: Node<'t>, fam: &Links<'t>, source: &str) -> bool {

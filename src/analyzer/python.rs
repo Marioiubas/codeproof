@@ -70,18 +70,15 @@ fn walk<'t>(
 
             if is_test_fn {
                 let mut req_ids = extract_requirement_ids(&fn_name);
-                let mut tagged_text: Vec<String> = collect_preceding_comments(node, fam, source);
-                if let Some(body) = node.child_by_field_name("body") {
-                    tagged_text.push(node_text(body, source).to_string());
-                    // One on the first line of the body stands before it.
-                    let mut before = fam.prev_sibling(body);
-                    while let Some(c) = before.filter(|c| c.kind() == "comment") {
-                        tagged_text.push(node_text(c, source).to_string());
-                        before = fam.prev_sibling(c);
-                    }
-                }
-                for text in &tagged_text {
-                    for id in extract_requirement_ids(text) {
+                // A docstring is prose about the test, as a comment is.
+                let docstring = node
+                    .child_by_field_name("body")
+                    .and_then(|b| b.named_child(0))
+                    .filter(|s| s.kind() == "expression_statement")
+                    .and_then(|s| s.named_child(0))
+                    .filter(|s| s.kind() == "string");
+                if let Some(doc) = docstring {
+                    for id in super::tags::ids_in_prose(node_text(doc, source), true) {
                         if !req_ids.contains(&id) {
                             req_ids.push(id);
                         }
@@ -421,36 +418,6 @@ fn python_assertions_at(
         _ => {}
     }
     (count, true)
-}
-
-/// Comment lines directly above a test function (above its decorators, if
-/// any), where `# @req(ID)` tags are conventionally written.
-fn collect_preceding_comments<'t>(
-    fn_node: Node<'t>,
-    fam: &crate::walk::Links<'t>,
-    source: &str,
-) -> Vec<String> {
-    let anchor = match fam.parent(fn_node) {
-        Some(p) if p.kind() == "decorated_definition" => p,
-        _ => fn_node,
-    };
-    let mut comments = Vec::new();
-    // Only a contiguous comment block ending on the line just above counts.
-    let mut next_row = anchor.start_position().row;
-    // The comment above the first statement of a class belongs to the class,
-    // not to its body, and comes after the class's `:`.
-    let mut cur = fam
-        .prev_sibling(anchor)
-        .or_else(|| fam.parent(anchor).and_then(|b| fam.prev_sibling(b)));
-    while let Some(prev) = cur {
-        if prev.kind() != "comment" || prev.end_position().row + 1 != next_row {
-            break;
-        }
-        comments.push(node_text(prev, source).to_string());
-        next_row = prev.start_position().row;
-        cur = fam.prev_sibling(prev);
-    }
-    comments
 }
 
 fn collect_python_decorators<'t>(

@@ -45,7 +45,8 @@ pub(crate) fn analyze_with(
     };
     let first = out.tests.len();
     let mut state = Focus {
-        lines: source.lines().collect(),
+        // The markers and rows of TypeScript are those of JavaScript.
+        tags: super::tags::Tags::new(crate::language::Language::JavaScript, root, source),
         ..Focus::default()
     };
     preorder_with(root, Scope::default(), |node, scope| {
@@ -84,7 +85,7 @@ struct Scope {
 /// Focus seen so far in the file, and whether each extracted test is in it.
 #[derive(Default)]
 struct Focus<'s> {
-    lines: Vec<&'s str>,
+    tags: super::tags::Tags<'s>,
     any: bool,
     per_test: Vec<bool>,
     /// The suites of the file, in document order.
@@ -228,7 +229,7 @@ fn suite_scope(
         start: node.start_position().row + 1,
         end: node.end_position().row + 1,
         names: vec![decl.name.clone()],
-        tags: super::scope::tags_above(&focus.lines, node.start_position().row),
+        tags: focus.tags.above(node.start_position().row),
     });
     match decl.kind {
         TestKind::Skipped => out.findings.push(make_finding(
@@ -278,36 +279,6 @@ fn extract_js_test<'t>(
     let skipped = scope.skipped || !decl.active();
     let mut req_ids = extract_requirement_ids(&test_name);
     let links = &ctx.links;
-    let mut prev_anchor = links.prev_sibling(node);
-    while let Some(prev) = prev_anchor {
-        if prev.kind() == "comment" {
-            for id in extract_requirement_ids(node_text(prev, source)) {
-                if !req_ids.contains(&id) {
-                    req_ids.push(id);
-                }
-            }
-            prev_anchor = links.prev_sibling(prev);
-        } else {
-            break;
-        }
-    }
-    if let Some(parent) = links.parent(node)
-        && parent.kind() == "expression_statement"
-    {
-        let mut prev_stmt = links.prev_sibling(parent);
-        while let Some(prev) = prev_stmt {
-            if prev.kind() == "comment" {
-                for id in extract_requirement_ids(node_text(prev, source)) {
-                    if !req_ids.contains(&id) {
-                        req_ids.push(id);
-                    }
-                }
-                prev_stmt = links.prev_sibling(prev);
-            } else {
-                break;
-            }
-        }
-    }
 
     match decl.kind {
         TestKind::Skipped => out.findings.push(make_finding(
@@ -350,9 +321,12 @@ fn extract_js_test<'t>(
         .body
         .map(|b| resolve_function_reference(b, links.root(), source));
     if let Some(callback) = body.as_ref() {
-        for id in extract_requirement_ids(node_text(*callback, source)) {
-            if !req_ids.contains(&id) {
-                req_ids.push(id);
+        // The comments of the test itself are read for every language alike.
+        if !(node.start_byte()..node.end_byte()).contains(&callback.start_byte()) {
+            for id in super::tags::ids_under(*callback, source) {
+                if !req_ids.contains(&id) {
+                    req_ids.push(id);
+                }
             }
         }
         let mut builders = BTreeSet::new();

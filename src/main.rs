@@ -880,6 +880,22 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 OutputFormat::Html => render_html(&report),
             };
             emit_output(rendered, output.as_deref())?;
+            // A requirement without a test may have lost its tag.
+            let untested: Vec<&str> = report
+                .requirements
+                .iter()
+                .filter(|r| r.matched_tests.is_empty())
+                .map(|r| r.id.as_str())
+                .collect();
+            if !untested.is_empty() {
+                let (files, analyses) = codeproof::analyzer::analyze_repo(&ws_root, &ws_config)?;
+                let tests: Vec<_> = analyses.into_iter().flat_map(|a| a.tests).collect();
+                let mut tags = codeproof::analyzer::unbound_tags(&files, &tests);
+                tags.retain(|t| untested.iter().any(|id| id.eq_ignore_ascii_case(&t.id)));
+                for note in codeproof::analyzer::unbound_tags_notes(&tags) {
+                    note!("note: {note}");
+                }
+            }
             Ok(verdict_exit_code(report.verdict))
         }
         Commands::Scan {
@@ -908,6 +924,12 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     &elsewhere,
                     base,
                 )?;
+                for path in &caused.unreadable {
+                    note!(
+                        "note: what the submodule {path} held before this change could not be read, so every finding is shown; fetch its history to compare"
+                    );
+                }
+                let caused = caused.findings;
                 let old = elsewhere.len() - caused.len();
                 if old > 0 {
                     note!(
@@ -923,6 +945,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 });
                 scan.findings = shown;
             }
+            let unbound = codeproof::analyzer::unbound_tags(&scan.files, &scan.tests);
             let rendered = match format {
                 ScanFormat::Terminal => format!(
                     "Scanned {} file(s), discovered {} test case(s) ({} suppressed).\n{}\n{}",
@@ -958,6 +981,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                         "test_cases_found": scan.tests.len(),
                         "suppressed_findings": scan.suppressed_findings,
                         "unanalyzed": scan.unanalyzed.iter().map(|(p, r)| serde_json::json!({"file": p, "reason": r})).collect::<Vec<_>>(),
+                        "unbound_tags": unbound,
                         "findings": scan.findings
                     }))?
                 ),
@@ -1002,6 +1026,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let root = codeproof::verifier::resolve_project_root(&path)?;
             if let Some(note) = codeproof::analyzer::excluded_sources_note(&root, &scan.config)? {
                 note!("note: {}", term::sanitize(&note));
+            }
+            for note in codeproof::analyzer::unbound_tags_notes(&unbound) {
+                note!("note: {note}");
             }
             let blocking = scan.findings.iter().filter(|f| fail_on.blocks(f.severity));
             if let Some(note) =

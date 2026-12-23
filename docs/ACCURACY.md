@@ -12,7 +12,7 @@ How to read these numbers:
 - Rules changed in the same release as the cases that exposed their errors were measured on those cases, so those rows are optimistic.
 - A drop in precision after adding honest cases is not a regression. Every false positive and false negative is listed at the end.
 
-Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 695, FP 131, TN 880, FN 352.
+Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 695, FP 130, TN 880, FN 352.
 
 ## Per rule
 
@@ -20,7 +20,7 @@ Suite: 2017 cases (1047 positive, 970 without the expected defect). Overall: TP 
 | --- | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | --- | ---: |
 | `CP001` | Placeholder Implementation | 88 | 57 | 64.8% [54%, 74%] | 65 | 53 | 81.5% [70%, 89%] | 12 | 82.6% [72%, 90%] | 65 / 74 |
 | `CP002` | Skipped Test | 90 | 84 | 93.3% [86%, 97%] | 63 | 58 | 92.1% [83%, 97%] | 5 | 94.4% [88%, 98%] | 73 / 62 |
-| `CP003` | Assertionless Test | 100 | 99 | 99.0% [95%, 100%] | 74 | 70 | 94.6% [87%, 98%] | 23 | 81.2% [73%, 87%] | 68 / 81 |
+| `CP003` | Assertionless Test | 100 | 99 | 99.0% [95%, 100%] | 74 | 70 | 94.6% [87%, 98%] | 22 | 81.8% [74%, 88%] | 68 / 81 |
 | `CP004` | Tautological Assertion | 117 | 106 | 90.6% [84%, 95%] | 69 | 65 | 94.2% [86%, 98%] | 4 | 96.4% [91%, 99%] | 68 / 85 |
 | `CP005` | Swallowed Error | 80 | 40 | 50.0% [39%, 61%] | 79 | 60 | 75.9% [65%, 84%] | 19 | 67.8% [55%, 78%] | 75 / 76 |
 | `CP006` | Mocked Production Logic | 75 | 30 | 40.0% [30%, 51%] | 65 | 51 | 78.5% [67%, 87%] | 14 | 68.2% [53%, 80%] | 48 / 91 |
@@ -184,7 +184,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | Kotlin | 217 | 69 | 11 | 99 | 43 | 86.2% | 61.6% |
 | Python | 237 | 78 | 12 | 105 | 44 | 86.7% | 63.9% |
 | Ruby | 201 | 65 | 9 | 89 | 40 | 87.8% | 61.9% |
-| Rust | 227 | 87 | 19 | 97 | 29 | 82.1% | 75.0% |
+| Rust | 227 | 87 | 18 | 97 | 29 | 82.9% | 75.0% |
 | TypeScript | 303 | 121 | 13 | 134 | 37 | 90.3% | 76.6% |
 
 ## Every error
@@ -294,7 +294,7 @@ Only the languages the rule registry says a rule applies to are required to reac
 | `cp004-python-p01` | wrong rule | CP004 |  | CP004, CP012 |
 | `cp004-ruby-p09` | wrong rule | CP004 |  | CP004, CP009 |
 | `cp004-rust-n01` | false positive | none | CP004 | CP012 |
-| `cp004-rust-n09` | false positive | none | CP004 | CP004, CP003, CP009 |
+| `cp004-rust-n09` | false positive | none | CP004 | CP004, CP009 |
 | `cp004-rust-p10` | false negative | CP004 |  | nothing |
 | `cp004-typescript-p01` | wrong rule | CP004 |  | CP004, CP008 |
 | `cp004-typescript-p06` | false negative | CP004 |  | nothing |

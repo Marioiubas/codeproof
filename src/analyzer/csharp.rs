@@ -56,7 +56,6 @@ pub(crate) fn analyze_with<'t>(
                 _ => (kind, via),
             })
         {
-            let mut extra = common::preceding_comments(n, links, source);
             let attrs = attributes(n, source);
             // MSTest `[ExpectedException(typeof(E))]` fails unless E is thrown.
             let expects_throw = attrs.iter().any(|a| {
@@ -72,14 +71,13 @@ pub(crate) fn analyze_with<'t>(
                 .is_some_and(|r| !matches!(node_text(r, source).trim(), "void" | "Task"));
             let expects_result =
                 returns && attrs.iter().any(|a| named_argument(a, &["ExpectedResult"]));
-            extra.extend(attrs);
             let t = FoundTest {
                 name,
                 node: n,
                 body: method_body(n),
                 kind,
                 via,
-                extra_text: extra,
+                extra_text: attrs,
                 hook_asserts: expects_throw || expects_result,
             };
             if let (Some(body), TestKind::Normal | TestKind::Parameterised | TestKind::Focused) =
@@ -575,10 +573,21 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     let memo = ChainMemo::default();
-    for n in common::descendants(root) {
-        if n.kind() != "method_declaration" || test_attribute(n, source).is_some() {
-            continue;
-        }
+    let methods: Vec<Node<'_>> = common::descendants(root)
+        .into_iter()
+        .filter(|n| n.kind() == "method_declaration" && test_attribute(*n, source).is_none())
+        .collect();
+    let settings = FileHelpers {
+        records_failures: h.records_failures,
+        ..FileHelpers::default()
+    };
+    let reach = super::inert::Reach::new(
+        methods.iter().filter_map(|n| method_body(*n)).collect(),
+        source,
+        Family::CSharp,
+        &settings,
+    );
+    for n in methods {
         let name = method_name(n, source);
         let returns = n
             .child_by_field_name("returns")
@@ -594,24 +603,22 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let mut callees = std::collections::BTreeSet::new();
         let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(body) {
-            if matches!(assertion_in(c, source, &memo), Assertion::Yes) {
-                asserts = true;
+            let throws = matches!(c.kind(), "throw_statement" | "throw_expression")
+                && crate::dataflow::helpers::throws_assertion_error(node_text(c, source));
+            if c.kind() != "invocation_expression" && !throws || !reach.counts(c) {
+                continue;
             }
+            // Only tautological assertions (`Assert.Equal(v, v)`) assert
+            // nothing.
+            asserts |= throws
+                || (matches!(assertion_in(c, source, &memo), Assertion::Yes)
+                    && crate::dataflow::helpers::checks_something(c, source, Family::CSharp));
             if let Some(w) = written_callee(c, source) {
                 callees.insert(w.rsplit('.').next().unwrap_or(&w).to_string());
                 sites.insert(w);
             }
         }
-        // Only tautological assertions (`Assert.Equal(v, v)`) assert nothing.
-        if asserts
-            && crate::dataflow::helpers::asserts_beyond_tautology(
-                body,
-                source,
-                crate::dataflow::assertion::Family::CSharp,
-                &|c| matches!(assertion_in(c, source, &memo), Assertion::Yes),
-                &|_| true,
-            )
-        {
+        if asserts {
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, sites);
