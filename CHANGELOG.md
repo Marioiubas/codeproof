@@ -38,7 +38,9 @@ These are stricter than rc.5 and can change a verdict:
 - Medium and low: assertion APIs of chai, Testing Library, Cypress, Selenide, Kluent, testify's function types, wiremock, mockito, goldie and others are known, and Python names are resolved by import; valid tests with a `thrown` flag, named Go subtests and tables filled in another file are no longer refused; Dafny's JSON diagnostics, `--max-age-days`, `--slice-by`, large numbers, repeated trials and `monitor` with repeated ids are read correctly.
 - Two coverage runs in one directory no longer mix, and a killed one loses no report. HTTP contracts end with the answer, not with the time limit. Credentials in test names are redacted.
 
-Test suite growth: 731 to 1138 tests (+55.7%) in 79 binaries, almost all of it regression tests for the five audits and the reviews of their fixes.
+- **Small files that took minutes or gigabytes.** Every test lists what is around it, so 12,000 Rust modules inside one another (900 KB) took 8.5 GB, and thousands of `@req` tags above one class or suite took a minute and 1 GB (both new in rc.5). Ruby examples at every level of a deep `describe` were slow before that, a documented limit. A test now lists at most the 100 innermost suites around it, below a `…`, takes over at most 200 requirements from them (`scan` names the others as tags without a test), and a Ruby example in more than 200 groups is not judged by data flow.
+
+Test suite growth: 731 to 1143 tests (+56.4%) in 79 binaries, almost all of it regression tests for the five audits and the reviews of their fixes.
 
 ## [1.0.0-rc.5] - 2026-12-22
 

@@ -198,6 +198,99 @@ fn rust_nested_modules_with_tests_at_every_level_are_linear() {
     });
 }
 
+/// Every test has a list of its own of what is around it. Written out in
+/// full, 6,000 modules in one another gave 18 million names, and 900 KB of
+/// source took 8.5 GB: the list ends at a bound, and says so.
+// @req(CP-66)
+#[test]
+fn a_test_lists_a_bounded_number_of_the_modules_around_it() {
+    let around = |n: usize| {
+        let open: String = (0..n).map(|i| format!("mod m{i} {{ ")).collect();
+        let text = format!(
+            "#[cfg(test)] mod all {{ {open} #[test] fn t() {{ assert_eq!(f(), 1); }} {} }}",
+            "}".repeat(n)
+        );
+        let a = scan_one("src/lib.rs", &text);
+        assert_eq!(a[0].tests.len(), 1);
+        a[0].tests[0].scope.clone()
+    };
+    // Any nesting a person writes is kept whole.
+    let few = around(60);
+    assert_eq!(few.len(), 61);
+    assert_eq!((few[0].as_str(), few[60].as_str()), ("all", "m59"));
+    // The innermost are kept, below a mark for the others.
+    let many = around(1_000);
+    assert_eq!(many.len(), 101);
+    assert_eq!(
+        (many[0].as_str(), many[1].as_str(), many[100].as_str()),
+        ("\u{2026}", "m900", "m999")
+    );
+}
+
+/// `n` comments that name a requirement each.
+fn tag_lines(n: usize, comment: &str) -> String {
+    (0..n)
+        .map(|i| format!("{comment} @req(AB-{i})\n"))
+        .collect()
+}
+
+/// A test takes over what is named above the class around it, which made
+/// `n` requirements times `n` tests (45 s and 1.1 GB for 300 KB).
+// @req(CP-66)
+#[test]
+fn many_requirements_above_a_class_of_many_tests_are_linear() {
+    scan_scales("python tagged class", "tests/test_a.py", 1_500, |n| {
+        let tests: String = (0..n)
+            .map(|i| format!("    def test_{i}(self):\n        assert f({i}) == 1\n"))
+            .collect();
+        format!("{}class TestA:\n{tests}", tag_lines(n, "#"))
+    });
+}
+
+// @req(CP-66)
+#[test]
+fn many_requirements_inside_one_test_are_linear() {
+    scan_scales("rust tags in a test", "src/lib.rs", 4_000, |n| {
+        format!(
+            "pub fn f() -> i32 {{ 1 }}\n#[test]\nfn t() {{\n{} assert_eq!(f(), 1); }}\n",
+            tag_lines(n, "//")
+        )
+    });
+}
+
+/// What a class names beyond the bound is not lost in silence: it is
+/// reported as a requirement without a test. A test's own are all kept.
+// @req(CP-66)
+#[test]
+fn requirements_past_the_bound_are_reported_as_without_a_test() {
+    let class = |n: usize| {
+        format!(
+            "{}class TestA:\n    def test_a(self):\n        assert f() == 1\n",
+            tag_lines(n, "#")
+        )
+    };
+    let unbound = |text: &str| {
+        let file = ScannedFile {
+            abs_path: "tests/test_a.py".into(),
+            rel_path: "tests/test_a.py".to_string(),
+            language: Language::Python,
+            source: text.to_string(),
+        };
+        let tests = analyze_source(&file.rel_path, file.language, text)
+            .unwrap()
+            .tests;
+        let left = codeproof::analyzer::unbound_tags(&[file], &tests);
+        (tests[0].requirement_ids.len(), left.len())
+    };
+    assert_eq!(unbound(&class(200)), (200, 0));
+    assert_eq!(unbound(&class(230)), (200, 30));
+    let own = format!(
+        "{}def test_a():\n    assert f() == 1\n",
+        tag_lines(230, "#")
+    );
+    assert_eq!(unbound(&own), (230, 0));
+}
+
 // @req(CP-66)
 #[test]
 fn rust_deep_blocks_generate_mutants_in_linear_time() {
@@ -216,6 +309,29 @@ fn rust_deep_blocks_generate_mutants_in_linear_time() {
         let m = codeproof::mutation::operators::generate_mutants(&[file], None, 1, None);
         assert!(m.eligible_candidates > 0);
     });
+}
+
+/// The groups around an example are read for each group inside them: an
+/// example more than 200 deep is not judged by data flow.
+#[cfg(feature = "lang-ruby")]
+// @req(CP-66)
+#[test]
+fn ruby_examples_at_every_level_are_linear() {
+    scan_scales(
+        "ruby examples at every level",
+        "spec/a_spec.rb",
+        1_000,
+        |n| {
+            let open: String = (0..n)
+            .map(|i| {
+                format!(
+                    "describe 'd{i}' do\nlet(:a{i}) {{ Foo.new({i}) }}\nit 't' do\n expect(a{i}.v).to eq(1)\nend\n"
+                )
+            })
+            .collect();
+            format!("{open}{}", "end\n".repeat(n))
+        },
+    );
 }
 
 #[cfg(feature = "lang-ruby")]

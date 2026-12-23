@@ -619,7 +619,14 @@ impl<'a> Rb<'a> {
         let mut bodies: Vec<Node<'t>> = links
             .ancestors(test)
             .filter(|p| matches!(p.kind(), "body_statement" | "block_body"))
+            .take(MAX_EVAL_DEPTH + 1)
             .collect();
+        // Every group is read for the examples of each one inside it, which
+        // takes time by the square of the nesting: not judged past a bound.
+        if bodies.len() > MAX_EVAL_DEPTH {
+            st.budget.abstain();
+            return;
+        }
         bodies.reverse();
         // The seed depends only on the groups around the example: computed
         // once per group, not once per example.

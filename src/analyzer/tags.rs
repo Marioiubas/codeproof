@@ -284,15 +284,6 @@ impl<'s> Tags<'s> {
         if self.tags.is_empty() {
             return out;
         }
-        let mut add = |tags: &[Tag]| {
-            for t in tags.iter().filter(|t| t.void.is_none()) {
-                for id in &t.ids {
-                    if !out.contains(id) {
-                        out.push(id.clone());
-                    }
-                }
-            }
-        };
         // Read upwards: what stands nearest is about this declaration.
         let mut block = Vec::new();
         let mut at = row;
@@ -324,10 +315,14 @@ impl<'s> Tags<'s> {
                 Row::Code => break,
             }
         }
-        for r in block.iter().rev() {
-            add(self.on(*r));
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for t in block.iter().rev().chain([&row]).flat_map(|r| self.on(*r)) {
+            for id in t.ids.iter().filter(|_| t.void.is_none()) {
+                if seen.insert(id) {
+                    out.push(id.clone());
+                }
+            }
         }
-        add(self.on(row));
         out
     }
 
@@ -389,6 +384,7 @@ impl<'s> Tags<'s> {
             let ids = self.above(t.line.saturating_sub(1));
             super::scope::tag(t, ids);
         }
+        let mut inside: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         let mut open: Vec<usize> = Vec::new();
         let mut next = 0;
         for tag in &self.tags {
@@ -401,9 +397,13 @@ impl<'s> Tags<'s> {
             for &i in &open {
                 let (start, end) = (tests[i].line - 1, tests[i].end_line - 1);
                 if self.binds_inside(tag, start, end) {
-                    super::scope::tag(&mut tests[i], tag.ids.iter().cloned());
+                    let ids = inside.entry(i).or_default();
+                    ids.extend(tag.ids.iter().cloned());
                 }
             }
+        }
+        for (i, ids) in inside {
+            super::scope::tag(&mut tests[i], ids);
         }
     }
 

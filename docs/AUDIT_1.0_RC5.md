@@ -197,6 +197,15 @@ too, on Windows: git did not see that a key in the repository had been replaced
 by a copy of the same size and time, and the gate used it. With `--diff` the
 gate now compares the content of such files itself. Both are fixed.
 
+The fourth CI round found another, which neither the audit nor the reviews
+had: since rc.5 each test lists what is around it in full, so a 900 KB file of
+nested Rust modules took 17 seconds and 8.5 GB. The test for such shapes had
+passed until the test build was optimised, because slower code hid the growth.
+A look at the same shapes in the other languages found two more: many
+requirements above one class or suite (also since rc.5), and Ruby examples at
+every level of a deep `describe` (a documented limit until now). All three
+are bounded, with tests.
+
 **Static analysis** (25: 5 high, 16 medium, 4 low; one was found by both
 reviewers)
 
