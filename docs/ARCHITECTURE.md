@@ -48,6 +48,12 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    to the test its comment block touches. A blank line ends the block, and so
    does a test that is commented out. A tag that binds to no test is named by
    `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
+   Whether a failed assertion reaches the test is decided in
+   `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
+   `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the
+   chains nothing waits for. Whether the runner runs a test at all is decided
+   in `analyzer::collected` (JUnit 5, pytest). The names a file imports for
+   assertions are resolved in `dataflow::py_names` and `dataflow::js_names`.
    `analyzer` also contains per-file panics so one bad file cannot abort a run.
 3. **Data-flow** (`dataflow`, one module per language): tracks where each
    asserted value comes from inside a test (production call, local constant,

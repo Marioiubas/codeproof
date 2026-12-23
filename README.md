@@ -179,10 +179,10 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 <!-- BEGIN GENERATED: rules (codeproof rules --sync-docs .) -->
 | Rule | Slug | Severity | Category | What It Detects |
 |---|---|---|---|---|
-| `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError`, stub throws, empty bodies |
-| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body |
+| `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError` (also after a log line), stub throws, the method stub an IDE generates, empty bodies |
+| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body; and a test its runner never runs: a JUnit 5 `@Test` that is private, static or returns a value, or whose class is not entered (an inner class without `@Nested`, a class declared in a function), and a Python test pytest does not collect (a class with an `__init__`, or not named `Test…`) |
 | `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …) |
-| `CP004` | `tautological_assertion` | High | AST | Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals("msg", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal |
+| `CP004` | `tautological_assertion` | High | AST | Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals("msg", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal; and a value given where the message goes, so that only the first operand is checked (`self.assertTrue(price(), 100)`, `assert price(), 100`) |
 | `CP005` | `swallowed_error` | Medium | AST | Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}` |
 | `CP006` | `mocked_production` | High | AST | Production symbols prefixed with `mock`/`fake`/`stub` outside test paths |
 | `CP007` | `hardcoded_secret` | Critical | Secret | Embedded private keys, cloud keys, and token literals in production files |
@@ -195,7 +195,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | `CP014` | `stale_requirement_evidence` | High | Diff / Coverage | Mapped production file changed under `--diff` without passing tests or covered lines |
 | `CP015` | `weak_oracle` | Medium | AST | Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`) |
 | `CP016` | `focused_test` | High | AST | `.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped |
-| `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked |
+| `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked; and any assertion in a promise nobody waits for, in a test that has others that count |
 | `CP100` | `unanalysed_file` | Error | Analysis | File that could not be read, or whose syntax tree is too deep to walk safely, so its findings are unknown |
 | `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
 <!-- END GENERATED: rules -->
