@@ -10,6 +10,7 @@ pub mod agent;
 pub mod dataset;
 pub mod judge;
 pub mod model;
+mod numbers;
 pub mod otel;
 mod otel_read;
 pub mod serving;

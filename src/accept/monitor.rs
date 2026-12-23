@@ -35,6 +35,7 @@ use crate::accept::evidence::{
 };
 use crate::accept::stats::{sequential_confidence, wilson_interval, z_for_confidence};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy)]
 pub struct MonitorOptions {
@@ -116,6 +117,40 @@ pub struct MonitorOutcome {
     pub incident: Option<Incident>,
 }
 
+/// Each check of the baseline with the one of `current` it is compared
+/// with. An id may be there more than once (the same file checked twice, two
+/// reports merged): comparing all of them with the first would hide what
+/// became of the others (1.0.0-rc.5 audit). They are told apart by their
+/// title, then by their order, and one more than in the baseline is compared
+/// with the first.
+fn pairs<'a>(
+    baseline: &'a AcceptanceReport,
+    current: &'a AcceptanceReport,
+) -> Vec<(&'a Check, Option<&'a Check>)> {
+    let mut now: BTreeMap<&str, Vec<&Check>> = BTreeMap::new();
+    for c in &current.checks {
+        now.entry(&c.id).or_default().push(c);
+    }
+    let mut pairs: Vec<(&Check, Option<&Check>)> =
+        baseline.checks.iter().map(|b| (b, None)).collect();
+    for same_title in [true, false] {
+        for (b, c) in pairs.iter_mut().filter(|(_, c)| c.is_none()) {
+            if let Some(left) = now.get_mut(b.id.as_str())
+                && let Some(i) = left.iter().position(|c| !same_title || c.title == b.title)
+            {
+                *c = Some(left.remove(i));
+            }
+        }
+    }
+    let mut more = Vec::new();
+    for (b, _) in &pairs {
+        let left = now.remove(b.id.as_str()).unwrap_or_default();
+        more.extend(left.into_iter().map(|c| (*b, Some(c))));
+    }
+    pairs.extend(more);
+    pairs
+}
+
 pub fn monitor(
     baseline: &AcceptanceReport,
     current: &AcceptanceReport,
@@ -128,12 +163,12 @@ pub fn monitor(
         None => opts.confidence,
     };
     let mut checks = Vec::new();
-    for b in &baseline.checks {
+    for (b, c) in pairs(baseline, current) {
         if b.verdict == CheckVerdict::Info && b.estimate.is_none() {
             continue;
         }
         let id = format!("monitor.drift.{}", b.id);
-        let Some(c) = current.checks.iter().find(|c| c.id == b.id) else {
+        let Some(c) = c else {
             checks.push(
                 Check::new(id, format!("Drift of `{}`", b.id), b.kind)
                     .verdict(CheckVerdict::Inconclusive)

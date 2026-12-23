@@ -356,7 +356,8 @@ fn all_calls(group: &[Span], said: &[Read]) -> Calls {
     // Which span carries out what was asked for: by id, then by what is
     // called with what.
     let mut taken = vec![false; spans.len()];
-    let fits: [&dyn Fn(&Call, &Call) -> bool; 3] = [
+    type Fits<'a> = &'a dyn Fn(&Call, &Call) -> bool;
+    let fits: [Fits; 3] = [
         &|c, d| same_id(c, d) && c.within(d),
         &|c, d| c.name == d.name && c.unread.is_none() && d.unread.is_none() && c.args_alike(d),
         &|c, d| c.within(d),

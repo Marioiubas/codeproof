@@ -104,6 +104,106 @@ fn not_judged_again(o: &Decision, f: &Decision) -> BTreeSet<String> {
     unseen
 }
 
+/// Why it cannot be seen that every report was made again, when several of
+/// the original's say the same of the same subject: a second run for
+/// staging then counts as the one for production (1.0.0-rc.5 audit). Only
+/// the names of their files tell such reports apart, so each of the
+/// original's needs a fresh one that is named after it.
+fn same_name_not_shown(o: &Decision, f: &Decision) -> Option<String> {
+    let twice = |ids: &[String]| ids.iter().collect::<BTreeSet<_>>().len() < ids.len();
+    let mut unmet = o
+        .rules
+        .iter()
+        .filter(|r| r.outcome != RuleOutcome::Satisfied);
+    if !unmet.any(|r| twice(&r.matched_checks)) {
+        return None;
+    }
+    let about = |s: &Subject| (s.kind.label(), s.name.clone());
+    let mut seen = BTreeSet::new();
+    let shared: BTreeSet<_> = o
+        .subjects
+        .iter()
+        .map(about)
+        .filter(|s| !seen.insert(s.clone()))
+        .collect();
+    for subject in shared {
+        // The words of each file's path. An older decision lists no reports.
+        let files = |d: &Decision| -> Vec<Vec<String>> {
+            let of_subject = d.subjects.iter().zip(&d.evidence);
+            of_subject
+                .filter(|(s, _)| about(s) == subject)
+                .map(|(_, e)| words(&e.path))
+                .collect()
+        };
+        let (before, after) = (files(o), files(f));
+        if before.is_empty() || !each_named_again(&before, &after) {
+            return Some(format!(
+                "several reports of the original decision are about {:?} and hold the same checks, and the names of the fresh reports do not show that each was made again: give each its own subject name, or keep the names of the files",
+                subject.1
+            ));
+        }
+    }
+    None
+}
+
+fn words(path: &str) -> Vec<String> {
+    path.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether each of `before` can be given one of `after`, no two the same,
+/// that has a word which sets it apart from the others of `before`. The word
+/// may have a number added: `windows2.json` for `windows.json`.
+fn each_named_again(before: &[Vec<String>], after: &[Vec<String>]) -> bool {
+    let numbered = |new: &str, old: &str| {
+        let rest = new.strip_prefix(old);
+        rest.is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let fits = |i: usize, file: &[String]| {
+        let others = || before.iter().enumerate().filter(|(j, _)| *j != i);
+        let own = |w: &&String| !others().any(|(_, o)| o.contains(w));
+        let mut mine: Vec<&String> = before[i].iter().filter(own).collect();
+        if mine.is_empty() {
+            mine = before[i].iter().collect();
+        }
+        file.iter().any(|w| mine.iter().any(|m| numbered(w, m)))
+    };
+    // Augmenting paths: `taken[k]` is the original that file `k` stands for.
+    let mut taken: Vec<Option<usize>> = vec![None; after.len()];
+    (0..before.len()).all(|start| {
+        let mut tried = vec![false; after.len()];
+        let mut from = vec![None; after.len()];
+        let mut queue = vec![start];
+        while let Some(i) = queue.pop() {
+            for k in 0..after.len() {
+                if tried[k] || !fits(i, &after[k]) {
+                    continue;
+                }
+                tried[k] = true;
+                from[k] = Some(i);
+                if let Some(owner) = taken[k] {
+                    queue.push(owner);
+                    continue;
+                }
+                // Hand each file on this way to the original before it.
+                let mut free = k;
+                while let Some(i) = from[free] {
+                    let had = taken.iter().position(|t| *t == Some(i));
+                    taken[free] = Some(i);
+                    match had {
+                        Some(f) => free = f,
+                        None => break,
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    })
+}
+
 fn check(id: &str, title: &str) -> Check {
     Check::new(format!("remediation.{id}"), title, EvidenceKind::Static)
 }
@@ -380,6 +480,12 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if let Some(why) = same_name_not_shown(o, f) {
+        if c.verdict == CheckVerdict::Pass {
+            c = c.verdict(CheckVerdict::Inconclusive);
+        }
+        c = c.reason(why);
     }
     checks.push(c);
 

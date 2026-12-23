@@ -365,8 +365,10 @@ fn tool_arguments(sp: &Span, tool: &str, silent_adk: bool) -> (Value, Option<Str
             return unwrap(v, tool, false);
         }
         if let Some(v) = e.attrs.get("gen_ai.input.messages") {
-            let mut r = Read::default();
-            r.others = true;
+            let mut r = Read {
+                others: true,
+                ..Read::default()
+            };
             r.walk(&parsed(v), "", false);
             if let Some(c) = r.calls.into_iter().find(|c| c.name == tool) {
                 return (c.args, c.unread);
