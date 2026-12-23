@@ -327,7 +327,7 @@ fn py_try_expects_raise(stmt: Node<'_>, source: &str, names: &super::py_names::N
         let t = node_text(last, source).trim();
         let callee = t.split('(').next().unwrap_or("");
         matches!(
-            &*super::py_names::canonical(names, callee),
+            &*super::py_names::canonical(names, callee, last.start_byte()),
             "pytest.fail" | "self.fail"
         )
     });

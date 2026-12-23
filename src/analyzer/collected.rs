@@ -28,6 +28,36 @@ pub struct Collection {
     /// The project names its test classes or functions its own way
     /// (`python_classes`).
     pub renamed: bool,
+    /// Java, Kotlin: the classes that a file of the package extends.
+    #[serde(default)]
+    pub extended: BTreeSet<String>,
+    /// Python: the classes pytest does not collect, nor what extends them,
+    /// each with why.
+    #[serde(default)]
+    pub refused: BTreeMap<String, String>,
+}
+
+/// The classes a Java or Kotlin file extends, by their last name: `Base` of
+/// `class A extends Outer.Base<Order>`.
+pub(crate) fn extended_classes(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    preorder(root, |n, _| {
+        if matches!(n.kind(), "superclass" | "delegation_specifier") {
+            let text = node_text(n, source).trim();
+            let text = text.strip_prefix("extends").unwrap_or(text);
+            let name = text.split(['<', '(', '{']).next().unwrap_or(text).trim();
+            let name = name.rsplit('.').next().unwrap_or(name).trim();
+            // `extends @NonNull Base`
+            out.insert(
+                name.rsplit(char::is_whitespace)
+                    .next()
+                    .unwrap_or(name)
+                    .to_string(),
+            );
+        }
+        Visit::Descend
+    });
+    out
 }
 
 /// Marks the tests of a file that never run.
@@ -44,7 +74,7 @@ pub(super) fn mark(
     }
     // Why each test does not run, by its line.
     let why = match language {
-        Language::Java | Language::Kotlin => jupiter(language, root, source, file),
+        Language::Java | Language::Kotlin => jupiter(language, root, source, file, collection),
         Language::Python => pytest(root, source, collection),
         _ => return,
     };
@@ -142,6 +172,7 @@ fn jupiter(
     root: Node<'_>,
     source: &str,
     file: &str,
+    collection: &Collection,
 ) -> BTreeMap<usize, String> {
     let mut why = BTreeMap::new();
     let imports = imports(source);
@@ -163,6 +194,7 @@ fn jupiter(
         return why;
     }
     let kotlin = language == Language::Kotlin;
+    let extended = extended_classes(root, source);
     // Why the class around a node is not run, and whether the node is a
     // member of it.
     preorder_with(root, (None::<String>, false), |n, (class, member)| {
@@ -183,6 +215,15 @@ fn jupiter(
                 let name = n
                     .child_by_field_name("name")
                     .map_or("", |x| node_text(x, source).trim());
+                // The tests of a base class run in the classes that extend
+                // it.
+                if !nested
+                    && (words.contains(&"abstract")
+                        || extended.contains(name)
+                        || collection.extended.contains(name))
+                {
+                    return Some((None, false));
+                }
                 let own = if nested && words.contains(&"private") {
                     Some(format!("JUnit 5 does not run the private class `{name}`"))
                 } else if inner && !nested && annotations.iter().all(|a| is_neutral(a)) {
@@ -419,19 +460,22 @@ pub(crate) fn bare_classes(classes: &[crate::dataflow::helpers::PyClass]) -> BTr
     for c in classes {
         by_name.entry(&c.name).or_default().push(c);
     }
+    let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in classes {
+        for b in &c.bases {
+            extends.entry(b).or_default().push(&c.name);
+        }
+    }
     let mut known: BTreeSet<&str> = ["object", "ABC"].into();
-    loop {
-        let before = known.len();
-        for (name, defs) in &by_name {
-            if defs
+    let mut asked: Vec<&str> = by_name.keys().copied().collect();
+    while let Some(name) = asked.pop() {
+        if !known.contains(name)
+            && by_name[name]
                 .iter()
                 .all(|c| !c.opaque && c.bases.iter().all(|b| known.contains(b.as_str())))
-            {
-                known.insert(name);
-            }
-        }
-        if known.len() == before {
-            break;
+        {
+            known.insert(name);
+            asked.extend(extends.get(name).into_iter().flatten());
         }
     }
     let extended: BTreeSet<&str> = classes
@@ -444,6 +488,83 @@ pub(crate) fn bare_classes(classes: &[crate::dataflow::helpers::PyClass]) -> BTr
         .filter(|n| known.contains(*n) && !extended.contains(*n))
         .map(|n| (*n).to_string())
         .collect()
+}
+
+/// The classes that keep what extends them from being collected: one with a
+/// constructor, one with `__test__ = False`, and what inherits either.
+pub(crate) fn refused_classes(
+    classes: &[crate::dataflow::helpers::PyClass],
+) -> BTreeMap<String, String> {
+    let mut by_name: BTreeMap<&str, Vec<&crate::dataflow::helpers::PyClass>> = BTreeMap::new();
+    for c in classes {
+        by_name.entry(&c.name).or_default().push(c);
+    }
+    // What extends a class is asked about again once the class is refused.
+    let mut extends: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in classes {
+        for b in &c.bases {
+            extends.entry(b).or_default().push(&c.name);
+        }
+    }
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut asked: Vec<&str> = by_name.keys().copied().collect();
+    while let Some(name) = asked.pop() {
+        if out.contains_key(name) {
+            continue;
+        }
+        // Which of several classes of the name is meant is not looked into:
+        // they must agree.
+        let whys: Vec<Option<String>> = by_name[name].iter().map(|c| refusal(c, &out)).collect();
+        if whys.iter().all(Option::is_some)
+            && let Some(Some(why)) = whys.into_iter().next()
+        {
+            out.insert(name.to_string(), why);
+            asked.extend(extends.get(name).into_iter().flatten());
+        }
+    }
+    out
+}
+
+/// Why pytest does not collect a class whatever its name, if so.
+fn refusal(
+    class: &crate::dataflow::helpers::PyClass,
+    refused: &BTreeMap<String, String>,
+) -> Option<String> {
+    let name = &class.name;
+    if class.collected == Some(false) {
+        return Some(format!("`__test__ = False` in the class `{name}`"));
+    }
+    if let Some(m) = class
+        .methods
+        .iter()
+        .find(|m| matches!(m.as_str(), "__init__" | "__new__"))
+    {
+        return Some(format!(
+            "pytest does not collect the class `{name}`, which has `{m}`"
+        ));
+    }
+    let inherited = class
+        .bases
+        .iter()
+        .find_map(|b| Some((b, refused.get(b)?)))?;
+    let (base, why) = inherited;
+    // `__test__ = True` answers for the one, not for the other.
+    if class.collected == Some(true) && why.contains("__test__") {
+        return None;
+    }
+    // Where it is said is told once.
+    Some(if why.contains("inherits") {
+        why.replacen(&format!("`{base}`"), &format!("`{name}`"), 1)
+    } else if why.contains("__test__") {
+        format!("the class `{name}` inherits `__test__ = False` from `{base}`")
+    } else {
+        let m = if why.contains("`__new__`") {
+            "__new__"
+        } else {
+            "__init__"
+        };
+        format!("pytest does not collect the class `{name}`, which inherits `{m}` from `{base}`")
+    })
 }
 
 /// Whether a pytest configuration file names test classes or functions.
@@ -481,6 +602,11 @@ fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usi
         })
     };
     let module = opts_out(root).then(|| "`__test__ = False` in its module".to_string());
+    let classes = if collection.bare.is_empty() {
+        Vec::new()
+    } else {
+        crate::dataflow::helpers::python_classes(root, source)
+    };
     // Names used other than to define a class: it may be run by hand.
     let mut mentions: BTreeMap<&str, usize> = BTreeMap::new();
     if !collection.bare.is_empty() {
@@ -504,15 +630,12 @@ fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usi
                 let module = reason.clone().filter(|r| r.contains("module"));
                 return Some(module);
             }
-            let body = n.child_by_field_name("body");
-            let constructor = body.into_iter().flat_map(named).find_map(|d| {
-                let d = d.child_by_field_name("definition").unwrap_or(d);
-                let m = node_text(d.child_by_field_name("name")?, source);
-                (d.kind() == "function_definition" && matches!(m, "__init__" | "__new__"))
-                    .then_some(m)
-            });
-            let own = if body.is_some_and(opts_out) {
-                Some(format!("`__test__ = False` in the class `{name}`"))
+            let refusal = classes
+                .iter()
+                .find(|c| c.name == name)
+                .and_then(|c| refusal(c, &collection.refused));
+            let own = if refusal.as_ref().is_some_and(|r| r.contains("__test__")) {
+                refusal
             } else if collection.renamed {
                 None
             } else if !name.starts_with("Test") {
@@ -520,8 +643,7 @@ fn pytest(root: Node<'_>, source: &str, collection: &Collection) -> BTreeMap<usi
                     "pytest collects classes named `Test…`, not `{name}`"
                 ))
             } else {
-                constructor
-                    .map(|m| format!("pytest does not collect the class `{name}`, which has `{m}`"))
+                refusal
             };
             return Some(reason.clone().or(own));
         }

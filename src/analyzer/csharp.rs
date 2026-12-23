@@ -587,6 +587,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         Family::CSharp,
         &settings,
     );
+    let guards = super::guards::Guards::new(root, source);
     for n in methods {
         let name = method_name(n, source);
         let returns = n
@@ -600,19 +601,21 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let Some(body) = method_body(n) else { continue };
         let mut asserts = false;
-        let guard = crate::dataflow::helpers::only_throws(body);
+        let stub = super::guards::is_stub(body, source);
         let mut callees = std::collections::BTreeSet::new();
         let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(body) {
             let throws = matches!(c.kind(), "throw_statement" | "throw_expression")
-                && crate::dataflow::helpers::throws_assertion_error(node_text(c, source));
+                && crate::dataflow::helpers::throws_assertion_error(node_text(c, source))
+                && guards.checks(c);
             if c.kind() != "invocation_expression" && !throws || !reach.counts(c) {
                 continue;
             }
             // Only tautological assertions (`Assert.Equal(v, v)`) assert
             // nothing.
-            asserts |= (throws && !guard)
-                || (matches!(assertion_in(c, source, &memo), Assertion::Yes)
+            asserts |= throws
+                || (!stub
+                    && matches!(assertion_in(c, source, &memo), Assertion::Yes)
                     && crate::dataflow::helpers::checks_something(c, source, Family::CSharp));
             if let Some(w) = written_callee(c, source) {
                 callees.insert(w.rsplit('.').next().unwrap_or(&w).to_string());
@@ -627,5 +630,6 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
     }
     crate::dataflow::helpers::note_receivers(&mut h, root, source);
+    h.library_values = crate::dataflow::library_types::values(root, source, Family::CSharp);
     h
 }

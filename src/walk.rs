@@ -209,6 +209,14 @@ pub mod fact {
     pub const JVM_SKIPPED_CLASS: u8 = 9;
     /// C#: the nearest class carrying `[Ignore]`/`[Explicit]`.
     pub const CS_SKIPPED_CLASS: u8 = 10;
+    /// JavaScript: the nearest function.
+    pub const JS_FUNCTION: u8 = 11;
+    /// Java/Kotlin: the nearest method or constructor.
+    pub const JVM_METHOD: u8 = 12;
+    /// Java, Kotlin, C#: the nearest function, or `catch` in one.
+    pub const THROW_SCOPE: u8 = 13;
+    /// Java, Kotlin, C#: the nearest function or lambda.
+    pub const RETURN_SCOPE: u8 = 14;
 }
 
 impl<'t> Links<'t> {

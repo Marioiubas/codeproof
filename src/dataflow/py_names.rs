@@ -11,7 +11,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
 /// Local names, and what they stand for.
-pub type Names = BTreeMap<String, String>;
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Names {
+    stands_for: BTreeMap<String, String>,
+    /// Where a name is another's: in a function that has it as a parameter
+    /// or assigns it, or in the whole file.
+    hidden: BTreeMap<String, Vec<(usize, usize)>>,
+}
+
+impl Names {
+    pub const fn new() -> Self {
+        Self {
+            stands_for: BTreeMap::new(),
+            hidden: BTreeMap::new(),
+        }
+    }
+}
 
 /// The packages whose names matter. A project's own module, even one called
 /// `testing`, is judged by what it does.
@@ -35,7 +50,7 @@ const LIBRARIES: [&str; 15] = [
 
 /// The names a file imports from the libraries, wherever it does so.
 pub fn imported(root: Node<'_>, source: &str) -> Names {
-    let mut out = Names::new();
+    let mut out = BTreeMap::new();
     let known = |module: &str| {
         let top = module.split('.').next().unwrap_or(module);
         LIBRARIES.contains(&top)
@@ -92,16 +107,140 @@ pub fn imported(root: Node<'_>, source: &str) -> Names {
         }
     }
     out.retain(|local, full| known(full) && !twice.contains(local));
+    let mut names = Names {
+        stands_for: out,
+        hidden: BTreeMap::new(),
+    };
+    names.hidden = hidden(root, source, &names);
+    names
+}
+
+/// Where the imported names stand for something else: `raises = suppress`,
+/// `def test_pay(raises):`.
+fn hidden(root: Node<'_>, source: &str, names: &Names) -> BTreeMap<String, Vec<(usize, usize)>> {
+    let mut out: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    if names.stands_for.is_empty() {
+        return out;
+    }
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    let whole = (root.start_byte(), root.end_byte());
+    // With the function (or comprehension) a name of which hides the file's.
+    crate::walk::preorder_with(root, whole, |n, scope| {
+        let mut scope = *scope;
+        // What is bound, to what, and where.
+        let mut bound: Vec<Node<'_>> = Vec::new();
+        let mut value = None;
+        match n.kind() {
+            "function_definition" | "lambda" => {
+                if let Some(name) = n.child_by_field_name("name") {
+                    bound.push(name);
+                }
+                hide(&mut out, names, &bound, None, scope, source);
+                bound.clear();
+                scope = (n.start_byte(), n.end_byte());
+                let mut w = n.walk();
+                let given = n.child_by_field_name("parameters");
+                for p in given
+                    .into_iter()
+                    .flat_map(|g| g.named_children(&mut w).collect::<Vec<_>>())
+                {
+                    let name = p.child_by_field_name("name").or_else(|| {
+                        if p.kind() == "identifier" {
+                            Some(p)
+                        } else {
+                            p.named_child(0)
+                        }
+                    });
+                    let default = p.child_by_field_name("value");
+                    hide(&mut out, names, name.as_slice(), default, scope, source);
+                }
+            }
+            "class_definition" => bound.extend(n.child_by_field_name("name")),
+            "assignment" | "for_statement" => {
+                bound.extend(n.child_by_field_name("left"));
+                value = n.child_by_field_name("right");
+                // `raises: Any` binds nothing.
+                if value.is_none() {
+                    bound.clear();
+                }
+            }
+            "for_in_clause" => {
+                // Its own scope, the comprehension around it.
+                bound.extend(n.child_by_field_name("left"));
+            }
+            "named_expression" => {
+                bound.extend(n.child_by_field_name("name"));
+                value = n.child_by_field_name("value");
+            }
+            "as_pattern" => {
+                bound.extend(n.child_by_field_name("alias"));
+                value = n.named_child(0);
+            }
+            "list_comprehension"
+            | "set_comprehension"
+            | "dictionary_comprehension"
+            | "generator_expression" => scope = (n.start_byte(), n.end_byte()),
+            "global_statement" if text(n).starts_with("global") => {}
+            _ => {}
+        }
+        hide(&mut out, names, &bound, value, scope, source);
+        Some(scope)
+    });
+    for spans in out.values_mut() {
+        spans.sort_unstable();
+        spans.dedup();
+    }
     out
 }
 
-/// A callee by its library's name.
-pub fn canonical<'a>(names: &Names, callee: &'a str) -> Cow<'a, str> {
+/// Notes that `bound` is given `value` in `scope`, unless that is what the
+/// name stands for already: `raises = pytest.raises`, `expect =
+/// partial(expect, …)`, or `None` where the import failed.
+fn hide(
+    out: &mut BTreeMap<String, Vec<(usize, usize)>>,
+    names: &Names,
+    bound: &[Node<'_>],
+    value: Option<Node<'_>>,
+    scope: (usize, usize),
+    source: &str,
+) {
+    for b in bound {
+        // `a, raises = …`, `(raises)`.
+        for name in crate::walk::descendants(*b) {
+            let local = node_text(name, source).trim();
+            if name.kind() != "identifier" || !names.stands_for.contains_key(local) {
+                continue;
+            }
+            let same = value.is_some_and(|v| {
+                let t = node_text(v, source).trim();
+                matches!(t, "None" | "False")
+                    || t == names.stands_for[local]
+                    || t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .any(|w| w == local)
+            });
+            if !same {
+                out.entry(local.to_string()).or_default().push(scope);
+            }
+        }
+    }
+}
+
+/// A callee at `at` by its library's name. One whose name is hidden there is
+/// no library's.
+pub fn canonical<'a>(names: &Names, callee: &'a str, at: usize) -> Cow<'a, str> {
     let callee = callee.trim();
     let end = callee
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(callee.len());
-    match names.get(&callee[..end]) {
+    let name = &callee[..end];
+    let hidden = names
+        .hidden
+        .get(name)
+        .is_some_and(|spans| spans.iter().any(|(from, to)| (*from..*to).contains(&at)));
+    if hidden {
+        return Cow::Owned(format!("<local>.{callee}"));
+    }
+    match names.stands_for.get(name) {
         Some(full) if *full != callee[..end] => Cow::Owned(format!("{full}{}", &callee[end..])),
         _ => Cow::Borrowed(callee),
     }
@@ -180,6 +319,173 @@ pub fn then(call_text: &str) -> &str {
     ""
 }
 
+/// The names of a Python file that hold a mock of `unittest.mock` or
+/// pytest-mock, as they are written (`repo`, `self.repo`, `svc.send`): every
+/// attribute of one is a mock, and true.
+pub fn mocks(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut held: BTreeSet<String> = BTreeSet::new();
+    if !["Mock", "patch", "create_autospec", "mocker"]
+        .iter()
+        .any(|w| source.contains(w))
+    {
+        return held;
+    }
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    // Names that hold something else as well.
+    let mut other: BTreeSet<String> = BTreeSet::new();
+    let mut own: BTreeSet<&str> = BTreeSet::new();
+    crate::walk::preorder(root, |n, _| {
+        let mut give = |target: Node<'_>, value: Node<'_>| {
+            if !matches!(target.kind(), "identifier" | "attribute") {
+                return;
+            }
+            let target = text(target).to_string();
+            if makes_mock(value, source, &own) || holds(&held, text(value)) {
+                held.insert(target);
+            } else if value.kind() != "none" {
+                other.insert(target);
+            }
+        };
+        match n.kind() {
+            // The project's own `class Mock`.
+            "class_definition" => own.extend(n.child_by_field_name("name").map(text)),
+            "assignment" => {
+                // `a = b = Mock()`
+                let mut value = n.child_by_field_name("right");
+                while let Some(v) = value.filter(|v| v.kind() == "assignment") {
+                    value = v.child_by_field_name("right");
+                }
+                if let (Some(l), Some(v)) = (n.child_by_field_name("left"), value) {
+                    give(l, v);
+                }
+            }
+            "named_expression" => {
+                if let (Some(l), Some(v)) = (
+                    n.child_by_field_name("name"),
+                    n.child_by_field_name("value"),
+                ) {
+                    give(l, v);
+                }
+            }
+            // `with patch("shop.send") as send:`
+            "as_pattern" => {
+                let alias = n.child_by_field_name("alias").and_then(|a| {
+                    if a.kind() == "as_pattern_target" {
+                        a.named_child(0)
+                    } else {
+                        Some(a)
+                    }
+                });
+                if let (Some(l), Some(v)) = (alias, n.named_child(0)) {
+                    give(l, v);
+                }
+            }
+            "decorated_definition" => {
+                let Some(def) = n.child_by_field_name("definition") else {
+                    return crate::walk::Visit::Descend;
+                };
+                let mut w = n.walk();
+                let decorators: Vec<&str> = n
+                    .named_children(&mut w)
+                    .filter(|c| c.kind() == "decorator")
+                    .map(text)
+                    .collect();
+                // Each `@patch("shop.send")` gives the test one more.
+                let patched = decorators
+                    .iter()
+                    .filter(|d| {
+                        let callee = d.split('(').next().unwrap_or("");
+                        (callee.ends_with("patch") || callee.ends_with("patch.object"))
+                            && !d.contains("new=")
+                    })
+                    .count();
+                let mut w = def.walk();
+                let given = def.child_by_field_name("parameters");
+                held.extend(
+                    given
+                        .into_iter()
+                        .flat_map(|g| g.named_children(&mut w).collect::<Vec<_>>())
+                        .filter(|p| p.kind() == "identifier")
+                        .map(text)
+                        .filter(|p| !matches!(*p, "self" | "cls"))
+                        .take(patched)
+                        .map(str::to_string),
+                );
+                // A fixture that gives one.
+                if decorators.iter().any(|d| d.contains("fixture"))
+                    && let Some(name) = def.child_by_field_name("name")
+                    && let Some(body) = def.child_by_field_name("body")
+                    && crate::walk::descendants(body).into_iter().any(|r| {
+                        matches!(r.kind(), "return_statement" | "yield")
+                            && r.named_child(0).is_some_and(|v| {
+                                makes_mock(v, source, &own)
+                                    || (v.kind() == "identifier"
+                                        && binds_mock(body, text(v), source, &own))
+                            })
+                    })
+                {
+                    held.insert(text(name).to_string());
+                }
+            }
+            _ => {}
+        }
+        crate::walk::Visit::Descend
+    });
+    &held - &other
+}
+
+/// Whether `body` gives the variable `name` a mock.
+fn binds_mock(body: Node<'_>, name: &str, source: &str, own: &BTreeSet<&str>) -> bool {
+    crate::walk::descendants(body).into_iter().any(|n| {
+        n.kind() == "assignment"
+            && n.child_by_field_name("left")
+                .is_some_and(|l| node_text(l, source).trim() == name)
+            && n.child_by_field_name("right")
+                .is_some_and(|v| makes_mock(v, source, own))
+    })
+}
+
+/// `MagicMock()`, `mock.create_autospec(Repo)`, `patch("shop.send")`,
+/// `mocker.spy(shop, "send")`.
+fn makes_mock(value: Node<'_>, source: &str, own: &BTreeSet<&str>) -> bool {
+    let Some(f) = value
+        .child_by_field_name("function")
+        .filter(|_| value.kind() == "call")
+    else {
+        return false;
+    };
+    let f = node_text(f, source).trim();
+    // `patch("shop.send").start()`
+    let f = f
+        .strip_suffix(".start")
+        .and_then(|p| p.split('(').next())
+        .unwrap_or(f);
+    let (receiver, last) = f.rsplit_once('.').unwrap_or(("", f));
+    match last {
+        "Mock"
+        | "MagicMock"
+        | "AsyncMock"
+        | "NonCallableMock"
+        | "NonCallableMagicMock"
+        | "PropertyMock"
+        | "create_autospec" => !own.contains(last),
+        "patch" => true,
+        "object" => receiver.ends_with("patch"),
+        "spy" | "stub" | "async_stub" => receiver.ends_with("mocker"),
+        _ => false,
+    }
+}
+
+/// Whether `written` is one of the names, or an attribute, item or call of
+/// one: `repo.save` of `repo`.
+pub fn holds(names: &BTreeSet<String>, written: &str) -> bool {
+    names.contains(written)
+        || written
+            .match_indices(['.', '(', '['])
+            .take(32)
+            .any(|(i, _)| names.contains(&written[..i]))
+}
+
 /// Whether a `with` statement checks what its body does: that it raises,
 /// warns or makes so many queries.
 pub fn checks_body(with: Node<'_>, source: &str, names: &Names) -> bool {
@@ -193,7 +499,7 @@ pub fn checks_body(with: Node<'_>, source: &str, names: &Names) -> bool {
         if n.kind() == "call"
             && let Some(f) = n.child_by_field_name("function")
         {
-            let f = canonical(names, node_text(f, source));
+            let f = canonical(names, node_text(f, source), f.start_byte());
             return matches!(
                 &*f,
                 "pytest.raises"

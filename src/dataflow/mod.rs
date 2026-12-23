@@ -18,6 +18,7 @@ pub mod helpers;
 mod java;
 pub mod js_names;
 mod kotlin;
+pub mod library_types;
 mod outcome;
 pub mod py_names;
 mod python;

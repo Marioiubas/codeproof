@@ -15,6 +15,22 @@ pub struct JsNames {
     pub aliases: BTreeMap<String, String>,
     /// The spans of the calls that check something, in order.
     pub checks: Vec<(usize, usize)>,
+    /// Whose `assert` is.
+    #[serde(default)]
+    pub own_assert: OwnAssert,
+}
+
+/// Whose `assert` a file calls. The second operand of Node's is a message;
+/// a project's `assert(actual, expected)` may compare the two.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum OwnAssert {
+    /// Node's, Chai's, or another library's.
+    #[default]
+    No,
+    /// A function is given one: QUnit's, whose `ok` is like Node's, or any.
+    Parameter,
+    /// The file defines it, or imports it from the project.
+    Yes,
 }
 
 impl JsNames {
@@ -30,7 +46,99 @@ pub fn read(root: Node<'_>, source: &str) -> JsNames {
     JsNames {
         aliases: aliases(root, source),
         checks: checks(root, source),
+        own_assert: own_assert(root, source),
     }
+}
+
+fn own_assert(root: Node<'_>, source: &str) -> OwnAssert {
+    if !source.contains("assert") {
+        return OwnAssert::No;
+    }
+    let is = |n: Option<Node<'_>>| n.is_some_and(|n| node_text(n, source).trim() == "assert");
+    // A module of the project, not a package.
+    let of_project = |spec: &str| spec.starts_with(['.', '/', '~', '#']) || spec.starts_with("@/");
+    let mut own = OwnAssert::No;
+    crate::walk::preorder(root, |n, _| {
+        let bound = match n.kind() {
+            "function_declaration" | "generator_function_declaration" | "class_declaration" => {
+                is(n.child_by_field_name("name"))
+            }
+            "variable_declarator" => {
+                let binds = n.child_by_field_name("name").is_some_and(|p| {
+                    is(Some(p)) || (p.kind() == "object_pattern" && binds_assert(p, source))
+                });
+                let value = n.child_by_field_name("value").map_or("", |v| {
+                    // Where it comes from is at its start.
+                    let t = node_text(v, source).trim();
+                    &t[..t
+                        .len()
+                        .min(t.char_indices().nth(120).map_or(t.len(), |c| c.0))]
+                });
+                let required = value
+                    .strip_prefix("require(")
+                    .or_else(|| value.strip_prefix("await import("));
+                binds
+                    && match required {
+                        Some(spec) => {
+                            of_project(spec.trim_start().trim_start_matches(['"', '\'', '`']))
+                        }
+                        // `const assert = chai.assert`, `= require(…).strict`
+                        None => value.contains("=>") || value.contains("function"),
+                    }
+            }
+            "import_statement" => {
+                n.child_by_field_name("source")
+                    .is_some_and(|s| of_project(unquote(node_text(s, source))))
+                    && binds_assert(n, source)
+            }
+            "formal_parameters" => {
+                let mut w = n.walk();
+                let given = n
+                    .named_children(&mut w)
+                    .any(|p| is(Some(p.child_by_field_name("pattern").unwrap_or(p))));
+                if given && own == OwnAssert::No {
+                    own = OwnAssert::Parameter;
+                }
+                false
+            }
+            // `assert => { … }`
+            "arrow_function" if is(n.child_by_field_name("parameter")) => {
+                if own == OwnAssert::No {
+                    own = OwnAssert::Parameter;
+                }
+                false
+            }
+            _ => false,
+        };
+        if bound {
+            own = OwnAssert::Yes;
+            return crate::walk::Visit::Stop;
+        }
+        crate::walk::Visit::Descend
+    });
+    own
+}
+
+/// Whether an import or a pattern binds the name `assert`.
+fn binds_assert(n: Node<'_>, source: &str) -> bool {
+    crate::walk::descendants(n)
+        .into_iter()
+        .any(|c| match c.kind() {
+            "import_specifier" => c
+                .child_by_field_name("alias")
+                .or_else(|| c.child_by_field_name("name"))
+                .is_some_and(|l| node_text(l, source).trim() == "assert"),
+            "import_clause" | "namespace_import" => {
+                let mut w = c.walk();
+                c.named_children(&mut w)
+                    .any(|l| l.kind() == "identifier" && node_text(l, source).trim() == "assert")
+            }
+            "shorthand_property_identifier_pattern" => node_text(c, source).trim() == "assert",
+            "pair_pattern" => c
+                .child_by_field_name("value")
+                .is_some_and(|l| node_text(l, source).trim() == "assert"),
+            _ => false,
+        })
 }
 
 fn unquote(text: &str) -> &str {

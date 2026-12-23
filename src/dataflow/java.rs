@@ -81,7 +81,7 @@ pub(super) fn is_java_assertion_call(
             let receiver_is_library = match c.child_by_field_name("object") {
                 None => true,
                 Some(o) if o.kind() == "method_invocation" => true,
-                Some(o) => is_java_assertion_library(node_text(o, source).trim()),
+                Some(o) => is_java_assertion_library(node_text(o, source).trim(), source),
             };
             // `thrown.expect(E.class)`, `inOrder.verify(mock).call()`.
             let on_checker = (name.starts_with("verify") || name.starts_with("expect"))
@@ -168,6 +168,14 @@ fn is_java_library_check(name: &str, call: Node<'_>, source: &str) -> bool {
         "until" | "untilAsserted" | "untilTrue" | "untilFalse" => {
             after(&["await", "given", "with"])
         }
+        // `server.verify(getRequestedFor(urlEqualTo("/pay")))`, on a server
+        // of WireMock's.
+        "verify" => {
+            imports_from(source, "com.github.tomakehurst.wiremock.")
+                && call
+                    .child_by_field_name("arguments")
+                    .is_some_and(|a| node_text(a, source).contains("RequestedFor("))
+        }
         // `rule.check(classes)` on an `ArchRule` made before.
         "check" => after(&["should"]) || imports_from(source, "com.tngtech.archunit."),
         // Selenide's `$("#price").shouldHave(text("100"))`.
@@ -215,10 +223,14 @@ fn java_lambda_asserts(call: Node<'_>, source: &str, helpers: &helpers::FileHelp
 }
 
 /// Receivers whose `verify*`/`expect*` methods are assertions.
-fn is_java_assertion_library(receiver: &str) -> bool {
+fn is_java_assertion_library(receiver: &str, source: &str) -> bool {
     let base = receiver.rsplit('.').next().unwrap_or(receiver);
-    // ApprovalTests' `Approvals`, `JsonApprovals`, `CombinationApprovals`.
-    base.ends_with("Approvals")
+    // ApprovalTests' `Approvals`, `JsonApprovals`, `CombinationApprovals`:
+    // not the project's `orderApprovals`.
+    (base.ends_with("Approvals")
+        && base.starts_with(char::is_uppercase)
+        && (receiver.starts_with("org.approvaltests.")
+            || imports_from(source, "org.approvaltests.")))
         || matches!(
             base,
             "Mockito"
@@ -250,11 +262,18 @@ pub(super) fn collect_java_escaped_locals(
     };
     // Iterative, never bounded: a write missed here would leave a local
     // looking constant (a CP009 false positive).
+    //
+    // The receivers of a chain that is no assertion: asked about again, each
+    // would be read to its start.
+    let mut denied = std::collections::HashSet::new();
     crate::walk::preorder(node, |node, _| {
         // Calls inside an assertion only read their operands
         // (`assertEquals(3, s.length())`); they do not make a local escape.
-        if node.kind() == "method_invocation" && is_java_assertion_call(node, source, helpers) {
-            return Visit::Skip;
+        if node.kind() == "method_invocation" {
+            if !denied.remove(&node.id()) && is_java_assertion_call(node, source, helpers) {
+                return Visit::Skip;
+            }
+            denied.extend(node.child_by_field_name("object").map(|o| o.id()));
         }
         match node.kind() {
             "update_expression" => mark_ids(node, out),

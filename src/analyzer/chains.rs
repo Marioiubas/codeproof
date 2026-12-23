@@ -15,7 +15,8 @@
 
 use super::inert::{Span, is_function, named};
 use super::node_text;
-use crate::walk::{Links, Visit, preorder, preorder_with};
+use crate::walk::{Links, Visit, fact, preorder, preorder_with};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -70,6 +71,18 @@ enum Value {
     Consumed,
 }
 
+/// What a chain of calls starts from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start<'t> {
+    /// `request(app).get("/")`, or a variable for it.
+    Request,
+    /// The same through a variable: the request is its own.
+    Held(Node<'t>),
+    /// `agent.get(PAY)`, where `agent` is not known.
+    Verb,
+    Other,
+}
+
 /// Something a callback does that code outside it can see.
 struct Tell<'s> {
     at: Span,
@@ -86,10 +99,27 @@ struct Chains<'t, 's> {
     names: HashMap<&'s str, Vec<Node<'t>>>,
     /// Where each variable is declared.
     declared: HashMap<&'s str, Vec<usize>>,
+    /// What each variable or field (`this.agent`) is given, there or later.
+    given: HashMap<String, Vec<Node<'t>>>,
+    /// The file's functions with a name of their own.
+    functions: HashMap<&'s str, Node<'t>>,
     tells: Vec<Tell<'s>>,
     /// The file's functions whose value is a promise, by name.
     promising: HashMap<&'s str, Node<'t>>,
     known: HashMap<(usize, bool), Value>,
+    /// What the question now asked has come by: to come back to it adds
+    /// nothing.
+    seen: HashSet<(usize, bool)>,
+    /// What each chain of calls starts from.
+    starts: RefCell<HashMap<usize, Start<'t>>>,
+    /// Whether an expectation is made in the chain a call ends.
+    expects: RefCell<HashMap<usize, bool>>,
+    /// Whether an expression is a factory of requests.
+    factories: RefCell<HashMap<usize, bool>>,
+    /// The callback that ends the request of each chain.
+    ends: HashMap<usize, Option<Span>>,
+    /// The promises that Angular's and AngularJS' test helpers wait for.
+    flushed: super::flushed::Flushed<'s>,
     /// How many variables and functions deep [`Chains::value`] is.
     depth: usize,
 }
@@ -107,21 +137,27 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
     {
         return Vec::new();
     }
+    let links = Links::new(root);
     let mut c = Chains {
         source,
-        links: Links::new(root),
+        flushed: super::flushed::read(&links, source),
+        links,
         names: HashMap::new(),
         declared: HashMap::new(),
+        given: HashMap::new(),
+        functions: HashMap::new(),
         tells: Vec::new(),
         promising: HashMap::new(),
         known: HashMap::new(),
+        seen: HashSet::new(),
+        starts: RefCell::default(),
+        expects: RefCell::default(),
+        factories: RefCell::default(),
+        ends: HashMap::new(),
         depth: 0,
     };
     let calls = c.index(root);
-    // Cypress and Protractor queue what they are given and wait for it.
-    let queued = ["cy.", "Cypress", "protractor", "browser."]
-        .iter()
-        .any(|w| source.contains(w));
+    let queued = c.queues();
     let mut lost = Vec::new();
     for call in calls {
         c.read(call, queued, &mut lost);
@@ -206,6 +242,9 @@ impl<'t, 's> Chains<'t, 's> {
                         for name in bound(p, source) {
                             self.declared.entry(name).or_default().push(p.start_byte());
                         }
+                        if let Some(v) = n.child_by_field_name("value") {
+                            self.give(p, v);
+                        }
                         if p.kind() == "identifier"
                             && let Some(f) = n.child_by_field_name("value").and_then(function)
                         {
@@ -224,6 +263,9 @@ impl<'t, 's> Chains<'t, 's> {
                     let target = n
                         .child_by_field_name("left")
                         .or_else(|| n.child_by_field_name("argument"));
+                    if let (Some(t), Some(v)) = (target, n.child_by_field_name("right")) {
+                        self.give(t, v);
+                    }
                     if let Some(name) = target.and_then(|t| first_name(t, source)) {
                         self.tells.push(Tell {
                             at: (n.start_byte(), n.end_byte()),
@@ -256,6 +298,18 @@ impl<'t, 's> Chains<'t, 's> {
                         }
                     }
                 }
+                // `class Api { agent = request(app); }`
+                "field_definition" | "public_field_definition" => {
+                    let name = n
+                        .child_by_field_name("property")
+                        .or_else(|| n.child_by_field_name("name"));
+                    if let (Some(k), Some(v)) = (name, n.child_by_field_name("value")) {
+                        self.given
+                            .entry(format!("this.{}", node_text(k, source)))
+                            .or_default()
+                            .push(v);
+                    }
+                }
                 _ => {}
             }
             Some(depth)
@@ -265,29 +319,78 @@ impl<'t, 's> Chains<'t, 's> {
         for (name, _) in &functions {
             *seen.entry(name).or_default() += 1;
         }
+        functions.retain(|(name, _)| seen[name] == 1);
+        self.functions = functions.iter().copied().collect();
         for (name, f) in functions {
-            if seen[name] == 1 && (is_async(f) || self.gives_expectation(f)) {
+            if is_async(f) || self.returned(f).is_some_and(|g| self.is_expectation(g)) {
                 self.promising.insert(name, f);
             }
         }
         calls
     }
 
-    /// Whether a function returns a request with an expectation:
-    /// `(path) => request(app).get(path).expect(200)`.
-    fn gives_expectation(&self, f: Node<'t>) -> bool {
-        let Some(body) = f.child_by_field_name("body") else {
-            return false;
-        };
-        let given = if body.kind() == "statement_block" {
-            named(body)
-                .last()
-                .filter(|s| s.kind() == "return_statement")
-                .and_then(|s| s.named_child(0))
-        } else {
-            Some(body)
-        };
-        given.is_some_and(|g| self.is_expectation(g))
+    /// Notes that `target` is given `value`; the fields of an object
+    /// (`{ agent: request(app) }`) each their own.
+    fn give(&mut self, target: Node<'t>, value: Node<'t>) {
+        if !matches!(target.kind(), "identifier" | "member_expression") {
+            return;
+        }
+        let target = self.text(target);
+        if value.kind() == "object" {
+            for p in named(value).into_iter().filter(|p| p.kind() == "pair") {
+                if let (Some(k), Some(v)) =
+                    (p.child_by_field_name("key"), p.child_by_field_name("value"))
+                {
+                    let field = format!("{target}.{}", self.text(k));
+                    self.given.entry(field).or_default().push(v);
+                }
+            }
+        } else if matches!(value.kind(), "call_expression" | "identifier") {
+            self.given
+                .entry(target.to_string())
+                .or_default()
+                .push(value);
+        }
+    }
+
+    /// Whether the file is one of a runner that queues what it is given and
+    /// waits for it: it uses `cy`, or the `browser` of Protractor and
+    /// WebdriverIO, and they are not its own.
+    fn queues(&self) -> bool {
+        const RUNNERS: &[&str] = &["protractor", "webdriverio", "@wdio/", "cypress"];
+        ["cy", "Cypress", "protractor", "browser"].iter().any(|w| {
+            self.names.get(w).is_some_and(|at| {
+                // An import comes first, a parameter anywhere.
+                !self.declared.contains_key(w)
+                    && at.iter().take(256).all(|u| {
+                        !self.links.ancestors(*u).take(8).any(|p| {
+                            matches!(
+                                p.kind(),
+                                "formal_parameters" | "required_parameter" | "optional_parameter"
+                            ) || (p.kind() == "import_statement"
+                                && !p.child_by_field_name("source").is_some_and(|s| {
+                                    let from = self.text(s);
+                                    RUNNERS.iter().any(|r| from.contains(r))
+                                }))
+                        }) && self.links.parent(*u).is_none_or(|p| {
+                            p.kind() != "arrow_function"
+                                || p.child_by_field_name("parameter").is_none_or(|x| x != *u)
+                        })
+                    })
+            })
+        })
+    }
+
+    /// What a function returns: `(path) => request(app).get(path)`.
+    fn returned(&self, f: Node<'t>) -> Option<Node<'t>> {
+        let body = f.child_by_field_name("body")?;
+        if body.kind() != "statement_block" {
+            return Some(body);
+        }
+        named(body)
+            .last()
+            .filter(|s| s.kind() == "return_statement")
+            .and_then(|s| s.named_child(0))
     }
 
     /// Records what is lost with the value of `call`.
@@ -295,6 +398,9 @@ impl<'t, 's> Chains<'t, 's> {
         let Some(f) = call.child_by_field_name("function") else {
             return;
         };
+        if self.flushed.waits(call) {
+            return;
+        }
         // `(async () => { … })();`
         if let Some(own) = function(f) {
             if is_async(own) && self.value(call, false) == Value::Dropped {
@@ -356,105 +462,132 @@ impl<'t, 's> Chains<'t, 's> {
         }
     }
 
+    /// The object and the name of a method called.
+    fn method(&self, call: Node<'t>) -> Option<(Node<'t>, &'s str)> {
+        let f = (call.kind() == "call_expression")
+            .then(|| call.child_by_field_name("function"))
+            .flatten()
+            .filter(|f| f.kind() == "member_expression")?;
+        Some((
+            f.child_by_field_name("object")?,
+            self.text(f.child_by_field_name("property")?),
+        ))
+    }
+
     /// Whether `n` is a supertest expectation: `.expect(…)` on a chain that
     /// sends a request, or on a variable that holds one.
     fn is_expectation(&self, n: Node<'t>) -> bool {
-        let method = |c: Node<'t>| {
-            (c.kind() == "call_expression")
-                .then(|| c.child_by_field_name("function"))
-                .flatten()
-                .filter(|f| f.kind() == "member_expression")
-                .and_then(|f| Some((f.child_by_field_name("object")?, f)))
-                .and_then(|(o, f)| Some((o, self.text(f.child_by_field_name("property")?))))
-        };
-        let Some((mut below, "expect")) = method(n) else {
+        let Some((object, "expect")) = self.method(n) else {
             return false;
         };
-        loop {
-            let Some((object, name)) = method(below) else {
-                return below.kind() == "identifier" && self.holds_request(self.text(below));
+        match self.start(object) {
+            Start::Request | Start::Held(_) => true,
+            // `agent.get(PAY).expect(200)`: whatever `agent` is, nothing
+            // else is asked for a status in this way.
+            Start::Verb => arguments(n).first().is_some_and(|a| a.kind() == "number"),
+            Start::Other => false,
+        }
+    }
+
+    /// What the chain that ends with `n` starts from.
+    fn start(&self, n: Node<'t>) -> Start<'t> {
+        let mut path = Vec::new();
+        let mut n = n;
+        let v = loop {
+            if let Some(v) = self.starts.borrow().get(&n.id()) {
+                break *v;
+            }
+            path.push(n.id());
+            // A variable given itself.
+            self.starts.borrow_mut().insert(n.id(), Start::Other);
+            let Some((object, name)) = self.method(n) else {
+                break if self.holds_request(n) {
+                    Start::Held(n)
+                } else if self.made_by(n, |g| self.start(g) != Start::Other) {
+                    Start::Request
+                } else {
+                    Start::Other
+                };
             };
             if VERBS.contains(&name) {
-                let path = arguments(below).first().copied();
-                let quoted = path.is_some_and(|p| {
-                    let t = self.text(p);
+                let quoted = arguments(n).first().is_some_and(|p| {
+                    let t = self.text(*p);
                     matches!(p.kind(), "string" | "template_string")
                         && (t.contains('/') || t.len() <= 2)
                 });
-                return quoted || self.is_factory(object);
+                break if quoted || self.is_factory(object) {
+                    Start::Request
+                } else {
+                    Start::Verb
+                };
             }
             if !BUILDS.contains(&name) {
-                return false;
+                break Start::Other;
             }
-            below = object;
-        }
+            n = object;
+        };
+        self.starts
+            .borrow_mut()
+            .extend(path.into_iter().map(|k| (k, v)));
+        v
+    }
+
+    /// Whether `n` calls a function of the file whose value `is` accepts:
+    /// `const api = () => request(app)`.
+    fn made_by(&self, n: Node<'t>, is: impl Fn(Node<'t>) -> bool) -> bool {
+        n.kind() == "call_expression"
+            && n.child_by_field_name("function")
+                .filter(|f| f.kind() == "identifier")
+                .and_then(|f| self.functions.get(self.text(f)))
+                .and_then(|f| self.returned(*f))
+                .is_some_and(is)
+    }
+
+    /// Whether something a variable or field is given is what `is` accepts.
+    fn is_given(&self, n: Node<'t>, is: impl Fn(Node<'t>) -> bool) -> bool {
+        matches!(n.kind(), "identifier" | "member_expression")
+            && self
+                .given
+                .get(self.text(n))
+                .is_some_and(|all| all.iter().take(64).any(|v| is(*v)))
     }
 
     /// `request(app)`, `chai.request(app)`, `request.agent(app)`, or a
     /// variable for one.
     fn is_factory(&self, n: Node<'t>) -> bool {
-        let t = self.text(n);
-        if [
+        const MAKES: &[&str] = &[
             "request(",
             "supertest(",
             "request.agent(",
             "supertest.agent(",
             "chai.request(",
-        ]
-        .iter()
-        .any(|p| t.starts_with(p))
-        {
+        ];
+        let t = self.text(n);
+        if MAKES.iter().any(|p| t.starts_with(p)) {
             return true;
         }
-        n.kind() == "identifier"
-            && self.names.get(t).into_iter().flatten().take(64).any(|u| {
-                self.links
-                    .parent(*u)
-                    .filter(|p| p.kind() == "variable_declarator")
-                    .and_then(|p| p.child_by_field_name("value"))
-                    .filter(|v| v.kind() == "call_expression")
-                    .is_some_and(|v| self.is_factory(v))
-            })
+        if let Some(known) = self.factories.borrow().get(&n.id()) {
+            return *known;
+        }
+        self.factories.borrow_mut().insert(n.id(), false);
+        let v = self.is_given(n, |v| v.kind() != "object" && self.is_factory(v))
+            || self.made_by(n, |g| self.is_factory(g));
+        self.factories.borrow_mut().insert(n.id(), v);
+        v
     }
 
-    /// Whether a variable of this name is declared as a request to be sent.
-    fn holds_request(&self, name: &str) -> bool {
-        self.names
-            .get(name)
-            .into_iter()
-            .flatten()
-            .take(64)
-            .any(|u| {
-                self.links
-                    .parent(*u)
-                    .filter(|p| {
-                        p.kind() == "variable_declarator"
-                            && p.child_by_field_name("name").is_some_and(|n| n == *u)
-                    })
-                    .and_then(|p| p.child_by_field_name("value"))
-                    .is_some_and(|v| {
-                        let t = self.text(v);
-                        ["request(", "supertest(", "request.agent(", "chai.request("]
-                            .iter()
-                            .any(|p| t.starts_with(p))
-                    })
-            })
+    /// Whether a variable is given a request to be sent.
+    fn holds_request(&self, n: Node<'t>) -> bool {
+        self.is_given(n, |v| {
+            self.is_factory(v) || !matches!(self.start(v), Start::Other | Start::Verb)
+        })
     }
 
     /// The variable whose request `call` adds an expectation to.
     fn request_variable(&self, call: Node<'t>) -> Option<Node<'t>> {
-        let mut n = call;
-        loop {
-            let f = n.child_by_field_name("function")?;
-            let object = f.child_by_field_name("object")?;
-            if VERBS.contains(&self.text(f.child_by_field_name("property")?)) {
-                return None;
-            }
-            match object.kind() {
-                "identifier" => return Some(object),
-                "call_expression" => n = object,
-                _ => return None,
-            }
+        match self.start(call) {
+            Start::Held(v) if v.kind() == "identifier" => Some(v),
+            _ => None,
         }
     }
 
@@ -467,6 +600,13 @@ impl<'t, 's> Chains<'t, 's> {
         self.depth += 1;
         let v = self.follow(n, list);
         self.depth -= 1;
+        if self.depth == 0 {
+            // Nothing that was come by is consumed either.
+            let seen = std::mem::take(&mut self.seen);
+            if v == Value::Dropped {
+                self.known.extend(seen.into_iter().map(|k| (k, v)));
+            }
+        }
         v
     }
 
@@ -477,9 +617,11 @@ impl<'t, 's> Chains<'t, 's> {
             if let Some(v) = self.known.get(&(n.id(), list)) {
                 break *v;
             }
+            // `p = p.then(…)` is read by nothing new.
+            if !self.seen.insert((n.id(), list)) {
+                break Value::Dropped;
+            }
             path.push((n.id(), list));
-            // A variable that is defined by itself is read by nothing else.
-            self.known.insert((n.id(), list), Value::Consumed);
             let Some(p) = self.links.parent(n) else {
                 break Value::Consumed;
             };
@@ -497,7 +639,24 @@ impl<'t, 's> Chains<'t, 's> {
                     n = p;
                 }
                 "expression_statement" => break Value::Dropped,
-                "unary_expression" if self.text(p).starts_with("void") => break Value::Dropped,
+                // `void p`; and `!p`, which is false whatever becomes of it.
+                "unary_expression" => break Value::Dropped,
+                "if_statement" => break Value::Dropped,
+                "sequence_expression" if named(p).last() == Some(&n) => n = p,
+                "sequence_expression" => break Value::Dropped,
+                "assignment_expression"
+                    if p.child_by_field_name("right").is_some_and(|r| r == n) =>
+                {
+                    match p.child_by_field_name("left") {
+                        Some(name) if name.kind() == "identifier" => {
+                            if self.variable(name, usize::MAX, list) == Value::Consumed {
+                                break Value::Consumed;
+                            }
+                        }
+                        _ => break Value::Consumed,
+                    }
+                    n = p;
+                }
                 // `await [a, b]` waits for neither.
                 "await_expression" if list => break Value::Dropped,
                 "await_expression" | "return_statement" => break self.within(n),
@@ -552,8 +711,8 @@ impl<'t, 's> Chains<'t, 's> {
                 _ => break Value::Consumed,
             }
         };
-        for k in path {
-            self.known.insert(k, v);
+        if v == Value::Consumed {
+            self.known.extend(path.into_iter().map(|k| (k, v)));
         }
         v
     }
@@ -587,24 +746,30 @@ impl<'t, 's> Chains<'t, 's> {
         }
     }
 
+    /// Whether `n` holds a request with an `.expect(…)`.
     fn sends(&self, n: Node<'t>) -> bool {
-        n.kind() == "identifier" && self.holds_request(self.text(n))
-            || n.kind() == "call_expression" && {
-                // The chain up to here holds an `.expect(…)`.
-                let mut c = n;
-                loop {
-                    if self.is_expectation(c) {
-                        break true;
-                    }
-                    match c
-                        .child_by_field_name("function")
-                        .and_then(|f| f.child_by_field_name("object"))
-                    {
-                        Some(o) if o.kind() == "call_expression" => c = o,
-                        _ => break false,
-                    }
-                }
+        if n.kind() != "call_expression" {
+            return self.holds_request(n);
+        }
+        let mut path = Vec::new();
+        let mut c = n;
+        let v = loop {
+            if let Some(v) = self.expects.borrow().get(&c.id()) {
+                break *v;
             }
+            path.push(c.id());
+            if self.is_expectation(c) {
+                break true;
+            }
+            match self.method(c) {
+                Some((o, _)) if o.kind() == "call_expression" => c = o,
+                _ => break false,
+            }
+        };
+        self.expects
+            .borrow_mut()
+            .extend(path.into_iter().map(|k| (k, v)));
+        v
     }
 
     /// Whether the last argument of `.expect(200, x)` is a callback, not the
@@ -654,23 +819,33 @@ impl<'t, 's> Chains<'t, 's> {
 
     /// The callback that ends the request `call` belongs to, when nothing
     /// waits for that callback either.
-    fn unwaited_end(&self, call: Node<'t>) -> Option<Span> {
+    fn unwaited_end(&mut self, call: Node<'t>) -> Option<Span> {
+        let mut path = Vec::new();
         let mut n = call;
-        loop {
-            let member = self
-                .links
-                .parent(n)
-                .filter(|p| p.kind() == "member_expression")?;
+        let end = loop {
+            if let Some(end) = self.ends.get(&n.id()) {
+                break *end;
+            }
+            path.push(n.id());
             let next = self
                 .links
-                .parent(member)
-                .filter(|c| c.kind() == "call_expression")?;
-            let method = self.text(member.child_by_field_name("property")?);
+                .parent(n)
+                .filter(|p| p.kind() == "member_expression")
+                .and_then(|m| self.links.parent(m))
+                .filter(|c| c.kind() == "call_expression");
+            let Some((next, (_, method))) = next.and_then(|c| Some((c, self.method(c)?))) else {
+                break None;
+            };
             if method == "end" {
-                return self.untold(function(*arguments(next).first()?)?);
+                break arguments(next)
+                    .first()
+                    .and_then(|a| function(*a))
+                    .and_then(|f| self.untold(f));
             }
             n = next;
-        }
+        };
+        self.ends.extend(path.into_iter().map(|k| (k, end)));
+        end
     }
 
     /// What becomes of a promise awaited or returned at `n`, in the function
@@ -730,12 +905,14 @@ impl<'t, 's> Chains<'t, 's> {
         let text = self.text(name);
         // The function it is a variable of.
         let declared = self.declared.get(text);
-        let Some(scope) = self.around(name).into_iter().find(|f| {
+        let around = self.around(name).into_iter().find(|f| {
             declared.is_some_and(|at| {
                 let i = at.partition_point(|p| *p < f.start_byte());
                 at.get(i).is_some_and(|p| *p < f.end_byte())
             })
-        }) else {
+        });
+        // Or of the file.
+        let Some(scope) = around.or_else(|| declared.map(|_| self.links.root())) else {
             return Value::Consumed;
         };
         let uses: Vec<Node<'t>> = self.names.get(text).map_or(Vec::new(), |at| {
@@ -756,6 +933,22 @@ impl<'t, 's> Chains<'t, 's> {
             let declares = p.kind() == "variable_declarator"
                 && p.child_by_field_name("name").is_some_and(|n| n == u);
             if declares {
+                // `export const ready = load().then(…)`
+                if around.is_none()
+                    && self
+                        .links
+                        .ancestors(p)
+                        .take(2)
+                        .any(|e| e.kind() == "export_statement")
+                {
+                    return Value::Consumed;
+                }
+                continue;
+            }
+            // `r = other()` reads nothing.
+            if p.kind() == "assignment_expression"
+                && p.child_by_field_name("left").is_some_and(|l| l == u)
+            {
                 continue;
             }
             // The expectation asked about, `req.expect(200)`.
@@ -769,10 +962,11 @@ impl<'t, 's> Chains<'t, 's> {
 
     /// The functions around `n`, innermost first.
     fn around(&self, n: Node<'t>) -> Vec<Node<'t>> {
-        self.links
-            .ancestors(n)
-            .filter(|p| function_kind(p.kind()))
-            .collect()
+        let nearest = |n: &Node<'t>| {
+            self.links
+                .nearest(fact::JS_FUNCTION, *n, |p| function_kind(p.kind()))
+        };
+        std::iter::successors(nearest(&n), nearest).collect()
     }
 
     /// Where in the callback `f` it last does something that the code around

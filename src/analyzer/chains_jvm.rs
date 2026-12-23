@@ -16,8 +16,9 @@
 
 use super::inert::{Span, named};
 use super::node_text;
-use crate::walk::{Links, Visit, preorder, preorder_with};
-use std::collections::HashMap;
+use crate::walk::{Links, Visit, fact, preorder, preorder_with};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 /// Operators of futures, publishers and streams that no eager type shares.
@@ -56,7 +57,6 @@ const LAZY: &[&str] = &[
     "doAfterSuccess",
     "doAfterTerminate",
     "doFinally",
-    "doFirst",
     "doOnCancel",
     "doOnComplete",
     "doOnDispose",
@@ -89,6 +89,8 @@ const LAZY: &[&str] = &[
 /// need to be known to belong to a pipeline.
 const SHARED: &[&str] = &[
     "call",
+    // Gradle's `task.doFirst(…)`.
+    "doFirst",
     "filter",
     "flatMap",
     "flatMapIterable",
@@ -179,6 +181,9 @@ const TYPES: &[&str] = &[
     "Completable",
     "CompletableFuture",
     "CompletionStage",
+    "ConnectableFlowable",
+    "ConnectableFlux",
+    "ConnectableObservable",
     "DoubleStream",
     "Flow",
     "Flowable",
@@ -209,6 +214,19 @@ const STARTS: &[&str] = &[
     "parallelStream",
     "sequenceOf",
     "stream",
+];
+
+/// Functions that make one of others.
+const JOINS: &[&str] = &[
+    "allOf",
+    "anyOf",
+    "concat",
+    "first",
+    "firstWithSignal",
+    "firstWithValue",
+    "merge",
+    "when",
+    "zip",
 ];
 
 /// Functions given to these run when the pipeline does, or on a pool.
@@ -285,6 +303,14 @@ enum Value {
     Consumed,
 }
 
+/// What a chain of calls is known to be of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Pipeline,
+    Eager,
+    Unknown,
+}
+
 struct Call<'t, 's> {
     node: Node<'t>,
     object: Option<Node<'t>>,
@@ -309,11 +335,21 @@ struct Chains<'t, 's> {
     names: HashMap<&'s str, Vec<Node<'t>>>,
     declared: HashMap<&'s str, Vec<Declared<'s>>>,
     tells: Vec<Tell<'t, 's>>,
+    /// The type of what each method of the file returns; empty when two of
+    /// one name differ.
+    returns: HashMap<&'s str, &'s str>,
     known: HashMap<usize, Value>,
+    /// What the question now asked has come by: to come back to it adds
+    /// nothing.
+    seen: HashSet<usize>,
+    kinds: RefCell<HashMap<usize, Kind>>,
     depth: usize,
     /// The file imports a reactive library.
     reactive: bool,
     futures: bool,
+    /// What a `subscribe` drops is kept: a hook of Reactor or RxJava that
+    /// the file sets takes it, or RxJava 1 throws it.
+    hooked: bool,
 }
 
 /// How many variables deep a value is followed, and in how many lambdas a
@@ -324,8 +360,6 @@ const DEPTH: usize = 64;
 pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
     let used = |list: &[&str]| list.iter().any(|w| source.contains(w));
     if !(used(LAZY) || used(ENDS) || used(MAKES) || used(SCHEDULES) || used(TYPES) || used(STARTS))
-        // Where a failure nobody asks for goes is changed for the file.
-        || used(&["onErrorDropped", "setErrorHandler", "ncaughtExceptionHandler"])
     {
         return Vec::new();
     }
@@ -335,7 +369,10 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         names: HashMap::new(),
         declared: HashMap::new(),
         tells: Vec::new(),
+        returns: HashMap::new(),
         known: HashMap::new(),
+        seen: HashSet::new(),
+        kinds: RefCell::default(),
         depth: 0,
         reactive: used(&[
             "reactor.",
@@ -348,9 +385,16 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
             "CompletableFuture",
             "CompletionStage",
         ]),
+        hooked: source.lines().any(|l| {
+            l.trim_start()
+                .strip_prefix("import ")
+                .is_some_and(|i| i.trim_start().starts_with("rx."))
+        }),
     };
     let mut lost = Vec::new();
-    for call in c.index(root) {
+    let calls = c.index(root);
+    c.hooked |= calls.iter().any(|n| c.hooks(*n));
+    for call in calls {
         c.read(call, &mut lost);
     }
     super::decl::outermost(lost)
@@ -389,6 +433,13 @@ fn takes<'s>(lambda: Node<'_>, source: &'s str) -> Vec<&'s str> {
         Visit::Descend
     });
     out
+}
+
+/// The type a variable's declaration makes evident: `Bus` of `Bus bus`,
+/// `var bus = new Bus()` and `val bus = Bus()`; none of `var x = bus.next()`.
+fn evident(ty: &str) -> Option<&str> {
+    let ty = base_type(ty.strip_prefix("new ").unwrap_or(ty));
+    ty.starts_with(char::is_uppercase).then_some(ty)
 }
 
 /// `Mono<Integer>` and `reactor.core.publisher.Mono<Integer>` are `Mono`.
@@ -432,6 +483,26 @@ impl<'t, 's> Chains<'t, 's> {
                         };
                         let ty = ty.or_else(value);
                         self.declare(*name, ty);
+                    }
+                }
+                "method_declaration" | "function_declaration" => {
+                    let ty = n.child_by_field_name("type").or_else(|| {
+                        named(n)
+                            .into_iter()
+                            .skip_while(|c| c.kind() != "function_value_parameters")
+                            .skip(1)
+                            .find(|c| c.kind().ends_with("type"))
+                    });
+                    if let Some(name) = n.child_by_field_name("name") {
+                        let ty = ty.map_or("", |t| base_type(node_text(t, source).trim()));
+                        self.returns
+                            .entry(node_text(name, source))
+                            .and_modify(|t| {
+                                if *t != ty {
+                                    *t = "";
+                                }
+                            })
+                            .or_insert(ty);
                     }
                 }
                 "assignment_expression" | "assignment" | "update_expression" => {
@@ -547,6 +618,75 @@ impl<'t, 's> Chains<'t, 's> {
         })
     }
 
+    /// Whether a call sets a hook that keeps the errors a `subscribe` drops:
+    /// `Hooks.onErrorDropped(errors::add)`, `RxJavaPlugins.setErrorHandler(…)`,
+    /// `Thread.setDefaultUncaughtExceptionHandler(…)`.
+    fn hooks(&self, node: Node<'t>) -> bool {
+        let Some(call) = self.call(node) else {
+            return false;
+        };
+        let owner = match call.name {
+            "onErrorDropped" => "Hooks",
+            "setErrorHandler" => "RxJavaPlugins",
+            "setDefaultUncaughtExceptionHandler" | "setUncaughtExceptionHandler" => "Thread",
+            _ => return false,
+        };
+        let owned = match call.object {
+            Some(o) if owner == "Thread" => {
+                let text = self.text(o);
+                base_type(text) == owner
+                    || text.ends_with("currentThread()")
+                    || self.declared_type(o).is_some_and(|t| t == owner)
+            }
+            Some(o) => base_type(self.text(o)) == owner,
+            // Imported by its own name.
+            None => self.source.lines().any(|l| {
+                l.trim_start().starts_with("import ") && l.contains(owner) && l.contains(call.name)
+            }),
+        };
+        // One that only prints keeps nothing.
+        owned
+            && call.args.iter().any(|a| {
+                !is_lambda(*a)
+                    || self.last_tell(*a).is_some()
+                    || ["throw", "fail(", "assert"]
+                        .iter()
+                        .any(|w| self.text(*a).contains(w))
+            })
+    }
+
+    /// The type of a variable, or of what a method of the file returns,
+    /// when that is evident.
+    fn declared_type(&self, o: Node<'t>) -> Option<&'s str> {
+        if let Some(c) = self.call(o) {
+            let own = c
+                .object
+                .is_none_or(|x| matches!(x.kind(), "this" | "this_expression"));
+            return match self.returns.get(c.name).filter(|_| own) {
+                Some(ty) => evident(ty),
+                // `Bus()`, `new Bus()`.
+                None if own => evident(c.name),
+                None => None,
+            };
+        }
+        if o.kind() == "object_creation_expression" {
+            return o
+                .child_by_field_name("type")
+                .and_then(|t| evident(self.text(t)));
+        }
+        let name = self.root(o)?;
+        evident(self.declaration(name, o.start_byte())?.ty)
+    }
+
+    /// The last declaration of a name before `at`, or that of a field below
+    /// it.
+    fn declaration(&self, name: &str, at: usize) -> Option<&Declared<'s>> {
+        let all = self.declared.get(name)?;
+        all[..all.partition_point(|x| x.at < at)]
+            .last()
+            .or_else(|| all.last())
+    }
+
     /// Records what is lost of the functions given to `node`.
     fn read(&mut self, node: Node<'t>, lost: &mut Vec<Span>) {
         // Read as part of the call around it.
@@ -575,7 +715,7 @@ impl<'t, 's> Chains<'t, 's> {
                     .and_then(|o| self.call(o))
                     .is_some_and(|c| c.name == "subscribe"));
         let holds = if ends {
-            self.of_pipeline(&call) || self.is_last_statement(node)
+            !self.hooked && self.of_pipeline(&call)
         } else {
             LAZY.contains(&call.name)
                 || (SHARED.contains(&call.name) && self.of_pipeline(&call))
@@ -613,94 +753,96 @@ impl<'t, 's> Chains<'t, 's> {
         }
     }
 
-    /// Whether the receiver of `call` is known to be a future, a publisher
-    /// or a stream.
-    fn of_pipeline(&self, call: &Call<'t, 's>) -> bool {
-        let mut at = call.object;
-        let mut through_call = false;
-        while let Some(o) = at {
+    /// What the chain of calls that ends with `o` is known to be of.
+    fn kind(&self, o: Node<'t>) -> Kind {
+        let mut path = Vec::new();
+        let mut o = o;
+        let kind = loop {
+            if let Some(k) = self.kinds.borrow().get(&o.id()) {
+                break *k;
+            }
+            path.push(o.id());
             if let Some(c) = self.call(o) {
                 if LAZY.contains(&c.name)
                     || STARTS.contains(&c.name)
                     || matches!(c.name, "onItem" | "onFailure" | "publishOn" | "subscribeOn")
+                    || self.declared_type(o).is_some_and(|t| TYPES.contains(&t))
                 {
-                    return true;
+                    break Kind::Pipeline;
                 }
                 if matches!(
                     c.name,
                     "listOf" | "setOf" | "mapOf" | "arrayOf" | "toList" | "toSet"
                 ) {
-                    return false;
+                    break Kind::Eager;
                 }
-                through_call = true;
-                at = c.object;
+                match c.object {
+                    Some(object) => o = object,
+                    None => break Kind::Unknown,
+                }
                 continue;
             }
             let text = self.text(o);
             let name = self.root(o).unwrap_or(text);
             if TYPES.contains(&base_type(text)) || TYPES.contains(&base_type(name)) {
-                return true;
+                break Kind::Pipeline;
             }
             if text.contains("Optional") {
-                return false;
+                break Kind::Eager;
             }
             let ty = self
-                .declared
-                .get(name)
-                .and_then(|d| d[..d.partition_point(|x| x.at < o.start_byte())].last())
+                .declaration(name, o.start_byte())
                 .map_or("", |d| base_type(d.ty));
-            if TYPES.contains(&ty) || ty.ends_with("Subject") || ty.ends_with("Processor") {
-                return true;
-            }
-            if ty.contains("Optional") {
-                return false;
-            }
-            break;
+            break if TYPES.contains(&ty) || ty.ends_with("Subject") || ty.ends_with("Processor") {
+                Kind::Pipeline
+            } else if ty.contains("Optional") {
+                Kind::Eager
+            } else {
+                Kind::Unknown
+            };
+        };
+        self.kinds
+            .borrow_mut()
+            .extend(path.into_iter().map(|k| (k, kind)));
+        kind
+    }
+
+    /// Whether the receiver of `call` is known to be a future, a publisher
+    /// or a stream.
+    fn of_pipeline(&self, call: &Call<'t, 's>) -> bool {
+        let Some(object) = call.object else {
+            return false;
+        };
+        match self.kind(object) {
+            Kind::Pipeline => return true,
+            Kind::Eager => return false,
+            Kind::Unknown => {}
         }
+        // What a call gives, itself or through a variable (`var p =
+        // service.price()`): with a library of these in the file, most
+        // likely one.
+        let given = self.call(object).is_some()
+            || self
+                .root(object)
+                .and_then(|r| self.declaration(r, object.start_byte()))
+                .is_some_and(|d| d.ty.contains('(') && evident(d.ty).is_none());
         let kotlin = call.node.kind() == "call_expression";
         match call.name {
-            "map" | "filter" | "flatMap" => self.reactive && !kotlin && through_call,
-            "onEach" => self.reactive && through_call,
+            "map" | "filter" | "flatMap" => self.reactive && !kotlin && given,
+            "onEach" | "doFirst" => self.reactive && given,
             "handle" | "handleAsync" => {
                 self.futures
-                    && through_call
+                    && given
                     && call
                         .args
                         .iter()
                         .any(|a| is_lambda(*a) && takes(*a, self.source).len() == 2)
             }
+            // The project's own `subscribe` may call back at once.
             n if ENDS.contains(&n) => {
-                self.reactive
-                    && (through_call
-                        // `bus.subscribe(…); bus.publish(…);`
-                        || call.object.and_then(|o| self.root(o)).is_none_or(|r| {
-                            !self.used_after(r, call.node)
-                        }))
+                self.reactive && given && self.declared_type(object).is_none()
             }
             _ => false,
-        }
-    }
-
-    /// Nothing in its function runs after `n`, a statement.
-    fn is_last_statement(&self, n: Node<'t>) -> bool {
-        let mut s = n;
-        loop {
-            let Some(p) = self.links.parent(s) else {
-                return false;
-            };
-            match p.kind() {
-                "expression_statement"
-                | "local_variable_declaration"
-                | "variable_declarator"
-                | "property_declaration" => s = p,
-                "block" => {
-                    return named(p).last().is_some_and(|l| *l == s)
-                        && self.links.parent(p).is_some_and(|f| {
-                            matches!(f.kind(), "method_declaration" | "function_body")
-                        });
-                }
-                _ => return false,
-            }
         }
     }
 
@@ -727,6 +869,13 @@ impl<'t, 's> Chains<'t, 's> {
         self.depth += 1;
         let v = self.follow(n);
         self.depth -= 1;
+        if self.depth == 0 {
+            // Nothing that was come by is consumed either.
+            let seen = std::mem::take(&mut self.seen);
+            if v == Value::Dropped {
+                self.known.extend(seen.into_iter().map(|k| (k, v)));
+            }
+        }
         v
     }
 
@@ -738,8 +887,11 @@ impl<'t, 's> Chains<'t, 's> {
             if let Some(v) = self.known.get(&n.id()) {
                 break *v;
             }
+            // `p = p.map(…)` is read by nothing new.
+            if !self.seen.insert(n.id()) {
+                break Value::Dropped;
+            }
             path.push(n.id());
-            self.known.insert(n.id(), Value::Consumed);
             let Some(p) = self.links.parent(n) else {
                 break Value::Consumed;
             };
@@ -767,6 +919,39 @@ impl<'t, 's> Chains<'t, 's> {
                     match p.child_by_field_name("name") {
                         Some(name) => Err(self.variable(name)),
                         None => Err(Value::Consumed),
+                    }
+                }
+                "assignment_expression" | "assignment" => {
+                    let kids = named(p);
+                    match kids.first() {
+                        Some(name) if kids.last() == Some(&n) && name.kind() == "identifier" => {
+                            match self.variable(*name) {
+                                Value::Consumed => Err(Value::Consumed),
+                                // Kotlin's is a statement.
+                                Value::Dropped if p.kind() == "assignment" => Err(Value::Dropped),
+                                Value::Dropped => Ok(p),
+                            }
+                        }
+                        _ => Err(Value::Consumed),
+                    }
+                }
+                // `CompletableFuture.allOf(a, b)`, `Mono.when(a, b)`.
+                "argument_list" | "value_argument" => {
+                    let of = self
+                        .links
+                        .parent(p)
+                        .filter(|l| l.kind() == "value_arguments")
+                        .unwrap_or(p);
+                    match self.links.parent(of).map(|c| (c, self.call(c))) {
+                        Some((c, Some(call)))
+                            if JOINS.contains(&call.name)
+                                && call
+                                    .object
+                                    .is_some_and(|o| TYPES.contains(&base_type(self.text(o)))) =>
+                        {
+                            Ok(c)
+                        }
+                        _ => Err(Value::Consumed),
                     }
                 }
                 "property_declaration" => {
@@ -813,8 +998,8 @@ impl<'t, 's> Chains<'t, 's> {
                 Err(v) => break v,
             }
         };
-        for k in path {
-            self.known.insert(k, v);
+        if v == Value::Consumed {
+            self.known.extend(path.into_iter().map(|k| (k, v)));
         }
         v
     }
@@ -849,7 +1034,11 @@ impl<'t, 's> Chains<'t, 's> {
         let known =
             LAZY.contains(&call.name) || SHARED.contains(&call.name) || PASSES.contains(&call.name);
         let ends = ENDS.contains(&call.name);
-        if (!known && !ends) || self.told(call.name, &call.args) {
+        // Done says nothing of how.
+        if matches!(call.name, "isDone" | "cancel") {
+            return Err(Value::Dropped);
+        }
+        if (!known && !ends) || (ends && self.hooked) || self.told(call.name, &call.args) {
             return Err(Value::Consumed);
         }
         if ends { Err(Value::Dropped) } else { Ok(node) }
@@ -932,13 +1121,28 @@ impl<'t, 's> Chains<'t, 's> {
         let Some(scope) = self.method(name) else {
             return Value::Consumed;
         };
-        let uses: Vec<Node<'t>> = self.uses(text, name.end_byte(), scope.end_byte());
+        // A field may be read by any method.
+        let Some(at) = self
+            .declaration(text, name.end_byte())
+            .map(|d| d.at)
+            .filter(|at| (scope.start_byte()..scope.end_byte()).contains(at))
+        else {
+            return Value::Consumed;
+        };
+        let uses: Vec<Node<'t>> = self.uses(text, at + 1, scope.end_byte());
         if uses.len() > 256 {
             return Value::Consumed;
         }
         for u in uses {
-            // `m = m.map(…)` and `x.m`: something else.
-            if self.value(u) == Value::Consumed {
+            // `m = other()` reads nothing.
+            let written = self.links.parent(u).is_some_and(|p| {
+                matches!(p.kind(), "assignment_expression" | "assignment")
+                    && p.named_child(0) == Some(u)
+                    && p.child_by_field_name("operator")
+                        .is_none_or(|o| self.text(o) == "=")
+            });
+            // `x.m`: something else.
+            if !written && self.value(u) == Value::Consumed {
                 return Value::Consumed;
             }
         }
@@ -958,7 +1162,7 @@ impl<'t, 's> Chains<'t, 's> {
 
     /// The method around `n`; not a field's initialiser.
     fn method(&self, n: Node<'t>) -> Option<Node<'t>> {
-        self.links.ancestors(n).find(|p| {
+        self.links.nearest(fact::JVM_METHOD, n, |p| {
             matches!(
                 p.kind(),
                 "method_declaration" | "function_declaration" | "constructor_declaration"
