@@ -275,8 +275,8 @@ fn is_only_comments(query: &str) -> bool {
         rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
         let end = if rest.starts_with("--") {
             rest.find('\n')
-        } else if rest.starts_with("/*") {
-            rest[2..].find("*/").map(|i| i + 3)
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            comment.find("*/").map(|i| i + 3)
         } else {
             return rest.is_empty();
         };
