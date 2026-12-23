@@ -244,14 +244,40 @@ pub(crate) struct CallSummary {
     pub asserts: bool,
     pub callees: std::collections::BTreeSet<String>,
     pub sites: std::collections::BTreeSet<String>,
+    /// How it might fail a test: see `FileHelpers::fails_by`.
+    pub ways: std::collections::BTreeSet<String>,
 }
 
 impl CallSummary {
+    /// It can fail the test by itself.
+    pub fn fails(&mut self) {
+        self.ways
+            .insert(crate::dataflow::helpers::BY_ITSELF.to_string());
+    }
+
+    /// It calls `callee`, which is an assertion when `asserts`.
+    pub fn may_fail(&mut self, callee: &str, asserts: bool) {
+        match crate::dataflow::helpers::way_to_fail(callee) {
+            Some(way) => {
+                self.ways.insert(way);
+            }
+            None if asserts => self.fails(),
+            None => {}
+        }
+    }
+
+    /// It holds `statement`, a `throw` whose exception reaches the test.
+    pub fn throws(&mut self, statement: &str) {
+        self.fails();
+        self.asserts |= crate::dataflow::helpers::throws_assertion_error(statement);
+    }
+
     /// Adds what a body nested in this one calls.
     pub fn merge(&mut self, inner: &Self) {
         self.asserts |= inner.asserts;
         self.callees.extend(inner.callees.iter().cloned());
         self.sites.extend(inner.sites.iter().cloned());
+        self.ways.extend(inner.ways.iter().cloned());
     }
 }
 

@@ -1299,7 +1299,10 @@ pub fn declared_test_modules(files: &[ScannedFile]) -> std::collections::BTreeSe
     // until nothing new turns up (each file at most once).
     let mut queue: Vec<&ScannedFile> = files
         .iter()
-        .filter(|f| f.language == Language::Rust && f.source.contains("cfg(test)"))
+        .filter(|f| {
+            // `#[cfg(all(test, unix))]` as well.
+            f.language == Language::Rust && f.source.contains("cfg") && f.source.contains("test")
+        })
         .collect();
     let mut done: BTreeSet<&str> = BTreeSet::new();
     while let Some(f) = queue.pop() {
@@ -1372,7 +1375,7 @@ fn rust_test_mod_decls(f: &ScannedFile, all: bool) -> Vec<(String, String)> {
                         .chars()
                         .filter(|ch| !ch.is_whitespace())
                         .collect();
-                    cfg_test |= t == "#[cfg(test)]";
+                    cfg_test |= crate::language::rust_cfg_is_test(&t);
                     path_attr |= t.starts_with("#[path");
                     continue;
                 }
@@ -2114,6 +2117,7 @@ impl PackageIndex {
                         h.moves_receiver.clear();
                         h.throws.clear();
                         h.uncond_calls.clear();
+                        h.fails_by.retain(|n, _| n.ends_with('!'));
                     }
                     Share::All => {}
                 }
@@ -2122,6 +2126,7 @@ impl PackageIndex {
                 // a call names is unknown.
                 if let Some(sym) = &file_syms {
                     h.asserting.retain(|n| !sym.redefined.contains(n));
+                    h.fails_by.retain(|n, _| !sym.redefined.contains(n));
                 }
                 if h.is_empty() {
                     continue;
@@ -2546,7 +2551,10 @@ fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
 /// no list of rules, or one that names it. A list that is never closed names
 /// no rule. A rule named without brackets (`codeproof:ignore: CP005`) limits
-/// the marker as well: it must not come to cover every rule.
+/// the marker as well: it must not come to cover every rule. Nor must a
+/// misspelt one: what stands in parentheses, or first and looks like a rule
+/// (`assertionles_test`, `CP0O3`), covers nothing when no rule has that name.
+/// Any other text is a reason: `codeproof:ignore: the helper asserts`.
 fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
     let names =
         |tag: &str, k: &FindingKind| tag == k.slug() || tag == k.rule_id().to_ascii_lowercase();
@@ -2568,7 +2576,23 @@ fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
             tag.trim() == kind.slug() || tag.trim() == kind.rule_id().to_ascii_lowercase()
         });
     }
-    true
+    let first = rest
+        .trim_start_matches([':', '=', ' ', '\t'])
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | ')' | '*'))
+        .next()
+        .unwrap_or("");
+    !first.starts_with('(') && !looks_like_a_rule(first)
+}
+
+/// Whether a word is written as a rule is: a slug's words joined by `_`, or
+/// `cp` and three more characters, one of them a digit.
+fn looks_like_a_rule(word: &str) -> bool {
+    let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    plain
+        && (word.trim_matches('_').contains('_')
+            || word.strip_prefix("cp").is_some_and(|n| {
+                (2..=4).contains(&n.len()) && n.contains(|c: char| c.is_ascii_digit())
+            }))
 }
 
 /// Scans production files for high-confidence hardcoded secret patterns.

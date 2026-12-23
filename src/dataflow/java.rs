@@ -104,6 +104,18 @@ pub(super) fn is_java_assertion_call(
                 && c.child_by_field_name("object").is_some_and(|o| {
                     o.kind() == "identifier" && node_text(o, source).trim() == "expect"
                 });
+            // The project's own, with nothing in its body that checks.
+            let hollow = !helpers.hollow.is_empty()
+                && helpers.is_hollow_call(&match c.child_by_field_name("object") {
+                    Some(o) => {
+                        format!("{}.{name}", helpers::as_written(node_text(o, source)))
+                    }
+                    None => name.to_string(),
+                });
+            if hollow {
+                cur = c.child_by_field_name("object");
+                continue;
+            }
             if is_java_assertion_name(name)
                 || on_expect_rule
                 || on_checker

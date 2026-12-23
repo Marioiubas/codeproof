@@ -573,10 +573,21 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     let memo = ChainMemo::default();
-    for n in common::descendants(root) {
-        if n.kind() != "method_declaration" || test_attribute(n, source).is_some() {
-            continue;
-        }
+    let methods: Vec<Node<'_>> = common::descendants(root)
+        .into_iter()
+        .filter(|n| n.kind() == "method_declaration" && test_attribute(*n, source).is_none())
+        .collect();
+    let settings = FileHelpers {
+        records_failures: h.records_failures,
+        ..FileHelpers::default()
+    };
+    let reach = super::inert::Reach::new(
+        methods.iter().filter_map(|n| method_body(*n)).collect(),
+        source,
+        Family::CSharp,
+        &settings,
+    );
+    for n in methods {
         let name = method_name(n, source);
         let returns = n
             .child_by_field_name("returns")
@@ -592,24 +603,22 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         let mut callees = std::collections::BTreeSet::new();
         let mut sites = std::collections::BTreeSet::new();
         for c in common::descendants(body) {
-            if matches!(assertion_in(c, source, &memo), Assertion::Yes) {
-                asserts = true;
+            let throws = matches!(c.kind(), "throw_statement" | "throw_expression")
+                && crate::dataflow::helpers::throws_assertion_error(node_text(c, source));
+            if c.kind() != "invocation_expression" && !throws || !reach.counts(c) {
+                continue;
             }
+            // Only tautological assertions (`Assert.Equal(v, v)`) assert
+            // nothing.
+            asserts |= throws
+                || (matches!(assertion_in(c, source, &memo), Assertion::Yes)
+                    && crate::dataflow::helpers::checks_something(c, source, Family::CSharp));
             if let Some(w) = written_callee(c, source) {
                 callees.insert(w.rsplit('.').next().unwrap_or(&w).to_string());
                 sites.insert(w);
             }
         }
-        // Only tautological assertions (`Assert.Equal(v, v)`) assert nothing.
-        if asserts
-            && crate::dataflow::helpers::asserts_beyond_tautology(
-                body,
-                source,
-                crate::dataflow::assertion::Family::CSharp,
-                &|c| matches!(assertion_in(c, source, &memo), Assertion::Yes),
-                &|_| true,
-            )
-        {
+        if asserts {
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, sites);

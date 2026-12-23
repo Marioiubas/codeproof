@@ -444,7 +444,12 @@ fn record<'t>(
         source,
         file,
         Family::Ruby,
-        &|n| assertion_at(n, source),
+        &|n| {
+            if written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c)) {
+                return Assertion::No;
+            }
+            assertion_at(n, source)
+        },
         h,
         &|n| written_callee(n, source),
         out,
@@ -577,25 +582,53 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // Every method read in one walk: a method nested in another is read
     // once, and what it calls added to the outer one's.
     let targets: std::collections::HashSet<usize> = methods.iter().map(|(n, _)| n.id()).collect();
+    let none = FileHelpers::default();
+    let reach = super::inert::Reach::new(
+        methods
+            .iter()
+            .filter_map(|(n, _)| n.child_by_field_name("body"))
+            .collect(),
+        source,
+        Family::Ruby,
+        &none,
+    );
     let summaries = crate::walk::fold_subtrees(
         root,
         &targets,
         |c, s: &mut common::CallSummary| {
-            if matches!(assertion_at(c, source), Assertion::Yes) {
-                s.asserts = true;
+            // A block the test passed, and Ruby's bare `raise`.
+            if c.kind() == "yield"
+                || (c.kind() == "identifier" && matches!(node_text(c, source), "raise" | "flunk"))
+            {
+                if reach.counts(c) {
+                    s.fails();
+                }
+                return;
+            }
+            let Some(w) = written_callee(c, source) else {
+                return;
+            };
+            if !reach.counts(c) {
+                return;
+            }
+            if crate::dataflow::helpers::checks_something(c, source, Family::Ruby) {
+                let asserts = matches!(assertion_at(c, source), Assertion::Yes);
+                s.asserts |= asserts;
+                s.may_fail(&w, asserts);
             }
             if let Some((f, None)) = call_parts(c, source) {
                 s.callees.insert(f.to_string());
             }
-            if let Some(w) = written_callee(c, source) {
-                s.sites.insert(w);
-            }
+            s.sites.insert(w);
         },
         common::CallSummary::merge,
     );
     for (n, name) in methods {
         let s = &summaries[&n.id()];
+        h.note_ways(&name, s.ways.iter().cloned());
         if s.asserts {
+            // Kept as well: `assert_paid` may turn out to check nothing.
+            h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, s.sites.clone());

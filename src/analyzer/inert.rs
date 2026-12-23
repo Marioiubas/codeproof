@@ -593,6 +593,9 @@ struct Reader<'s, 'h> {
     context: Option<String>,
     /// NUnit records a failed assertion even when its exception is caught.
     records_failures: bool,
+    /// The body is a helper's: a skip in it skips every test that calls it.
+    /// In a test, the skip itself is what the analyzers report.
+    in_helper: bool,
 }
 
 impl<'s> Reader<'s, '_> {
@@ -622,10 +625,28 @@ impl<'s> Reader<'s, '_> {
                     Some(c) => n = *c,
                     None => return false,
                 },
-                _ => return self.ends_test(n),
+                _ => return self.ends_test(n) || (self.in_helper && self.skips(n)),
             }
         }
         false
+    }
+
+    /// An unconditional skip: `t.Skip("…")`, `pytest.skip("…")`, Ruby's
+    /// `skip`, `raise SkipTest`.
+    fn skips(&self, n: Node<'_>) -> bool {
+        let text = short(n, self.source);
+        let name = text.split(['(', ' ', '\n']).next().unwrap_or(text);
+        match self.family {
+            Family::Go => name
+                .rsplit_once('.')
+                .is_some_and(|(_, m)| matches!(m, "Skip" | "Skipf" | "SkipNow")),
+            Family::Python => {
+                matches!(name, "pytest.skip" | "self.skipTest" | "skip")
+                    || (name == "raise" && text.contains("SkipTest"))
+            }
+            Family::Ruby => name == "skip",
+            _ => false,
+        }
     }
 
     /// A call that ends the test there, reported as skipped or as passed:
@@ -1474,6 +1495,16 @@ impl<'s> Inert<'s> {
         family: Family,
         helpers: &FileHelpers,
     ) -> Self {
+        Self::read(body, source, family, helpers, false)
+    }
+
+    fn read(
+        body: Node<'s>,
+        source: &'s str,
+        family: Family,
+        helpers: &FileHelpers,
+        in_helper: bool,
+    ) -> Self {
         // `t.skip()` ends only the subtest, or nothing, under node:test,
         // tape, tap and AVA.
         let context = (family == Family::JavaScript && !helpers.skip_returns)
@@ -1493,6 +1524,7 @@ impl<'s> Inert<'s> {
             helpers,
             context,
             records_failures: helpers.records_failures,
+            in_helper,
         };
         let voice = Voice::of(body, source, family);
         let mut f = Found::default();
@@ -1692,7 +1724,7 @@ impl<'s> Inert<'s> {
                 inert.push(whole);
             }
         }
-        inert.extend(idle.finish(body, source, &leaves, &helpers.tables()));
+        inert.extend(idle.finish(body, source, &leaves, helpers));
         Inert {
             source,
             dead: outermost(inert),
@@ -1737,6 +1769,70 @@ impl<'s> Inert<'s> {
         } else {
             count
         }
+    }
+}
+
+/// Where code in the bodies of a file's helpers runs and can fail the test
+/// that calls them, by the reading [`Inert`] gives a test's own body.
+///
+/// A function nested in another is read as part of the outer one, so a file
+/// is read once however deep it nests; and none before it is asked about.
+pub(crate) struct Reach<'s> {
+    source: &'s str,
+    family: Family,
+    helpers: &'s FileHelpers,
+    /// The outermost bodies, in document order.
+    bodies: Vec<(Node<'s>, std::cell::OnceCell<Inert<'s>>)>,
+}
+
+impl<'s> Reach<'s> {
+    pub(crate) fn new(
+        mut bodies: Vec<Node<'s>>,
+        source: &'s str,
+        family: Family,
+        helpers: &'s FileHelpers,
+    ) -> Self {
+        bodies.sort_by_key(|b| (b.start_byte(), std::cmp::Reverse(b.end_byte())));
+        let mut end = 0;
+        bodies.retain(|b| {
+            let outer = b.end_byte() > end;
+            end = end.max(b.end_byte());
+            outer
+        });
+        Self {
+            source,
+            family,
+            helpers,
+            bodies: bodies
+                .into_iter()
+                .map(|b| (b, Default::default()))
+                .collect(),
+        }
+    }
+
+    fn around(&self, n: Node<'_>) -> Option<&Inert<'s>> {
+        let i = self
+            .bodies
+            .partition_point(|(b, _)| b.start_byte() <= n.start_byte());
+        let (body, read) = self.bodies.get(i.checked_sub(1)?)?;
+        (n.end_byte() <= body.end_byte()).then(|| {
+            read.get_or_init(|| {
+                // JavaScript's reading starts at the function.
+                let from = match self.family {
+                    Family::JavaScript => body.parent().unwrap_or(*body),
+                    _ => *body,
+                };
+                Inert::read(from, self.source, self.family, self.helpers, true)
+            })
+        })
+    }
+
+    /// Whether the code at `n` runs when the helper is called, and a failure
+    /// there reaches the test. An assertion about an error the helper caught
+    /// counts, though in a test it would not if nothing were thrown: a helper
+    /// made for that is called where something is.
+    pub(crate) fn counts(&self, n: Node<'_>) -> bool {
+        self.around(n).is_none_or(|i| !i.covers(n))
     }
 }
 

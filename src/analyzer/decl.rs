@@ -1085,6 +1085,9 @@ pub struct GoTestNames {
     /// The local name of testify's `suite` package in this file (`suite`,
     /// or its alias), if the file imports it.
     pub suite_pkg: Option<String>,
+    /// Struct fields and variables that hold a testify assertion:
+    /// `tt.wantErr(t, err)`.
+    pub checks: std::rc::Rc<std::collections::BTreeSet<String>>,
 }
 
 /// The methods of testify's `suite.Suite` that do not assert.
@@ -1374,6 +1377,7 @@ fn chained_assert_method(compact: &str) -> Option<&str> {
 pub struct GoFileNames {
     suite_pkg: Option<String>,
     suite_methods: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
+    checks: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
 }
 
 impl GoFileNames {
@@ -1381,6 +1385,7 @@ impl GoFileNames {
         Self {
             suite_pkg: go_testify_suite_alias(root, source),
             suite_methods: std::cell::OnceCell::new(),
+            checks: std::cell::OnceCell::new(),
         }
     }
 
@@ -1393,7 +1398,7 @@ impl GoFileNames {
         receiver: Option<String>,
         h: &crate::dataflow::helpers::FileHelpers,
     ) -> GoTestNames {
-        match receiver {
+        let mut names = match receiver {
             Some(r) => {
                 let defined = self
                     .suite_methods
@@ -1402,7 +1407,12 @@ impl GoFileNames {
                 GoTestNames::of_suite(func, source, self.suite_pkg.clone(), r, defined)
             }
             None => GoTestNames::of(func, source, self.suite_pkg.clone()),
-        }
+        };
+        names.checks = self
+            .checks
+            .get_or_init(|| std::rc::Rc::new(h.go_checks.clone()))
+            .clone();
+        names
     }
 }
 
@@ -1454,6 +1464,7 @@ impl GoTestNames {
             suites: Vec::new(),
             defined: Default::default(),
             suite_pkg,
+            checks: Default::default(),
         }
     }
 
@@ -1515,7 +1526,9 @@ impl GoTestNames {
     /// from `assert.New(t)`. The constructors themselves assert nothing.
     pub fn is_assert_call(&self, callee: &str) -> bool {
         let compact: String = callee.chars().filter(|c| !c.is_whitespace()).collect();
-        if self.suite_assert_method(&compact).is_some() {
+        if self.suite_assert_method(&compact).is_some()
+            || crate::dataflow::helpers::is_go_check_value(&compact, &self.checks)
+        {
             return true;
         }
         if let Some(method) = chained_assert_method(&compact) {

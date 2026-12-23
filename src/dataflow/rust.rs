@@ -101,10 +101,12 @@ pub(super) fn visit_rust_tests(
             .iter()
             .any(|a| crate::analyzer::decl::rust_ignore_attribute(a));
         // A property returning its verdict is checked through the result.
-        let should_panic = attrs.iter().any(|a| a.contains("should_panic"))
-            || (attrs.iter().any(|a| {
-                a.contains("quickcheck") || (a.contains("test_case") && a.contains("=>"))
-            }) && node.child_by_field_name("return_type").is_some());
+        let should_panic = attrs.iter().any(|a| a.contains("should_panic")) || {
+            let returns = node.child_by_field_name("return_type").is_some();
+            attrs
+                .iter()
+                .any(|a| crate::analyzer::rust::attribute_checks(a, returns))
+        };
         if is_test
             && !is_ignored
             && !should_panic
@@ -379,7 +381,9 @@ pub(super) fn handle_rust_expr_stmt<'a>(
     // library's own check, whatever is chained on it.
     let mut link = Some(expr);
     while let Some(c) = link {
-        if c.kind() == "call_expression" && crate::analyzer::rust::is_library_check(c, source) {
+        if c.kind() == "call_expression"
+            && crate::analyzer::rust::is_library_check(c, source, &state.helpers.rust_libs)
+        {
             state.assertions.push(AssertionRecord {
                 node: stmt,
                 origin: ValueOrigin::Unknown,

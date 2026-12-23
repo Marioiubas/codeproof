@@ -174,6 +174,14 @@ pub struct FileHelpers {
     /// Go: what any file of the package assigns to, which may fill a table
     /// that another one declares.
     pub go_assigned: BTreeSet<String>,
+    /// Go: struct fields and variables whose type is one of testify's
+    /// (`wantErr assert.ErrorAssertionFunc`): calling one asserts.
+    #[serde(default)]
+    pub go_checks: BTreeSet<String>,
+    /// Rust: which of the libraries whose checks have common names the file
+    /// names. Its own, not its package's.
+    #[serde(default)]
+    pub rust_libs: BTreeSet<String>,
     /// Python: `async def`s of this file whose name nothing else in it has.
     /// Calling one runs nothing until it is awaited. Per file.
     #[serde(default)]
@@ -182,7 +190,21 @@ pub struct FileHelpers {
     /// `async` tests nobody awaits.
     #[serde(default)]
     pub plain_cases: BTreeSet<String>,
+    /// Where a call named like an assertion is credited by its name (Java,
+    /// Kotlin, Ruby, and Rust's macros, written `name!`): how each function
+    /// defined here can fail a test, as the names of what it calls that
+    /// might, or [`BY_ITSELF`].
+    #[serde(default)]
+    pub fails_by: BTreeMap<String, BTreeSet<String>>,
+    /// Of those, the ones that cannot: an `assertPaid` whose body is empty
+    /// or commented out checks nothing, whatever its name
+    /// ([`FileHelpers::resolve`]).
+    #[serde(default)]
+    pub hollow: BTreeSet<String>,
 }
+
+/// In [`FileHelpers::fails_by`]: the function's own code can fail the test.
+pub(crate) const BY_ITSELF: &str = "*";
 
 /// A class a Python file defines.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -507,12 +529,20 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
 }
 
 impl FileHelpers {
-    /// The tables that nothing fills.
-    pub fn tables(&self) -> BTreeSet<String> {
-        self.empty_tables
-            .difference(&self.go_assigned)
-            .cloned()
-            .collect()
+    /// Whether a Go function handed on by name (`testA` in
+    /// `t.Run("a", testA)`, `s.testA`) is a helper that asserts, rather than
+    /// a value that shares the name of one.
+    pub fn is_asserting_value(&self, name: &str) -> bool {
+        let defined = match name.rsplit_once('.') {
+            Some((_, method)) => self.methods.contains(method),
+            None => self.free.contains(name),
+        };
+        defined && self.is_asserting_call(name)
+    }
+
+    /// Whether nothing fills this table of the file.
+    pub fn is_empty_table(&self, name: &str) -> bool {
+        self.empty_tables.contains(name) && !self.go_assigned.contains(name)
     }
 
     /// Adds `other`'s helpers to these.
@@ -532,6 +562,7 @@ impl FileHelpers {
         self.go_suites_run
             .extend(other.go_suites_run.iter().cloned());
         self.go_assigned.extend(other.go_assigned.iter().cloned());
+        self.go_checks.extend(other.go_checks.iter().cloned());
         for (own, theirs) in [
             (&mut self.go_suite_entries, &other.go_suite_entries),
             (&mut self.go_embedded_in, &other.go_embedded_in),
@@ -553,6 +584,12 @@ impl FileHelpers {
         self.coroutines.extend(other.coroutines.iter().cloned());
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
+        for (name, ways) in &other.fails_by {
+            self.fails_by
+                .entry(name.clone())
+                .or_default()
+                .extend(ways.iter().cloned());
+        }
         for (name, callees) in &other.uncond_calls {
             self.uncond_calls
                 .entry(name.clone())
@@ -592,6 +629,7 @@ impl FileHelpers {
             }
             self.throws.extend(newly);
         }
+        self.drop_hollow();
         loop {
             let newly: Vec<String> = self
                 .calls
@@ -607,6 +645,58 @@ impl FileHelpers {
             }
             self.asserting.extend(newly);
         }
+    }
+
+    /// Finds the functions that cannot fail a test, and takes back the
+    /// credit of those that seemed to assert only by calling one: what is
+    /// left when everything that can fail, directly or through a call, or
+    /// calls something not defined here, is taken away.
+    fn drop_hollow(&mut self) {
+        let mut hollow: BTreeSet<&String> = self.fails_by.keys().collect();
+        loop {
+            let fails: Vec<&String> = hollow
+                .iter()
+                .filter(|n| self.fails_by[**n].iter().any(|w| !hollow.contains(w)))
+                .copied()
+                .collect();
+            if fails.is_empty() {
+                break;
+            }
+            for f in fails {
+                hollow.remove(f);
+            }
+        }
+        self.hollow = hollow.into_iter().cloned().collect();
+        self.asserting = &self.asserting - &self.hollow;
+        self.asserting_macros
+            .retain(|m| !self.hollow.contains(&format!("{m}!")));
+    }
+
+    /// Whether `callee`, named like an assertion, is a function of the
+    /// project that checks nothing.
+    pub fn is_hollow_call(&self, callee: &str) -> bool {
+        !self.hollow.is_empty()
+            && !self.imported_asserting.contains(callee)
+            && project_name(callee)
+                .or_else(|| {
+                    // `order.assertPaid()`, an extension function.
+                    let (receiver, base) = callee.rsplit_once('.')?;
+                    (receiver != "super" && self.methods.contains(base)).then_some(base)
+                })
+                .is_some_and(|n| self.hollow.contains(n) && !self.asserting.contains(n))
+    }
+
+    /// [`FileHelpers::is_hollow_call`], for a Rust macro.
+    pub fn is_hollow_macro(&self, name: &str) -> bool {
+        !self.hollow.is_empty() && self.hollow.contains(&format!("{}!", base_name(name)))
+    }
+
+    /// Records how a function fails a test (see [`FileHelpers::fails_by`]).
+    pub(crate) fn note_ways(&mut self, name: &str, ways: impl IntoIterator<Item = String>) {
+        self.fails_by
+            .entry(name.to_string())
+            .or_default()
+            .extend(ways);
     }
 
     /// These helpers plus the package's, if any.
@@ -633,9 +723,11 @@ impl FileHelpers {
             && self.go_suites.is_empty()
             && self.go_suites_run.is_empty()
             && self.go_assigned.is_empty()
+            && self.go_checks.is_empty()
             && self.go_embedded_in.is_empty()
             && self.handed_modules.is_empty()
             && self.checkers.is_empty()
+            && self.fails_by.is_empty()
             && self.go_methods.is_empty()
             && self.returns_receiver.is_empty()
             && self.moves_receiver.is_empty()
@@ -789,6 +881,48 @@ impl FileHelpers {
     }
 }
 
+/// The function of the project that `callee` may name: `assertPaid`,
+/// `this.assertPaid`, `Checks.assertPaid`; not a library's
+/// (`Assertions.assertEquals`), nor a method of some other object, nor what
+/// the function overrides.
+fn project_name(callee: &str) -> Option<&str> {
+    let callee = callee.trim();
+    let Some((receiver, base)) = callee.rsplit_once(['.', ':']) else {
+        return Some(callee);
+    };
+    let receiver = receiver.trim().trim_end_matches(':');
+    // `common::assert_paid(…)`: a function by its path.
+    let own = matches!(receiver, "this" | "self")
+        || callee[receiver.len()..].starts_with("::")
+        || (receiver.starts_with(|c: char| c.is_uppercase())
+            && receiver.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !matches!(receiver, "Assert" | "Assertions" | "Truth" | "Truth8"));
+    own.then_some(base.trim())
+}
+
+/// How a call in a helper's body might fail the test, by what it is named;
+/// `None` for one that does not sound as if it could (`println`).
+pub(crate) fn way_to_fail(callee: &str) -> Option<String> {
+    let base = base_name(callee);
+    let lower = base.to_ascii_lowercase();
+    let sounds = [
+        "assert", "refute", "verif", "check", "expect", "valid", "requir", "ensure", "fail",
+        "must", "should", "confirm", "raise", "throw", "panic", "unwrap", "abort", "flunk",
+        "match", "compare", "satisf",
+    ]
+    .iter()
+    .any(|w| lower.contains(w));
+    let runs = matches!(
+        lower.as_str(),
+        // What the test passed in.
+        "run" | "accept" | "execute" | "call" | "invoke" | "apply" | "test" | "instance_eval"
+    );
+    if runs {
+        return Some(BY_ITSELF.to_string());
+    }
+    sounds.then(|| project_name(callee).unwrap_or(BY_ITSELF).to_string())
+}
+
 /// How many calls deep a summary (always raises) is propagated.
 pub const SUMMARY_DEPTH: usize = 8;
 
@@ -868,44 +1002,150 @@ pub fn is_python_stdlib(top: &str) -> bool {
     )
 }
 
-/// True if a Go function body fails the test: a `testing` failure method
-/// on a test receiver (`t.Errorf`, `b.Fatal`, `s.T().FailNow`), testify, or
-/// `panic`. `err.Error()` is a string conversion, not a failure, so the
+/// True for a Go call that fails the test: a `testing` failure method on a
+/// test receiver (`t.Errorf`, `b.Fatal`, `s.T().FailNow`), testify, Gomega,
+/// or `panic`. `err.Error()` is a string conversion, not a failure, so the
 /// receiver of the failure methods must look like a `*testing.T`.
-fn go_text_asserts(text: &str) -> bool {
-    if text.contains("assert.") || text.contains("require.") || text.contains("panic(") {
+fn go_call_fails(callee: &str, source: &str, checks: &BTreeSet<String>) -> bool {
+    if callee.contains("assert.") || callee.contains("require.") || callee == "panic" {
         return true;
     }
-    const FAILURES: &[&str] = &[
-        ".Error(",
-        ".Errorf(",
-        ".Fatal(",
-        ".Fatalf(",
-        ".Fail(",
-        ".FailNow(",
-    ];
-    FAILURES.iter().any(|m| {
-        text.match_indices(m).any(|(i, _)| {
-            let before = &text[..i];
-            if before.ends_with("T()") {
-                return true;
+    let fails = callee.rsplit_once('.').is_some_and(|(receiver, method)| {
+        matches!(
+            method.trim(),
+            "Error" | "Errorf" | "Fatal" | "Fatalf" | "Fail" | "FailNow"
+        ) && (receiver.ends_with("T()")
+            || matches!(
+                receiver
+                    .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next(),
+                Some("t" | "b" | "tb" | "f" | "tt" | "T" | "TB")
+            ))
+    });
+    fails
+        || crate::analyzer::go::is_library_check(callee, source)
+        || is_go_check_value(callee, checks)
+}
+
+/// `tt.wantErr(t, err)`: see [`FileHelpers::go_checks`].
+pub(crate) fn is_go_check_value(callee: &str, checks: &BTreeSet<String>) -> bool {
+    !checks.is_empty() && checks.contains(callee.rsplit('.').next().unwrap_or(callee).trim())
+}
+
+/// The functions that `n`, a call or an element of a table, names without
+/// calling them: `testA` in `t.Run("a", testA)` and in `{"a", testA}`.
+/// Whatever receives one may run it, as with a function literal there.
+pub(crate) fn go_function_values(n: Node<'_>) -> Vec<Node<'_>> {
+    if !matches!(n.kind(), "argument_list" | "literal_element") {
+        return Vec::new();
+    }
+    let named = |v: &Node<'_>| {
+        v.kind() == "identifier"
+            // A method value: `s.testA`.
+            || (v.kind() == "selector_expression"
+                && v.child_by_field_name("operand")
+                    .is_some_and(|o| o.kind() == "identifier"))
+    };
+    let mut w = n.walk();
+    n.named_children(&mut w).filter(named).collect()
+}
+
+/// The variables of the package that a file may fill: what it assigns to,
+/// and whatever it takes the address of (`json.Unmarshal(b, &cases)`,
+/// `p := &cases`). Not a function's own variable of that name.
+fn go_filled(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let name = |n: Node<'_>| {
+        node_text(n, source)
+            .split(['[', '.'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let mut filled = BTreeSet::new();
+    let mut w = root.walk();
+    for item in root.named_children(&mut w) {
+        let function = matches!(item.kind(), "function_declaration" | "method_declaration");
+        let mut own: BTreeSet<String> = BTreeSet::new();
+        crate::walk::preorder(item, |n, _| {
+            match n.kind() {
+                "short_var_declaration" | "range_clause" => {
+                    if let Some(left) = n.child_by_field_name("left")
+                        && (n.kind() == "short_var_declaration"
+                            || source
+                                .get(left.end_byte()..n.end_byte())
+                                .is_some_and(|r| r.trim_start().starts_with(":=")))
+                    {
+                        let mut w = left.walk();
+                        own.extend(left.named_children(&mut w).map(name));
+                    }
+                }
+                "parameter_declaration" | "var_spec" if function => {
+                    let mut w = n.walk();
+                    own.extend(n.children_by_field_name("name", &mut w).map(name));
+                }
+                "assignment_statement" => {
+                    if let Some(left) = n.child_by_field_name("left") {
+                        let mut w = left.walk();
+                        filled.extend(
+                            left.named_children(&mut w)
+                                .map(name)
+                                .filter(|l| !own.contains(l)),
+                        );
+                    }
+                }
+                "unary_expression" => {
+                    let text = node_text(n, source);
+                    if let Some(of) = n
+                        .child_by_field_name("operand")
+                        .filter(|o| o.kind() == "identifier" && text.starts_with('&'))
+                        .map(name)
+                        && !own.contains(&of)
+                    {
+                        filled.insert(of);
+                    }
+                }
+                _ => {}
             }
-            let recv: String = before
-                .chars()
-                .rev()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            matches!(recv.as_str(), "t" | "b" | "tb" | "f" | "tt" | "T" | "TB")
-        })
-    }) || (["Expect(", "Eventually(", "Consistently("]
-        .iter()
-        .any(|e| text.contains(e))
-        && [").To(", ").ToNot(", ").NotTo(", ").Should(", ").ShouldNot("]
-            .iter()
-            .any(|m| text.contains(m)))
+            crate::walk::Visit::Descend
+        });
+    }
+    filled
+}
+
+/// The variables, parameters and struct fields that a Go file declares as
+/// one of testify's function types (`wantErr assert.ErrorAssertionFunc`).
+fn go_check_values(root: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut checks = BTreeSet::new();
+    if !source.contains("AssertionFunc") {
+        return checks;
+    }
+    crate::walk::preorder(root, |n, _| {
+        if matches!(
+            n.kind(),
+            "field_declaration" | "parameter_declaration" | "var_spec"
+        ) && n.child_by_field_name("type").is_some_and(|t| {
+            matches!(
+                node_text(t, source).split_once('.'),
+                Some((
+                    "assert" | "require",
+                    "ErrorAssertionFunc"
+                        | "ComparisonAssertionFunc"
+                        | "ValueAssertionFunc"
+                        | "BoolAssertionFunc"
+                        | "PanicAssertionFunc"
+                ))
+            )
+        }) {
+            let mut w = n.walk();
+            checks.extend(
+                n.children_by_field_name("name", &mut w)
+                    .map(|name| node_text(name, source).to_string()),
+            );
+        }
+        crate::walk::Visit::Descend
+    });
+    checks
 }
 
 /// Collects Go helpers from a parsed `_test.go` file.
@@ -915,20 +1155,19 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     crate::analyzer::decl::note_go_suites_run(&mut h, root, source);
+    let none = FileHelpers::default();
+    let mut w = root.walk();
+    let bodies = root
+        .named_children(&mut w)
+        .filter(|n| matches!(n.kind(), "function_declaration" | "method_declaration"))
+        .filter_map(|n| n.child_by_field_name("body"))
+        .collect();
+    let reach =
+        crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Go, &none);
+    h.go_assigned = go_filled(root, source);
+    h.go_checks = go_check_values(root, source);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
-        if n.kind() == "assignment_statement"
-            && let Some(left) = n.child_by_field_name("left")
-        {
-            let mut w = left.walk();
-            h.go_assigned.extend(left.named_children(&mut w).map(|l| {
-                node_text(l, source)
-                    .split('[')
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            }));
-        }
         if matches!(n.kind(), "function_declaration" | "method_declaration")
             && let Some(name) = n.child_by_field_name("name")
         {
@@ -952,25 +1191,21 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     h.returns_value.insert(name.clone());
                 }
                 if let Some(body) = n.child_by_field_name("body") {
-                    if go_text_asserts(node_text(body, source))
-                        && asserts_beyond_tautology(
-                            body,
-                            source,
-                            super::assertion::Family::Go,
-                            &|c| {
-                                c.kind() == "call_expression"
-                                    && c.child_by_field_name("function").is_some_and(|f| {
-                                        go_text_asserts(&format!(
-                                            "{}(",
-                                            node_text(f, source).trim()
-                                        ))
-                                    })
-                            },
-                            // A function literal in it runs as part of it
-                            // (`t.Run(name, func(t *testing.T) { .. })`).
-                            &|_| true,
-                        )
-                    {
+                    if asserts_beyond_tautology(
+                        body,
+                        source,
+                        super::assertion::Family::Go,
+                        &|c| {
+                            c.kind() == "call_expression"
+                                && c.child_by_field_name("function").is_some_and(|f| {
+                                    go_call_fails(node_text(f, source).trim(), source, &h.go_checks)
+                                })
+                                && reach.counts(c)
+                        },
+                        // A function literal in it runs as part of it
+                        // (`t.Run(name, func(t *testing.T) { .. })`).
+                        &|_| true,
+                    ) {
                         h.asserting.insert(name);
                     } else {
                         // What it calls, by function name, so a helper that
@@ -979,8 +1214,16 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         let mut sites = BTreeSet::new();
                         let mut inner = vec![body];
                         while let Some(c) = inner.pop() {
+                            // `t.Run("a", checkA)` calls it too.
+                            for f in go_function_values(c) {
+                                if reach.counts(c) {
+                                    callees.insert(base_name(node_text(f, source)).to_string());
+                                    sites.insert(as_written(node_text(f, source)));
+                                }
+                            }
                             if c.kind() == "call_expression"
                                 && let Some(f) = c.child_by_field_name("function")
+                                && reach.counts(c)
                             {
                                 callees.insert(base_name(node_text(f, source)).to_string());
                                 sites.insert(as_written(node_text(f, source)));
@@ -1132,9 +1375,6 @@ impl WordsAt {
     }
 }
 
-/// The words that make a Rust body an asserting one.
-const RUST_ASSERT_WORDS: &[&str] = &["assert", "expect_", "panic!", "unreachable!"];
-
 /// A library's assertion macro, by the last segment of its path:
 /// `insta::assert_snapshot!`, `prop_assert_eq!`, googletest's `expect_that!`.
 pub(crate) fn rust_assertion_macro(last: &str) -> bool {
@@ -1143,11 +1383,161 @@ pub(crate) fn rust_assertion_macro(last: &str) -> bool {
         .any(|p| last.starts_with(p))
 }
 
+/// True for a Rust macro or call that fails the test when it does not hold:
+/// `assert_eq!`, `panic!`, `prop_assert!`, a library's `assert_…(x)` or
+/// `mock.assert()`; not a function of this file (`own`), judged by its body.
+fn rust_asserts_at(
+    n: Node<'_>,
+    source: &str,
+    own: &BTreeSet<&str>,
+    libs: &BTreeSet<String>,
+) -> bool {
+    let last = |field: &str| {
+        n.child_by_field_name(field)
+            .map_or("", |m| base_name(node_text(m, source)))
+    };
+    let macro_fails = |m: &str| {
+        m.contains("assert") || rust_assertion_macro(m) || matches!(m, "panic" | "unreachable")
+    };
+    match n.kind() {
+        "macro_invocation" => macro_fails(last("macro")),
+        "call_expression" => {
+            let f = last("function");
+            // `mock.assert_async::<T>()`.
+            let f = f.split('<').next().unwrap_or(f);
+            (f.starts_with("assert") || f.starts_with("expect_")) && !own.contains(f)
+                || crate::analyzer::rust::is_library_check(n, source, libs)
+        }
+        // What a macro is given is tokens to the grammar:
+        // `with_timeout!({ assert!(x) })`.
+        "token_tree" => {
+            let mut w = n.walk();
+            let mut name = None;
+            n.children(&mut w).any(|c| {
+                let called = std::mem::take(&mut name);
+                if c.kind() == "identifier" {
+                    name = Some(node_text(c, source));
+                    return false;
+                }
+                called.is_some_and(|m| c.kind() == "!" && macro_fails(m))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// How a `macro_rules!` can fail the test that uses it, from the tokens it
+/// expands to: see [`FileHelpers::fails_by`].
+fn rust_macro_ways(definition: Node<'_>, source: &str) -> BTreeSet<String> {
+    let mut ways = BTreeSet::new();
+    let mut w = definition.walk();
+    let mut stack: Vec<Node<'_>> = definition
+        .named_children(&mut w)
+        .filter(|r| r.kind() == "macro_rule")
+        .filter_map(|r| r.child_by_field_name("right"))
+        .collect();
+    while let Some(tree) = stack.pop() {
+        let mut w = tree.walk();
+        let mut name = "";
+        for c in tree.children(&mut w) {
+            let called = std::mem::take(&mut name);
+            match c.kind() {
+                "identifier" => name = node_text(c, source),
+                "!" if !called.is_empty() => {
+                    ways.extend(way_to_fail(called).map(|_| format!("{called}!")));
+                }
+                "token_tree" => {
+                    ways.extend(way_to_fail(called).map(|_| BY_ITSELF.to_string()));
+                    stack.push(c);
+                }
+                _ => {}
+            }
+        }
+    }
+    ways
+}
+
+/// What the body of a Rust function does: whether it asserts, how else it
+/// may fail, and which functions of this file named like assertions it
+/// calls. A nested `fn` is a helper of its own, read on its own.
+fn rust_body(
+    body: Node<'_>,
+    source: &str,
+    own: &BTreeSet<&str>,
+    libs: &BTreeSet<String>,
+    reach: &crate::analyzer::inert::Reach<'_>,
+) -> crate::analyzer::common::CallSummary {
+    let family = super::assertion::Family::Rust;
+    let mut found = crate::analyzer::common::CallSummary::default();
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "function_item" {
+            continue;
+        }
+        let named = match n.kind() {
+            "macro_invocation" => n.child_by_field_name("macro"),
+            "call_expression" => n.child_by_field_name("function"),
+            _ => None,
+        };
+        if let Some(callee) = named
+            && reach.counts(n)
+            && checks_something(n, source, family)
+        {
+            let written = as_written(node_text(callee, source));
+            let base = base_name(&written);
+            if n.kind() == "call_expression" {
+                found.may_fail(&written, rust_asserts_at(n, source, own, libs));
+                if own.contains(base) && (base.starts_with("assert") || base.starts_with("expect_"))
+                {
+                    found.callees.insert(base.to_string());
+                }
+            } else {
+                found
+                    .ways
+                    .extend(way_to_fail(&written).map(|_| format!("{base}!")));
+            }
+        }
+        if rust_asserts_at(n, source, own, libs) {
+            if reach.counts(n) && checks_something(n, source, family) {
+                found.asserts = true;
+                if n.kind() == "token_tree" {
+                    found.ways.insert(BY_ITSELF.to_string());
+                }
+            }
+            // Its arguments hold nothing further.
+            continue;
+        }
+        let mut w = n.walk();
+        stack.extend(n.children(&mut w));
+    }
+    found
+}
+
 /// Collects Rust helpers (functions and `macro_rules!`) from a parsed file.
 pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let links = crate::walk::Links::new(root);
-    let words = WordsAt::new(source, RUST_ASSERT_WORDS);
-    let mut h = FileHelpers::default();
+    let mut h = FileHelpers {
+        rust_libs: crate::analyzer::rust::NAMED_LIBRARIES
+            .iter()
+            .filter(|l| source.contains(**l))
+            .map(|l| l.to_string())
+            .collect(),
+        ..FileHelpers::default()
+    };
+    let none = FileHelpers::default();
+    let (mut own, mut bodies) = (BTreeSet::new(), Vec::new());
+    crate::walk::preorder(root, |n, _| {
+        if n.kind() == "function_item" {
+            own.extend(
+                n.child_by_field_name("name")
+                    .map(|name| node_text(name, source)),
+            );
+            bodies.extend(n.child_by_field_name("body"));
+        }
+        crate::walk::Visit::Descend
+    });
+    let reach =
+        crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Rust, &none);
     let mut stack = vec![root];
     let mut plain = BTreeSet::new();
     while let Some(n) = stack.pop() {
@@ -1188,37 +1578,32 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                                 h.returns_value.insert(name.clone());
                             }
                         }
-                        if let Some(body) = n.child_by_field_name("body")
-                            && words.within(body)
-                            && asserts_beyond_tautology(
-                                body,
-                                source,
-                                super::assertion::Family::Rust,
-                                &|c| {
-                                    c.kind() == "macro_invocation"
-                                        && c.child_by_field_name("macro").is_some_and(|m| {
-                                            let m = node_text(m, source).trim();
-                                            let m = m.rsplit("::").next().unwrap_or(m);
-                                            m.contains("assert")
-                                                || rust_assertion_macro(m)
-                                                || matches!(m, "panic" | "unreachable")
-                                        })
-                                },
-                                // A nested `fn` is a helper of its own.
-                                &|c| c.kind() != "function_item",
-                            )
-                        {
-                            h.asserting.insert(name);
+                        if let Some(body) = n.child_by_field_name("body") {
+                            let found = rust_body(body, source, &own, &h.rust_libs, &reach);
+                            h.note_ways(&name, found.ways);
+                            h.record_calls(&name, found.callees);
+                            if found.asserts {
+                                h.asserting.insert(name);
+                            }
                         }
                     }
                 }
             }
             "macro_definition" => {
-                if let Some(name) = n.child_by_field_name("name")
-                    && words.within(n)
-                {
-                    h.asserting_macros
-                        .insert(node_text(name, source).trim().to_string());
+                if let Some(name) = n.child_by_field_name("name") {
+                    let name = node_text(name, source).trim().to_string();
+                    let ways = rust_macro_ways(n, source);
+                    // `$crate::check!(…)` is judged once every macro is
+                    // known.
+                    if ways.iter().any(|w| {
+                        w == BY_ITSELF
+                            || w.contains("assert")
+                            || w.starts_with("expect_")
+                            || matches!(w.as_str(), "panic!" | "unreachable!")
+                    }) {
+                        h.asserting_macros.insert(name.clone());
+                    }
+                    h.note_ways(&format!("{name}!"), ways);
                 }
             }
             _ => {}
@@ -1381,7 +1766,8 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // fluent ones (see [`java_fluent`]).
     let mut fluent_candidates: Vec<(String, Vec<JavaReturn>)> = Vec::new();
     // The helper methods (not tests), in the order they are recorded.
-    let mut found: Vec<(String, Node<'_>)> = Vec::new();
+    // With whether what a method returns is more than a verdict.
+    let mut found: Vec<(String, Node<'_>, bool)> = Vec::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "method_declaration"
@@ -1408,7 +1794,10 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
                 || crate::analyzer::decl::java_junit3_test(n, source);
             if !is_test && let Some(body) = n.child_by_field_name("body") {
-                found.push((name, body));
+                let kept = n
+                    .child_by_field_name("type")
+                    .is_some_and(|t| !matches!(node_text(t, source).trim(), "void" | "boolean"));
+                found.push((name, body, kept));
             }
         }
         let mut w = n.walk();
@@ -1417,7 +1806,13 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // Every body read in one walk: a method nested in another (in an
     // anonymous class) is read once, and what it calls added to the outer
     // one's.
-    let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b)| b.id()).collect();
+    let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b, _)| b.id()).collect();
+    let reach = crate::analyzer::inert::Reach::new(
+        found.iter().map(|(_, b, _)| *b).collect(),
+        source,
+        super::assertion::Family::Java,
+        &none,
+    );
     let summaries = crate::walk::fold_subtrees(
         root,
         &bodies,
@@ -1426,27 +1821,44 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 // Only an assertion that is not tautological
                 // (`assertEquals(v, v)`) checks something; a chain is read
                 // at its end.
-                if is_java_assertion_call(c, source, &none)
+                let asserts = is_java_assertion_call(c, source, &none)
                     && !is_chain_receiver(c, source)
                     && checks_something(c, source, super::assertion::Family::Java)
+                    && reach.counts(c);
+                s.asserts |= asserts;
+                if let Some(m) = c.child_by_field_name("name")
+                    && reach.counts(c)
                 {
-                    s.asserts = true;
-                }
-                if let Some(m) = c.child_by_field_name("name") {
                     let m = node_text(m, source).trim().to_string();
-                    s.sites.insert(match c.child_by_field_name("object") {
+                    let written = match c.child_by_field_name("object") {
                         Some(o) => format!("{}.{m}", as_written(node_text(o, source))),
                         None => m.clone(),
-                    });
+                    };
+                    // A tautology is no way to fail.
+                    if checks_something(c, source, super::assertion::Family::Java) {
+                        s.may_fail(&written, asserts);
+                    }
+                    s.sites.insert(written);
                     s.callees.insert(m);
                 }
+            } else if c.kind() == "throw_statement" && reach.counts(c) {
+                s.throws(node_text(c, source));
             }
         },
         crate::analyzer::common::CallSummary::merge,
     );
-    for (name, body) in found {
+    for (name, body, kept) in found {
         let s = &summaries[&body.id()];
+        // `OrderAssert assertThat(Order o)` starts a chain; an `assertPaid`
+        // that returns a boolean leaves the check to a caller that ignores
+        // it.
+        h.note_ways(&name, s.ways.iter().cloned());
+        if kept {
+            h.note_ways(&name, [BY_ITSELF.to_string()]);
+        }
         if s.asserts {
+            // Kept as well: `assertPaid` may turn out to check nothing.
+            h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
         } else {
             let (raised, calls) =
@@ -1467,6 +1879,23 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     }
     note_receivers(&mut h, root, source);
     h
+}
+
+/// `throw new AssertionError(…)`, or another of the frameworks' own.
+pub(crate) fn throws_assertion_error(statement: &str) -> bool {
+    let thrown = statement.trim_start().strip_prefix("throw").unwrap_or("");
+    let thrown = thrown.split('(').next().unwrap_or("").trim();
+    let thrown = thrown.strip_prefix("new ").unwrap_or(thrown);
+    matches!(
+        thrown.rsplit('.').next().unwrap_or(thrown).trim(),
+        "AssertionError"
+            | "AssertionFailedError"
+            | "ComparisonFailure"
+            | "MultipleFailuresError"
+            | "XunitException"
+            | "AssertFailedException"
+            | "AssertionException"
+    )
 }
 
 /// What a body does unconditionally, statement by statement: whether one
@@ -1924,6 +2353,17 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     };
     let imported = python_testing_imports(root, source);
     let fam = crate::walk::Links::new(root);
+    let none = FileHelpers::default();
+    let mut bodies = Vec::new();
+    crate::walk::preorder(root, |n, _| {
+        if n.kind() == "function_definition" && !python_is_test_function(n, &fam, source, "") {
+            bodies.extend(n.child_by_field_name("body"));
+            return crate::walk::Visit::Skip;
+        }
+        crate::walk::Visit::Descend
+    });
+    let reach =
+        crate::analyzer::inert::Reach::new(bodies, source, super::assertion::Family::Python, &none);
     let mut called_plainly = BTreeSet::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -1951,14 +2391,16 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         // Only an assertion that is not tautological
                         // (`assert v == v`) checks something.
                         "assert_statement" => {
-                            if checks_something(c, source, super::assertion::Family::Python) {
+                            if checks_something(c, source, super::assertion::Family::Python)
+                                && reach.counts(c)
+                            {
                                 asserts = true;
                             }
                         }
                         "raise_statement" if node_text(c, source).contains("AssertionError") => {
-                            asserts = true
+                            asserts |= reach.counts(c)
                         }
-                        "call" => {
+                        "call" if reach.counts(c) => {
                             if python_call_asserts(node_text(c, source))
                                 && !is_chain_receiver(c, source)
                                 && checks_something(c, source, super::assertion::Family::Python)
@@ -2315,12 +2757,24 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // Every body read in one walk: a function nested in another is read
     // once, and what it calls added to the outer one's.
     let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b)| b.id()).collect();
+    let settings = FileHelpers {
+        skip_returns: h.skip_returns,
+        counts_assertions: h.counts_assertions,
+        ..FileHelpers::default()
+    };
+    let reach = crate::analyzer::inert::Reach::new(
+        found.iter().map(|(_, b)| *b).collect(),
+        source,
+        super::assertion::Family::JavaScript,
+        &settings,
+    );
     let summaries = crate::walk::fold_subtrees(
         root,
         &bodies,
         |c, s: &mut crate::analyzer::common::CallSummary| {
             if c.kind() == "call_expression"
                 && let Some(f) = c.child_by_field_name("function")
+                && reach.counts(c)
             {
                 let text = node_text(f, source).trim();
                 // Only an assertion that is not tautological
@@ -2777,11 +3231,10 @@ fn python_statement_skips(stmt: Node<'_>, source: &str, module_level: bool) -> b
     }
 }
 
-/// True unless every assertion in `body` (the nodes `is_assertion` picks)
-/// is tautological, as CP004 reads it: a helper whose only assertions are
-/// `assert x == x` or `assertEquals(v, v)` checks nothing, so a test that
-/// calls it is not asserting through it. A body in which no assertion
-/// node is found keeps the verdict of the caller's own reading.
+/// True when an assertion in `body` (one of the nodes `is_assertion`
+/// picks) is not tautological, as CP004 reads it: a helper whose only
+/// assertions are `assert x == x` or `assertEquals(v, v)` checks nothing,
+/// so a test that calls it is not asserting through it.
 ///
 /// `own_scope` stops at what is not the body's own code (a nested
 /// function, which is a helper of its own and is read on its own), so a
@@ -2793,14 +3246,12 @@ pub(crate) fn asserts_beyond_tautology(
     is_assertion: &dyn Fn(Node<'_>) -> bool,
     own_scope: &dyn Fn(Node<'_>) -> bool,
 ) -> bool {
-    let mut found = false;
     let mut stack = vec![body];
     while let Some(n) = stack.pop() {
         if n.id() != body.id() && !own_scope(n) {
             continue;
         }
         if is_assertion(n) {
-            found = true;
             if !super::assertion::is_tautological(family, node_text(n, source).trim()) {
                 return true;
             }
@@ -2810,7 +3261,7 @@ pub(crate) fn asserts_beyond_tautology(
         let mut w = n.walk();
         stack.extend(n.children(&mut w));
     }
-    !found
+    false
 }
 
 /// True for a call that is the receiver of a further call in a chain
