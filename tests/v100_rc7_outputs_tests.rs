@@ -1,0 +1,562 @@
+//! 1.0.0-rc.7: which test, and which subtest, a runner's result is about
+//! (CP-75, the outputs part of the 1.0.0-rc.6 audit).
+//!
+//! The cases are in `tests/data/rc7_outputs`: small projects with what a
+//! real runner printed or reported for them, so no runner is needed here.
+//! Every refusal has valid work beside it that must still be credited.
+//! A case is
+//!
+//! ```text
+//! === go: what it is
+//! ran a_test.go::TestA        what each test must be said to have done
+//! no @A-1                     the same for the tests with this tag
+//! traced @A-2                 the suite passed and names no test
+//! command go test ./...       the command, when it matters
+//! exclude src/a.rs            `[project] exclude`
+//! @@@ file a_test.go          a file of the project
+//! @@@ console                 what the command prints
+//! @@@ report out/junit.xml    a results file that it writes
+//! ```
+
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Default)]
+struct Case<'a> {
+    name: &'a str,
+    /// The word expected of each test, and the test.
+    tests: Vec<(&'a str, &'a str)>,
+    command: &'a str,
+    exclude: Vec<&'a str>,
+    files: Vec<(&'a str, String)>,
+    console: String,
+    reports: Vec<(&'a str, String)>,
+}
+
+fn cases(text: &str) -> Vec<Case<'_>> {
+    enum To {
+        Head,
+        File,
+        Console,
+        Report,
+    }
+    let mut out: Vec<Case> = Vec::new();
+    let mut to = To::Head;
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix("=== ").filter(|n| n.contains(": ")) {
+            out.push(Case {
+                name,
+                ..Case::default()
+            });
+            to = To::Head;
+            continue;
+        }
+        let Some(case) = out.last_mut() else {
+            continue;
+        };
+        if let Some(part) = line.strip_prefix("@@@ ") {
+            let (kind, path) = part.split_once(' ').unwrap_or((part, ""));
+            to = match kind {
+                "file" => {
+                    case.files.push((path, String::new()));
+                    To::File
+                }
+                "report" => {
+                    case.reports.push((path, String::new()));
+                    To::Report
+                }
+                "console" => To::Console,
+                _ => panic!("{line}"),
+            };
+            continue;
+        }
+        let into = match to {
+            To::Head => {
+                match line.split_once(' ') {
+                    Some(("command", c)) => case.command = c,
+                    Some(("exclude", e)) => case.exclude.push(e),
+                    Some((word @ ("ran" | "no" | "failed" | "traced"), test)) => {
+                        case.tests.push((word, test));
+                    }
+                    // Recorded on Unix. On Windows the results could be those
+                    // of a container, so nobody can tell.
+                    Some(("ran-on-unix", test)) => {
+                        let word = if cfg!(unix) { "ran" } else { "no" };
+                        case.tests.push((word, test));
+                    }
+                    _ => assert!(line.is_empty(), "{line}"),
+                }
+                continue;
+            }
+            To::File => &mut case.files.last_mut().unwrap().1,
+            To::Report => &mut case.reports.last_mut().unwrap().1,
+            To::Console => &mut case.console,
+        };
+        into.push_str(line);
+        into.push('\n');
+    }
+    out
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args(["-c", "core.autocrlf=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}: {o:?}");
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// The report of `verify` on a case, whose command gives what was recorded.
+fn report(case: &Case) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    for (path, text) in &case.files {
+        write(dir, path, text);
+    }
+    // Git prints the recorded text: no other tool is needed.
+    let mut run = Vec::new();
+    for (i, (path, text)) in case.reports.iter().enumerate() {
+        write(dir, &format!("recorded/{i}"), text);
+        if let Some((above, _)) = path.rsplit_once('/') {
+            run.push(format!("mkdir -p {above}"));
+        }
+        run.push(format!("git show :recorded/{i} > {path}"));
+    }
+    if !case.console.is_empty() {
+        write(dir, "recorded/console", &case.console);
+        run.push("git show :recorded/console".to_string());
+    }
+    let mut command = run.join(" && ");
+    if !case.command.is_empty() {
+        command += &format!(" # {}", case.command);
+    }
+    let results: Vec<&str> = case.reports.iter().map(|(p, _)| *p).collect();
+    let mut toml = format!(
+        "[project]\nname = \"p\"\ntest_command = {}\nresults = {}\nexclude = {}\n",
+        json!(command),
+        json!(results),
+        json!(case.exclude)
+    );
+    for (i, (_, test)) in case.tests.iter().enumerate() {
+        // `@A-1` is what a tag in the source gives.
+        let (id, tests) = match test.strip_prefix('@') {
+            Some(id) => (id.to_string(), json!([])),
+            None => (format!("T-{i}"), json!([test])),
+        };
+        toml += &format!(
+            "[[requirements]]\nid = \"{id}\"\ntitle = \"t\"\ncriticality = \"high\"\nfiles = []\ntests = {tests}\n",
+        );
+    }
+    write(dir, "codeproof.toml", &toml);
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "-A", "-f"]);
+    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["--color", "never", "verify", ".", "--format", "json"])
+        .current_dir(dir)
+        .env_remove("GOFLAGS")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("{}: {e}: {}", case.name, String::from_utf8_lossy(&o.stderr)))
+}
+
+/// `ran` when the test was seen passing, `no` when that is not known.
+fn word(requirement: &Value) -> &str {
+    match (
+        requirement["status"].as_str(),
+        requirement["evidence_level"].as_str(),
+    ) {
+        (Some("verified"), Some("tested")) => "ran",
+        (Some("verified"), Some("traced")) => "traced",
+        (Some("not_tested" | "inconclusive"), Some("none")) => "no",
+        (Some("failed"), _) => "failed",
+        _ => "?",
+    }
+}
+
+/// Checks every case of a file, and says all that are wrong.
+fn check(text: &str, least: usize) {
+    let cases = cases(text);
+    assert!(cases.len() >= least, "{} cases", cases.len());
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for part in cases.chunks(cases.len().div_ceil(4)) {
+            let wrong = &wrong;
+            s.spawn(move || {
+                for case in part {
+                    let report = report(case);
+                    let requirements = report["requirements"].as_array().unwrap();
+                    assert_eq!(requirements.len(), case.tests.len(), "{}", case.name);
+                    for ((expected, test), r) in case.tests.iter().zip(requirements) {
+                        if word(r) != *expected {
+                            wrong.lock().unwrap().push(format!(
+                                "{}: {test} is not `{expected}`: {:#}\n{:#}",
+                                case.name, r["reasons"], report["test_run"]["observed_tests"]
+                            ));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+// O4: a file that Go never builds was taken for one that ran, and one that it builds for one that did not.
+// @req(CP-75)
+#[test]
+fn go_files_are_built_as_go_decides() {
+    check(include_str!("data/rc7_outputs/go_build.txt"), 13);
+}
+
+// O5, X1: every method of a testify suite was refused, as the entry has the same prefix.
+// @req(CP-75)
+#[test]
+fn the_methods_of_a_testify_suite_are_their_own_tests() {
+    check(include_str!("data/rc7_outputs/testify.txt"), 13);
+}
+
+// O7: a helper was taken for an assertion by its name.
+// @req(CP-75)
+#[test]
+fn a_helper_that_only_logs_asserts_nothing() {
+    check(include_str!("data/rc7_outputs/subtests.txt"), 5);
+}
+
+// T1: a tag on one subtest was verified by the pass of the test around it.
+// @req(CP-75)
+#[test]
+fn a_tag_on_a_subtest_is_about_that_subtest() {
+    check(include_str!("data/rc7_outputs/focus.txt"), 65);
+}
+
+// O12: a result that shares its line with what the test printed was lost.
+// @req(CP-75)
+#[test]
+fn a_result_is_found_behind_what_a_test_printed() {
+    check(include_str!("data/rc7_outputs/lines.txt"), 4);
+}
+
+// O1: the pass of an heir went to a test of the same name in another class, and the base had none.
+// @req(CP-75)
+#[test]
+fn an_inherited_test_is_told_from_a_namesake() {
+    check(include_str!("data/rc7_outputs/heirs.txt"), 32);
+}
+
+// O2: the unnamed cases of one Gradle task were taken for those of a class that did not run.
+// @req(CP-75)
+#[test]
+fn unnamed_cases_are_of_the_class_that_ran() {
+    check(include_str!("data/rc7_outputs/cases.txt"), 6);
+}
+
+// O3: a title that a file computes was not looked for, so another file had its pass.
+// @req(CP-75)
+#[test]
+fn a_computed_title_can_be_that_of_another_file() {
+    check(include_str!("data/rc7_outputs/titles.txt"), 15);
+}
+
+// O1, O6: suites that share a title were not told apart by the class that jest-junit names.
+// @req(CP-75)
+#[test]
+fn a_suite_is_told_from_one_with_the_same_titles() {
+    check(include_str!("data/rc7_outputs/contracts.txt"), 17);
+}
+
+// O9: a package of a monorepo writes paths that are its own, and both packages were refused.
+// @req(CP-75)
+#[test]
+fn a_results_file_of_a_package_is_about_that_package() {
+    check(include_str!("data/rc7_outputs/packages.txt"), 4);
+}
+
+// O11: titles that RSpec computes and examples that groups share were never found.
+// @req(CP-75)
+#[test]
+fn computed_and_shared_examples_of_rspec_are_found() {
+    check(include_str!("data/rc7_outputs/rspec.txt"), 5);
+}
+
+// O13: a test that is still to be done was a failure, or a pass, by the format of the results.
+// @req(CP-75)
+#[test]
+fn a_test_that_is_still_to_be_done_did_not_pass() {
+    check(include_str!("data/rc7_outputs/todo.txt"), 4);
+}
+
+// T3: a suite that said which test it skipped still verified it.
+// @req(CP-75)
+#[test]
+fn a_plain_output_that_shows_a_skip_is_believed() {
+    check(include_str!("data/rc7_outputs/skips.txt"), 24);
+}
+
+fn run(dir: &Path, args: &[&str]) -> (bool, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+        .args(["--color", "never"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (
+        o.status.success(),
+        text(&o.stdout) + "\n" + &text(&o.stderr),
+    )
+}
+
+const GO_TEST: &str = "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tif Two() != 2 {\n\t\tt.Fatal(\"no\")\n\t}\n}\n";
+
+fn go_case(name: &'static str) -> Case<'static> {
+    Case {
+        name,
+        tests: vec![("ran", "a_test.go::TestA")],
+        files: vec![
+            ("go.mod", "module m\n\ngo 1.24\n".to_string()),
+            ("a_test.go", GO_TEST.to_string()),
+        ],
+        console: "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tm\t0.002s\n".to_string(),
+        ..Case::default()
+    }
+}
+
+// The suspected item: `check-proof` refuses a report with a field that its
+// digest does not cover, and `compare` and `render` showed it as evidence.
+// @req(CP-75)
+#[test]
+fn compare_and_render_refuse_a_report_with_an_added_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let good = report(&go_case("field"));
+    write(dir, "good.json", &good.to_string());
+    for (at, name) in [("", "note"), ("/requirements/0", "approved_by")] {
+        let mut bad = good.clone();
+        bad.pointer_mut(at).unwrap()[name] = json!("reviewed by hand");
+        write(dir, "bad.json", &bad.to_string());
+        for args in [
+            &["compare", "good.json", "bad.json"][..],
+            &["compare", "bad.json", "good.json"],
+            &["render", "--from", "bad.json"],
+        ] {
+            let (ok, text) = run(dir, args);
+            assert!(!ok && text.contains(name), "{args:?}: {text}");
+        }
+    }
+    for args in [
+        &["compare", "good.json", "good.json"][..],
+        &["render", "--from", "good.json"],
+    ] {
+        let (ok, text) = run(dir, args);
+        assert!(ok, "{args:?}: {text}");
+    }
+}
+
+// O8: tests that nobody mapped, and coverage, can go without a word.
+// @req(CP-75)
+#[test]
+fn a_comparison_tells_of_fewer_tests_and_of_lower_coverage() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures/compat/0.39.0/verification-report.json");
+    let text = std::fs::read_to_string(file).unwrap();
+    let with = |tests: u64, lines: u64| {
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["test_cases_found"] = json!(tests);
+        v["runtime_evidence"] = json!({"source_format": "lcov", "report_path": "lcov.info",
+            "attribution": "aggregate_only", "files_covered": 1, "total_lines_instrumented": 100,
+            "total_lines_executed": lines, "line_coverage_pct": lines as f64,
+            "total_branches_instrumented": 0, "total_branches_executed": 0,
+            "branch_coverage_pct": null, "files": []});
+        serde_json::from_value(v).unwrap()
+    };
+    let notes = |was: (u64, u64), is: (u64, u64)| {
+        let diff = codeproof::compare::compare_reports(&with(was.0, was.1), &with(is.0, is.1));
+        assert!(!diff.has_regressions, "{was:?} {is:?}");
+        diff.notes.join("\n")
+    };
+    assert!(notes((9, 80), (4, 80)).contains("9 tests were found before and 4 now"));
+    assert!(notes((9, 80), (9, 41)).contains("line coverage was 80.0% and is now 41.0%"));
+    // Control: the same, and more.
+    assert_eq!(notes((9, 80), (9, 80)), "");
+    assert_eq!(notes((9, 80), (12, 90)), "");
+}
+
+// O10: a credential in the title of a test was redacted in the results, and
+// stood in full in the tests of the requirement and in a finding.
+// @req(CP-75)
+#[test]
+fn a_credential_in_a_title_is_redacted_wherever_the_test_is_named() {
+    let token = format!("{}{}", "gh", "p_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+    let source = format!(
+        "import {{ test }} from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport {{ two }} from \"./a.js\";\n\n// @req(X-1)\ntest(\"accepts {token}\", () => {{ assert.equal(two(), 2); }});\n\n// @req(X-1)\ntest(\"refuses {token}\", () => {{ two(); }});\n\n// @req(Y-1)\ntest(\"plain\", () => {{ assert.equal(two(), 2); }});\n"
+    );
+    let report = report(&Case {
+        name: "secret",
+        tests: vec![("no", "@X-1"), ("ran", "@Y-1")],
+        files: vec![
+            ("a.js", "export const two = () => 2;\n".to_string()),
+            ("a.test.js", source),
+        ],
+        console: format!(
+            "TAP version 13\n# Subtest: accepts {token}\nok 1 - accepts {token}\n# Subtest: refuses {token}\nok 2 - refuses {token}\n# Subtest: plain\nok 3 - plain\n1..3\n"
+        ),
+        ..Case::default()
+    });
+    let text = report.to_string();
+    assert!(!text.contains(&token), "{report:#}");
+    assert!(text.contains("accepts"), "{report:#}");
+    assert_eq!(word(&report["requirements"][1]), "ran", "{report:#}");
+}
+
+// O14: the help named an older version of the schema.
+// @req(CP-75)
+#[test]
+fn the_help_of_evidence_names_the_schema_it_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, help) = run(dir.path(), &["evidence", "--help"]);
+    let version = codeproof::accept::ACCEPTANCE_SCHEMA_VERSION;
+    let version = version.strip_suffix(".0").unwrap_or(version);
+    assert!(help.contains(&format!("schema {version}")), "{help}");
+}
+
+// The person has to know which subtest it is, and what to change.
+// @req(CP-75)
+#[test]
+fn a_refused_subtest_is_named() {
+    let text = include_str!("data/rc7_outputs/focus.txt");
+    let cases = cases(text);
+    for (name, says) in [
+        (
+            "go: a tag above a subtest that was skipped",
+            "`refund` that the tag is about did not run",
+        ),
+        ("go: a subtest that only logs", "no assertion was found in"),
+        (
+            "python: subTest of unittest, by pytest -rA",
+            "Use an output that names subtests",
+        ),
+    ] {
+        let case = cases.iter().find(|c| c.name == name).expect(name);
+        let reasons = report(case)["requirements"][1]["reasons"].to_string();
+        assert!(reasons.contains(says), "{name}: {reasons}");
+    }
+}
+
+/// How long `verify` takes on a project of `n` parts.
+fn took(n: usize, case: impl Fn(usize) -> Case<'static>) -> f64 {
+    let case = case(n);
+    let start = std::time::Instant::now();
+    let report = report(&case);
+    let took = start.elapsed().as_secs_f64();
+    for ((expected, test), r) in case
+        .tests
+        .iter()
+        .zip(report["requirements"].as_array().unwrap())
+    {
+        assert_eq!(
+            word(r),
+            *expected,
+            "{}: {test}: {}",
+            case.name,
+            r["reasons"]
+        );
+    }
+    took
+}
+
+// What reads subtests, computed titles and skips goes over each file and
+// each result once.
+// @req(CP-75)
+#[test]
+fn many_subtests_titles_and_skips_are_read_in_linear_time() {
+    let subtests = |n: usize| {
+        let mut source =
+            "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n".to_string();
+        let mut console = "=== RUN   TestA\n".to_string();
+        let mut lines = String::new();
+        for i in 0..n {
+            source += &format!(
+                "\t// @req(X-{i})\n\tt.Run(\"n{i}\", func(t *testing.T) {{\n\t\tif Two() != 2 {{\n\t\t\tt.Fatal(\"no\")\n\t\t}}\n\t}})\n\n"
+            );
+            console += &format!("=== RUN   TestA/n{i}\n");
+            let word = if i == 1 { "SKIP" } else { "PASS" };
+            lines += &format!("    --- {word}: TestA/n{i} (0.00s)\n");
+        }
+        Case {
+            name: "subtests",
+            tests: vec![("ran", "@X-0"), ("no", "@X-1")],
+            files: vec![
+                ("go.mod", "module m\n\ngo 1.24\n".to_string()),
+                ("a_test.go", source + "}\n"),
+            ],
+            console: console + "--- PASS: TestA (0.00s)\n" + &lines + "PASS\nok  \tm\t0.002s\n",
+            ..Case::default()
+        }
+    };
+    let titles = |n: usize| {
+        let head = "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { two } from \"./a.js\";\n\n";
+        let (mut one, mut other) = (head.to_string(), head.to_string());
+        let mut console = "TAP version 13\n".to_string();
+        for i in 0..n {
+            one += &format!("test(\"case {i} works\", () => {{ assert.equal(two(), 2); }});\n");
+            other += &format!(
+                "for (const w of words{i}) test(`part {i} ${{w}} holds`, () => {{ assert.equal(two(), 2); }});\n"
+            );
+            console += &format!("ok {} - case {i} works\n", i + 1);
+        }
+        other += "for (const w of all) test(`case 1 ${w}`, () => { assert.equal(two(), 2); });\n";
+        Case {
+            name: "titles",
+            tests: vec![
+                ("ran", "a.test.js::case 0 works"),
+                ("no", "a.test.js::case 1 works"),
+            ],
+            files: vec![
+                ("a.js", "export const two = () => 2;\n".to_string()),
+                ("a.test.js", one),
+                ("b.test.js", other),
+            ],
+            console: console + &format!("1..{n}\n"),
+            ..Case::default()
+        }
+    };
+    let skips = |n: usize| {
+        let mut source = "import unittest\n\nfrom a import two\n\n\n".to_string();
+        let mut console = String::new();
+        for i in 0..n {
+            source += &format!(
+                "class TestN{i}(unittest.TestCase):\n    def setUp(self):\n        if two() == 3:\n            self.skipTest(\"no\")\n\n    # @req(X-{i})\n    def test_n(self):\n        self.assertEqual(two(), 2)\n\n\n"
+            );
+            let said = if i == 1 { "skipped 'no'" } else { "ok" };
+            console += &format!("test_n (test_a.TestN{i}.test_n) ... {said}\n");
+        }
+        Case {
+            name: "skips",
+            tests: vec![("traced", "@X-0"), ("no", "@X-1")],
+            files: vec![
+                ("a.py", "def two():\n    return 2\n".to_string()),
+                ("test_a.py", source),
+            ],
+            console: console + &format!("\n---\nRan {n} tests in 0.1s\n\nOK (skipped=1)\n"),
+            ..Case::default()
+        }
+    };
+    let all: [&dyn Fn(usize) -> Case<'static>; 3] = [&subtests, &titles, &skips];
+    for case in all {
+        let few = took(300, case);
+        let many = took(2400, case);
+        // Eight times as much; sixty-four times when it is squared.
+        assert!(many < 24.0 * few.max(0.25), "{few} {many}");
+    }
+}

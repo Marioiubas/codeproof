@@ -1,0 +1,573 @@
+=== go: a file whose name begins with _ is never built
+ran @I-1
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/_old_test.go
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: one that begins with a dot
+ran @I-1
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/.old_test.go
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	(cached)
+=== go: go:build behind a tab
+ran @I-1
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/old_test.go
+//go:build	integration
+
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	(cached)
+=== go: +build without a space
+ran @I-1
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/old_test.go
+//+build integration
+
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	(cached)
+=== go: a later version of Go
+ran @I-1
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/old_test.go
+//go:build go1.99
+
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	(cached)
+=== go: an architecture few use
+ran @I-1
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/old_sparc64_test.go
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	(cached)
+=== go: a comment about the package before the constraint
+ran @I-1
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/old_test.go
+/*
+package pay_test holds slow tests
+*/
+
+//go:build integration
+
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	(cached)
+=== go: only the file that is not built has the test
+no @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+func TestOther(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/_old_test.go
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestOther
+--- PASS: TestOther (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: both packages of a directory
+ran @I-1
+ran @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/x_test.go
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: the second is for unix
+ran-on-unix @I-1
+ran-on-unix @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/x_test.go
+//go:build unix
+
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: a constraint in a comment is none
+ran @I-1
+ran @X-1
+command go test -vet=off -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/x_test.go
+/*
+//go:build integration
+*/
+
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: with the tag that it asks for
+ran @I-1
+ran @X-1
+command go test -v -tags integration ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/pay_test.go
+package pay
+
+import "testing"
+
+// @req(I-1)
+func TestCharge(t *testing.T) {
+	if Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ file pay/x_test.go
+//go:build integration
+
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
+=== go: control: alone in its package
+ran @X-1
+command go test -v ./...
+@@@ file go.mod
+module ex.com/p
+
+go 1.24
+@@@ file pay/pay.go
+package pay
+
+func Twice(a int) int { return 2 * a }
+@@@ file pay/x_test.go
+package pay_test
+
+import (
+	"testing"
+
+	"ex.com/p/pay"
+)
+
+// @req(X-1)
+func TestCharge(t *testing.T) {
+	if pay.Twice(2) != 4 {
+		t.Fatal("no")
+	}
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/p/pay	0.00s
