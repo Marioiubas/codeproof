@@ -645,8 +645,14 @@ fn assertions_at(
         // What a macro is given is tokens to the grammar: the branches of
         // `tokio::select!`, the body of `proptest!(|(c in 0..9)| {…})` and of
         // `insta::with_settings!({…}, {…})`.
-        if !is_assert && !library_assert && !only_quotes(last) && !h.is_hollow_macro(last) {
-            count += super::decl::rust_token_assertions(node, source);
+        if !is_assert && !library_assert && !only_quotes(last) && !h.macros_dropping.contains(last)
+        {
+            let mut w = node.walk();
+            count += node
+                .named_children(&mut w)
+                .filter(|c| c.kind() == "token_tree")
+                .map(|given| super::decl::rust_token_assertions(given, source))
+                .sum::<usize>();
         }
         let assert2 = matches!(last, "check" | "let_assert")
             && h.rust_libs.contains("assert2")

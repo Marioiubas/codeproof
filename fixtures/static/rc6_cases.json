@@ -1741,6 +1741,84 @@
     "assertionless_test:refunds"
    ]
   },
+  "own_macro_that_runs_its_tokens": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "macro_rules! running {\n    ($b:block) => { $b };\n}\n\n#[test]\nfn refunds() {\n    running!({ assert_eq!(pay::refund(5), -5) });\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "own_select_macro": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "macro_rules! select {\n    ($($p:pat = $e:expr => $c:expr),+) => { $( { let $p = $e; $c } )+ };\n}\n\n#[test]\nfn refunds() {\n    select! {\n        v = pay::refund(5) => assert_eq!(v, -5)\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "own_macro_that_repeats_an_assertion": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "macro_rules! refunds_to {\n    ($($c:expr => $w:expr),+) => { $( assert_eq!(pay::refund($c), $w); )+ };\n}\n\n#[test]\nfn refunds() {\n    refunds_to!(5 => -5, 6 => -6);\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "own_macro_that_repeats_nothing_checked": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "macro_rules! refunds_to {\n    ($($c:expr => $w:expr),+) => { $( println!(\"{} {}\", pay::refund($c), $w); )+ };\n}\n\n#[test]\nfn refunds() {\n    refunds_to!(5 => -5, 6 => -6);\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:refunds"
+   ]
+  },
+  "function_inside_a_helper": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "fn refunds_to(c: i32, w: i32) {\n    last(pay::refund(c), w);\n    fn last(g: i32, w: i32) {\n        assert_eq!(g, w);\n    }\n}\n\n#[test]\nfn refunds() {\n    refunds_to(5, -5);\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "function_inside_a_helper_emptied": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "fn refunds_to(c: i32, w: i32) {\n    last(pay::refund(c), w);\n    fn last(g: i32, w: i32) {\n        println!(\"{g} {w}\");\n    }\n}\n\n#[test]\nfn refunds() {\n    refunds_to(5, -5);\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:refunds"
+   ]
+  },
+  "visitor_inside_a_helper": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "fn refunds_to(c: i32) {\n    struct V;\n    impl Visit for V {\n        fn visit(&mut self, g: i32) {\n            assert_eq!(g, -5);\n        }\n    }\n    pay::walk(&mut V, c);\n}\n\n#[test]\nfn refunds() {\n    refunds_to(5);\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "visitor_inside_a_helper_emptied": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn refund(c: i32) -> i32 {\n    -c\n}\n",
+    "tests/pay.rs": "fn refunds_to(c: i32) {\n    struct V;\n    impl Visit for V {\n        fn visit(&mut self, g: i32) {\n            println!(\"{g}\");\n        }\n    }\n    pay::walk(&mut V, c);\n}\n\n#[test]\nfn refunds() {\n    refunds_to(5);\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:refunds"
+   ]
+  },
   "wiremock_expect": {
    "files": {
     "Cargo.toml": "[package]\nname = \"pay\"\nversion = \"0.1.0\"\n",

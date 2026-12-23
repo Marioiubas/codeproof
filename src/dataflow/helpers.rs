@@ -182,6 +182,9 @@ pub struct FileHelpers {
     /// names. Its own, not its package's.
     #[serde(default)]
     pub rust_libs: BTreeSet<String>,
+    /// Rust: the project's macros that expand to nothing they are given.
+    #[serde(default)]
+    pub macros_dropping: BTreeSet<String>,
     /// Python: `async def`s of this file whose name nothing else in it has.
     /// Calling one runs nothing until it is awaited. Per file.
     #[serde(default)]
@@ -563,6 +566,8 @@ impl FileHelpers {
             .extend(other.go_suites_run.iter().cloned());
         self.go_assigned.extend(other.go_assigned.iter().cloned());
         self.go_checks.extend(other.go_checks.iter().cloned());
+        self.macros_dropping
+            .extend(other.macros_dropping.iter().cloned());
         for (own, theirs) in [
             (&mut self.go_suite_entries, &other.go_suite_entries),
             (&mut self.go_embedded_in, &other.go_embedded_in),
@@ -724,6 +729,7 @@ impl FileHelpers {
             && self.go_suites_run.is_empty()
             && self.go_assigned.is_empty()
             && self.go_checks.is_empty()
+            && self.macros_dropping.is_empty()
             && self.go_embedded_in.is_empty()
             && self.handed_modules.is_empty()
             && self.checkers.is_empty()
@@ -1427,9 +1433,11 @@ fn rust_asserts_at(
 }
 
 /// How a `macro_rules!` can fail the test that uses it, from the tokens it
-/// expands to: see [`FileHelpers::fails_by`].
-fn rust_macro_ways(definition: Node<'_>, source: &str) -> BTreeSet<String> {
+/// expands to: see [`FileHelpers::fails_by`]. And whether it expands to
+/// anything it is given.
+fn rust_macro_ways(definition: Node<'_>, source: &str) -> (BTreeSet<String>, bool) {
     let mut ways = BTreeSet::new();
+    let mut passes_on = false;
     let mut w = definition.walk();
     let mut stack: Vec<Node<'_>> = definition
         .named_children(&mut w)
@@ -1450,11 +1458,14 @@ fn rust_macro_ways(definition: Node<'_>, source: &str) -> BTreeSet<String> {
                     ways.extend(way_to_fail(called).map(|_| BY_ITSELF.to_string()));
                     stack.push(c);
                 }
+                "metavariable" => passes_on = true,
+                // `$( assert_eq!($a, $b); )+`
+                "token_repetition" => stack.push(c),
                 _ => {}
             }
         }
     }
-    ways
+    (ways, passes_on)
 }
 
 /// What the body of a Rust function does: whether it asserts, how else it
@@ -1469,10 +1480,21 @@ fn rust_body(
 ) -> crate::analyzer::common::CallSummary {
     let family = super::assertion::Family::Rust;
     let mut found = crate::analyzer::common::CallSummary::default();
-    let mut stack = vec![body];
-    while let Some(n) = stack.pop() {
+    // The functions defined in this body, and what it calls: `fn last(…)`
+    // in a helper is its own way to assert.
+    let (mut nested, mut called) = (BTreeSet::new(), BTreeSet::new());
+    let mut stack = vec![(body, false)];
+    while let Some((n, in_impl)) = stack.pop() {
         if n.kind() == "function_item" {
-            continue;
+            nested.extend(
+                n.child_by_field_name("name")
+                    .map(|name| node_text(name, source)),
+            );
+            // A method of a type made here (a visitor, a mock service) is
+            // called by what it is handed to.
+            if !in_impl {
+                continue;
+            }
         }
         let named = match n.kind() {
             "macro_invocation" => n.child_by_field_name("macro"),
@@ -1487,9 +1509,12 @@ fn rust_body(
             let base = base_name(&written);
             if n.kind() == "call_expression" {
                 found.may_fail(&written, rust_asserts_at(n, source, own, libs));
-                if own.contains(base) && (base.starts_with("assert") || base.starts_with("expect_"))
-                {
-                    found.callees.insert(base.to_string());
+                if own.contains(base) {
+                    if base.starts_with("assert") || base.starts_with("expect_") {
+                        found.callees.insert(base.to_string());
+                    } else {
+                        called.insert(base.to_string());
+                    }
                 }
             } else {
                 found
@@ -1508,8 +1533,11 @@ fn rust_body(
             continue;
         }
         let mut w = n.walk();
-        stack.extend(n.children(&mut w));
+        let in_impl = in_impl && n.kind() == "declaration_list" || n.kind() == "impl_item";
+        stack.extend(n.children(&mut w).map(|c| (c, in_impl)));
     }
+    called.retain(|c| nested.contains(c.as_str()));
+    found.callees.extend(called);
     found
 }
 
@@ -1592,7 +1620,10 @@ pub fn rust_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             "macro_definition" => {
                 if let Some(name) = n.child_by_field_name("name") {
                     let name = node_text(name, source).trim().to_string();
-                    let ways = rust_macro_ways(n, source);
+                    let (ways, passes_on) = rust_macro_ways(n, source);
+                    if !passes_on {
+                        h.macros_dropping.insert(name.clone());
+                    }
                     // `$crate::check!(…)` is judged once every macro is
                     // known.
                     if ways.iter().any(|w| {
