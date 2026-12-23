@@ -21,13 +21,13 @@ These are stricter than rc.5 and can change a verdict:
 - **A `@req` tag belongs to the test that its comment touches.** A blank line or commented-out code between them ends it, in every language, as it did in Python. **Upgrade note:** a tag that stands apart from its test binds to nothing now; `scan` and `verify` name each such tag.
 - **A test helper is judged by the assertions that can be reached in it**, not by its name: `assertPaid()` with its check commented out asserts nothing.
 - **Assertions whose failure nobody sees earn nothing:** a supertest request that is not awaited, callbacks of `Mono`, `CompletableFuture` and Rx streams that nobody waits for, Rust join handles whose result is dropped. JUnit and pytest methods that their runner does not collect are reported as skipped (CP002).
-- **Trust files that a change touches are read from the base** (`--approver-key`, `--evidence-key`, `--keyring`, `--revoked`, `--log-checkpoint`, `--log`, …). One that the change adds is an error. Keep them outside the repository.
+- **Trust files that a change touches are read from the base** (`--approver-key`, `--evidence-key`, `--keyring`, `--revoked`, `--log-checkpoint`, …). One that the change adds, or reaches through a link that it moves, is an error, and a `--log` must still begin with what it held at the base. Keep them outside the repository.
 - **Strict gates refuse a report made with uncommitted changes** to tracked or source files, unless it is about the very tree that is judged, and leave configuration evidence without a commit unresolved: `infra manifests`, `import opa` and `import kyverno` take `--commit`.
 - **Traces:** a tool call or arguments that cannot be read make the contracts they affect inconclusive. A Terraform rule whose access, direction or source is known only after apply is judged at its worst. An OPA list of what is right (`allow`, `compliant_*`) is inconclusive, also when it is empty.
 
 ### Added
 - `scan --diff HEAD` works before the first commit: everything is new.
-- Requirement CP-74 and its tests: `tests/v100_rc6_{execution,acceptance,outputs,static}_tests.rs`, with the recorded output of real runners in `tests/data/rc6_outputs`.
+- Requirement CP-74 and its tests: `tests/v100_rc6_{execution,acceptance,outputs,static,static1,tags}_tests.rs`, with the recorded output of real runners in `tests/data/rc6_outputs`.
 - `--commit` for `infra manifests`, `import opa` and `import kyverno`. `unbound_tags` in the output of `scan`. `manifest.uncommitted` in verification reports (schema 0.8.3) and `scanned` in acceptance reports (schema 1.1.0). `doctor` names requirement ids that no tag can hold.
 
 ### Fixed (follow-up audit)

@@ -29,7 +29,7 @@ the project, not an external review. The external review has not started.
   refuted are left out here. A verifier added one finding (V1).
 - **Close.** Each finding is fixed with a regression test tagged
   `@req(CP-74)`, or listed as a limitation. The tests are in
-  `tests/v100_rc6_{execution,acceptance,outputs,static}_tests.rs`.
+  `tests/v100_rc6_{execution,acceptance,outputs,static,static1,tags}_tests.rs`.
 
 What was run for real: Python, node (Jest, Vitest, Mocha, tsx), Go, Java with
 Maven, Minitest, Dafny and TLC. C#, Kotlin, RSpec and Rust output was written
