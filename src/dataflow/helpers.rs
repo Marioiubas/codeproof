@@ -228,6 +228,10 @@ pub struct FileHelpers {
     /// ([`FileHelpers::resolve`]).
     #[serde(default)]
     pub hollow: BTreeSet<String>,
+    /// Java, Kotlin, C#, Ruby: which type declares each function, to tell a
+    /// call to one from a call to a library's of the same name.
+    #[serde(default)]
+    pub owners: super::owners::Owners,
 }
 
 /// In [`FileHelpers::fails_by`]: the function's own code can fail the test.
@@ -622,6 +626,7 @@ impl FileHelpers {
         self.coroutines.extend(other.coroutines.iter().cloned());
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
+        self.owners.extend(&other.owners);
         for (name, ways) in &other.fails_by {
             self.fails_by
                 .entry(name.clone())
@@ -667,22 +672,30 @@ impl FileHelpers {
             }
             self.throws.extend(newly);
         }
+        self.owners.settle();
         self.drop_hollow();
-        loop {
-            let newly: Vec<String> = self
-                .calls
-                .iter()
-                .filter(|(name, callees)| {
-                    !self.asserting.contains(*name)
-                        && callees.iter().any(|c| self.asserting.contains(c))
-                })
-                .map(|(name, _)| name.clone())
-                .collect();
-            if newly.is_empty() {
-                break;
+        // From what asserts to what calls it, and on.
+        let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (name, callees) in &self.calls {
+            for c in callees {
+                callers.entry(c).or_default().push(name);
             }
-            self.asserting.extend(newly);
         }
+        let mut open: Vec<&str> = self
+            .asserting
+            .iter()
+            .map(String::as_str)
+            .filter(|n| callers.contains_key(n))
+            .collect();
+        let mut newly: BTreeSet<String> = BTreeSet::new();
+        while let Some(n) = open.pop() {
+            for caller in callers.get(n).into_iter().flatten() {
+                if !self.asserting.contains(*caller) && newly.insert(caller.to_string()) {
+                    open.push(caller);
+                }
+            }
+        }
+        self.asserting.extend(newly);
     }
 
     /// Finds the functions that cannot fail a test, and takes back the
@@ -690,21 +703,32 @@ impl FileHelpers {
     /// left when everything that can fail, directly or through a call, or
     /// calls something not defined here, is taken away.
     fn drop_hollow(&mut self) {
-        let mut hollow: BTreeSet<&String> = self.fails_by.keys().collect();
-        loop {
-            let fails: Vec<&String> = hollow
-                .iter()
-                .filter(|n| self.fails_by[**n].iter().any(|w| !hollow.contains(w)))
-                .copied()
-                .collect();
-            if fails.is_empty() {
-                break;
-            }
-            for f in fails {
-                hollow.remove(f);
+        // From what can fail to what calls it, and on.
+        let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut open: Vec<&str> = Vec::new();
+        for (name, ways) in &self.fails_by {
+            for way in ways {
+                let callee = if way.ends_with('!') {
+                    Some(way.as_str())
+                } else {
+                    self.owners.own_in(way)
+                };
+                match callee.filter(|c| self.fails_by.contains_key(*c)) {
+                    Some(c) => callers.entry(c).or_default().push(name),
+                    None => open.push(name),
+                }
             }
         }
-        self.hollow = hollow.into_iter().cloned().collect();
+        let mut fails: BTreeSet<&str> = open.iter().copied().collect();
+        while let Some(n) = open.pop() {
+            for caller in callers.get(n).into_iter().flatten() {
+                if fails.insert(caller) {
+                    open.push(caller);
+                }
+            }
+        }
+        let hollow = |n: &&String| !fails.contains(n.as_str());
+        self.hollow = self.fails_by.keys().filter(hollow).cloned().collect();
         self.asserting = &self.asserting - &self.hollow;
         self.asserting_macros
             .retain(|m| !self.hollow.contains(&format!("{m}!")));
@@ -715,13 +739,21 @@ impl FileHelpers {
     pub fn is_hollow_call(&self, callee: &str) -> bool {
         !self.hollow.is_empty()
             && !self.imported_asserting.contains(callee)
-            && project_name(callee)
-                .or_else(|| {
-                    // `order.assertPaid()`, an extension function.
-                    let (receiver, base) = callee.rsplit_once('.')?;
-                    (receiver != "super" && self.methods.contains(base)).then_some(base)
-                })
+            && (self.owners.own_in_tests(callee))
                 .is_some_and(|n| self.hollow.contains(n) && !self.asserting.contains(n))
+    }
+
+    /// Whether a call of this name is worth asking [`Self::is_hollow_call`]
+    /// and [`Self::starts_own_chain`] about.
+    pub fn may_be_own(&self, name: &str) -> bool {
+        self.hollow.contains(name) || self.owners.is_start(name)
+    }
+
+    /// Whether `callee` starts a chain on a type of the project
+    /// (`assertThat(order)`) without checking anything itself: the chain's
+    /// next links do, or nothing does.
+    pub fn starts_own_chain(&self, callee: &str) -> bool {
+        !self.asserting.contains(base_name(callee)) && self.owners.starts_own_chain(callee)
     }
 
     /// [`FileHelpers::is_hollow_call`], for a Rust macro.
@@ -735,6 +767,46 @@ impl FileHelpers {
             .entry(name.to_string())
             .or_default()
             .extend(ways);
+    }
+
+    /// [`FileHelpers::note_ways`], for a function of the type `owner` whose
+    /// body calls what `summary` says.
+    pub(crate) fn note_calls(
+        &mut self,
+        owner: Option<&String>,
+        name: &str,
+        summary: &crate::analyzer::common::CallSummary,
+    ) {
+        let owner = owner.map_or("", String::as_str);
+        // `eq(1, x)`, imported from who knows where, may check too.
+        let imported = summary.sites.iter().filter(|s| self.owners.imports(s));
+        let ways: Vec<String> = (summary.ways.iter())
+            .chain(imported)
+            .map(|w| match w.as_str() {
+                BY_ITSELF => w.clone(),
+                _ => self.owners.way(owner, w),
+            })
+            .collect();
+        self.note_ways(name, ways);
+    }
+
+    /// Notes that a function whose body calls `sites` returns something: a
+    /// caller may check that. One that does nothing but return the object it
+    /// is called on (`OrderAssert isPaid() { return this; }`) leaves nothing.
+    pub(crate) fn note_returned(
+        &mut self,
+        name: &str,
+        summary: &crate::analyzer::common::CallSummary,
+        returns_this: bool,
+    ) {
+        let quiet = summary.sites.iter().all(|s| is_log(s));
+        if returns_this && quiet {
+            return;
+        }
+        if summary.ways.is_empty() && !returns_this {
+            self.owners.note_start(name);
+        }
+        self.note_ways(name, [BY_ITSELF.to_string()]);
     }
 
     /// These helpers plus the package's, if any.
@@ -770,6 +842,7 @@ impl FileHelpers {
             && self.handed_modules.is_empty()
             && self.checkers.is_empty()
             && self.fails_by.is_empty()
+            && self.owners.is_empty()
             && self.go_methods.is_empty()
             && self.returns_receiver.is_empty()
             && self.moves_receiver.is_empty()
@@ -930,34 +1003,38 @@ impl FileHelpers {
     }
 }
 
-/// The function of the project that `callee` may name: `assertPaid`,
-/// `this.assertPaid`, `Checks.assertPaid`; not a library's
-/// (`Assertions.assertEquals`), nor a method of some other object, nor what
-/// the function overrides.
-fn project_name(callee: &str) -> Option<&str> {
-    let callee = callee.trim();
-    let Some((receiver, base)) = callee.rsplit_once(['.', ':']) else {
-        return Some(callee);
-    };
-    let receiver = receiver.trim().trim_end_matches(':');
-    // `common::assert_paid(…)`: a function by its path.
-    let own = matches!(receiver, "this" | "self")
-        || callee[receiver.len()..].starts_with("::")
-        || (receiver.starts_with(|c: char| c.is_uppercase())
-            && receiver.chars().all(|c| c.is_alphanumeric() || c == '_')
-            && !matches!(receiver, "Assert" | "Assertions" | "Truth" | "Truth8"));
-    own.then_some(base.trim())
-}
-
-/// How a call in a helper's body might fail the test, by what it is named;
+/// How a call in a helper's body might fail the test: itself, if it sounds
+/// as if it could, or [`BY_ITSELF`] when it runs what the test passed in;
 /// `None` for one that does not sound as if it could (`println`).
 pub(crate) fn way_to_fail(callee: &str) -> Option<String> {
     let base = base_name(callee);
     let lower = base.to_ascii_lowercase();
     let sounds = [
-        "assert", "refute", "verif", "check", "expect", "valid", "requir", "ensure", "fail",
-        "must", "should", "confirm", "raise", "throw", "panic", "unwrap", "abort", "flunk",
-        "match", "compare", "satisf",
+        "assert",
+        "refute",
+        "verif",
+        "check",
+        "expect",
+        "valid",
+        "requir",
+        "ensure",
+        "fail",
+        "must",
+        "should",
+        "confirm",
+        "raise",
+        "throw",
+        "panic",
+        "unwrap",
+        "abort",
+        "flunk",
+        "match",
+        "compare",
+        "satisf",
+        "unreachable",
+        "unimplemented",
+        "todo",
+        "bail",
     ]
     .iter()
     .any(|w| lower.contains(w));
@@ -965,11 +1042,23 @@ pub(crate) fn way_to_fail(callee: &str) -> Option<String> {
         lower.as_str(),
         // What the test passed in.
         "run" | "accept" | "execute" | "call" | "invoke" | "apply" | "test" | "instance_eval"
+        // Ruby: `send(:assert_equal, 1, x)`.
+        | "instance_exec" | "send" | "public_send" | "__send__"
+        // The run ends, and not well.
+        | "exit"
     );
     if runs {
         return Some(BY_ITSELF.to_string());
     }
-    sounds.then(|| project_name(callee).unwrap_or(BY_ITSELF).to_string())
+    sounds.then(|| callee.to_string())
+}
+
+/// `System.out.println`, `log.info`, `Console.WriteLine`.
+fn is_log(callee: &str) -> bool {
+    let (receiver, name) = callee.rsplit_once('.').unwrap_or(("", callee));
+    let receiver = base_name(receiver).to_ascii_lowercase();
+    matches!(name, "println" | "print" | "printf" | "puts")
+        || matches!(receiver.as_str(), "log" | "logger" | "console")
 }
 
 /// How many calls deep a summary (always raises) is propagated.
@@ -1079,24 +1168,6 @@ fn go_call_fails(callee: &str, source: &str, checks: &BTreeSet<String>) -> bool 
 /// `tt.wantErr(t, err)`: see [`FileHelpers::go_checks`].
 pub(crate) fn is_go_check_value(callee: &str, checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.contains(callee.rsplit('.').next().unwrap_or(callee).trim())
-}
-
-/// The functions that `n`, a call or an element of a table, names without
-/// calling them: `testA` in `t.Run("a", testA)` and in `{"a", testA}`.
-/// Whatever receives one may run it, as with a function literal there.
-pub(crate) fn go_function_values(n: Node<'_>) -> Vec<Node<'_>> {
-    if !matches!(n.kind(), "argument_list" | "literal_element") {
-        return Vec::new();
-    }
-    let named = |v: &Node<'_>| {
-        v.kind() == "identifier"
-            // A method value: `s.testA`.
-            || (v.kind() == "selector_expression"
-                && v.child_by_field_name("operand")
-                    .is_some_and(|o| o.kind() == "identifier"))
-    };
-    let mut w = n.walk();
-    n.named_children(&mut w).filter(named).collect()
 }
 
 /// The variables of the package that a file may fill: what it assigns to,
@@ -1261,10 +1332,11 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         // calls an asserting helper asserts too.
                         let mut callees = BTreeSet::new();
                         let mut sites = BTreeSet::new();
+                        let tables = super::go_tables::GoTables::new(body, source);
                         let mut inner = vec![body];
                         while let Some(c) = inner.pop() {
                             // `t.Run("a", checkA)` calls it too.
-                            for f in go_function_values(c) {
+                            for f in tables.values(c, &|n| reach.counts(n)) {
                                 if reach.counts(c) {
                                     callees.insert(base_name(node_text(f, source)).to_string());
                                     sites.insert(as_written(node_text(f, source)));
@@ -1843,7 +1915,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut fluent_candidates: Vec<(String, Vec<JavaReturn>)> = Vec::new();
     // The helper methods (not tests), in the order they are recorded.
     // With whether what a method returns is more than a verdict.
-    let mut found: Vec<(String, Node<'_>, bool)> = Vec::new();
+    let mut found: Vec<(String, Node<'_>, bool, usize)> = Vec::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if n.kind() == "method_declaration"
@@ -1865,15 +1937,13 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     fluent_candidates.push((name.clone(), returns));
                 }
             }
-            let is_test = collect_java_method_annotations(n, source)
-                .iter()
-                .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
-                || crate::analyzer::decl::java_junit3_test(n, source);
-            if !is_test && let Some(body) = n.child_by_field_name("body") {
+            if !is_java_test(n, source)
+                && let Some(body) = n.child_by_field_name("body")
+            {
                 let kept = n
                     .child_by_field_name("type")
                     .is_some_and(|t| !matches!(node_text(t, source).trim(), "void" | "boolean"));
-                found.push((name, body, kept));
+                found.push((name, body, kept, n.id()));
             }
         }
         let mut w = n.walk();
@@ -1882,9 +1952,9 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // Every body read in one walk: a method nested in another (in an
     // anonymous class) is read once, and what it calls added to the outer
     // one's.
-    let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b, _)| b.id()).collect();
+    let bodies: std::collections::HashSet<usize> = found.iter().map(|(_, b, ..)| b.id()).collect();
     let reach = crate::analyzer::inert::Reach::new(
-        found.iter().map(|(_, b, _)| *b).collect(),
+        found.iter().map(|(_, b, ..)| *b).collect(),
         source,
         super::assertion::Family::Java,
         &none,
@@ -1920,18 +1990,25 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 }
             } else if c.kind() == "throw_statement" && reach.counts(c) {
                 s.throws(c, &guards, source);
+            } else if c.kind() == "assert_statement" && reach.counts(c) {
+                s.fails();
             }
         },
         crate::analyzer::common::CallSummary::merge,
     );
-    for (name, body, kept) in found {
+    let (owners, within) = super::owners::Owners::read(root, source, |n| {
+        n.kind() == "method_declaration" && is_java_test(n, source)
+    });
+    h.owners = owners;
+    let fluent = java_fluent(&fluent_candidates);
+    for (name, body, kept, method) in found {
         let s = &summaries[&body.id()];
         // `OrderAssert assertThat(Order o)` starts a chain; an `assertPaid`
         // that returns a boolean leaves the check to a caller that ignores
         // it.
-        h.note_ways(&name, s.ways.iter().cloned());
+        h.note_calls(within.get(&method), &name, s);
         if kept {
-            h.note_ways(&name, [BY_ITSELF.to_string()]);
+            h.note_returned(&name, s, fluent.contains(&name));
         }
         if s.is_check(body, source) {
             // Kept as well: `assertPaid` may turn out to check nothing.
@@ -1945,7 +2022,6 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             h.record_calls(&name, s.callees.clone());
         }
     }
-    let fluent = java_fluent(&fluent_candidates);
     for (name, _) in fluent_candidates {
         if fluent.contains(&name) {
             h.no_return.insert(name.clone());
@@ -1958,6 +2034,13 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h.collection.extended = crate::analyzer::collected::extended_classes(root, source);
     h.library_values = super::library_types::values(root, source, super::assertion::Family::Java);
     h
+}
+
+fn is_java_test(method: Node<'_>, source: &str) -> bool {
+    collect_java_method_annotations(method, source)
+        .iter()
+        .any(|a| crate::analyzer::decl::java_test_annotation(a).is_some())
+        || crate::analyzer::decl::java_junit3_test(method, source)
 }
 
 /// `throw new AssertionError(…)`, or another of the frameworks' own.

@@ -128,11 +128,37 @@ fn a_projects_own_helper_is_judged_by_what_it_does() {
     cases("helpers", 100);
 }
 
+// An empty `verify` in a fake made Mockito's `verify(repo)` worthless: a call
+// was the project's wherever the project had a function of that name.
+// @req(CP-74)
+#[test]
+fn a_librarys_assertion_is_not_a_fakes_method_of_the_same_name() {
+    cases("visible_names", 31);
+}
+
+// A helper that fails by `unreachable!()`, or an override of `assert_equal`
+// that calls `super`, was taken for one that checks nothing.
+// @req(CP-74)
+#[test]
+fn a_helper_that_can_fail_keeps_its_credit() {
+    cases("ways_to_fail", 8);
+}
+
+// `assertThat(order).isPaid()`, `x shouldBePaid 5` and `x.ShouldBePaid()`
+// kept their credit when the project's own `isPaid` had been emptied.
+// @req(CP-74)
+#[test]
+fn an_emptied_step_of_the_projects_own_chain_checks_nothing() {
+    cases("fluent", 16);
+}
+
 // `t.Run("a", testA)` was reported as checking nothing, though `testA` does.
+// And one in a table earned its credit although nothing ran the table: the
+// loop's `t.Run(c.name, c.fn)` had been commented out.
 // @req(CP-74)
 #[test]
 fn a_go_function_handed_on_by_name_is_run() {
-    cases("go_named_functions", 12);
+    cases("go_named_functions", 37);
 }
 
 // `tt.wantErr(t, err)`, as gotests writes it, was not seen as an assertion.
@@ -150,11 +176,12 @@ fn a_table_whose_address_is_taken_may_be_filled() {
 }
 
 // A `TestMain` that never calls `m.Run`, or keeps its result and exits 0,
-// was not reported: no test of the package could fail.
+// was not reported: no test of the package could fail. Nor was one whose
+// `m.Run` stands below a `return` or in a block comment.
 // @req(CP-74)
 #[test]
 fn a_test_main_that_cannot_fail_is_reported() {
-    cases("go_test_main", 12);
+    cases("go_test_main", 29);
 }
 
 // A closure of the test was given the credit of the package's function of
@@ -301,13 +328,87 @@ fn a_changed_submodule_is_part_of_the_change() {
     let (got, notes) = scan("HEAD~1");
     assert!(!caused(&got) && !old(&got), "unrelated: {got:?}: {notes}");
 
-    // Without its history nothing is said to be old.
+    // Not checked out, it has files on neither side.
     std::fs::rename(main.join("test/shared"), repo.0.path().join("gone")).unwrap();
     let (got, notes) = scan("HEAD~1");
     assert!(
-        old(&got) && notes.contains("could not be read") && !notes.contains("were there before"),
+        got.is_empty() && notes.contains("not checked out"),
         "gone: {got:?}: {notes}"
     );
+}
+
+// A pull request that moved a submodule failed on every old finding in a clone
+// without submodules, and so did one that removed it.
+// @req(CP-74)
+#[test]
+fn a_submodule_that_cannot_be_compared_blames_only_what_uses_it() {
+    let test =
+        |name: &str, line: &str| format!("{line}\ntest('{name}', () => {{\n  log(1);\n}});\n");
+    let repo = Repo::with(&[
+        ("theme/style.js", "exports.a = 1;\n"),
+        ("main/src/pay.js", "exports.pay = (c) => c;\n"),
+        (
+            "main/test/legacy.test.js",
+            &test("legacy", "// Our theme: paying."),
+        ),
+        (
+            "main/test/uses.test.js",
+            &test("uses", "const { a } = require('../lib/theme/style');"),
+        ),
+    ]);
+    repo.git("theme", &["init", "-q"]);
+    repo.commit("theme");
+    repo.git("main", &["init", "-q"]);
+    let add = ["submodule", "--quiet", "add", "../theme", "lib/theme"];
+    repo.git("main", &add);
+    repo.commit("main");
+    repo.write("main/lib/theme/style.js", "exports.a = 2;\n");
+    repo.commit("main/lib/theme");
+    repo.commit("main");
+    let main = repo.0.path().join("main");
+    let scan = || {
+        let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["scan", ".", "--format", "json", "--no-cache", "--diff"])
+            .arg("HEAD~1")
+            .current_dir(&main)
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let notes = String::from_utf8_lossy(&o.stderr).into_owned();
+        (o.status.success(), found(&report), notes)
+    };
+
+    let (passed, got, notes) = scan();
+    assert!(passed && got.is_empty(), "control: {got:?}: {notes}");
+    assert!(!notes.contains("submodule"), "control: {notes}");
+
+    // A clone without submodules: an empty directory.
+    let theme = main.join("lib/theme");
+    std::fs::rename(&theme, repo.0.path().join("away")).unwrap();
+    std::fs::create_dir(&theme).unwrap();
+    let (passed, got, notes) = scan();
+    assert!(
+        passed && got.is_empty(),
+        "not checked out: {got:?}: {notes}"
+    );
+    assert!(notes.contains("lib/theme, which is not"), "{notes}");
+
+    // Checked out without the commit it was at before.
+    repo.write("main/lib/theme/style.js", "exports.a = 2;\n");
+    repo.git("main/lib/theme", &["init", "-q"]);
+    repo.commit("main/lib/theme");
+    let (_, got, notes) = scan();
+    assert_eq!(got, ["assertionless_test:uses"], "shallow: {notes}");
+    assert!(notes.contains("could not be read"), "{notes}");
+
+    // Removed by the change.
+    std::fs::remove_dir_all(&theme).unwrap();
+    repo.git("main", &["rm", "-q", "--cached", "lib/theme"]);
+    std::fs::remove_file(main.join(".gitmodules")).unwrap();
+    repo.git("main", &["add", "-A"]);
+    repo.commit("main");
+    let (_, got, notes) = scan();
+    assert_eq!(got, ["assertionless_test:uses"], "removed: {notes}");
 }
 
 // The findings of an untracked repository inside the project were said to

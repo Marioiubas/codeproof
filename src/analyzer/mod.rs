@@ -6,6 +6,7 @@ pub mod csharp;
 pub mod decl;
 mod flushed;
 pub mod go;
+mod go_main;
 pub(crate) mod guards;
 mod hollow;
 pub(crate) mod idle;
@@ -1578,9 +1579,12 @@ pub fn analyze_repo_with(
 pub struct CausedElsewhere {
     /// The findings that were not there before the change.
     pub findings: Vec<Finding>,
-    /// Changed submodules whose earlier files git could not give. With any,
-    /// `findings` holds every finding: none is known to be old.
+    /// Changed submodules whose earlier files git could not give: `findings`
+    /// holds every finding of a file that names one.
     pub unreadable: Vec<String>,
+    /// Changed submodules that are not checked out. They have files on
+    /// neither side, so nothing here is known to come from them.
+    pub absent: Vec<String>,
 }
 
 /// The findings of `analyses` in files the change since `base` leaves alone
@@ -1625,13 +1629,18 @@ pub fn findings_caused_elsewhere(
         .collect();
     let submodules =
         crate::git_diff::changed_submodules(root, &commit, &changed, |p| read(p).is_some())?;
-    if !submodules.unreadable.is_empty() {
-        // What they held cannot be compared: nothing is said to be old.
-        return Ok(CausedElsewhere {
-            findings: findings.to_vec(),
-            unreadable: submodules.unreadable,
-        });
-    }
+    // What these held cannot be compared: nothing that may use it is said to
+    // be old.
+    let unknown: std::collections::BTreeSet<&str> = files
+        .iter()
+        .filter(|f| {
+            submodules
+                .unreadable
+                .iter()
+                .any(|s| names_path(&f.source, s))
+        })
+        .map(|f| f.rel_path.as_str())
+        .collect();
     before.extend(submodules.files.into_iter().filter_map(|(path, bytes)| {
         Some(ScannedFile {
             abs_path: root.join(&path),
@@ -1667,10 +1676,33 @@ pub fn findings_caused_elsewhere(
     Ok(CausedElsewhere {
         findings: findings
             .iter()
-            .filter(|f| !old.contains(&key(f)))
+            .filter(|f| !old.contains(&key(f)) || unknown.contains(f.file.as_str()))
             .cloned()
             .collect(),
-        unreadable: Vec::new(),
+        unreadable: submodules.unreadable,
+        absent: submodules.absent,
+    })
+}
+
+/// Whether a file refers to the directory `path`: its last name is part of a
+/// path or of an import (`require('./shared/helpers')`, `from shared import`).
+fn names_path(source: &str, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let in_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let in_path = |c: char| matches!(c, '/' | '\\' | '"' | '\'' | '`');
+    source.lines().filter(|l| l.contains(name)).any(|line| {
+        let imports = [
+            "import", "from", "use", "mod", "pub", "require", "include", "using",
+        ]
+        .iter()
+        .any(|w| line.trim_start().starts_with(w));
+        line.match_indices(name).any(|(at, _)| {
+            let before = line[..at].chars().next_back();
+            let after = line[at + name.len()..].chars().next();
+            !before.is_some_and(in_word)
+                && !after.is_some_and(in_word)
+                && (imports || before.is_some_and(in_path) || after.is_some_and(in_path))
+        })
     })
 }
 

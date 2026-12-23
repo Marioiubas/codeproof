@@ -55,6 +55,25 @@ pub(super) struct Tags<'s> {
     said: BTreeMap<usize, &'s str>,
     /// In row order.
     tags: Vec<Tag>,
+    /// What each row of a comment stands in; one read of the file, as every
+    /// tag asks for it.
+    blocks: Vec<Block>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Block {
+    /// The first row of the comment.
+    from: usize,
+    /// The row declares a commented-out test, which ends on this row.
+    test: Option<usize>,
+    /// The row is within a commented-out test.
+    dead: bool,
+    /// A later row of the comment is commented-out code.
+    code_below: bool,
+    /// The first row after the comment.
+    next: usize,
+    /// The first row from this one on that opens a body.
+    opener: usize,
 }
 
 /// How many rows a test's annotations and signature are read for its `{`.
@@ -105,15 +124,6 @@ impl<'s> Tags<'s> {
             Visit::Descend
         });
         comments.sort_unstable_by_key(|n| n.start_byte());
-        // `proptest! { #[test] fn … }`: bare tokens to the grammar.
-        if language == Language::Rust {
-            for (i, line) in lines.iter().enumerate() {
-                let t = line.trim();
-                if rows[i] == Row::Code && t.starts_with("#[") && t.ends_with(']') {
-                    rows[i] = Row::Attribute(i);
-                }
-            }
-        }
         let hash = matches!(language, Language::Python | Language::Ruby);
         let mut said = BTreeMap::new();
         let mut tags = Vec::new();
@@ -150,11 +160,13 @@ impl<'s> Tags<'s> {
                 if alone {
                     said.entry(row).or_insert(content);
                 }
+                let out = commented_out_from(content, hash);
                 for (at, len, ids) in tags_in(content) {
-                    let before = continued(&said, row, &content[..at]);
-                    let void = if is_commented_out(&content[..at], hash) {
+                    let (before, after) = around(content, at, len);
+                    let before = continued(&said, row, before);
+                    let void = if at >= out {
                         Some(COMMENTED_OUT)
-                    } else if disclaims(&before, &content[at + len..]) {
+                    } else if disclaims(&before, after) {
                         Some(NOT_HERE)
                     } else {
                         None
@@ -171,14 +183,88 @@ impl<'s> Tags<'s> {
                 last = (end.row, end.column);
             }
         }
+        // `proptest! { #[test] fn … }`: bare tokens to the grammar.
+        if language == Language::Rust {
+            for (i, line) in lines.iter().enumerate() {
+                let t = line.trim();
+                if rows[i] == Row::Code && t.starts_with("#[") && t.ends_with(']') {
+                    rows[i] = Row::Attribute(i);
+                }
+            }
+        }
         tags.sort_by_key(|t| t.row);
-        Self {
+        let mut all = Self {
             language: Some(language),
             lines,
             rows,
             said,
             tags,
+            blocks: Vec::new(),
+        };
+        if !all.tags.is_empty() {
+            all.blocks = all.read_blocks();
         }
+        all
+    }
+
+    /// Reads the comments upwards, then downwards.
+    fn read_blocks(&self) -> Vec<Block> {
+        let n = self.rows.len();
+        let mut out = vec![Block::default(); n];
+        let python = self.language == Some(Language::Python);
+        // The rows below that can end a test, each further one with a
+        // smaller indentation than the one before.
+        let mut ends: Vec<(usize, usize)> = Vec::new();
+        let (mut next, mut code, mut opener) = (n, false, usize::MAX);
+        for row in (0..n).rev() {
+            if self.opens(row) {
+                opener = row;
+            }
+            out[row].opener = opener;
+            if self.rows[row] != Row::Comment {
+                (next, code) = (row, false);
+                ends.clear();
+                continue;
+            }
+            (out[row].next, out[row].code_below) = (next, code);
+            let text = self.said.get(&row).copied().unwrap_or("");
+            let (line, base) = (text.trim(), indent(text));
+            let end = ends.partition_point(|(_, i)| *i <= base);
+            let end = end.checked_sub(1).map(|i| ends[i].0);
+            if declares_test(line) || end.is_some() && names_a_block(line) {
+                out[row].test = Some(match end {
+                    _ if is_whole(line) => row,
+                    // Python's ends before the next row that is as far out.
+                    Some(r) if python => r - 1,
+                    Some(r) => r,
+                    None if python => next - 1,
+                    None => row,
+                });
+            }
+            code |= is_code(line);
+            if if python {
+                !line.is_empty()
+            } else {
+                is_closer(line)
+            } {
+                while ends.last().is_some_and(|(_, i)| *i >= base) {
+                    ends.pop();
+                }
+                ends.push((row, base));
+            }
+        }
+        let mut dead = 0;
+        for row in 0..n {
+            if self.rows[row] == Row::Comment {
+                let above = row.checked_sub(1).filter(|r| self.rows[*r] == Row::Comment);
+                out[row].from = above.map_or(row, |r| out[r].from);
+                if let Some(end) = out[row].test {
+                    dead = dead.max(end + 1);
+                }
+                out[row].dead = row < dead;
+            }
+        }
+        out
     }
 
     fn on(&self, row: usize) -> &[Tag] {
@@ -217,14 +303,13 @@ impl<'s> Tags<'s> {
             match self.row(at - 1) {
                 Row::Attribute(from) => at = from.min(at - 1),
                 Row::Comment => {
-                    if self.declares_test(at - 1) {
-                        // The tags inside the commented-out test are its own.
-                        let end = self.commented_end(at - 1, row);
-                        block.retain(|r| *r > end);
-                        break;
-                    }
-                    at -= 1;
-                    block.push(at);
+                    let from = self.blocks[at - 1].from;
+                    // What is written above a commented-out test, or in it,
+                    // is about that one.
+                    let test = (from..at).rev().find(|r| self.blocks[*r].test.is_some());
+                    let live = test.map_or(from, |t| self.blocks[t].test.map_or(t, |e| e + 1));
+                    block.extend((live..at).rev());
+                    at = from;
                 }
                 // An attribute belongs to what follows, however far.
                 Row::Blank => {
@@ -246,36 +331,6 @@ impl<'s> Tags<'s> {
         out
     }
 
-    /// The last row of the commented-out test that begins on `row`: its
-    /// closing line, or for want of one the first.
-    fn commented_end(&self, row: usize, below: usize) -> usize {
-        let base = indent(self.said.get(&row).copied().unwrap_or(""));
-        for r in row + 1..below {
-            let Some(text) = self.said.get(&r) else {
-                return r - 1;
-            };
-            let t = text.trim();
-            if self.language == Some(Language::Python) {
-                if !t.is_empty() && indent(text) <= base {
-                    return r - 1;
-                }
-            } else if indent(text) <= base && is_closer(t) {
-                return r;
-            }
-        }
-        if self.language == Some(Language::Python) {
-            below
-        } else {
-            row
-        }
-    }
-
-    fn declares_test(&self, row: usize) -> bool {
-        self.said
-            .get(&row)
-            .is_some_and(|text| declares_test(text.trim()))
-    }
-
     /// Whether the tag stands for something in the test on rows
     /// `start..=end` (from 0).
     fn binds_inside(&self, tag: &Tag, start: usize, end: usize) -> bool {
@@ -292,24 +347,15 @@ impl<'s> Tags<'s> {
         if self.row(tag.row) == Row::Code {
             return true;
         }
-        let mut first = tag.row;
-        while first > start && self.row(first - 1) == Row::Comment {
-            first -= 1;
-            if self.declares_test(first) && self.commented_end(first, tag.row + 1) >= tag.row {
-                return false;
-            }
-        }
-        let mut next = tag.row + 1;
-        while next <= end && self.row(next) == Row::Comment {
-            // The tag was about the code that is now a comment.
-            if self.said.get(&next).is_some_and(|t| is_code(t.trim())) {
-                return false;
-            }
-            next += 1;
+        let block = &self.blocks[tag.row];
+        // The tag was about the code that is now a comment.
+        if block.dead || block.code_below {
+            return false;
         }
         // The first lines of the body are the test's own, like those above it.
-        let opener = (start..=end).take(SIGNATURE).find(|r| self.opens(*r));
-        if opener.is_some_and(|o| first == o + 1) || first == start + 1 {
+        let (first, next) = (block.from, block.next);
+        let opener = self.blocks[start].opener;
+        if first == start + 1 || opener < start + SIGNATURE && first == opener + 1 {
             return true;
         }
         next <= end
@@ -479,10 +525,10 @@ pub(super) fn ids_in_prose(text: &str, hash: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (i, piece) in text.lines().enumerate() {
         let content = without_marker(piece, i == 0);
+        let end = commented_out_from(content, hash);
         for (at, len, ids) in tags_in(content) {
-            if !is_commented_out(&content[..at], hash)
-                && !disclaims(&content[..at], &content[at + len..])
-            {
+            let (before, after) = around(content, at, len);
+            if at < end && !disclaims(before, after) {
                 out.extend(ids);
             }
         }
@@ -521,18 +567,46 @@ fn without_marker(piece: &str, first: bool) -> &str {
     }
 }
 
-/// The text before a tag shows that the comment's own line was commented
-/// out: `// // @req(X)`, `// }) // @req(X)`. `hash`: `#` begins a comment
-/// (elsewhere `// #12` is an issue).
-fn is_commented_out(before: &str, hash: bool) -> bool {
-    if hash {
-        let spaced = before.starts_with([' ', '\t']);
-        let t = before.trim_start();
-        return spaced && (t.starts_with("# ") || t.trim_end() == "#")
-            || t.contains(" # ")
-            || t.ends_with(" #");
+/// Where the comment's own line shows that it was commented out: a tag from
+/// there on is too. `// // @req(X)`, `// }) // @req(X)`. `hash`: `#` begins
+/// a comment (elsewhere `// #12` is an issue).
+fn commented_out_from(content: &str, hash: bool) -> usize {
+    let b = content.as_bytes();
+    let found = if hash {
+        (1..b.len()).find(|&i| {
+            b[i] == b'#'
+                && b[i - 1].is_ascii_whitespace()
+                && (b.get(i + 1).is_none_or(u8::is_ascii_whitespace)
+                    || tag_begins(&content[i + 1..]))
+        })
+    } else {
+        (0..b.len().saturating_sub(1)).find(|&i| {
+            b[i] == b'/' && (b[i + 1] == b'*' || b[i + 1] == b'/' && (i == 0 || b[i - 1] != b':'))
+        })
+    };
+    found.unwrap_or(usize::MAX)
+}
+
+fn tag_begins(text: &str) -> bool {
+    let is = |w: &str| {
+        text.get(..w.len())
+            .is_some_and(|t| t.eq_ignore_ascii_case(w))
+    };
+    is("@req(") || is("req:")
+}
+
+/// The words around the tag at `at`. A sentence is shorter than this.
+fn around(content: &str, at: usize, len: usize) -> (&str, &str) {
+    const NEAR: usize = 400;
+    let mut from = at.saturating_sub(NEAR);
+    while !content.is_char_boundary(from) {
+        from += 1;
     }
-    before.replace("://", "").contains("//") || before.contains("/*")
+    let mut to = (at + len + NEAR).min(content.len());
+    while !content.is_char_boundary(to) {
+        to -= 1;
+    }
+    (&content[from..at], &content[at + len..to])
 }
 
 fn indent(text: &str) -> usize {
@@ -550,32 +624,19 @@ fn is_closer(line: &str) -> bool {
 /// A commented-out line that declares a test, a suite or a function that
 /// may be one.
 fn declares_test(line: &str) -> bool {
-    // `#[test]`, `@Test`, `[Fact]`.
-    if let Some(attr) = line
-        .strip_prefix("#[")
-        .or_else(|| line.strip_prefix('['))
-        .or_else(|| line.strip_prefix('@'))
+    if let Some(names) = attributes(line) {
+        return names;
+    }
+    // Kotest: `"refunds" {`, `"refunds".config(…) {`.
+    if let Some((_, rest)) = quoted(line)
+        && [" {", " - {", ".config("]
+            .iter()
+            .any(|p| rest.starts_with(p))
     {
-        let name = attr.split(['(', ']', ' ', ',']).next().unwrap_or("");
-        let last = name.rsplit(['.', ':']).next().unwrap_or(name);
-        return matches!(
-            last,
-            "test"
-                | "Test"
-                | "ParameterizedTest"
-                | "RepeatedTest"
-                | "TestFactory"
-                | "TestTemplate"
-                | "Property"
-                | "Fact"
-                | "Theory"
-                | "TestMethod"
-                | "TestCase"
-                | "DataTestMethod"
-                | "rstest"
-                | "test_case"
-                | "quickcheck"
-        );
+        return true;
+    }
+    if calls_test(line) {
+        return true;
     }
     let mut code = line;
     loop {
@@ -652,59 +713,256 @@ fn declares_test(line: &str) -> bool {
         return called(rest)
             && (opens || rest.contains(" < ") || !rest.trim().contains(char::is_whitespace));
     }
-    // `test('…'`, `it.each([`, `t.Run("…"`, `describe Refund do`.
-    let name: String = code
+    false
+}
+
+/// Whether an attribute's row names a test or a case of one: `#[test]`,
+/// `@Test`, `[Trait("a", "b"), Fact]`, `#[case(5, -5)]`. `None`: no attribute.
+fn attributes(line: &str) -> Option<bool> {
+    let list = line
+        .strip_prefix("#[")
+        .or_else(|| line.strip_prefix('['))
+        .or_else(|| line.strip_prefix('@'))?;
+    let is_name = |name: &str| {
+        let last = name.rsplit(['.', ':']).next().unwrap_or(name);
+        matches!(
+            last,
+            "test"
+                | "Test"
+                | "ParameterizedTest"
+                | "RepeatedTest"
+                | "TestFactory"
+                | "TestTemplate"
+                | "Property"
+                | "Fact"
+                | "Theory"
+                | "TestMethod"
+                | "TestCase"
+                | "TestCaseSource"
+                | "DataTestMethod"
+                | "DataRow"
+                | "InlineData"
+                | "MemberData"
+                | "ClassData"
+                | "CsvSource"
+                | "ValueSource"
+                | "MethodSource"
+                | "EnumSource"
+                | "case"
+                | "rstest"
+                | "test_case"
+                | "quickcheck"
+        )
+    };
+    let word = |s: &str| -> usize {
+        s.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | ':')))
+            .unwrap_or(s.len())
+    };
+    if is_name(&list[..word(list)]) {
+        return Some(true);
+    }
+    if line.starts_with('@') {
+        // `@Slow @Test void refund() {`
+        return Some(
+            line.split_whitespace()
+                .any(|w| w.strip_prefix('@').is_some_and(|w| is_name(&w[..word(w)]))),
+        );
+    }
+    let mut found = false;
+    for (depth, _, item) in items(list) {
+        let item = item.trim();
+        found |= depth == 0 && is_name(&item[..word(item)]);
+    }
+    // `[5, -5],` is no attribute.
+    (found || line.ends_with(']')).then_some(found)
+}
+
+/// The parts of `text` between commas, up to the bracket that closes it, or
+/// inside its brackets: the depth, where a part begins, and what it says.
+/// What stands in quotes is not read.
+fn items(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let mut from = vec![0];
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (Some(_), '\\') => escaped = true,
+            (Some(q), c) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(' | '[' | '{') => from.push(i + 1),
+            (None, ')' | ']' | '}' | ',') => {
+                let depth = from.len() - 1;
+                out.push((depth, from[depth], &text[from[depth]..i]));
+                if c == ',' {
+                    from[depth] = i + 1;
+                } else {
+                    from.pop();
+                    if from.is_empty() {
+                        return out;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let depth = from.len() - 1;
+    out.push((depth, from[depth], &text[from[depth]..]));
+    out
+}
+
+/// `"refunds"` at the beginning of `text`, and what follows.
+fn quoted(text: &str) -> Option<(&str, &str)> {
+    let q = text
         .chars()
-        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
-        .collect();
-    let after = &code[name.len()..];
-    let rest = after.trim_start();
-    let mut parts = name.split('.');
-    let first = parts.next().unwrap_or("");
-    let last = name.rsplit('.').next().unwrap_or("");
-    const CALLS: &[&str] = &[
-        "test",
-        "it",
-        "describe",
-        "context",
-        "suite",
-        "specify",
-        "scenario",
-        "feature",
-        "example",
-        "xit",
-        "xtest",
-        "xdescribe",
-        "fit",
-        "fdescribe",
-        "bench",
-        "proptest",
-        "quickcheck",
-        "should",
-        "given",
-        "expect_test",
-        "each",
-        "it_behaves_like",
-    ];
-    let is_call = CALLS.contains(&first)
-        || (last == "Run" && parts.next().is_some())
-        || CALLS.contains(&last) && name.contains('.');
-    if !is_call {
+        .next()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    let end = 1 + text[1..].find(q)?;
+    Some((&text[..=end], &text[end + 1..]))
+}
+
+/// A row of a table of cases: `{-5, -5},`, `("a", 5),`, `"5,-5",`,
+/// `"refund": {5, -5},`. A sentence has words next to each other.
+fn is_row(line: &str) -> bool {
+    let line = line.split(" //").next().unwrap_or(line);
+    let Some(row) = line.trim_end().strip_suffix(',') else {
+        return false;
+    };
+    let bracketed = row.starts_with(['{', '(', '[']) && row.ends_with(['}', ')', ']']);
+    if row.starts_with('{') && bracketed {
+        return true;
+    }
+    if !bracketed && !row.starts_with(['"', '\'', '`']) {
         return false;
     }
-    let quoted = |s: &str| s.starts_with(['"', '\'', '`']);
-    match rest.strip_prefix(['(', '!']) {
-        Some(args) => {
-            let args = args.trim_start();
-            quoted(args) || args.starts_with(['[', '{']) || args.is_empty() || line.ends_with('{')
-        }
-        // Ruby: `it "refunds" do`, `describe Refund do`. `it's` is a word.
-        None => {
-            after.starts_with(' ')
-                && (quoted(rest) && (opens || line.ends_with(['"', '\'']))
-                    || rest.starts_with(char::is_uppercase) && rest.ends_with(" do"))
+    let mut bare = String::new();
+    let mut rest = row;
+    while let Some(at) = rest.find(['"', '\'', '`']) {
+        bare.push_str(&rest[..at]);
+        // What is quoted is a value.
+        bare.push('0');
+        match quoted(&rest[at..]) {
+            Some((_, after)) => rest = after,
+            None => return false,
         }
     }
+    bare.push_str(rest);
+    let mut words = bare.split(' ').filter(|w| !w.is_empty()).peekable();
+    while let Some(w) = words.next() {
+        let next = words.peek().and_then(|n| n.chars().next());
+        if w.ends_with(char::is_alphanumeric) && next.is_some_and(char::is_alphabetic) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The names a test, or a group of tests, is declared with by a call.
+const TEST_CALLS: &[&str] = &[
+    "test",
+    "it",
+    "its",
+    "describe",
+    "context",
+    "suite",
+    "specify",
+    "scenario",
+    "feature",
+    "example",
+    "xit",
+    "xtest",
+    "xdescribe",
+    "fit",
+    "fdescribe",
+    "bench",
+    "proptest",
+    "quickcheck",
+    "should",
+    "given",
+    "expect_test",
+    "each",
+    "it_behaves_like",
+];
+
+fn is_test_call(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or("");
+    let last = name.rsplit('.').next().unwrap_or("");
+    TEST_CALLS.contains(&first)
+        || name.contains('.') && (last == "Run" || TEST_CALLS.contains(&last))
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.')
+}
+
+/// `test('…'`, `it.each([`, `t.Run("…"`, `describe Refund do`, `it { … }`,
+/// also behind the head of a loop: `for (const n of […]) test(…`.
+fn calls_test(line: &str) -> bool {
+    let opens = line.contains('{')
+        || line.ends_with(['(', ',', ')', ':', '='])
+        || line.ends_with(" do")
+        || line.ends_with('|');
+    let at = |code: &str, first: bool| {
+        let end = code.find(|c| !is_name_char(c)).unwrap_or(code.len());
+        let (name, after) = code.split_at(end);
+        if !is_test_call(name) {
+            return false;
+        }
+        if let Some(args) = after.trim_start().strip_prefix(['(', '!'])
+            && (first || after.starts_with('('))
+        {
+            let list = after.starts_with('(');
+            let args = args.trim_start();
+            return args.starts_with(['"', '\'', '`', '[', '{'])
+                || args.is_empty()
+                || line.ends_with('{')
+                || list && args.contains(") {") && line.ends_with('}')
+                // `test(name, body);`, not `test(s) of the refund`.
+                || list && items(args).iter().any(|(d, from, _)| *d == 0 && *from > 0);
+        }
+        let rest = after.trim_start();
+        let is_quoted = rest.starts_with(['"', '\'', '`']);
+        // `test.each` with a table in a template.
+        if name.contains('.') && after.starts_with('`') {
+            return true;
+        }
+        // Ruby: `it "refunds" do`, `describe Refund do`, `it { … }`. `it's`
+        // is a word.
+        after.starts_with(' ')
+            && (is_quoted && (opens || line.ends_with(['"', '\'']))
+                || rest.starts_with(char::is_uppercase) && rest.ends_with(" do")
+                || rest.starts_with('{') && line.ends_with('}'))
+    };
+    if at(line, true) {
+        return true;
+    }
+    line.char_indices().any(|(i, c)| {
+        matches!(c, ')' | '{' | '>' | '|' | ';' | '=') && {
+            let rest = line[i + 1..].trim_start();
+            rest.starts_with(char::is_alphabetic) && at(rest, false)
+        }
+    })
+}
+
+/// A test on one row, with nothing left open: `it { … }`, `test('a', b);`.
+fn is_whole(line: &str) -> bool {
+    line.ends_with(['}', ';', ','])
+        || line.ends_with(')') && !line.ends_with("()") && calls_test(line)
+}
+
+/// `it name do`, which is a test if an `end` follows: `it will do` is a
+/// sentence.
+fn names_a_block(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let call = words.next().is_some_and(is_test_call);
+    let rest: Vec<&str> = words.collect();
+    call && rest.len() >= 2
+        && (rest.ends_with(&["do"]) || line.ends_with('|') && rest.contains(&"do"))
 }
 
 /// A line that reads as code rather than as a sentence.
@@ -712,9 +970,11 @@ fn is_code(line: &str) -> bool {
     if line.is_empty() {
         return false;
     }
-    if declares_test(line) || is_closer(line) || line.ends_with([';', '{']) {
+    if declares_test(line) || is_row(line) || is_closer(line) || line.ends_with([';', '{']) {
         return true;
     }
+    // `pytest.param(5, -5),`
+    let line = line.strip_suffix(',').unwrap_or(line);
     let call = line.split_once('(').is_some_and(|(callee, _)| {
         !callee.is_empty()
             && callee
@@ -722,7 +982,7 @@ fn is_code(line: &str) -> bool {
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '!' | '?'))
             && !callee.ends_with('.')
     }) && line.ends_with(')');
-    let operator = [" == ", " != ", " := ", " = ", " => ", " === "]
+    let operator = [" == ", " != ", " := ", " = ", " => ", " === ", " shouldBe "]
         .iter()
         .any(|o| line.contains(o));
     call || operator
@@ -779,169 +1039,415 @@ fn continued(said: &BTreeMap<usize, &str>, row: usize, before: &str) -> String {
 }
 
 /// Whether the words around a tag say that the requirement is not tested
-/// here: a note of work to do, a pointer elsewhere, or a denial.
+/// here. A test's comment says what the code does, in any words (`Returns 401
+/// when the header is missing @req(X)`), so only three things count: a remark
+/// that says nothing else (`Disabled: @req(X)`, `@req(X) not yet`), one whose
+/// subject is a test or the requirement (`This does not cover @req(X)`,
+/// `@req(X) is tested in refund_test.go`), and a word that needs the tag as
+/// its object (`see @req(X)`, `except @req(X)`).
 fn disclaims(before: &str, after: &str) -> bool {
-    let ends = |c: char| matches!(c, '.' | '!' | '?' | ';');
-    let sentence_start = before
+    let ends = |text: &str, i: usize, c: char| {
+        matches!(c, '.' | '!' | '?' | ';')
+            && text[i + c.len_utf8()..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+    };
+    let start = before
         .char_indices()
-        .rfind(|(i, c)| {
-            ends(*c)
-                && before[i + c.len_utf8()..]
-                    .chars()
-                    .next()
-                    .is_none_or(char::is_whitespace)
-        })
-        .map(|(i, _)| i + 1)
-        .unwrap_or(0);
-    let before = before[sentence_start..].trim();
-    let sentence_end = after
+        .rfind(|(i, c)| ends(before, *i, *c))
+        .map_or(0, |(i, _)| i + 1);
+    let before = before[start..].trim();
+    let end = after
         .char_indices()
-        .find(|(i, c)| {
-            ends(*c)
-                && after[i + c.len_utf8()..]
-                    .chars()
-                    .next()
-                    .is_none_or(char::is_whitespace)
-        })
+        .find(|(i, c)| ends(after, *i, *c))
         .map_or(after.len(), |(i, _)| i);
-    let after = after[..sentence_end].trim();
-    let words = |s: &str| -> Vec<String> {
-        s.split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '_')))
-            .filter(|w| !w.is_empty())
-            .map(|w| w.replace('’', "'"))
-            .collect()
-    };
-    let to_do = |s: &str| {
-        words(s).iter().any(|w| {
-            matches!(
-                w.as_str(),
-                "TODO" | "FIXME" | "XXX" | "TBD" | "WIP" | "HACK"
-            )
-        }) || {
-            let lower = s.trim_start_matches(['@', '-', ' ']).to_ascii_lowercase();
-            ["todo", "fixme", "wip", "tbd"].iter().any(|m| {
-                lower
-                    .strip_prefix(m)
-                    .is_some_and(|r| r.is_empty() || r.starts_with([':', '(']))
-            })
-        }
-    };
+    let mut after = after[..end].trim();
+    // `Covers @req(X), but not @req(Y)`: the `not` is the other tag's.
+    if let Some((next, _, _)) = tags_in(after).first()
+        && let Some(cut) = after[..*next].rfind([',', '(', '–', '—'])
+        && needs_object(&words(&after[cut..*next]))
+    {
+        after = &after[..cut];
+    }
     if to_do(before) || to_do(after.trim_start_matches([':', '-', '–', '—', ',', '(', ' '])) {
         return true;
     }
-    let lower =
-        |s: &str| -> Vec<String> { words(s).iter().map(|w| w.to_ascii_lowercase()).collect() };
-    let (b, a) = (lower(before), lower(after));
-    // `See also @req(X)`, `(cf. @req(X))`: what the sentence or the clause
-    // begins with, or the word right before the tag.
-    const POINTS: &[&str] = &[
-        "see",
-        "cf",
-        "compare",
-        "unlike",
-        "related",
-        "formerly",
-        "previously",
-    ];
-    const DENIES: &[&str] = &[
-        "also",
-        "was",
-        "moved",
-        "removed",
-        "deleted",
-        "missing",
-        "blocked",
-        "except",
-        "excluding",
-        "without",
-        "lacks",
-        "not",
-        "no",
-        "never",
-        "pending",
-        "untested",
-        "uncovered",
-        "skips",
-        "skipped",
-        "ignores",
-        "than",
-    ];
-    let clause = before
-        .rsplit(['(', ',', ':', ';', '–', '—'])
-        .next()
-        .unwrap_or(before);
-    let first = |s: &str| lower(s).into_iter().next().unwrap_or_default();
-    if POINTS.contains(&first(before).as_str())
-        || POINTS.contains(&first(clause).as_str())
-        || b.last()
-            .is_some_and(|w| POINTS.contains(&w.as_str()) || DENIES.contains(&w.as_str()))
-        || b.windows(2).any(|w| w[0] == "see" && w[1] == "also")
+    let (b, a) = (words(before), words(after));
+    if says_only_that(&b, &a) || points_at(before) || needs_object(&b) {
+        return true;
+    }
+    // `This test does not cover @req(X)`, `Not covered here: @req(X)`.
+    let denied_before = denial(&b).is_some_and(|(no, covers)| {
+        b[..no].iter().all(|w| is_filler(w) || is_test_word(w))
+            || b[covers + 1..].iter().all(|w| is_filler(w))
+    });
+    // `@req(X) is not covered yet`, `@req(X) has no test`.
+    let denied_after = denial(&a).is_some_and(|(no, _)| a[..no].iter().all(|w| is_filler(w)))
+        || a.first().is_some_and(|w| is_copula(w))
+            && a.iter()
+                .take(3)
+                .position(|w| is_no(w))
+                .is_some_and(|no| a.get(no + 1).is_some_and(|w| checks(w)));
+    denied_before
+        || denied_after
+        || wants_a_test(&b, &a)
+        || state_of_a_test(&b)
+        || state_of_a_test(&a)
+        || used_to(&b)
+        || is_elsewhere(after)
+}
+
+/// The words of a remark, in lower case.
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '_')))
+        .map(|w| w.trim_matches(['-', '\'']))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.replace('’', "'").to_lowercase())
+        .collect()
+}
+
+/// `TODO` anywhere, `todo:`, `todo(name):`.
+fn to_do(text: &str) -> bool {
+    const MARKS: &[&str] = &["TODO", "FIXME", "XXX", "TBD", "WIP", "HACK"];
+    if text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| MARKS.contains(&w))
     {
         return true;
     }
-    let tests = |w: &str| {
-        [
-            "cover",
-            "test",
+    let lower = text.trim_start_matches(['@', '-', ' ']).to_lowercase();
+    ["todo", "fixme", "wip", "tbd"].iter().any(|m| {
+        lower.strip_prefix(m).is_some_and(|r| {
+            r.is_empty()
+                || r.starts_with(':')
+                || r.starts_with('(') && r.split_once(')').is_some_and(|(_, r)| r.starts_with(':'))
+        })
+    })
+}
+
+fn is_no(w: &str) -> bool {
+    w.ends_with("n't") || matches!(w, "not" | "no" | "never" | "cannot" | "nothing" | "nor")
+}
+
+/// Words that say what became of a test, and of much else.
+fn is_state(w: &str) -> bool {
+    matches!(
+        w,
+        "missing"
+            | "removed"
+            | "deleted"
+            | "dropped"
+            | "gone"
+            | "moved"
+            | "pending"
+            | "blocked"
+            | "postponed"
+            | "deferred"
+            | "later"
+            | "next"
+            | "skip"
+            | "skips"
+            | "skipped"
+            | "ignored"
+            | "excluded"
+            | "disable"
+            | "disabled"
+            | "commented"
+            | "broken"
+            | "flaky"
+            | "obsolete"
+            | "outdated"
+            | "unfinished"
+            | "incomplete"
+            | "unimplemented"
+            | "untested"
+            | "uncovered"
+            | "elsewhere"
+            | "scope"
+            | "todo"
+            | "wip"
+    )
+}
+
+fn is_copula(w: &str) -> bool {
+    matches!(
+        w,
+        "is" | "are" | "was" | "were" | "been" | "be" | "being" | "has" | "have" | "had"
+    ) || matches!(
+        w,
+        "isn't" | "aren't" | "wasn't" | "weren't" | "hasn't" | "haven't"
+    )
+}
+
+/// Words that add nothing to a disclaimer.
+fn is_filler(w: &str) -> bool {
+    is_copula(w) && !is_no(w)
+        || w.chars().any(|c| c.is_ascii_digit())
+        || matches!(
+            w,
+            "a" | "an"
+                | "the"
+                | "this"
+                | "that"
+                | "these"
+                | "those"
+                | "here"
+                | "there"
+                | "it"
+                | "its"
+                | "we"
+                | "i"
+                | "you"
+                | "do"
+                | "does"
+                | "did"
+                | "of"
+                | "for"
+                | "to"
+                | "in"
+                | "on"
+                | "by"
+                | "at"
+                | "from"
+                | "out"
+                | "and"
+                | "or"
+                | "but"
+                | "also"
+                | "still"
+                | "now"
+                | "yet"
+                | "currently"
+                | "temporarily"
+                | "completely"
+                | "entirely"
+                | "again"
+                | "today"
+                | "already"
+                | "so"
+                | "far"
+                | "only"
+                | "any"
+                | "some"
+                | "longer"
+                | "moment"
+                | "time"
+                | "note"
+                | "see"
+                | "issue"
+                | "ticket"
+                | "bug"
+                | "req"
+                | "requirement"
+                | "requirements"
+                | "rule"
+                | "rules"
+                | "please"
+        )
+}
+
+/// `test`, `tested`, `covers`, `coverage`.
+fn is_test_word(w: &str) -> bool {
+    w.starts_with("cover")
+        || matches!(
+            w,
+            "test"
+                | "tests"
+                | "tested"
+                | "testing"
+                | "testcase"
+                | "spec"
+                | "specs"
+                | "suite"
+                | "file"
+                | "case"
+                | "cases"
+        )
+}
+
+/// What a test does with a requirement, and code with its input.
+fn checks(w: &str) -> bool {
+    is_test_word(w)
+        || [
             "verif",
             "check",
             "exercis",
             "assert",
             "validat",
             "implement",
-            "about",
         ]
         .iter()
         .any(|s| w.starts_with(s))
+}
+
+/// Nothing but a denial: `Disabled: @req(X)`, `@req(X) not yet`.
+fn says_only_that(b: &[String], a: &[String]) -> bool {
+    let all = || b.iter().chain(a);
+    all().any(|w| is_state(w) || is_no(w))
+        && all().all(|w| is_state(w) || is_no(w) || is_filler(w) || checks(w))
+        // `@req(X) disabled until the sandbox is back`
+        || {
+            let from = a.iter().take_while(|w| is_filler(w)).count();
+            a.get(from).is_some_and(|w| is_state(w))
+                && a.get(from + 1).is_some_and(|w| {
+                    matches!(w.as_str(), "until" | "because" | "since" | "due" | "pending")
+                })
+        }
+}
+
+/// `See also @req(X)`, `(cf. @req(X))`, `Depends on @req(X)`: the clause
+/// before the tag only leads to it.
+fn points_at(before: &str) -> bool {
+    const SPLITS: [char; 6] = ['(', ',', ':', ';', '–', '—'];
+    let open = before.trim_end_matches([':', ' ']);
+    let clause = open.rsplit(SPLITS).next().unwrap_or(open);
+    if clause.contains(')') {
+        return false;
+    }
+    let ws = words(clause);
+    let points = |w: &str| {
+        matches!(
+            w,
+            "see"
+                | "cf"
+                | "compare"
+                | "unlike"
+                | "related"
+                | "formerly"
+                | "previously"
+                | "was"
+                | "depends"
+                | "blocks"
+                | "replaces"
+        )
     };
-    // `does not cover @req(X)`, `@req(X) is not tested yet`. What a denial
-    // further from the tag says is what the code does (`does not check
-    // expired tokens twice @req(X)`), unless it speaks of coverage.
-    let denied = |ws: &[String], near: &dyn Fn(usize) -> bool| {
-        ws.iter().enumerate().any(|(i, w)| {
-            let no = w.ends_with("n't")
-                || matches!(
-                    w.as_str(),
-                    "not" | "no" | "never" | "cannot" | "without" | "nothing" | "nor"
-                );
-            matches!(w.as_str(), "untested" | "uncovered" | "elsewhere")
-                || no
-                    && (i + 1..ws.len())
-                        .take(3)
-                        .any(|k| ws[k].starts_with("cover") || tests(&ws[k]) && near(k))
+    let lead = ws.iter().any(|w| points(w))
+        && ws.iter().all(|w| {
+            points(w)
+                || is_filler(w) && !w.contains(|c: char| c.is_ascii_digit())
+                || is_test_word(w)
+        });
+    // `See the refund rules of @req(X)`
+    let see = ws
+        .first()
+        .is_some_and(|w| matches!(w.as_str(), "see" | "cf"))
+        && ws.last().is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "of" | "in" | "for" | "to" | "the" | "and" | "also"
+            )
+        });
+    lead || see
+}
+
+/// Words that say nothing without the tag behind them: `everything except`.
+/// `is refused without @req(X)` cannot be a sentence of its own.
+fn needs_object(b: &[String]) -> bool {
+    let Some((last, rest)) = b.split_last() else {
+        return false;
+    };
+    match last.as_str() {
+        "except" | "excluding" | "without" | "lacks" | "unlike" | "than" | "skips" | "ignores"
+        | "no" => true,
+        // `whether it is paid or not @req(X)`
+        "not" => rest.last().is_none_or(|w| w != "or"),
+        _ => false,
+    }
+}
+
+/// A `no` or `not` that is about a test, and the word that says so.
+fn denial(ws: &[String]) -> Option<(usize, usize)> {
+    ws.iter().enumerate().find_map(|(i, w)| {
+        if matches!(w.as_str(), "untested" | "uncovered") {
+            return Some((i, i));
+        }
+        if !is_no(w) {
+            return None;
+        }
+        (i + 1..ws.len().min(i + 4))
+            .find(|k| is_about_tests(ws, *k))
+            .map(|k| (i, k))
+    })
+}
+
+/// `test`, but not `test data` or `case numbers`.
+fn is_about_tests(ws: &[String], at: usize) -> bool {
+    let w = ws[at].as_str();
+    if w.starts_with("cover") || w == "tested" {
+        return true;
+    }
+    matches!(w, "test" | "tests" | "testing" | "spec" | "specs")
+        && ws.get(at + 1).is_none_or(|n| is_filler(n) || is_state(n))
+}
+
+/// `Add a test for @req(X)`, `We still need a test for @req(X)`,
+/// `@req(X) should be tested`.
+fn wants_a_test(b: &[String], a: &[String]) -> bool {
+    let test_after =
+        |ws: &[String], i: usize| (i + 1..ws.len().min(i + 6)).find(|k| is_about_tests(ws, *k));
+    let first = |ws: &[String]| ws.iter().position(|w| !is_filler(w));
+    [b, a].iter().any(|ws| {
+        first(ws).is_some_and(|i| {
+            matches!(ws[i].as_str(), "add" | "write" | "restore") && test_after(ws, i).is_some()
         })
+    }) || b.iter().enumerate().any(|(i, w)| {
+        matches!(w.as_str(), "need" | "needs" | "missing" | "lacks")
+            && test_after(b, i).is_some_and(|k| b[k + 1..].iter().all(|w| is_filler(w)))
+    }) || first(a).is_some_and(|i| match a[i].as_str() {
+        "need" | "needs" | "missing" | "lacks" => test_after(a, i).is_some(),
+        "should" | "must" => a[i + 1..]
+            .iter()
+            .find(|w| !is_filler(w))
+            .is_some_and(|w| w == "tested" || w == "covered"),
+        _ => false,
+    })
+}
+
+/// `the refund test is disabled`, `test missing`.
+fn state_of_a_test(ws: &[String]) -> bool {
+    ws.iter().enumerate().any(|(i, w)| {
+        if !matches!(w.as_str(), "test" | "tests" | "spec" | "specs") {
+            return false;
+        }
+        let rest = &ws[i + 1..];
+        let filler = rest.iter().take_while(|w| is_filler(w)).count();
+        rest.get(filler).is_some_and(|w| is_state(w))
+            // `Test disabled accounts` is what the test does.
+            && (filler > 0 && is_copula(&rest[0]) || rest.len() == filler + 1)
+    })
+}
+
+/// `Used to cover @req(X)`.
+fn used_to(b: &[String]) -> bool {
+    b.windows(3)
+        .any(|w| w[0] == "used" && w[1] == "to" && (w[2] == "test" || w[2] == "cover"))
+}
+
+/// `@req(X) is covered in refund_test.go`, `(moved to the e2e suite)`.
+fn is_elsewhere(after: &str) -> bool {
+    let a = words(after);
+    let about = match a.first().map(String::as_str) {
+        Some("is" | "are" | "was" | "were" | "has") => {
+            a.iter().take(4).any(|w| checks(w) || w == "moved")
+        }
+        Some(w) => matches!(w, "lives" | "moved" | "tested" | "covered"),
+        None => false,
     };
-    // `needs a test for @req(X)`.
-    let wanted = |ws: &[String]| {
-        ws.iter().enumerate().any(|(i, w)| {
-            let within = match w.as_str() {
-                "add" | "write" | "need" | "needs" | "missing" | "restore" => 5,
-                "should" | "must" => 2,
-                _ => return false,
-            };
-            ws[i + 1..]
-                .iter()
-                .take(within)
-                .any(|w| w.starts_with("test") || w.starts_with("cover"))
-        })
+    let mut place = after
+        .split_whitespace()
+        .skip_while(|w| !matches!(*w, "in" | "to"))
+        .skip(1)
+        .take(4);
+    let is_test = |w: &str| {
+        let lower = w.to_lowercase();
+        ["test", "spec", "suite", "e2e"]
+            .iter()
+            .any(|t| lower.contains(t))
+            || w.trim_end_matches(['.', ')', ','])
+                .contains(['_', '/', '.'])
     };
-    // `@req(X) is covered in refund_test.go`.
-    let elsewhere = matches!(
-        a.first().map(String::as_str),
-        Some("is" | "are" | "was" | "were" | "lives" | "moved")
-    ) && a
-        .iter()
-        .take(4)
-        .any(|w| tests(w) || w == "lives" || w == "moved")
-        && a.iter().take(5).any(|w| matches!(w.as_str(), "in" | "to"));
-    denied(&b, &|k| k + 3 >= b.len())
-        || denied(&a, &|k| k < 4)
-        || wanted(&b)
-        || wanted(&a)
-        || elsewhere
-        || a.len() <= 2
-            && a.first()
-                .is_some_and(|w| matches!(w.as_str(), "pending" | "missing" | "later" | "removed"))
+    about && (a.iter().any(|w| w == "elsewhere") || place.any(is_test))
 }
 
 /// Each tag of `text`: where it begins, its length, and the ids it names.

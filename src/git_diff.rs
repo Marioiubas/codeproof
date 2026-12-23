@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Represents changed line ranges per relative file path extracted from a unified git diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,9 +339,12 @@ fn changed_in(
 pub struct SubmodulesBefore {
     /// Path (relative to the project root) and content.
     pub files: Vec<(String, Vec<u8>)>,
-    /// Submodules whose files git could not give: not checked out any more,
-    /// or fetched without the commit the base names.
+    /// Submodules whose files git could not give: removed by the change, or
+    /// fetched without the commit the base names.
     pub unreadable: Vec<String>,
+    /// Submodules that are still part of the project and not checked out, as
+    /// in a CI clone: their files are missing now, too.
+    pub absent: Vec<String>,
 }
 
 /// Reads, for each submodule of `commit` that is among the `changed` paths,
@@ -355,13 +358,17 @@ pub fn changed_submodules(
     let mut before = SubmodulesBefore::default();
     let (_, links) = tree_entries(crate::git::hardened_git(root), commit)
         .with_context(|| format!("Failed to list the files of {commit}"))?;
-    let mut pending: Vec<(String, String, usize)> = links
+    let mut pending: Vec<(String, String, PathBuf, usize)> = links
         .into_iter()
         .filter(|(path, _)| changed.contains(path))
-        .map(|(path, at)| (path, at, 0))
+        .map(|(path, at)| (path, at, root.to_path_buf(), 0))
         .collect();
-    while let Some((path, at, depth)) = pending.pop() {
+    while let Some((path, at, parent, depth)) = pending.pop() {
         let dir = root.join(&path);
+        if !crate::git::is_own_work_tree(&dir) && is_submodule(root, &parent, &dir) {
+            before.absent.push(path);
+            continue;
+        }
         let entries = (depth < MAX_NESTED_SUBMODULES && crate::git::is_own_work_tree(&dir))
             .then(|| tree_entries(crate::git::hardened_git_in_submodule(&dir), &at))
             .flatten();
@@ -390,12 +397,29 @@ pub fn changed_submodules(
         pending.extend(
             links
                 .into_iter()
-                .map(|(sub, at)| (format!("{path}/{sub}"), at, depth + 1)),
+                .map(|(sub, at)| (format!("{path}/{sub}"), at, dir.clone(), depth + 1)),
         );
     }
     before.unreadable.sort();
     before.unreadable.dedup();
+    before.absent.sort();
     Ok(before)
+}
+
+/// Whether the repository at `parent` still has a submodule at `dir`.
+fn is_submodule(root: &Path, parent: &Path, dir: &Path) -> bool {
+    let Ok(path) = dir.strip_prefix(parent) else {
+        return false;
+    };
+    let mut git = if parent == root {
+        crate::git::hardened_git(root)
+    } else {
+        crate::git::hardened_git_in_submodule(parent)
+    };
+    git.args(["ls-files", "--stage", "-z", "--"])
+        .arg(path)
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"160000 "))
 }
 
 /// How deep submodules may nest for [`changed_submodules`] to follow them.

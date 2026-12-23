@@ -63,7 +63,7 @@ fn walk(
                         .is_some_and(|p| node_text(p, source).contains("testing.T")));
 
             let useless = (in_test_file && fn_name == "TestMain")
-                .then(|| useless_test_main(node, source))
+                .then(|| super::go_main::useless(node, source))
                 .flatten();
             if let Some(why) = useless {
                 out.findings.push(make_finding(
@@ -507,12 +507,17 @@ fn count_go_assertions(
     let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Go, h);
     let unverified = unverified_mocks(body, source);
     let own = own_names(body, source);
+    let tables = crate::dataflow::go_tables::GoTables::new(body, source);
+    let live = |n: Node<'_>| !inert.covers(n);
     preorder(body, |node, _| {
         // In document order.
         if skipped
             .binary_search(&(node.start_byte(), node.end_byte()))
             .is_ok()
         {
+            return Visit::Skip;
+        }
+        if node.kind() == "func_literal" && tables.never_runs(node, &live) {
             return Visit::Skip;
         }
         let here = go_assertions_at(
@@ -525,7 +530,8 @@ fn count_go_assertions(
             &unverified,
             &own,
             out,
-        ) + crate::dataflow::helpers::go_function_values(node)
+        ) + tables
+            .values(node, &live)
             .into_iter()
             .map(|f| node_text(f, source))
             .filter(|f| !own.contains(f) && h.is_asserting_value(f))
@@ -807,81 +813,4 @@ fn is_empty_go_block(block: Node<'_>) -> bool {
         }
     }
     true
-}
-
-/// Why no test of the package can fail with this `TestMain`: it never runs
-/// them, or, as in `func TestMain(m *testing.M) { m.Run(); os.Exit(0) }`,
-/// the process ends as passed whatever they did.
-fn useless_test_main(main: Node<'_>, source: &str) -> Option<&'static str> {
-    let body = main.child_by_field_name("body")?;
-    let params = main.child_by_field_name("parameters")?;
-    if !node_text(params, source).contains("testing.M") {
-        return None;
-    }
-    let said: String = node_text(body, source)
-        .lines()
-        .map(|l| l.split("//").next().unwrap_or(l).trim())
-        .collect::<Vec<_>>()
-        .join("\n");
-    // Handed on (`os.Exit(run(m))`), it is run there.
-    let given = go_param_names(main, source);
-    if !given
-        .first()
-        .is_some_and(|m| names_beyond_discard(&said, m))
-    {
-        return Some("`TestMain` never calls `m.Run`: no test of the package runs");
-    }
-    drops_test_result(&said)
-        .then_some("`TestMain` exits 0 whatever `m.Run` returns: no test of the package can fail")
-}
-
-/// Whether `code` names `name` other than to discard it (`_ = name`).
-fn names_beyond_discard(code: &str, name: &str) -> bool {
-    code.lines().any(|line| {
-        line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|w| w == name)
-            && line
-                .strip_prefix("_ =")
-                .is_none_or(|rest| rest.trim().trim_end_matches(';') != name)
-    })
-}
-
-/// Whether the body of a `TestMain`, without its comments, ends the process
-/// as passed whatever the tests did.
-fn drops_test_result(said: &str) -> bool {
-    if said.matches("os.Exit(").count() != 1 || !said.contains("os.Exit(0)") {
-        return false;
-    }
-    // `if noDatabase { os.Exit(0) }` before the tests run skips them.
-    let (Some(exit), Some(run)) = (said.find("os.Exit(0)"), said.rfind(".Run()")) else {
-        return !said.contains(".Run()");
-    };
-    let open = said[..exit].matches('{').count();
-    let deferred = said[..exit].trim_end().ends_with("defer");
-    if (exit < run && !deferred) || open != said[..exit].matches('}').count() + 1 {
-        return false;
-    }
-    // Its result read, `if code := m.Run(); code != 0 { panic(…) }`, may
-    // fail the run another way.
-    said.match_indices(".Run()").all(|(i, _)| {
-        let line = said[..i].rsplit(['\n', ';', '{']).next().unwrap_or("");
-        let before = line.trim().trim_start_matches("_ = ");
-        // `code := m.Run()`, with `code` never looked at.
-        let before = match before.split_once('=') {
-            Some((bound, run)) => {
-                let bound = bound.trim_end_matches(':').trim();
-                let bound = bound.strip_prefix("var ").unwrap_or(bound).trim();
-                let start = i - line.len();
-                let rest = format!("{}\n{}", &said[..start], &said[i..]);
-                if names_beyond_discard(&rest, bound) {
-                    return false;
-                }
-                run.trim()
-            }
-            None => before,
-        };
-        let after = said[i + ".Run()".len()..].trim_start_matches([' ', '\t']);
-        before.chars().all(|c| c.is_alphanumeric() || c == '_')
-            && (after.is_empty() || after.starts_with(['\n', ';', '}']))
-    })
 }

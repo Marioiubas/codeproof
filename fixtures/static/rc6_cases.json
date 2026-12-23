@@ -1096,6 +1096,259 @@
    "findings": [
     "assertionless_test:TestRefund"
    ]
+  },
+  "table_run_commented_out": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // t.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_run_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tt.Log(Refund(5))\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_called_in_a_subtest_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tc.fn(t)\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_field_in_a_variable_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tc := c\n\t\tcheck := c.fn\n\t\tt.Run(c.name, check)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_field_compared": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tif c.fn == nil {\n\t\t\tt.Log(\"none\")\n\t\t}\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_by_index_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor i := range cases {\n\t\tt.Run(cases[i].name, cases[i].fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_never_reached": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tif false {\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_handed_on_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\trunAll(t, cases)\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_counted": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tt.Log(len(cases))\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "keyed_run_commented_out": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{name: \"a\", fn: testA}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // t.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "keyed_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{name: \"a\", fn: testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tt.Log(Refund(5))\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "keyed_run_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{name: \"a\", fn: testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "type_elsewhere_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tt.Log(Refund(5))\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "type_elsewhere_run_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "slice_of_functions_discarded": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\t_ = []func(*testing.T){testA}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "slice_of_functions_called_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tfor _, f := range []func(*testing.T){testA} {\n\t\tf(t)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "slice_of_functions_not_called": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tfor _, f := range []func(*testing.T){testA} {\n\t\t_ = f\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "map_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tfor name, f := range map[string]func(*testing.T){\"a\": testA} {\n\t\tt.Log(name)\n\t\t_ = f\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "printed": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tprintln(testA)\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "literals_never_called": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname  string\n\t\tcheck func(*testing.T, int)\n\t}{{\"a\", func(t *testing.T, got int) {\n\t\tif got != -5 {\n\t\t\tt.Fatal(\"x\")\n\t\t}\n\t}}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // c.check(t, Refund(5))\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "literal_of_an_option_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\ts := &server{onPay: func(got int) {\n\t\tif got != -5 {\n\t\t\tt.Fatal(\"x\")\n\t\t}\n\t}}\n\ts.pay(5)\n}\n\ntype server struct{ onPay func(int) }\n\nfunc (s *server) pay(c int) { s.onPay(Refund(c)) }\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "helper_with_a_table_run_commented_out": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tall(t)\n}\n\nfunc all(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // t.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "helper_with_a_table_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tall(t)\n}\n\nfunc all(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "literals_handed_on_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname  string\n\t\tcheck func(*testing.T, int)\n\t}{{\"a\", func(t *testing.T, got int) {\n\t\tif got != -5 {\n\t\t\tt.Fatal(\"x\")\n\t\t}\n\t}}}\n\tfor _, c := range cases {\n\t\teach(t, c.check)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\nfunc each(t *testing.T, check func(*testing.T, int)) { check(t, Refund(5)) }\n"
+   },
+   "tests": 1,
+   "findings": []
   }
  },
  "go_assertion_values": {
@@ -1406,6 +1659,177 @@
     "go.mod": "module pay\n\ngo 1.21\n",
     "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
     "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tgoleak.VerifyTestMain(m)\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "return_above": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\treturn\n\tos.Exit(m.Run())\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "exit_above": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tos.Exit(0)\n\tos.Exit(m.Run())\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "block_comment": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\t/* os.Exit(m.Run()) */\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "never_true": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif false {\n\t\tos.Exit(m.Run())\n\t}\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "closure_never_called": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\trun := func() { os.Exit(m.Run()) }\n\t_ = run\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "closure_called_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\trun := func() { os.Exit(m.Run()) }\n\trun()\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "code_only_printed": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tcode := m.Run()\n\tprintln(code)\n\tos.Exit(0)\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "code_printed_and_kept_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tcode := m.Run()\n\tprintln(code)\n\tos.Exit(code)\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "exit_deferred": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tdefer os.Exit(0)\n\tm.Run()\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "deferred_code_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tcode := 1\n\tdefer func() { os.Exit(code) }()\n\tcode = m.Run()\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "helper_never_runs": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\trun(m)\n}\n\nfunc run(m *testing.M) {}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "helper_result_dropped": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\trun(m)\n\tos.Exit(0)\n}\n\nfunc run(m *testing.M) int { return m.Run() }\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestMain"
+   ]
+  },
+  "helper_exits_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\trun(m)\n\tos.Exit(0)\n}\n\nfunc run(m *testing.M) {\n\tif code := m.Run(); code != 0 {\n\t\tos.Exit(code)\n\t}\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "environment_guard_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif os.Getenv(\"DATABASE_URL\") == \"\" {\n\t\tos.Exit(0)\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "short_guard_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif testing.Short() {\n\t\treturn\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "setup_fails_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif err := setup(); err != nil {\n\t\tpanic(err)\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "other_library_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n\t\"os\"\n)\n\nfunc TestMain(m *testing.M) {\n\tos.Exit(testscript.RunMain(m, nil))\n}\n\nfunc TestRefund(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
    },
    "tests": 1,
    "findings": []
@@ -2520,6 +2944,533 @@
    "files": {
     "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
     "tests/PayTests.cs": "using Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Paid(int got) {\n        if (got != 100) throw new XunitException(\"got \" + got);\n    }\n\n    [Fact]\n    public void Pays() {\n        Paid(Pay.Price());\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "visible_names": {
+  "java_mockito_wildcard_and_a_fake": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.Mockito.*;\n\nclass PayTest {\n    @Test\n    void paid() {\n        verify(repo).save(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/FakeSigner.java": "class FakeSigner implements Signer {\n    public void verify(Object o) {}\n    public void assertTrue(boolean b) {}\n    public void fail(String why) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_mockito_by_name_and_a_fake": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.Mockito.verify;\n\nclass PayTest {\n    @Test\n    void paid() {\n        verify(repo).save(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/FakeSigner.java": "class FakeSigner implements Signer {\n    public void verify(Object o) {}\n    public void assertTrue(boolean b) {}\n    public void fail(String why) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_mockito_qualified_and_a_fake": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    @Test\n    void paid() {\n        org.mockito.Mockito.verify(repo).save(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/FakeSigner.java": "class FakeSigner implements Signer {\n    public void verify(Object o) {}\n    public void assertTrue(boolean b) {}\n    public void fail(String why) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_junit_and_a_fake": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertTrue(Pay.pay(5) == 5);\n    }\n}\n",
+    "src/test/java/FakeSigner.java": "class FakeSigner implements Signer {\n    public void verify(Object o) {}\n    public void assertTrue(boolean b) {}\n    public void fail(String why) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_junit_and_a_class_in_the_test": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    static class FakeSigner {\n        void assertTrue(boolean b) {}\n    }\n\n    @Test\n    void paid() {\n        assertTrue(Pay.pay(5) == 5);\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_unnamed_class_in_the_file": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.Mockito.*;\n\nclass PayTest {\n    Signer s = new Signer() {\n        public void verify(Object o) {}\n    };\n\n    @Test\n    void paid() {\n        verify(repo).save(Pay.pay(5));\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_unknown_receiver": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    @Test\n    void paid() {\n        client.get().assertTrue(Pay.pay(5) == 5);\n    }\n}\n",
+    "src/test/java/FakeSigner.java": "class FakeSigner implements Signer {\n    public void verify(Object o) {}\n    public void assertTrue(boolean b) {}\n    public void fail(String why) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_own_in_the_class": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    void assertPaid(int got) {}\n\n    @Test\n    void paid() {\n        assertPaid(Pay.pay(5));\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_own_in_a_base_of_the_base": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest extends PayBase {\n    @Test\n    void paid() {\n        assertPaid(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/PayBase.java": "class PayBase extends Root {}\n",
+    "src/test/java/Root.java": "class Root {\n    void assertPaid(int got) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_own_imported": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static a.Checks.assertPaid;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertPaid(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/Checks.java": "package a;\n\nclass Checks {\n    static void assertPaid(int got) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_own_by_type": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    @Test\n    void paid() {\n        PayCheck.assertPaid(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/PayCheck.java": "class PayCheck {\n    static void assertPaid(int got) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_own_by_field": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    private PayCheck check = new PayCheck();\n    @Test\n    void paid() {\n        check.assertPaid(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/PayCheck.java": "class PayCheck {\n    void assertPaid(int got) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_own_by_field_ctl": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    private PayCheck check = new PayCheck();\n    @Test\n    void paid() {\n        check.assertPaid(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/PayCheck.java": "class PayCheck {\n    void assertPaid(int got) { if (got != 5) throw new AssertionError(); }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_own_made_here": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    @Test\n    void paid() {\n        new PayCheck().assertPaid(Pay.pay(5));\n    }\n}\n",
+    "src/test/java/PayCheck.java": "class PayCheck {\n    void assertPaid(int got) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_helper_calls_the_librarys": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.mockito.Mockito.*;\n\nclass PayTest {\n    void assertSaved() {\n        verify(repo).save(Pay.pay(5));\n    }\n\n    @Test\n    void paid() {\n        assertSaved();\n    }\n}\n",
+    "src/test/java/FakeSigner.java": "class FakeSigner implements Signer {\n    public void verify(Object o) {}\n    public void assertTrue(boolean b) {}\n    public void fail(String why) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_helper_calls_an_unknown_import": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static com.acme.Diff.eq;\n\nclass PayTest {\n    void assertPaid(int got) {\n        eq(5, got);\n    }\n\n    @Test\n    void paid() {\n        assertPaid(Pay.pay(5));\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_helper_asserts_by_keyword": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n\nclass PayTest {\n    void assertPaid(int got) {\n        assert got == 5;\n    }\n\n    @Test\n    void paid() {\n        assertPaid(Pay.pay(5));\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_mockk_and_a_fake": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\nimport io.mockk.verify\n\nclass PayTest {\n    @Test\n    fun paid() {\n        verify { repo.save(pay(5)) }\n    }\n}\n",
+    "src/test/kotlin/FakeSigner.kt": "class FakeSigner : Signer {\n    override fun verify(block: () -> Unit) {}\n    override fun check(b: Boolean) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_check_and_a_fake": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        check(pay(5) == 5)\n    }\n}\n",
+    "src/test/kotlin/FakeSigner.kt": "class FakeSigner : Signer {\n    override fun verify(block: () -> Unit) {}\n    override fun check(b: Boolean) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_own_top_level": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        assertPaid(pay(5))\n    }\n}\n",
+    "src/test/kotlin/Checks.kt": "fun assertPaid(got: Int) {}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "kotlin_own_top_level_ctl": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        assertPaid(pay(5))\n    }\n}\n",
+    "src/test/kotlin/Checks.kt": "fun assertPaid(got: Int) { check(got == 5) }\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_own_unit": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        assertPaid(pay(5))\n    }\n}\n",
+    "src/test/kotlin/Checks.kt": "fun assertPaid(got: Int) = Unit\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "kotlin_own_of_an_object": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        Checks.assertPaid(pay(5))\n    }\n}\n",
+    "src/test/kotlin/Checks.kt": "object Checks {\n    fun assertPaid(got: Int) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "kotlin_helper_unwraps_ctl": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    private fun assertPaid(got: Int?) {\n        got!!\n    }\n\n    @Test\n    fun paid() {\n        assertPaid(pay(5))\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "csharp_moq_and_a_fake": {
+   "files": {
+    "src/Pay.cs": "public static class Pay { public static int Of(int c) { return c; } }\n",
+    "tests/PayTests.cs": "using Xunit;\nusing Moq;\n\npublic class PayTests\n{\n    [Fact]\n    public void Paid()\n    {\n        repo.Verify(r => r.Save(Pay.Of(5)));\n    }\n}\n",
+    "tests/FakeSigner.cs": "class FakeSigner : ISigner\n{\n    public void Verify(object o) { }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "csharp_own_in_a_base": {
+   "files": {
+    "src/Pay.cs": "public static class Pay { public static int Of(int c) { return c; } }\n",
+    "tests/PayTests.cs": "using Xunit;\n\npublic class PayTests : PayBase\n{\n    [Fact]\n    public void Paid()\n    {\n        AssertPaid(Pay.Of(5));\n    }\n}\n",
+    "tests/PayBase.cs": "public class PayBase\n{\n    protected void AssertPaid(int got) { }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:Paid"
+   ]
+  },
+  "ruby_minitest_and_a_fake": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\nrequire_relative 'fake_signer'\n\nclass PayTest < Minitest::Test\n  def test_paid\n    assert_equal 5, pay(5)\n  end\nend\n",
+    "test/fake_signer.rb": "class FakeSigner < Signer\n  def assert_equal(a, b)\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "ruby_own_included": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\nrequire_relative 'pay_checks'\n\nclass PayTest < Minitest::Test\n  include PayChecks\n\n  def test_paid\n    assert_paid(pay(5))\n  end\nend\n",
+    "test/pay_checks.rb": "module PayChecks\n  def assert_paid(got)\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_paid"
+   ]
+  },
+  "ruby_own_included_ctl": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\nrequire_relative 'pay_checks'\n\nclass PayTest < Minitest::Test\n  include PayChecks\n\n  def test_paid\n    assert_paid(pay(5))\n  end\nend\n",
+    "test/pay_checks.rb": "module PayChecks\n  def assert_paid(got)\n    raise \"unpaid\" unless got == 5\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "ruby_own_included_for_all": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\nrequire_relative 'pay_checks'\n\nclass PayTest < Minitest::Test\n  def test_paid\n    assert_paid(pay(5))\n  end\nend\n",
+    "test/pay_checks.rb": "module PayChecks\n  def assert_paid(got)\n  end\nend\n\nMinitest::Test.include(PayChecks)\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_paid"
+   ]
+  },
+  "ruby_fakes_module_not_included": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\nrequire_relative 'fake_signer'\n\nclass PayTest < Minitest::Test\n  def test_paid\n    assert_equal 5, pay(5)\n  end\nend\n",
+    "test/fake_signer.rb": "module FakeSigner\n  def assert_equal(a, b)\n  end\nend\n\nclass FakePay\n  include FakeSigner\nend\n"
+   },
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "ways_to_fail": {
+  "ruby_super_with_arguments": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\n\nclass PayTest < Minitest::Test\n  def assert_equal(want, got, msg = nil)\n    super(want, got, msg || \"pay\")\n  end\n\n  def test_paid\n    assert_equal 5, pay(5)\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "ruby_super_bare": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\n\nclass PayTest < Minitest::Test\n  def assert_equal(want, got, msg = nil)\n    puts got\n    super\n  end\n\n  def test_paid\n    assert_equal 5, pay(5)\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "ruby_override_without_super": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\n\nclass PayTest < Minitest::Test\n  def assert_equal(want, got, msg = nil)\n    puts got\n  end\n\n  def test_paid\n    assert_equal 5, pay(5)\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_paid"
+   ]
+  },
+  "ruby_super_never_reached": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\n\nclass PayTest < Minitest::Test\n  def assert_equal(want, got, msg = nil)\n    return\n    super\n  end\n\n  def test_paid\n    assert_equal 5, pay(5)\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_paid"
+   ]
+  },
+  "ruby_send": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\n\nclass PayTest < Minitest::Test\n  def assert_paid(got)\n    send(:assert_equal, 5, got)\n  end\n\n  def test_paid\n    assert_paid(pay(5))\n  end\nend\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "rust_panic_ctl": {
+   "files": {
+    "src/lib.rs": "pub fn pay(c: i64) -> i64 {\n    c\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn assert_paid(got: i64) {\n        match got {\n            5 => {}\n            _ => panic!(\"unpaid\"),\n        }\n    }\n\n    #[test]\n    fn paid() {\n        assert_paid(pay(5));\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "rust_unreachable": {
+   "files": {
+    "src/lib.rs": "pub fn pay(c: i64) -> i64 {\n    c\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn assert_paid(got: i64) {\n        match got {\n            5 => {}\n            _ => unreachable!(\"unpaid\"),\n        }\n    }\n\n    #[test]\n    fn paid() {\n        assert_paid(pay(5));\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "rust_print": {
+   "files": {
+    "src/lib.rs": "pub fn pay(c: i64) -> i64 {\n    c\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn assert_paid(got: i64) {\n        match got {\n            5 => {}\n            _ => println!(\"unpaid\"),\n        }\n    }\n\n    #[test]\n    fn paid() {\n        assert_paid(pay(5));\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  }
+ },
+ "fluent": {
+  "java_kept": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static a.PayAssert.assertThat;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertThat(Pay.pay(5)).isPaid();\n    }\n}\n",
+    "src/test/java/PayAssert.java": "package a;\n\nclass PayAssert {\n    final int got;\n    PayAssert(int got) { this.got = got; }\n    static PayAssert assertThat(int got) { return new PayAssert(got); }\n    PayAssert isPaid() {\n        if (got != 5) throw new AssertionError();\n        return this;\n    }\n    PayAssert isOpen() {\n        if (got < 0) throw new AssertionError();\n        return this;\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_emptied": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static a.PayAssert.assertThat;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertThat(Pay.pay(5)).isPaid();\n    }\n}\n",
+    "src/test/java/PayAssert.java": "package a;\n\nclass PayAssert {\n    final int got;\n    PayAssert(int got) { this.got = got; }\n    static PayAssert assertThat(int got) { return new PayAssert(got); }\n    PayAssert isPaid() {\n        // if (got != 5) throw new AssertionError();\n        return this;\n    }\n    PayAssert isOpen() {\n        if (got < 0) throw new AssertionError();\n        return this;\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_only_logs": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static a.PayAssert.assertThat;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertThat(Pay.pay(5)).isPaid();\n    }\n}\n",
+    "src/test/java/PayAssert.java": "package a;\n\nclass PayAssert {\n    final int got;\n    PayAssert(int got) { this.got = got; }\n    static PayAssert assertThat(int got) { return new PayAssert(got); }\n    PayAssert isPaid() {\n        System.out.println(got);\n        return this;\n    }\n    PayAssert isOpen() {\n        if (got < 0) throw new AssertionError();\n        return this;\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "java_other_link_checks_ctl": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static a.PayAssert.assertThat;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertThat(Pay.pay(5)).isPaid().isOpen();\n    }\n}\n",
+    "src/test/java/PayAssert.java": "package a;\n\nclass PayAssert {\n    final int got;\n    PayAssert(int got) { this.got = got; }\n    static PayAssert assertThat(int got) { return new PayAssert(got); }\n    PayAssert isPaid() {\n        // if (got != 5) throw new AssertionError();\n        return this;\n    }\n    PayAssert isOpen() {\n        if (got < 0) throw new AssertionError();\n        return this;\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_calls_something_ctl": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static a.PayAssert.assertThat;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertThat(Pay.pay(5)).isPaid();\n    }\n}\n",
+    "src/test/java/PayAssert.java": "package a;\n\nclass PayAssert {\n    final int got;\n    PayAssert(int got) { this.got = got; }\n    static PayAssert assertThat(int got) { return new PayAssert(got); }\n    PayAssert isPaid() {\n        compare(got);\n        return this;\n    }\n    PayAssert isOpen() {\n        if (got < 0) throw new AssertionError();\n        return this;\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "java_librarys_chain_ctl": {
+   "files": {
+    "src/main/java/Pay.java": "class Pay { static int pay(int c) { return c; } }\n",
+    "src/test/java/PayTest.java": "import org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.assertj.core.api.Assertions.assertThat;\n\nclass PayTest {\n    @Test\n    void paid() {\n        assertThat(Pay.pay(5)).isPaid();\n    }\n}\n",
+    "src/test/java/PayAssert.java": "class PayAssert {\n    final int got;\n    PayAssert(int got) { this.got = got; }\n    static PayAssert assertThat(int got) { return new PayAssert(got); }\n    PayAssert isPaid() {\n        \n        return this;\n    }\n    PayAssert isOpen() {\n        if (got < 0) throw new AssertionError();\n        return this;\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_kept": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        assertThat(pay(5)).isPaid()\n    }\n}\n",
+    "src/test/kotlin/PayAssert.kt": "class PayAssert(val got: Int) {\n    fun isPaid(): PayAssert {\n        check(got == 5)\n        return this\n    }\n}\n\nfun assertThat(got: Int): PayAssert = PayAssert(got)\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_emptied": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        assertThat(pay(5)).isPaid()\n    }\n}\n",
+    "src/test/kotlin/PayAssert.kt": "class PayAssert(val got: Int) {\n    fun isPaid(): PayAssert {\n        \n        return this\n    }\n}\n\nfun assertThat(got: Int): PayAssert = PayAssert(got)\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "kotlin_infix_kept": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        pay(5) shouldBePaid 5\n    }\n}\n",
+    "src/test/kotlin/Checks.kt": "infix fun Int.shouldBePaid(want: Int) {\n    check(this == want)\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "kotlin_infix_emptied": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\n\nclass PayTest {\n    @Test\n    fun paid() {\n        pay(5) shouldBePaid 5\n    }\n}\n",
+    "src/test/kotlin/Checks.kt": "infix fun Int.shouldBePaid(want: Int) {\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:paid"
+   ]
+  },
+  "kotlin_infix_of_the_library_ctl": {
+   "files": {
+    "src/main/kotlin/Pay.kt": "fun pay(c: Int): Int = c\n",
+    "src/test/kotlin/PayTest.kt": "import org.junit.jupiter.api.Test\nimport kotlin.test.assertEquals\nimport io.kotest.matchers.shouldBe\n\nclass PayTest {\n    @Test\n    fun paid() {\n        pay(5) shouldBe 5\n    }\n}\n",
+    "src/test/kotlin/Checks.kt": "class Fake {\n    infix fun Int.shouldBePaid(want: Int) {}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "csharp_kept": {
+   "files": {
+    "src/Pay.cs": "public static class Pay { public static int Of(int c) { return c; } }\n",
+    "tests/PayTests.cs": "using Xunit;\n\npublic class PayTests\n{\n    [Fact]\n    public void Paid()\n    {\n        Pay.Of(5).ShouldBePaid();\n    }\n}\n",
+    "tests/PayChecks.cs": "public static class PayChecks\n{\n    public static void ShouldBePaid(this int got)\n    {\n        Assert.Equal(5, got);\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "csharp_emptied": {
+   "files": {
+    "src/Pay.cs": "public static class Pay { public static int Of(int c) { return c; } }\n",
+    "tests/PayTests.cs": "using Xunit;\n\npublic class PayTests\n{\n    [Fact]\n    public void Paid()\n    {\n        Pay.Of(5).ShouldBePaid();\n    }\n}\n",
+    "tests/PayChecks.cs": "public static class PayChecks\n{\n    public static void ShouldBePaid(this int got)\n    {\n        // Assert.Equal(5, got);\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:Paid"
+   ]
+  },
+  "csharp_not_compiled": {
+   "files": {
+    "src/Pay.cs": "public static class Pay { public static int Of(int c) { return c; } }\n",
+    "tests/PayTests.cs": "using Xunit;\n\npublic class PayTests\n{\n    [Fact]\n    public void Paid()\n    {\n        Pay.Of(5).ShouldBePaid();\n    }\n}\n",
+    "tests/PayChecks.cs": "public static class PayChecks\n{\n    public static void ShouldBePaid(this int got)\n    {\n#if false\n        Assert.Equal(5, got);\n#endif\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:Paid"
+   ]
+  },
+  "csharp_compiled_for_some_ctl": {
+   "files": {
+    "src/Pay.cs": "public static class Pay { public static int Of(int c) { return c; } }\n",
+    "tests/PayTests.cs": "using Xunit;\n\npublic class PayTests\n{\n    [Fact]\n    public void Paid()\n    {\n        Pay.Of(5).ShouldBePaid();\n    }\n}\n",
+    "tests/PayChecks.cs": "public static class PayChecks\n{\n    public static void ShouldBePaid(this int got)\n    {\n#if NET8_0\n        Assert.Equal(5, got);\n#endif\n    }\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "csharp_librarys_ctl": {
+   "files": {
+    "src/Pay.cs": "public static class Pay { public static int Of(int c) { return c; } }\n",
+    "tests/PayTests.cs": "using Xunit;\nusing Shouldly;\n\npublic class PayTests\n{\n    [Fact]\n    public void Paid()\n    {\n        Pay.Of(5).ShouldBe(5);\n    }\n}\n",
+    "tests/PayChecks.cs": "public static class PayChecks\n{\n    public static void ShouldBePaid(this int got)\n    {\n    }\n}\n"
    },
    "tests": 1,
    "findings": []

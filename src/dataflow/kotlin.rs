@@ -1027,7 +1027,7 @@ impl<'a> Kt<'a> {
 
     fn is_assertion(&self, n: Node<'_>) -> bool {
         matches!(assertion_in(n, self.source, &self.chains), Assertion::Yes)
-            && !written_callee(n, self.source).is_some_and(|c| self.h.is_hollow_call(&c))
+            && !crate::analyzer::kotlin::is_hollow(n, self.source, self.h)
     }
 
     fn expr_stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)

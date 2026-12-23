@@ -929,7 +929,12 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 )?;
                 for path in &caused.unreadable {
                     note!(
-                        "note: what the submodule {path} held before this change could not be read, so every finding is shown; fetch its history to compare"
+                        "note: what the submodule {path} held before this change could not be read, so every finding in a file that names it is shown; fetch its history to compare"
+                    );
+                }
+                for path in &caused.absent {
+                    note!(
+                        "note: this change moves the submodule {path}, which is not checked out, so what it does to the tests here is not known; run `git submodule update --init` to compare"
                     );
                 }
                 let caused = caused.findings;

@@ -110,6 +110,20 @@ pub(crate) fn written_callee(n: Node<'_>, source: &str) -> Option<String> {
     })
 }
 
+/// Whether `n` calls a function of the project that checks nothing:
+/// `assertPaid(x)`, `x shouldBePaid 1`, or the `assertThat(x)` a chain
+/// starts with.
+pub(crate) fn is_hollow(n: Node<'_>, source: &str, h: &FileHelpers) -> bool {
+    if h.hollow.is_empty() {
+        return false;
+    }
+    let callee = match n.kind() {
+        "infix_expression" => n.child(1).map(|o| node_text(o, source).to_string()),
+        _ => written_callee(n, source),
+    };
+    callee.is_some_and(|c| h.is_hollow_call(&c) || h.starts_own_chain(&c))
+}
+
 pub(crate) fn is_assertion_name(name: &str) -> bool {
     // `expect*`: Strikt (`expectThat`), Kotest, Android Lint
     // (`.expect(…)`, `.expectClean()`).
@@ -556,7 +570,7 @@ fn record<'t>(
                     return Assertion::Yes;
                 }
             }
-            if written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c)) {
+            if is_hollow(n, source, h) {
                 return Assertion::No;
             }
             assertion_in(n, source, &memo)
@@ -745,6 +759,13 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             {
                 s.throws(c, &guards, source);
             }
+            // `order!!` throws when there is none.
+            if c.kind() == "unary_expression"
+                && c.child(1).is_some_and(|o| o.kind() == "!!")
+                && reach.counts(c)
+            {
+                s.fails();
+            }
             let call = call_parts(c, source);
             let asserts = matches!(assertion_in(c, source, &memo), Assertion::Yes);
             if (call.is_none() && !asserts) || !reach.counts(c) {
@@ -764,7 +785,9 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 s.fails();
             }
             if let Some(w) = written_callee(c, source) {
-                if checks {
+                // `PayAssert(got)` makes one; its methods assert.
+                let name = w.rsplit('.').next().unwrap_or(&w);
+                if checks && !name.starts_with(char::is_uppercase) {
                     s.may_fail(&w, asserts);
                 }
                 s.sites.insert(w);
@@ -772,6 +795,10 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         },
         common::CallSummary::merge,
     );
+    let (owners, within) = crate::dataflow::owners::Owners::read(root, source, |n| {
+        n.kind() == "function_declaration" && junit_test(n, source).is_some()
+    });
+    h.owners = owners;
     for n in funs {
         let name = fun_name(n, source);
         if returns_nothing(n, source) {
@@ -781,7 +808,8 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
         let Some(body) = fun_body(n) else { continue };
         let s = &summaries[&body.id()];
-        h.note_ways(&name, s.ways.iter().cloned());
+        let owner = within.get(&n.id());
+        h.note_calls(owner, &name, s);
         let given = n
             .child_by_field_name("parameters")
             .or_else(|| {
@@ -797,8 +825,12 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|w| w == c)
         };
-        if !leaves_nothing_to_check(n, source) || s.callees.iter().any(given) {
+        if s.callees.iter().any(given) {
             h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
+        } else if !leaves_nothing_to_check(n, source) {
+            let returns_this =
+                return_type(n, source).is_some_and(|t| owner.is_some_and(|o| o == t));
+            h.note_returned(&name, s, returns_this);
         }
         if s.is_check(body, source) {
             // Kept as well: `assertPaid` may turn out to check nothing.
@@ -818,7 +850,10 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
 /// One that returns nothing, or a boolean that a caller of an `assertPaid`
 /// would not look at.
 fn leaves_nothing_to_check(fun: Node<'_>, source: &str) -> bool {
-    returns_nothing(fun, source) || return_type(fun, source) == Some("Boolean")
+    returns_nothing(fun, source)
+        || return_type(fun, source) == Some("Boolean")
+        // `fun assertPaid(x: Int) = Unit`
+        || fun_body(fun).is_some_and(|b| node_text(b, source).trim_start_matches(['=', ' ']) == "Unit")
 }
 
 /// The return type a function declares.
