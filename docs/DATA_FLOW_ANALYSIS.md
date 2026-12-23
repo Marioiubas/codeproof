@@ -11,7 +11,9 @@
 
 ## Assertion Helpers (all languages)
 
-A call to a helper that asserts counts as an assertion (CP003) and as an assertion of unknown subject (CP009, CP012). `dataflow::helpers` collects, per file, the non-test functions whose body asserts and the names each other function calls; a helper that calls an asserting helper, directly or through others, asserts too. Helpers are visible within the file and across its package (`package_scope`):
+A call to a helper that asserts counts as an assertion (CP003) and as an assertion of unknown subject (CP009, CP012). `dataflow::helpers` collects, per file, the non-test functions whose body asserts and the names each other function calls; a helper that calls an asserting helper, directly or through others, asserts too.
+
+A call is judged by the definition it names (`dataflow::nearest`, 1.0.0-rc.7), in all eight languages. It is looked for in the innermost scope first, then in the test's own class and what that extends, in the file, where the imports lead, and last in the package. An override replaces what it overrides. So a `check` that was emptied is not credited because another file, class or function has one that asserts. Where no definition is found (a parameter, a value whose type the file does not show, a name that two imports bring), the call is judged by its name: it is credited when a helper of that name that the file can see asserts. Helpers are visible within the file and across its package (`package_scope`):
 
 | Language | Package | Files that share helpers |
 | --- | --- | --- |
@@ -80,6 +82,8 @@ Some placeholder-shaped code says why it is that way. In those cases it is not r
 - **Repeated calls (CP004)**: comparing an expression with itself is tautological only when the expression contains no call. `f() == f()` evaluates `f` twice and checks that its result is repeatable, so it is not reported.
 - **Completion handoffs (CP003)**: in a mocha test that takes a `done` callback, passing `done` to another call (`server.close(done)`) or as an object value (`{ end: done }`) counts as an assertion. Calling `done()` directly, or passing it to `setTimeout`, `setImmediate`, `process.nextTick` or `queueMicrotask`, does not count.
 - **What a `try` tells (CP009)**: in Java, JavaScript and TypeScript, a variable that is set differently when a call in a `try` throws and when it does not comes from the calls in that `try`: `let threw = false; try { load(); } catch { threw = true; }`, then an assertion on `threw`.
+
+- **What the set-up says (CP002, CP003)**: some tests can fail under one runner and not under another. `analyzer::setup` reads the `test_command` and the configuration files between a test and the project's root: whether Jest runs in jsdom, where an `expect` in an RxJS subscriber is reported to the window and fails nothing; which files pytest collects, and whether something awaits its `async def` tests; and whether Maven runs the JUnit tests, which skips a `@Nested` class that is not an inner one. Where they leave it open, nothing is held against the test.
 
 ## Cross-File TS/JS Test-Helper Resolution
 
