@@ -156,11 +156,28 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
         "bounded model checking: all inputs the harness admits, up to its loop bounds";
     let mut checks = Vec::new();
     let mut sections: Vec<(String, Vec<&str>)> = Vec::new();
+    // `cargo kani -j` runs harnesses side by side and writes `Thread N: `
+    // before what each prints: the section that thread is in.
+    let mut threads: std::collections::BTreeMap<u32, usize> = Default::default();
+    let mut current = None;
     for line in text.lines() {
-        if let Some(rest) = line.trim().strip_prefix("Checking harness ") {
-            sections.push((rest.trim_end_matches("...").trim().to_string(), Vec::new()));
-        } else if let Some((_, body)) = sections.last_mut() {
-            body.push(line);
+        let (thread, rest) = match kani_thread(line.trim()) {
+            Some((n, rest)) => (Some(n), rest),
+            None => (None, line),
+        };
+        if let Some(name) = rest.trim().strip_prefix("Checking harness ") {
+            current = Some(sections.len());
+            if let Some(n) = thread {
+                threads.insert(n, sections.len());
+            }
+            sections.push((name.trim_end_matches("...").trim().to_string(), Vec::new()));
+            continue;
+        }
+        if let Some(n) = thread {
+            current = threads.get(&n).copied();
+        }
+        if let Some((_, body)) = current.and_then(|i| sections.get_mut(i)) {
+            body.push(rest);
         }
     }
     if sections.is_empty() {
@@ -339,6 +356,11 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
             && count_before(l, "failures").is_some_and(|n| n > 0.0)
     });
     let any_failed = checks.iter().any(|c| c.verdict == CheckVerdict::Fail);
+    let announced: f64 = text
+        .lines()
+        .filter(|l| l.contains("successfully verified harnesses"))
+        .filter_map(|l| count_before(l, "total"))
+        .sum();
     // Kani also lists, once for the crate, the constructs it cannot model.
     // That takes nothing back: a harness that reaches one fails.
     if let Some(l) = broken_run(text, &[]) {
@@ -354,8 +376,20 @@ fn kani(text: &str, version: Option<&str>) -> Result<Vec<Check>> {
                 l.trim()
             ),
         );
+    } else if announced > checks.len() as f64 {
+        let shown = checks.len();
+        withdraw(
+            &mut checks,
+            &format!("the summary counts {announced} harness(es), the log shows {shown}"),
+        );
     }
     Ok(checks)
+}
+
+/// `Thread 3: rest`, as `cargo kani -j` writes it.
+fn kani_thread(line: &str) -> Option<(u32, &str)> {
+    let (n, rest) = line.strip_prefix("Thread ")?.split_once(':')?;
+    Some((n.parse().ok()?, rest))
 }
 
 fn prusti(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
@@ -485,13 +519,35 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     if summaries.is_empty() {
         bail!("no `Dafny program verifier finished with` line: is this `dafny verify` output?");
     }
+    // `3 verified, 0 errors, 1 time out`; also `5 assertions verified, …`.
+    let counters = |t: &str| -> Vec<(f64, String)> {
+        t.split(", ")
+            .filter_map(|part| {
+                let (n, what) = part.trim().split_once(' ')?;
+                Some((n.replace(',', "").parse().ok()?, what.trim().to_lowercase()))
+            })
+            .collect()
+    };
+    let verified_in = |t: &str| -> f64 {
+        let named = |what: &str| what.split_whitespace().any(|w| w == "verified");
+        counters(t)
+            .iter()
+            .filter_map(|(n, what)| named(what).then_some(*n))
+            .sum()
+    };
     let total =
         |what: &str| -> f64 { summaries.iter().filter_map(|t| count_before(t, what)).sum() };
     // One run that verified nothing is not covered by another that did.
-    let empty_run = summaries
-        .iter()
-        .any(|t| count_before(t, "verified").unwrap_or(0.0) == 0.0);
-    let verified = total("verified");
+    let empty_run = summaries.iter().any(|t| verified_in(t) == 0.0);
+    // Whatever else is counted (`1 solver exceptions`) was not verified.
+    let undecided = summaries.iter().find(|t| {
+        counters(t).iter().any(|(n, what)| {
+            *n != 0.0
+                && !what.starts_with("error")
+                && !what.split_whitespace().any(|w| w == "verified")
+        })
+    });
+    let verified: f64 = summaries.iter().map(|t| verified_in(t)).sum();
     let errors = total("error");
     let timeouts = total("time");
     let resource = total("out");
@@ -552,6 +608,9 @@ fn dafny(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     } else if timeouts + resource + inconclusive > 0.0 {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("some verification conditions timed out or ran out of resources")
+    } else if let Some(t) = undecided {
+        c.verdict(CheckVerdict::Inconclusive)
+            .reason(format!("not everything was decided: {}", t.trim()))
     } else if empty_run {
         c.verdict(CheckVerdict::Inconclusive)
             .reason("nothing was verified")
@@ -645,6 +704,43 @@ fn tlc(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     Ok(vec![c])
 }
 
+/// The warnings in a TLC log: `Warning: …`, or a message of severity 3
+/// between the markers that `-tool` writes.
+fn tlc_warnings(text: &str) -> impl Iterator<Item = &str> {
+    // What a terminal or a CI log puts before a line: colours, and the time.
+    static BEFORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^(?:\s|\x1b\[[0-9;?]*[A-Za-z]|\[?\d{4}-\d\d-\d\d[T ][\d:.,]+(?:Z|[+-]\d\d:?\d\d)?\]?|\[?\d\d:\d\d:\d\d[\d.,]*\]?)+",
+        )
+        .expect("a valid pattern")
+    });
+    let mut marked = false;
+    text.lines().map(str::trim).filter_map(move |l| {
+        let l = BEFORE.find(l).map_or(l, |m| &l[m.end()..]);
+        if let Some(head) = l.strip_prefix("@!@!@STARTMSG ") {
+            marked = head
+                .split_whitespace()
+                .next()
+                .is_some_and(|h| h.ends_with(":3"));
+            return None;
+        }
+        let warning = l.strip_prefix("Warning:").or(marked.then_some(l))?;
+        marked = false;
+        Some(warning.trim())
+    })
+}
+
+/// A TLC warning about speed, or a symmetry set too small to matter. Others
+/// (symmetry or a constraint with a liveness property, `EXCEPT` on a field
+/// that is not there, and what later versions add) say that the check may
+/// not have been of what was meant.
+fn harmless_tlc_warning(w: &str) -> bool {
+    let w = w.to_lowercase();
+    w.contains("throughput optimized garbage collector")
+        || (w.contains("symmetry set") && w.contains("less than two elements"))
+        || w.contains("costmodel")
+}
+
 /// One TLC run in a log.
 struct TlcRun {
     verdict: CheckVerdict,
@@ -704,6 +800,7 @@ fn tlc_run(text: &str) -> TlcRun {
         .map(|l| (*l).to_string())
         .collect();
     let completed = text.contains("Model checking completed. No error has been found.");
+    let doubtful = tlc_warnings(text).find(|w| !harmless_tlc_warning(w));
     let inconclusive = |why: &str| (CheckVerdict::Inconclusive, vec![why.to_string()]);
     let (verdict, reasons) = if !violations.is_empty() {
         (CheckVerdict::Fail, violations)
@@ -713,6 +810,10 @@ fn tlc_run(text: &str) -> TlcRun {
         )
     } else if let Some(l) = errors.first().copied().or_else(|| broken_run(text, &[])) {
         inconclusive(&format!("the log shows a run that did not finish: {l}"))
+    } else if let Some(w) = doubtful {
+        inconclusive(&format!(
+            "a warning not known to be harmless: TLC may have missed a violation: {w}"
+        ))
     } else if left_on_queue.is_some_and(|n| n > 0.0) {
         inconclusive("states were left on the queue: the state space was not exhausted")
     } else if distinct_states.is_some_and(|n| n <= 1.0) {
@@ -826,6 +927,63 @@ fn smt(text: &str, name: &str, version: Option<&str>) -> Result<Vec<Check>> {
     Ok(checks)
 }
 
+/// What an SMT-LIB script asks: the number of `(check-sat…)` commands, and
+/// whether it prints an answer of its own (`(echo "unsat")`).
+fn smt_script(text: &str) -> (usize, bool) {
+    let mut code = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    let mut answers = false;
+    while let Some(c) = chars.next() {
+        match c {
+            ';' => {
+                chars.by_ref().find(|c| *c == '\n');
+                code.push('\n');
+            }
+            // A quoted symbol, or a string.
+            '|' | '"' => {
+                let quoted: String = chars.by_ref().take_while(|x| *x != c).collect();
+                answers |= c == '"'
+                    && code.trim_end().ends_with("echo")
+                    && quoted
+                        .lines()
+                        .any(|l| ["sat", "unsat", "unknown"].contains(&l.trim()));
+                code.push(' ');
+            }
+            c => code.push(c),
+        }
+    }
+    let commands = code
+        .split('(')
+        // Nothing after `(exit)` runs.
+        .take_while(|rest| !rest.trim_start().starts_with("exit"))
+        .filter(|rest| rest.trim_start().starts_with("check-sat"))
+        .count();
+    (commands, answers)
+}
+
+/// An `unsat` in the output answers a query of the script, or nothing.
+fn compare_with_script(checks: &mut [Check], scripts: &[String]) {
+    let (mut asked, mut echoes) = (0, false);
+    for s in scripts {
+        let (n, e) = smt_script(s);
+        asked += n;
+        echoes |= e;
+    }
+    let answered = checks
+        .iter()
+        .filter(|c| c.attributes.contains_key("answer"))
+        .count();
+    if echoes {
+        withdraw(checks, "the script itself prints an answer with `echo`");
+    } else if asked == 0 || !answered.is_multiple_of(asked) {
+        // A whole multiple: more than one solver, or run, in one log.
+        withdraw(
+            checks,
+            &format!("the script has {asked} `(check-sat)`, the output {answered} answer(s)"),
+        );
+    }
+}
+
 fn version_line(tool: Tool, text: &str) -> Option<String> {
     let needle = match tool {
         Tool::Kani => "Kani Rust Verifier",
@@ -863,15 +1021,26 @@ pub fn import(output: &Path, opts: &FormalOptions) -> Result<AcceptanceReport> {
         digest: format!("sha256:{}", sha256_hex(&raw)),
     }];
     let mut spec_digests = Vec::new();
+    let mut scripts = Vec::new();
     for s in &opts.specs {
         let b = std::fs::read(s).with_context(|| format!("Failed to read {}", s.display()))?;
         let d = format!("sha256:{}", sha256_hex(&b));
         spec_digests.push(d.clone());
+        let text = String::from_utf8_lossy(&b);
+        if s.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("smt2"))
+            || text.contains("(check-sat")
+        {
+            scripts.push(text.into_owned());
+        }
         report_sources.push(SourceRef {
             kind: "specification".into(),
             path: s.to_string_lossy().into_owned(),
             digest: d,
         });
+    }
+    if opts.tool == Tool::Smt && !scripts.is_empty() {
+        compare_with_script(&mut checks, &scripts);
     }
     for c in &mut checks {
         if spec_digests.is_empty() {
@@ -902,6 +1071,16 @@ pub fn import(output: &Path, opts: &FormalOptions) -> Result<AcceptanceReport> {
     if opts.tool == Tool::Dafny {
         report.limitations.push(
             "Dafny prints no warning for what `{:axiom}` marks as assumed, nor when warnings are turned off: such assumptions are not seen here".into(),
+        );
+    }
+    if opts.tool == Tool::Tlc {
+        report.limitations.push(
+            "The log does not show what TLC was asked: a model with no invariant or property, or a run with -nowarning, looks the same here".into(),
+        );
+    }
+    if opts.tool == Tool::Smt && scripts.is_empty() {
+        report.limitations.push(
+            "Without the script (--spec query.smt2), an answer the script prints itself cannot be told from the solver's".into(),
         );
     }
     report.refresh_verdict();

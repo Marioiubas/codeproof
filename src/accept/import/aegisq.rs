@@ -411,6 +411,16 @@ fn subject(name: &str, infra: bool) -> Subject {
     }
 }
 
+/// Whether AegisQ suppressed the finding: `suppressed` is then the reason.
+fn is_suppressed(f: &Value) -> bool {
+    match f.get("suppressed") {
+        Some(Value::String(why)) => !why.trim().is_empty(),
+        Some(Value::Bool(b)) => *b,
+        // In a form not known, the finding counts.
+        _ => false,
+    }
+}
+
 fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
     let prefix = if probe { "aegisq.probe" } else { "aegisq.scan" };
     let kind = if probe {
@@ -423,15 +433,13 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
         .get("findings")
         .and_then(Value::as_array)
         .unwrap_or(&empty);
-    let warnings: Vec<String> = v
-        .get("warnings")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|w| w.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
+    let text = |w: &Value| w.as_str().map_or_else(|| w.to_string(), String::from);
+    let warnings: Vec<String> = match v.get("warnings") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a.iter().map(text).collect(),
+        // In a shape this importer does not know, but not nothing.
+        Some(other) => vec![text(other)],
+    };
 
     // Counts from findings[]; suppressed findings stay out of the gates,
     // except private keys, which AegisQ never lets anyone suppress.
@@ -439,6 +447,8 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
     let mut by_status: BTreeMap<&str, usize> = STATUSES.iter().map(|p| (*p, 0)).collect();
     let mut by_asset: BTreeMap<String, usize> = BTreeMap::new();
     let mut suppressed = 0usize;
+    // Findings that would be in no count, by what this importer cannot read.
+    let mut unplaced: BTreeMap<String, usize> = BTreeMap::new();
     let mut private_keys = Vec::new();
     for f in findings {
         let is_private_key = s(f, "/asset/type") == Some("key-material")
@@ -452,23 +462,26 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
                     .unwrap_or(0)
             ));
         }
-        if f.get("suppressed").is_some_and(|x| !x.is_null()) {
+        if is_suppressed(f) {
             suppressed += 1;
             continue;
         }
-        if let Some(p) = s(f, "/assessment/priority")
-            && let Some(c) = by_priority.get_mut(p)
-        {
-            *c += 1;
+        let mut unread = |field: &str| {
+            let has = f.pointer(&format!("/assessment/{field}"));
+            let has = has.map_or_else(|| "none".to_string(), Value::to_string);
+            *unplaced.entry(format!("{field} {has}")).or_default() += 1;
+        };
+        match s(f, "/assessment/priority").and_then(|p| by_priority.get_mut(p)) {
+            Some(c) => *c += 1,
+            None => unread("priority"),
         }
         let st = match s(f, "/assessment/status") {
             Some("hybrid-pq") => Some("hybrid"),
             other => other,
         };
-        if let Some(st) = st
-            && let Some(c) = by_status.get_mut(st)
-        {
-            *c += 1;
+        match st.and_then(|st| by_status.get_mut(st)) {
+            Some(c) => *c += 1,
+            None => unread("status"),
         }
         if let Some(a) = s(f, "/asset/type") {
             *by_asset.entry(a.to_string()).or_default() += 1;
@@ -479,6 +492,14 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
     let mut partial = Vec::new();
     if !warnings.is_empty() {
         partial.push(format!("AegisQ reported {} warning(s)", warnings.len()));
+    }
+    if !v.get("findings").is_some_and(Value::is_array) {
+        partial.push("`findings` is not a list".into());
+    }
+    for (what, count) in unplaced.iter().take(LISTED) {
+        partial.push(format!(
+            "{count} finding(s) have {what}, which this importer does not know"
+        ));
     }
     if n(v, "/stats/skipped_too_large") > 0.0 {
         partial.push(format!(
@@ -668,10 +689,7 @@ fn scan(v: &Value, probe: bool, opts: &ImportOptions) -> AcceptanceReport {
         .measure("score", n(f, "/assessment/score"))
         .measure("priority_rank", priority_rank(priority).unwrap_or(0) as f64)
         .measure("nist_quantum_level", n(f, "/algorithm/nist_quantum_level"))
-        .measure(
-            "suppressed",
-            f64::from(u8::from(f.get("suppressed").is_some_and(|x| !x.is_null()))),
-        )
+        .measure("suppressed", f64::from(u8::from(is_suppressed(f))))
         .measure(
             "fallback",
             f64::from(u8::from(
@@ -851,6 +869,16 @@ fn policy_check(v: &Value, opts: &ImportOptions) -> AcceptanceReport {
             })
             .count();
         let violations = count("violation");
+        let unclear = mine
+            .iter()
+            .filter(|e| match s(e, "/state") {
+                Some("violation") => {
+                    fail_rank > 0 && s(e, "/severity").and_then(priority_rank).is_none()
+                }
+                Some("pending" | "waived" | "suppressed") => false,
+                _ => true,
+            })
+            .count();
         let mut c = Check::new(
             format!("aegisq.policy.rule.{id}"),
             rule.and_then(|r| s(r, "/description"))
@@ -890,6 +918,11 @@ fn policy_check(v: &Value, opts: &ImportOptions) -> AcceptanceReport {
         } else if blocking > 0 {
             c = c.reason(format!("{blocking} violation(s) at or above the gate"));
             CheckVerdict::Fail
+        } else if unclear > 0 {
+            c = c.reason(format!(
+                "{unclear} entry(ies) have a state or severity this importer does not know"
+            ));
+            CheckVerdict::Inconclusive
         } else if violations > 0 {
             c = c.reason(format!("{violations} violation(s), all below fail_on"));
             CheckVerdict::Info

@@ -464,10 +464,20 @@
       "type": "object"
     },
     "LocatedResult": {
-      "description": "One test result with the source file it reports.",
+      "description": "One test result with where the runner says the test is.",
       "properties": {
         "file": {
+          "description": "The source file, or the directory of a Go package.",
           "type": "string"
+        },
+        "line": {
+          "description": "The line the test is on.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "name": {
           "type": "string"
@@ -475,11 +485,30 @@
         "outcome": {
           "description": "`passed`, `failed` or `ignored`.",
           "type": "string"
+        },
+        "suites": {
+          "description": "The suites it is listed under, outermost first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "times": {
+          "description": "How many results say this.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "within": {
+          "description": "The package, crate or class it names.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
         "name",
-        "file",
         "outcome"
       ],
       "type": "object"
@@ -712,13 +741,14 @@
           "type": "array"
         },
         "located": {
-          "description": "Results that name the file the test is in (RSpec JSON `file_path`,\nCTRF `filePath`, JUnit `file`). They credit only a test in that file,\nso two tests sharing a description cannot stand in for each other.",
+          "description": "Results that name the file the test is in (RSpec JSON `file_path`,\nCTRF `filePath`, JUnit `file`), or the package, class or suite. They\ncredit only the test they fit best, so two tests sharing a name cannot\nstand in for each other.",
           "items": {
             "$ref": "#/$defs/LocatedResult"
           },
           "type": "array"
         },
         "passed": {
+          "description": "By name; a name that several results share is there for each.",
           "items": {
             "type": "string"
           },
@@ -1417,6 +1447,6 @@
   ],
   "title": "VerificationReport",
   "type": "object",
-  "x-codeproof-version": "0.8.1",
+  "x-codeproof-version": "0.8.2",
   "x-codeproof-version-field": "schema_version"
 }

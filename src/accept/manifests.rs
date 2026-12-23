@@ -530,6 +530,9 @@ fn joined_rules(rules: &[OpenRule]) -> Vec<OpenRule> {
         .collect()
 }
 
+/// The address of a planned change, and its ranges when they are known.
+type PlannedEntries = (String, Option<Vec<String>>);
+
 /// The AWS prefix lists a plan describes: named sets of ranges, which a rule
 /// refers to by id.
 #[derive(Default)]
@@ -538,6 +541,9 @@ struct PrefixLists {
     known: std::collections::BTreeMap<String, Option<Vec<String>>>,
     /// Lists whose id is not known before apply, taken together.
     planned: Vec<Option<Vec<String>>>,
+    /// What the plan adds to or leaves in a list that is there already, by
+    /// id: the address of the change, and the ranges when they are known.
+    changed: std::collections::BTreeMap<String, Vec<PlannedEntries>>,
 }
 
 impl PrefixLists {
@@ -571,6 +577,9 @@ impl PrefixLists {
             };
             match after.get("id").and_then(Value::as_str) {
                 Some(id) => {
+                    if changes_state(rc) {
+                        out.note_change(id, rc, ranges.clone());
+                    }
                     out.known.insert(id.to_string(), ranges);
                 }
                 None => out.planned.push(ranges),
@@ -591,11 +600,97 @@ impl PrefixLists {
             match list {
                 None => out.planned.push(entry),
                 Some(id) => {
+                    if changes_state(rc) {
+                        out.note_change(id, rc, entry.clone());
+                    }
                     if let Some(ranges) = out.known.get_mut(id) {
                         *ranges = ranges.take().zip(entry).map(|(a, b)| [a, b].concat());
                     }
                 }
             }
+        }
+        out
+    }
+
+    fn note_change(&mut self, id: &str, rc: &Value, ranges: Option<Vec<String>>) {
+        let address = rc.get("address").and_then(Value::as_str).unwrap_or("?");
+        self.changed
+            .entry(id.to_string())
+            .or_default()
+            .push((address.to_string(), ranges));
+    }
+
+    /// The part of a resource kept as it is that refers to a list the plan
+    /// changes, and so admits something else after apply. What it admitted
+    /// before is not this plan's.
+    fn changed_part(&self, rtype: &str, after: &Value) -> Option<Value> {
+        let refers = |b: &Value| {
+            ["prefix_list_ids", "prefix_list_id"]
+                .iter()
+                .flat_map(|k| strings(b.get(*k)))
+                .any(|id| self.changed.contains_key(&id))
+        };
+        if !blocks(rtype, after).into_iter().any(refers) {
+            return None;
+        }
+        let mut part = after.clone();
+        let own = ["cidr_blocks", "ipv6_cidr_blocks", "cidr_ipv4", "cidr_ipv6"];
+        let strip = |b: &mut Value| {
+            if let Some(b) = b.as_object_mut() {
+                b.retain(|k, _| !own.contains(&k.as_str()));
+            }
+        };
+        match block_key(rtype) {
+            Some(k) => {
+                if let Some(all) = part.get_mut(k).and_then(Value::as_array_mut) {
+                    all.retain(refers);
+                    all.iter_mut().for_each(strip);
+                }
+            }
+            None => strip(&mut part),
+        }
+        Some(part)
+    }
+
+    /// A list this plan opens to the internet that no resource of the plan
+    /// uses: whoever uses it elsewhere is opened with it.
+    fn opened_for_others(&self, plan: &Value) -> Vec<Check> {
+        let used = |id: &str| {
+            items(plan, "resource_changes").any(|rc| {
+                let after = rc.pointer("/change/after").unwrap_or(&Value::Null);
+                !matches!(
+                    rc.get("type").and_then(Value::as_str),
+                    Some("aws_ec2_managed_prefix_list" | "aws_ec2_managed_prefix_list_entry")
+                ) && mentions(after, id)
+            })
+        };
+        let mut out = Vec::new();
+        for (id, changes) in &self.changed {
+            let mut known = Vec::new();
+            for (_, ranges) in changes {
+                known.extend(ranges.iter().flatten().cloned());
+            }
+            known.extend(self.known.get(id).into_iter().flatten().flatten().cloned());
+            let nets: Vec<Net> = known.iter().filter_map(|r| Some(parse_net(r)?.0)).collect();
+            let open = known.iter().any(|r| is_anywhere(r)) || together_anywhere(&nets);
+            let unclear = changes.iter().any(|(_, ranges)| ranges.is_none());
+            if !(open || unclear) || used(id) {
+                continue;
+            }
+            let address = &changes[0].0;
+            out.push(
+                Check::new(
+                    format!("terraform.ingress.{address}"),
+                    format!("{address}: no list of addresses opened to the internet"),
+                    EvidenceKind::Static,
+                )
+                .verdict(CheckVerdict::Inconclusive)
+                .reason(if open {
+                    format!("prefix list {id} holds the internet after this plan, which does not say which rules use it")
+                } else {
+                    format!("what prefix list {id} holds is only known after apply, and the plan does not say which rules use it")
+                }),
+            );
         }
         out
     }
@@ -670,6 +765,39 @@ impl PrefixLists {
             "it may use prefix lists of this plan that together cover much of the internet".into()
         })
     }
+}
+
+/// Whether the plan creates or updates this resource.
+fn changes_state(rc: &Value) -> bool {
+    strings(rc.pointer("/change/actions"))
+        .iter()
+        .any(|a| a == "create" || a == "update")
+}
+
+fn mentions(v: &Value, what: &str) -> bool {
+    match v {
+        Value::String(s) => s == what,
+        Value::Array(a) => a.iter().any(|v| mentions(v, what)),
+        Value::Object(m) => m.values().any(|v| mentions(v, what)),
+        _ => false,
+    }
+}
+
+/// A Google policy rule that says nothing about where traffic comes from.
+const NO_SOURCE: &str = "the rule names no source";
+
+/// The parts of a Google policy rule that name a source this check can
+/// place: ranges are judged, tags and networks are the project's own.
+fn placed_source(key: &str) -> bool {
+    [
+        "src_ip_ranges",
+        "src_secure_tags",
+        "src_networks",
+        "src_network_type",
+        "src_network_scope",
+        "src_network_context",
+    ]
+    .contains(&key)
 }
 
 /// What a firewall resource admits, whatever the source.
@@ -761,20 +889,49 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
                         ports.push(None);
                     }
                     let mut sources = many(m, source_keys(rtype));
-                    if [
+                    let given = |v: &Value| match v {
+                        Value::Array(a) => !a.is_empty(),
+                        Value::String(s) => !s.is_empty() && !s.eq_ignore_ascii_case("UNSPECIFIED"),
+                        _ => false,
+                    };
+                    let named: Vec<&String> = m
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(k, v)| k.starts_with("src_") && given(v))
+                        .map(|(k, _)| k)
+                        .collect();
+                    // Where the traffic comes from as a whole; the sources
+                    // named beside it only narrow that down.
+                    let context = [
+                        "src_network_context",
                         "src_network_type",
                         "src_network_scope",
-                        "src_network_context",
                     ]
                     .iter()
-                    .any(|k| is(m, k, "INTERNET"))
-                    {
-                        sources.push("internet".into());
-                    }
-                    for k in ["src_region_codes", "src_address_groups"] {
-                        if !strings(m.get(k)).is_empty() && sources.is_empty() {
-                            undecided.push(format!("this check does not judge `{k}`"));
+                    .find_map(|k| {
+                        m.get(*k)
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("UNSPECIFIED"))
+                    });
+                    match context.map(str::to_ascii_uppercase).as_deref() {
+                        Some("NON_INTERNET" | "INTRA_VPC" | "VPC_NETWORKS") => continue,
+                        Some("INTERNET")
+                            if !named.iter().any(|k| !k.starts_with("src_network_")) =>
+                        {
+                            sources.push("internet".into());
                         }
+                        Some("INTERNET") | None => {}
+                        Some(other) => {
+                            undecided.push(format!("this check does not know the network {other}"));
+                        }
+                    }
+                    if named.is_empty() {
+                        undecided.push(NO_SOURCE.into());
+                    }
+                    // A rule admits what any of its sources names.
+                    for k in named.iter().filter(|k| !placed_source(k)) {
+                        undecided.push(format!("this check does not judge `{k}`"));
                     }
                     add(sources, &ports);
                 }
@@ -874,6 +1031,11 @@ fn unknown_source(rtype: &str, unknown: &Value) -> bool {
             || source_keys(rtype)
                 .iter()
                 .any(|k| b.get(*k).is_some_and(any_true))
+            || (block_key(rtype) == Some("match")
+                && b.as_object().into_iter().flatten().any(|(k, v)| {
+                    (k.starts_with("src_network_") || k.starts_with("src_") && !placed_source(k))
+                        && any_true(v)
+                }))
     })
 }
 
@@ -894,13 +1056,81 @@ fn rule_group(rtype: &str, after: &Value) -> Option<(String, bool)> {
     ))
 }
 
+/// Firewall resources of providers and kinds this check does not read.
+fn firewall_like(rtype: &str) -> bool {
+    [
+        "firewall",
+        "security_list",
+        "security_group",
+        "security_policy",
+    ]
+    .iter()
+    .any(|k| rtype.contains(k))
+        && !rtype.contains("egress")
+        && !rtype.ends_with("_policy")
+        && !rtype.ends_with("_association")
+        && !rtype.ends_with("_attachment")
+}
+
+/// A plan that says of itself that it is not all that will happen.
+fn unfinished_plan(plan: &Value) -> Option<Check> {
+    let mut why = Vec::new();
+    if plan.get("errored") == Some(&Value::Bool(true)) {
+        why.push("Terraform stopped with an error while planning (`errored`)".to_string());
+    }
+    let deferred: Vec<&str> = items(plan, "deferred_changes")
+        .map(|d| {
+            d.pointer("/resource_change/address")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+        })
+        .collect();
+    if !deferred.is_empty() {
+        let shown = deferred.iter().take(5).copied().collect::<Vec<_>>();
+        why.push(format!(
+            "{} change(s) are put off to a later plan: {}",
+            deferred.len(),
+            shown.join(", ")
+        ));
+    }
+    if why.is_empty() && plan.get("complete") == Some(&Value::Bool(false)) {
+        why.push(
+            "another plan is needed after this one (`complete` is false, as with -target)".into(),
+        );
+    }
+    let failed = items(plan, "checks")
+        .filter(|c| is(c, "status", "fail") || is(c, "status", "error"))
+        .count();
+    if failed > 0 {
+        why.push(format!(
+            "{failed} check(s) of the configuration itself do not hold"
+        ));
+    }
+    if why.is_empty() {
+        return None;
+    }
+    let mut c = Check::new(
+        "terraform.plan",
+        "The plan is complete and its own checks hold",
+        EvidenceKind::Static,
+    )
+    .verdict(CheckVerdict::Inconclusive);
+    for w in why {
+        c = c.reason(w);
+    }
+    Some(c)
+}
+
 pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
     let mut checks = Vec::new();
     let (mut creates, mut updates, mut deletes, mut replaces) = (0usize, 0, 0, 0);
     let mut destroyed = Vec::new();
     let mut not_judged = 0usize;
-    // Narrow rules in resources of their own, by what they belong to.
-    let mut groups: std::collections::BTreeMap<(String, bool), Vec<OpenRule>> = Default::default();
+    let mut unread: std::collections::BTreeMap<&str, usize> = Default::default();
+    // Narrow rules in resources of their own, by what they belong to, and
+    // whether the plan changes one of them.
+    let mut groups: std::collections::BTreeMap<(String, bool), (Vec<OpenRule>, bool)> =
+        Default::default();
     let lists = PrefixLists::of(plan);
     let changes = plan
         .get("resource_changes")
@@ -929,19 +1159,35 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             deletes += 1;
             destroyed.push(format!("{address} is destroyed"));
         }
-        if !(has("create") || has("update")) {
+        let changed = has("create") || has("update");
+        if !changed && has("delete") {
             continue;
         }
-        let Some(after) = rc.pointer("/change/after") else {
+        let Some(planned) = rc.pointer("/change/after") else {
             continue;
         };
+        let part = (!changed)
+            .then(|| lists.changed_part(rtype, planned))
+            .flatten();
+        let after = part.as_ref().unwrap_or(planned);
         let Some(Ingress {
             rules,
             mut undecided,
         }) = ingress_rules(rtype, after, &lists)
         else {
+            if changed && firewall_like(rtype) {
+                *unread.entry(rtype).or_default() += 1;
+            }
             continue;
         };
+        if !changed && part.is_none() {
+            // Unchanged, but a new rule beside it may complete the internet.
+            if let Some(group) = rule_group(rtype, after) {
+                let narrow = rules.into_iter().filter(|r| !is_anywhere(&r.source));
+                groups.entry(group).or_default().0.extend(narrow);
+            }
+            continue;
+        }
         // A rule for outgoing traffic lets nothing in, whatever its addresses.
         let outgoing = is(after, "type", "egress")
             || is(after, "direction", "EGRESS")
@@ -967,6 +1213,14 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         }) {
             undecided.extend(lists.undecided());
         }
+        if blocks(rtype, to_come).iter().any(|b| {
+            b.as_object()
+                .into_iter()
+                .flatten()
+                .any(|(k, v)| k.starts_with("src_") && any_true(v))
+        }) {
+            undecided.retain(|why| why != NO_SOURCE);
+        }
         // Google's rule for all: not when a tag or account is to come.
         let named = ["source_ranges", "source_tags", "source_service_accounts"]
             .iter()
@@ -980,7 +1234,9 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         if joined.is_empty()
             && let Some(group) = rule_group(rtype, after)
         {
-            groups.entry(group).or_default().extend(narrow);
+            let entry = groups.entry(group).or_default();
+            entry.0.extend(narrow);
+            entry.1 = true;
         }
         open.extend(joined);
         let mut c = Check::new(
@@ -1013,7 +1269,11 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
         }
         checks.push(c);
     }
-    for ((group, known), narrow) in &groups {
+    checks.extend(lists.opened_for_others(plan));
+    for ((group, known), (narrow, changed)) in &groups {
+        if !changed {
+            continue;
+        }
         let blocked: Vec<OpenRule> = joined_rules(narrow)
             .into_iter()
             .filter(|r| r.blocked(opts))
@@ -1059,8 +1319,31 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             "{not_judged} network ACL resource(s) are not judged by this check"
         ));
     }
+    for (rtype, n) in &unread {
+        summary = summary.reason(format!(
+            "{n} `{rtype}` resource(s) are not judged by this check"
+        ));
+    }
     if let Some(v) = plan.get("terraform_version").and_then(Value::as_str) {
         summary = summary.attr("terraform_version", v);
+    }
+    if let Some(whole) = unfinished_plan(plan) {
+        // What the plan leaves out may destroy something or open a port, and
+        // a policy may ask for one of these alone.
+        for why in &whole.reasons {
+            summary = summary.reason(format!("the counts are not final: {why}"));
+        }
+        summary = summary.verdict(CheckVerdict::Inconclusive);
+        let mut ports = Check::new(
+            "terraform.ingress.unplanned",
+            "No port opened by what this plan leaves out",
+            EvidenceKind::Static,
+        )
+        .verdict(CheckVerdict::Inconclusive);
+        for why in &whole.reasons {
+            ports = ports.reason(why.clone());
+        }
+        checks.extend([ports, whole]);
     }
     checks.push(summary);
     checks.extend(terraform_drift(plan));

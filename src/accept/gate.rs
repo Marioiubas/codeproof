@@ -896,14 +896,14 @@ pub fn check_evidence_freshness(
 /// [`check_evidence_freshness`], and why the report could not be compared
 /// with the gated commit, if it could not (1.0.0-rc.3): there is no
 /// repository, or git refuses it, or the repository does not contain the
-/// commit, or a verification report or an AegisQ report about code names
-/// none. By default such a report counts, since it may be about something
+/// commit, or a verification report, an AegisQ report about code or another
+/// report about software names none. By default such a report counts, since it may be about something
 /// else; a strict decision leaves it unresolved ([`GateOptions::unbound`]).
 /// A report that is stale is graded `broken` and needs no reason here.
 ///
-/// An acceptance report that names no commit, or whose subject is not
-/// software (a model's `version` may look like a commit id), claims nothing
-/// to compare. An AegisQ report must, because AegisQ does not record what it
+/// An acceptance report whose subject is not software (a model's `version`
+/// may look like a commit id) claims nothing to compare. An AegisQ report
+/// about infrastructure code must, because AegisQ does not record what it
 /// scanned and the importer can say (`import aegisq --commit`).
 pub fn bind_evidence(
     report_path: &Path,
@@ -941,9 +941,17 @@ pub fn bind_evidence(
             .sources
             .iter()
             .any(|s| super::import::aegisq::is_about_code(&s.kind));
-        return Ok(from_aegisq.then(|| {
-            format!("{named} does not say which commit AegisQ scanned (import it with --commit)")
-        }));
+        return Ok(if from_aegisq {
+            Some(format!(
+                "{named} does not say which commit AegisQ scanned (import it with --commit)"
+            ))
+        } else if software {
+            Some(format!(
+                "{named} is about software and does not say which commit (its subject's version is not a full commit id)"
+            ))
+        } else {
+            None
+        });
     }
     let top = match opened {
         Ok(t) => t,
@@ -1055,6 +1063,19 @@ pub fn bind_evidence(
         super::evidence::demote(report, &why);
     }
     Ok(None)
+}
+
+/// States which commit an imported report about software is for, when its tool
+/// does not record one. `commit` has to be a full commit id.
+pub fn state_commit(report: &mut AcceptanceReport, commit: &str) -> Result<()> {
+    if !is_commit_id(commit) {
+        anyhow::bail!("--commit takes a full commit id (`git rev-parse HEAD`), not {commit:?}");
+    }
+    report.subject.version = Some(commit.to_ascii_lowercase());
+    report.limitations.push(format!(
+        "commit {commit} was stated when the report was imported: the tool does not record which commit it checked"
+    ));
+    Ok(())
 }
 
 /// Tracked files under `root` that differ from `HEAD`, apart from CodeProof's
@@ -1225,6 +1246,119 @@ pub fn parse_changed_files(list: &[u8]) -> Result<Vec<String>> {
     }
     out.dedup();
     Ok(out)
+}
+
+/// Refuses a list of changed files that is in another form than one path per
+/// line: read as paths, its lines name no protected file. A name that does
+/// not exist is not wrong by itself (the change may delete it), but one is
+/// when a file is named within it, or it has the marks of another format,
+/// or the history of the repository does not know it.
+pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
+    const HOW: &str = "write one path per line, relative to the top of the repository, as `git diff --name-only --no-relative` does, or use --diff";
+    let there = |p: &str| std::fs::symlink_metadata(root.join(p)).is_ok();
+    let file = |p: &str| {
+        !p.is_empty()
+            && !Path::new(p).is_absolute()
+            && std::fs::symlink_metadata(root.join(p)).is_ok_and(|m| !m.is_dir())
+    };
+    // A path git has seen, such as a deleted `M1 chip.md`, is one, however
+    // much it looks like something else.
+    let seen = |p: &str| {
+        crate::git::hardened_git(root)
+            .args(["--literal-pathspecs", "log", "-1", "--format=%H", "--all"])
+            .args(["--", p])
+            .output()
+            .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
+    };
+    // Without its history the repository cannot tell a deleted file from
+    // another way to write the list, and the list may hide a protected one.
+    let full = crate::git::hardened_git(root)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"false");
+    let shallow = if full {
+        ""
+    } else {
+        ". If it is a deleted file, the repository's history is needed to tell: fetch it (`fetch-depth: 0`)"
+    };
+    let mut missing = Vec::new();
+    for p in listed {
+        let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
+        if p.starts_with('/') || p.starts_with("\\\\") || drive || p.contains("://") {
+            anyhow::bail!("the list of changed files holds an absolute path or URL, {p:?}; {HOW}");
+        }
+        if p.split(['/', '\\']).any(|c| c == "..") {
+            anyhow::bail!(
+                "the list of changed files holds {p:?}, which goes up a directory (`..`); {HOW}"
+            );
+        }
+        if there(p) {
+            continue;
+        }
+        missing.push(p.as_str());
+        let words = p.split_whitespace().collect::<Vec<_>>();
+        let marked = p.trim_start().starts_with(['\'', '"', '{'])
+            || p.trim_start().starts_with("[\"")
+            || matches!(p.trim(), "[" | "]" | "[]")
+            || ["diff --git ", "--- ", "+++ ", "@@ ", "- ", "* ", "deleted:", "modified:"]
+                .iter()
+                .any(|m| p.trim_start().starts_with(m))
+            // `M path`, ` M path`, `?? path`, `R100 path`.
+            || (words.len() > 1
+                && words[0].len() <= 4
+                && words[0].starts_with(['M', 'A', 'D', 'R', 'C', 'T', 'U', '?', '!'])
+                && words[0][1..]
+                    .chars()
+                    .all(|c| "MADRCTU?!".contains(c) || c.is_ascii_digit()));
+        let within = std::iter::once(p.replace('\\', "/"))
+            .chain(
+                p.split([',', ';', '"', '\'', '[', ']', '|'])
+                    .chain(p.split_whitespace())
+                    .chain(p.split([',', '"', '\'', ' ', '[', ']']))
+                    .map(|w| w.trim().to_string()),
+            )
+            .filter(|w| w != p)
+            .find(|w| file(w));
+        // `a/x` and `b/x`, as in a patch.
+        let prefixed = ["a/", "b/", "c/", "i/", "w/", "o/"]
+            .iter()
+            .find_map(|m| p.strip_prefix(m))
+            .filter(|w| file(w));
+        if (marked || within.is_some() || prefixed.is_some()) && seen(p) {
+            continue;
+        }
+        if let Some(w) = within.as_deref().or(prefixed) {
+            anyhow::bail!(
+                "the list of changed files has the line {p:?}, which is no file here but names {w:?}; {HOW}{shallow}"
+            );
+        }
+        if marked {
+            anyhow::bail!(
+                "the list of changed files has the line {p:?}, which is no file here and not how a path is written; {HOW}{shallow}"
+            );
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // Deleted, or no path from the top of this repository. Without its
+    // history there is nothing to tell by.
+    if !full {
+        return Ok(());
+    }
+    // One is enough to show another form (`--relative`, a summary line), so
+    // a long list of deleted files is not looked up to its end.
+    let unknown = missing.iter().take(100).find(|p| {
+        // Listed twice, for a name that ends with a space.
+        let bare = p.trim();
+        !(bare.len() < p.len() && listed.iter().any(|l| l == bare)) && !seen(p)
+    });
+    if let Some(p) = unknown {
+        anyhow::bail!(
+            "the list of changed files names {p:?}, which this repository neither has nor had; {HOW}"
+        );
+    }
+    Ok(())
 }
 
 /// Undoes git's C-style quoting; `None` if `s` is not a quoted name.

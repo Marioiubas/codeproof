@@ -182,6 +182,19 @@ fn evidence_digest(result: &Value) -> Result<Option<String>> {
     }
 }
 
+/// Refuses a result that names another attempt than `request` did: it says
+/// nothing about this command. A broker that names none is an older one.
+pub fn check_attempt(request: &Value, result: &Value) -> Result<()> {
+    match result.get("attempt_id") {
+        None | Some(Value::Null) => Ok(()),
+        named if named == request.get("attempt_id") => Ok(()),
+        Some(other) => bail!(
+            "ExecutionMode::Brokered: the result is about another attempt ({other}), not this one ({})",
+            request["attempt_id"]
+        ),
+    }
+}
+
 /// Reads a `broker.exec/v1` result. `refused` (including
 /// `executable_missing`; the request's executable is `sh`) and `error` (and
 /// anything unknown) are errors: nothing trustworthy ran. A `failed` result
@@ -193,7 +206,23 @@ pub fn interpret_result(result: &Value) -> Result<Outcome> {
     let state = result["state"].as_str().unwrap_or_default();
     let code = result["exit_code"].as_i64().map(|c| c as i32);
     let reason = result["failure"]["reason"].as_str().unwrap_or("none");
+    if !result["exit_code"].is_null() && code.is_none() {
+        bail!(
+            "ExecutionMode::Brokered: the result's exit code is no whole number ({})",
+            result["exit_code"]
+        );
+    }
     match state {
+        "succeeded" if !matches!(reason, "none" | "") => bail!(
+            "ExecutionMode::Brokered: the result contradicts itself (state `succeeded`, reason `{reason}`)"
+        ),
+        "succeeded" if code.is_some_and(|c| c != 0) => bail!(
+            "ExecutionMode::Brokered: the result contradicts itself (state `succeeded`, exit code {})",
+            code.unwrap_or_default()
+        ),
+        "failed" if reason == "nonzero_exit" && code == Some(0) => bail!(
+            "ExecutionMode::Brokered: the result contradicts itself (reason `nonzero_exit`, exit code 0)"
+        ),
         "succeeded" => Ok(Outcome {
             passed: true,
             timed_out: false,
@@ -203,7 +232,8 @@ pub fn interpret_result(result: &Value) -> Result<Outcome> {
         "failed" if VERDICT_REASONS.contains(&reason) => Ok(Outcome {
             passed: false,
             timed_out: false,
-            exit_code: code.unwrap_or(1),
+            // Never 0: the command was cut short, or its output refused.
+            exit_code: code.filter(|c| *c != 0).unwrap_or(1),
             evidence_digest: evidence_digest(result)?,
         }),
         "failed" => bail!(
@@ -230,7 +260,8 @@ pub fn interpret_result(result: &Value) -> Result<Outcome> {
 /// config stay out of the sandbox's writable root) and build output in
 /// directories named `target`.
 /// Symlinks are recreated as links; the sandbox still decides what they
-/// may reach.
+/// may reach. Files keep their modification times, so build tools do not
+/// take them all for changed.
 pub fn stage_workspace(root: &Path, dst: &Path) -> Result<()> {
     for entry in std::fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
         let entry = entry?;
@@ -248,7 +279,7 @@ pub fn stage_workspace(root: &Path, dst: &Path) -> Result<()> {
             #[cfg(unix)]
             std::os::unix::fs::symlink(std::fs::read_link(&from)?, &to)?;
         } else if ty.is_file() {
-            std::fs::copy(&from, &to).with_context(|| format!("copy {}", from.display()))?;
+            crate::exec::copy_file_faithfully(&from, &to)?;
         }
     }
     Ok(())

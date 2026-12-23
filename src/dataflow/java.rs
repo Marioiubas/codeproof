@@ -156,7 +156,12 @@ fn is_java_library_check(name: &str, call: Node<'_>, source: &str) -> bool {
         "until" | "untilAsserted" | "untilTrue" | "untilFalse" => {
             after(&["await", "given", "with"])
         }
-        "check" => after(&["should"]),
+        // `rule.check(classes)` on an `ArchRule` made before.
+        "check" => {
+            // Imports come before the first class.
+            let end = source.find("class ").unwrap_or(source.len());
+            after(&["should"]) || source[..end].contains("import com.tngtech.archunit.")
+        }
         _ => false,
     }
 }
@@ -473,7 +478,10 @@ pub(super) fn analyze_java_test_body<'a>(
         }
     }
 
-    if !state.ignored_calls.is_empty() && !has_non_pure_assertion {
+    if !state.ignored_calls.is_empty()
+        && !has_non_pure_assertion
+        && !super::counted_more_than_seen(out, method_name, body, source, state.assertions.len())
+    {
         for (stmt_node, sym, captures) in &state.ignored_calls {
             if captures
                 .iter()

@@ -1,4 +1,4 @@
-//! `import fuzz-campaign` (CP-73): only hours measured outside the fuzzer, at
+//! `import fuzz-campaign` (CP-74): only hours measured outside the fuzzer, at
 //! the named implementation, on a trusted and, when remote, monitored worker
 //! count. Every refusal is checked beside a control that passes.
 
@@ -102,7 +102,7 @@ fn jar(r: &AcceptanceReport) -> (CheckVerdict, f64, String) {
     (c.verdict, c.measurements["cpu_hours"], c.reasons.join("; "))
 }
 
-// @req(CP-73)
+// @req(CP-74)
 #[test]
 fn measured_hours_on_trusted_workers_qualify() {
     for (worker, monitor, monitored) in
@@ -127,7 +127,7 @@ fn measured_hours_on_trusted_workers_qualify() {
     assert!(hours < 1.001, "{hours}");
 }
 
-// @req(CP-73)
+// @req(CP-74)
 #[test]
 fn a_claim_without_its_evidence_does_not_count() {
     type Edit = fn(&mut Value);
@@ -180,7 +180,7 @@ fn a_claim_without_its_evidence_does_not_count() {
     }
 }
 
-// @req(CP-73)
+// @req(CP-74)
 #[test]
 fn a_hosted_run_counts_only_within_githubs_record() {
     type Edit = fn(&mut Value);
@@ -221,7 +221,7 @@ fn a_hosted_run_counts_only_within_githubs_record() {
     assert!(why.contains("2 found"), "{why}");
 }
 
-// @req(CP-73)
+// @req(CP-74)
 #[test]
 fn a_copied_run_counts_once() {
     let half = |run: &str, from: &str, to: &str| {
@@ -248,7 +248,7 @@ fn a_copied_run_counts_once() {
     }
 }
 
-// @req(CP-73)
+// @req(CP-74)
 #[test]
 fn a_crash_fails_and_a_missing_target_is_inconclusive() {
     // A crash at the implementation, even one a distributed worker found.
@@ -300,7 +300,7 @@ fn a_crash_fails_and_a_missing_target_is_inconclusive() {
     assert!(why.contains("0.99 of 1 CPU-hours"), "{why}");
 }
 
-// @req(CP-73)
+// @req(CP-74)
 #[test]
 fn unusable_input_is_an_error() {
     let ok = case(&[ledger("bench-1")], None);
@@ -337,7 +337,7 @@ fn unusable_input_is_an_error() {
     }
 }
 
-// @req(CP-73)
+// @req(CP-74)
 #[test]
 fn the_command_line_exits_by_verdict() {
     let run = |l: Value| {

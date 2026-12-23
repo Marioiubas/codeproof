@@ -302,7 +302,8 @@ enum Commands {
         /// Output format
         #[arg(long, value_enum, default_value_t = ScanFormat::Terminal)]
         format: ScanFormat,
-        /// Only report findings in files changed since this git ref (e.g. the PR base SHA)
+        /// Only report findings in files changed since this git ref (e.g. the
+        /// PR base SHA), and those that the change causes in other files
         #[arg(long)]
         diff: Option<String>,
         /// Optional file path to write the rendered output to
@@ -896,7 +897,31 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             if let Some(ref base) = diff {
                 let root = codeproof::verifier::resolve_project_root(&path)?;
                 let scope = codeproof::git_diff::compute_diff_scope(&root, base)?;
-                scan.findings.retain(|f| scope.touches_file(&f.file));
+                let (mut shown, elsewhere): (Vec<_>, Vec<_>) = scan
+                    .findings
+                    .into_iter()
+                    .partition(|f| scope.touches_file(&f.file));
+                let caused = codeproof::analyzer::findings_caused_elsewhere(
+                    &root,
+                    &scan.config,
+                    &scan.files,
+                    &elsewhere,
+                    base,
+                )?;
+                let old = elsewhere.len() - caused.len();
+                if old > 0 {
+                    note!(
+                        "note: {old} finding(s) in files this change does not touch were there before it and are not shown; run without --diff to see them"
+                    );
+                }
+                shown.extend(caused);
+                shown.sort_by(|a, b| {
+                    a.severity
+                        .cmp(&b.severity)
+                        .then_with(|| a.file.cmp(&b.file))
+                        .then_with(|| a.line.cmp(&b.line))
+                });
+                scan.findings = shown;
             }
             let rendered = match format {
                 ScanFormat::Terminal => format!(

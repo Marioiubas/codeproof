@@ -51,7 +51,10 @@ pub(crate) fn analyze_with(
         aliases,
     };
     let first = out.tests.len();
-    let mut state = Focus::default();
+    let mut state = Focus {
+        lines: source.lines().collect(),
+        ..Focus::default()
+    };
     preorder_with(root, Scope::default(), |node, scope| {
         walk(
             node,
@@ -73,6 +76,7 @@ pub(crate) fn analyze_with(
             }
         }
     }
+    super::scope::attach_spans(state.suites, &mut out.tests[first..]);
 }
 
 /// The `describe` blocks a node sits in.
@@ -80,13 +84,18 @@ pub(crate) fn analyze_with(
 struct Scope {
     focused: bool,
     skipped: bool,
+    /// In a loop, so what is declared here may be there several times.
+    repeated: bool,
 }
 
 /// Focus seen so far in the file, and whether each extracted test is in it.
 #[derive(Default)]
-struct Focus {
+struct Focus<'s> {
+    lines: Vec<&'s str>,
     any: bool,
     per_test: Vec<bool>,
+    /// The suites of the file, in document order.
+    suites: Vec<super::scope::Span>,
 }
 
 /// Reads one node; returns the scope its children are in, or `None` to
@@ -99,7 +108,7 @@ fn walk<'t>(
     is_test_file: bool,
     ctx: &Ctx<'t>,
     scope: Scope,
-    focus: &mut Focus,
+    focus: &mut Focus<'_>,
     out: &mut FileAnalysis,
 ) -> Option<Scope> {
     match node.kind() {
@@ -108,13 +117,33 @@ fn walk<'t>(
                 if decl.suite {
                     return Some(suite_scope(node, &decl, scope, focus, source, file, out));
                 }
-                let tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                let mut tc = extract_js_test(node, &decl, scope, source, file, ctx, out);
+                if scope.repeated && tc.kind == TestKind::Normal {
+                    tc.kind = TestKind::Parameterised;
+                }
                 let focused = scope.focused || decl.kind == TestKind::Focused;
                 focus.any |= focused;
                 focus.per_test.push(focused);
                 out.tests.push(tc);
                 return None;
             }
+            let loops = node.child_by_field_name("function").is_some_and(|f| {
+                f.child_by_field_name("property").is_some_and(|p| {
+                    ["forEach", "map", "each", "times"].contains(&node_text(p, source))
+                })
+            });
+            if loops {
+                return Some(Scope {
+                    repeated: true,
+                    ..scope
+                });
+            }
+        }
+        "for_statement" | "for_in_statement" | "while_statement" | "do_statement" => {
+            return Some(Scope {
+                repeated: true,
+                ..scope
+            });
         }
         "function_declaration" | "method_definition" => {
             if !is_test_file {
@@ -196,12 +225,18 @@ fn suite_scope(
     node: Node<'_>,
     decl: &JsDeclaration<'_>,
     scope: Scope,
-    focus: &mut Focus,
+    focus: &mut Focus<'_>,
     source: &str,
     file: &str,
     out: &mut FileAnalysis,
 ) -> Scope {
     let callee = &decl.callee;
+    focus.suites.push(super::scope::Span {
+        start: node.start_position().row + 1,
+        end: node.end_position().row + 1,
+        names: vec![decl.name.clone()],
+        tags: super::scope::tags_above(&focus.lines, node.start_position().row),
+    });
     match decl.kind {
         TestKind::Skipped => out.findings.push(make_finding(
             FindingKind::SkippedTest,
@@ -230,6 +265,7 @@ fn suite_scope(
         _ => {}
     }
     Scope {
+        repeated: scope.repeated,
         focused: scope.focused || decl.kind == TestKind::Focused,
         skipped: scope.skipped || !decl.active(),
     }
@@ -376,6 +412,8 @@ fn extract_js_test<'t>(
 
     TestCase {
         reported_as: Vec::new(),
+        scope: Vec::new(),
+        titles: Vec::new(),
         name: test_name,
         file: file.to_string(),
         line: node.start_position().row + 1,
@@ -429,7 +467,13 @@ fn count_completion_handoffs<'t>(
                 callee,
                 "setTimeout" | "setImmediate" | "process.nextTick" | "queueMicrotask"
             );
-            if callee != param && !timer {
+            // A promise's `finally` gives it no error, and what a `catch`
+            // returned is none: `done` then only says the promise settled.
+            let settled = callee.ends_with(".finally")
+                || (callee.ends_with(".then")
+                    && callee.contains(".catch(")
+                    && n.named_child_count() == 1);
+            if callee != param && !timer && !settled {
                 let mut w = n.walk();
                 for arg in n.named_children(&mut w) {
                     let hands_off = match arg.kind() {
@@ -552,6 +596,11 @@ fn js_assertions_at<'t>(
             && (fn_text.starts_with("expectTypeOf(") || fn_text == "assertType");
         let is_assert_call =
             js_callee_asserts(fn_text) || is_builder_expect || is_helper_call || is_type_check;
+
+        // fast-check fails a property whose function returns `false`.
+        if raw_fn_text == "fc.assert" && returns_a_check(node, source) {
+            return (1, true);
+        }
 
         if is_expect_chain {
             let full: &str = &full_owned;
@@ -775,6 +824,70 @@ fn is_awaited_or_returned<'t>(
 /// `assert(true)`, `assert.ok(true, "msg")`, `assert.isTrue(true)`: the
 /// literal `true` as the checked value, read on the syntax tree so
 /// `assert(true === isValid(x))` is a real check.
+/// Whether the function of `fc.assert(fc.property(…, f))` returns a value
+/// that is no literal, so that the property can fail.
+fn returns_a_check(call: Node<'_>, source: &str) -> bool {
+    fn argument<'t>(n: Node<'t>, last: bool) -> Option<Node<'t>> {
+        let args = n.child_by_field_name("arguments")?;
+        let mut w = args.walk();
+        let mut named = args.named_children(&mut w).filter(|c| !c.is_extra());
+        if last { named.last() } else { named.next() }
+    }
+    let mut property = argument(call, false);
+    // `fc.property(…).beforeEach(…)`.
+    while let Some(f) = property
+        .filter(|p| p.kind() == "call_expression")
+        .and_then(|p| p.child_by_field_name("function"))
+        .filter(|f| {
+            f.child_by_field_name("property")
+                .is_some_and(|m| matches!(node_text(m, source), "beforeEach" | "afterEach"))
+        })
+    {
+        property = f.child_by_field_name("object");
+    }
+    // A property or a predicate under a name: what it says is not read.
+    if property.is_some_and(|p| p.kind() == "identifier") {
+        return true;
+    }
+    let Some(property) = property.filter(|p| {
+        p.kind() == "call_expression"
+            && p.child_by_field_name("function").is_some_and(|f| {
+                matches!(
+                    node_text(f, source).trim(),
+                    "fc.property" | "fc.asyncProperty"
+                )
+            })
+    }) else {
+        return false;
+    };
+    let predicate = argument(property, true);
+    if predicate.is_some_and(|p| p.kind() == "identifier") {
+        return true;
+    }
+    let Some(body) = predicate
+        .filter(|f| matches!(f.kind(), "arrow_function" | "function_expression"))
+        .and_then(|f| f.child_by_field_name("body"))
+    else {
+        return false;
+    };
+    let checks = |value: Node<'_>| !matches!(value.kind(), "true" | "false" | "undefined" | "null");
+    if body.kind() != "statement_block" {
+        return checks(body);
+    }
+    let mut found = false;
+    preorder(body, |n, _| {
+        if matches!(
+            n.kind(),
+            "arrow_function" | "function_expression" | "function_declaration"
+        ) {
+            return Visit::Skip;
+        }
+        found |= n.kind() == "return_statement" && n.named_child(0).is_some_and(checks);
+        Visit::Descend
+    });
+    found
+}
+
 fn asserts_literal_true(call: Node<'_>, callee: &str) -> bool {
     let last = callee.rsplit('.').next().unwrap_or(callee).trim();
     if !matches!(last, "assert" | "ok" | "isTrue") {

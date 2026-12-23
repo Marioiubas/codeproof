@@ -64,12 +64,16 @@ struct JsonRpcError {
 
 /// Resolves a client-requested path and rejects any traversal or symlink escape outside `allow_root`.
 pub fn resolve_allowed_path(allow_root: &Path, requested: &str) -> Result<PathBuf> {
+    resolve_allowed(allow_root, Path::new(requested))
+}
+
+fn resolve_allowed(allow_root: &Path, raw: &Path) -> Result<PathBuf> {
+    let requested = raw.display();
     let canonical_root = allow_root
         .canonical()
         .with_context(|| format!("Failed to canonicalize allow_root {}", allow_root.display()))?;
-    let raw = PathBuf::from(requested);
     let candidate = if raw.is_absolute() {
-        raw
+        raw.to_path_buf()
     } else {
         canonical_root.join(raw)
     };
@@ -81,6 +85,11 @@ pub fn resolve_allowed_path(allow_root: &Path, requested: &str) -> Result<PathBu
             "Access denied: `{requested}` resolves outside allowed workspace root `{}`",
             canonical_root.display()
         );
+    }
+    // Reading a pipe nobody writes to would keep the worker for ever.
+    let is_plain = std::fs::metadata(&canonical_target).is_ok_and(|m| m.is_file() || m.is_dir());
+    if !is_plain {
+        anyhow::bail!("`{requested}` is neither a file nor a directory");
     }
     Ok(canonical_target)
 }
@@ -102,14 +111,14 @@ pub fn serve_stdio_with_config(cfg: &McpConfig) -> Result<()> {
 /// the loop of [`serve_stdio_with_config`], over any reader and writer.
 #[doc(hidden)]
 pub fn serve_lines(input: impl BufRead, mut out: impl Write, cfg: &McpConfig) -> Result<()> {
-    for line_res in input.lines() {
+    for line_res in input.split(b'\n') {
         let line = line_res.context("Failed reading MCP stdin line")?;
-        let trimmed = line.trim();
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
 
-        let req: JsonRpcRequest = match serde_json::from_str(trimmed) {
+        let req: JsonRpcRequest = match serde_json::from_slice(trimmed) {
             Ok(r) => r,
             Err(err) => {
                 let resp = JsonRpcResponse {
@@ -536,7 +545,9 @@ fn handle_tool_call(params: &Value, cfg: &McpConfig) -> std::result::Result<Valu
             "verify_proof" => {
                 let artifact_path = match args.get("artifact_path").and_then(|v| v.as_str()) {
                     Some(p) => resolve_allowed_path(&cfg.allow_root, p)?,
-                    None => root.join(".codeproof/report.json"),
+                    None => {
+                        resolve_allowed(&cfg.allow_root, &root.join(".codeproof/report.json"))?
+                    }
                 };
                 let verify_key = match args.get("verify_key").and_then(|v| v.as_str()) {
                     Some(p) => Some(resolve_allowed_path(&cfg.allow_root, p)?),

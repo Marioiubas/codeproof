@@ -2,6 +2,7 @@ pub mod common;
 pub mod csharp;
 pub mod decl;
 pub mod go;
+pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
 pub mod js_ts;
@@ -9,6 +10,7 @@ pub mod kotlin;
 pub mod python;
 pub mod ruby;
 pub mod rust;
+pub(crate) mod scope;
 
 use crate::config::CodeProofConfig;
 use crate::language::Language;
@@ -338,9 +340,16 @@ fn parse_text(language: Language, source: &str) -> std::result::Result<tree_sitt
         over_budget = started.elapsed() > budget;
         over_budget
     };
+    // Kotlin's scanner never returns, nor calls the budget's callback, when a
+    // file ends right after an annotation that follows a `val`. With a line
+    // break at its end no file does this.
+    let unended = language == Language::Kotlin && !source.ends_with('\n');
     let bytes = source.as_bytes();
     let tree = parser.parse_with_options(
-        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        &mut |offset, _| match bytes.get(offset..) {
+            Some([]) if unended => b"\n",
+            rest => rest.unwrap_or_default(),
+        },
         None,
         Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
     );
@@ -744,6 +753,110 @@ fn placeholder_lost_to_syntax_errors(root: Node<'_>, source: &str) -> Option<Str
     lost
 }
 
+/// The methods among the statements of `block` that go when their class is
+/// written again: all of a Python class, which the second one replaces, and
+/// in Ruby, where the second adds to the first, those it defines anew.
+fn redefined_classes(
+    block: Node<'_>,
+    source: &str,
+    replaced: &mut std::collections::BTreeMap<usize, usize>,
+) {
+    let methods = |class: Node<'_>| -> Vec<(String, usize)> {
+        let Some(body) = class.child_by_field_name("body") else {
+            return Vec::new();
+        };
+        let mut w = body.walk();
+        body.named_children(&mut w)
+            .filter_map(|m| match m.kind() {
+                "decorated_definition" => m.child_by_field_name("definition"),
+                _ => Some(m),
+            })
+            .filter(|m| matches!(m.kind(), "function_definition" | "method"))
+            .filter_map(|m| {
+                let name = m.child_by_field_name("name")?;
+                Some((
+                    node_text(name, source).to_string(),
+                    m.start_position().row + 1,
+                ))
+            })
+            .collect()
+    };
+    // `alias test_a_old test_a`, `alias_method :old, :test_a`: a method that
+    // something else in the class names may go on under another name.
+    let kept = |class: Node<'_>| -> std::collections::HashSet<&str> {
+        let Some(body) = class.child_by_field_name("body") else {
+            return Default::default();
+        };
+        let mut w = body.walk();
+        body.named_children(&mut w)
+            .filter(|m| matches!(m.kind(), "alias" | "call" | "assignment"))
+            .flat_map(|m| {
+                let text = node_text(m, source);
+                let start = text
+                    .char_indices()
+                    .nth(400)
+                    .map_or(text, |(i, _)| &text[..i]);
+                start.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            })
+            .collect()
+    };
+    let mut seen: std::collections::HashMap<&str, Vec<(String, usize)>> = Default::default();
+    let mut w = block.walk();
+    for c in block.named_children(&mut w) {
+        if !matches!(c.kind(), "class_definition" | "class") {
+            // Anything that names the class may keep it.
+            if !seen.is_empty() && !matches!(c.kind(), "function_definition" | "method" | "comment")
+            {
+                for word in node_text(c, source).split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                {
+                    seen.remove(word);
+                }
+            }
+            continue;
+        }
+        let Some(name) = c.child_by_field_name("name") else {
+            continue;
+        };
+        let name = node_text(name, source);
+        let line = c.start_position().row + 1;
+        let own = methods(c);
+        if c.kind() == "class" {
+            let first = seen.entry(name).or_default();
+            let keeps = kept(c);
+            let mut places: std::collections::HashMap<String, usize> = first
+                .iter()
+                .enumerate()
+                .map(|(i, (m, _))| (m.clone(), i))
+                .collect();
+            for (m, at) in own {
+                let Some(&i) = places.get(&m) else {
+                    places.insert(m.clone(), first.len());
+                    first.push((m, at));
+                    continue;
+                };
+                let old = &mut first[i].1;
+                // Twice in one body is for the caller to judge.
+                if *old < line && !keeps.contains(m.as_str()) {
+                    replaced.insert(*old, at);
+                }
+                *old = at;
+            }
+            first.retain(|(m, _)| !keeps.contains(m.as_str()));
+            continue;
+        }
+        // `class TestX(TestX)` still runs what it inherits.
+        if let Some(bases) = c.child_by_field_name("superclasses") {
+            for word in node_text(bases, source).split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            {
+                seen.remove(word);
+            }
+        }
+        for (_, at) in seen.insert(name, own).unwrap_or_default() {
+            replaced.insert(at, line);
+        }
+    }
+}
+
 /// Marks each Python or Ruby test that a later definition of the same name
 /// in the same class or module replaces: only the last one ever runs.
 /// Alternatives (`if`/`else`, `try`/`except`) are blocks of their own.
@@ -757,6 +870,7 @@ fn mark_redefined_tests(
     let mut replaced = std::collections::BTreeMap::new();
     crate::walk::preorder(root, |n, _| {
         if matches!(n.kind(), "module" | "program" | "block" | "body_statement") {
+            redefined_classes(n, source, &mut replaced);
             let mut last: std::collections::HashMap<&str, usize> = Default::default();
             let mut w = n.walk();
             for c in n.named_children(&mut w) {
@@ -985,12 +1099,22 @@ fn tests_lost_to_syntax_errors(
 /// parser would be reading (UTF-16 with no mark, a binary file), and an
 /// empty analysis of it would look like a clean one.
 pub fn read_source_lossy(path: &Path) -> std::io::Result<String> {
-    let bytes = crate::paths::read(path)?;
+    let text = source_lossy(crate::paths::read(path)?);
+    if text.contains('\0') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "it holds NUL characters, so it is not source text in UTF-8, or in UTF-16 with a byte-order mark",
+        ));
+    }
+    Ok(text)
+}
+
+fn source_lossy(bytes: Vec<u8>) -> String {
     let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = rest.as_chunks().0.iter().map(|&c| unit(c)).collect();
         String::from_utf16_lossy(&units)
     };
-    let text = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         utf16(rest, u16::from_le_bytes)
     } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         utf16(rest, u16::from_be_bytes)
@@ -999,14 +1123,7 @@ pub fn read_source_lossy(path: &Path) -> std::io::Result<String> {
             Ok(s) => s,
             Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
         }
-    };
-    if text.contains('\0') {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "it holds NUL characters, so it is not source text in UTF-8, or in UTF-16 with a byte-order mark",
-        ));
     }
-    Ok(text)
 }
 
 /// The project's source files: every one git tracks, and every untracked
@@ -1440,16 +1557,89 @@ pub fn analyze_repo_with(
     options: &AnalysisOptions,
 ) -> Result<(Vec<ScannedFile>, Vec<FileAnalysis>, AnalysisStats)> {
     let (files, unreadable) = collect_source_files_reporting(root, config)?;
-    let declared_tests = declared_test_modules(&files);
+    let (analyses, stats) = analyze_files(&files, &unreadable, config, options)?;
+    Ok((files, analyses, stats))
+}
+
+/// The findings of `analyses` in files the change since `base` leaves alone
+/// that were not there before it: what the change does to code elsewhere,
+/// such as a test whose shared helper no longer asserts anything. Those files
+/// are analysed again beside the base's version of each changed file.
+pub fn findings_caused_elsewhere(
+    root: &Path,
+    config: &CodeProofConfig,
+    files: &[ScannedFile],
+    findings: &[Finding],
+    base: &str,
+) -> Result<Vec<Finding>> {
+    if findings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let commit = crate::git::resolve_commit(root, base)?;
+    let changed: std::collections::BTreeSet<String> = crate::git_diff::changed_files(root, base)?
+        .into_iter()
+        .collect();
+    let excludes = build_exclude_globset(&config.project.exclude)?;
+    let built_in = config.project.exclude == crate::config::default_excludes();
+    let options = default_analysis_options();
+    let of_base: Vec<(&String, Language)> = changed
+        .iter()
+        // A tracked file is left out only by an exclude the project wrote.
+        .filter(|p| built_in || !excludes.is_match(p))
+        .filter_map(|p| Some((p, Language::from_path(Path::new(p))?)))
+        .collect();
+    let mut before: Vec<ScannedFile> = files
+        .iter()
+        .filter(|f| !changed.contains(&f.rel_path))
+        .cloned()
+        .collect();
+    before.extend(
+        par_map(&of_base, options.jobs, |(path, language)| {
+            let out = crate::git::hardened_git(root)
+                .args(["cat-file", "blob", &format!("{commit}:./{path}")])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            Some(ScannedFile {
+                abs_path: root.join(path),
+                rel_path: (*path).clone(),
+                language: *language,
+                source: source_lossy(out.stdout),
+            })
+        })
+        .into_iter()
+        .flatten(),
+    );
+    before.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let (analyses, _) = analyze_files(&before, &[], config, &options)?;
+    let key = |f: &Finding| (f.file.clone(), f.line, f.kind.slug());
+    let old: std::collections::BTreeSet<_> = analyses
+        .iter()
+        .flat_map(|a| a.findings.iter().map(key))
+        .collect();
+    Ok(findings
+        .iter()
+        .filter(|f| !old.contains(&key(f)))
+        .cloned()
+        .collect())
+}
+
+fn analyze_files(
+    files: &[ScannedFile],
+    unreadable: &[UnreadableFile],
+    config: &CodeProofConfig,
+    options: &AnalysisOptions,
+) -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
+    let declared_tests = declared_test_modules(files);
     let jobs = options.jobs;
     let cache = options
         .cache_dir
         .as_deref()
         .and_then(crate::analysis_cache::AnalysisCache::new);
-    let (analyses, stats) = with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
+    with_large_stack(|| -> Result<(Vec<FileAnalysis>, AnalysisStats)> {
         crate::deadline::check()?;
-        let ts_helpers = crate::dataflow::resolve_ts_helper_exports(&files);
-        let mut packages = PackageIndex::build_cached(&files, jobs, cache.as_ref());
+        let ts_helpers = crate::dataflow::resolve_ts_helper_exports(files);
+        let mut packages = PackageIndex::build_cached(files, jobs, cache.as_ref());
         crate::deadline::check()?;
         packages.set_packs(
             crate::packs::vocabulary(&config.framework_packs).map_err(|e| anyhow::anyhow!(e))?,
@@ -1459,7 +1649,7 @@ pub fn analyze_repo_with(
                 .map_err(|e| anyhow::anyhow!(e))?,
         );
         let ts_digest = crate::analysis_cache::digest_debug(&ts_helpers);
-        let outcomes = par_map(&files, jobs, |file| {
+        let outcomes = par_map(files, jobs, |file| {
             // Between files: past the deadline, stop instead of starting another.
             if let Err(e) = crate::deadline::check() {
                 return (Err(e), false);
@@ -1522,7 +1712,7 @@ pub fn analyze_repo_with(
             analyses.push(analysis?);
         }
         if !unreadable.is_empty() {
-            for u in &unreadable {
+            for u in unreadable {
                 analyses.push(FileAnalysis {
                     path: u.rel_path.clone(),
                     language: u.language,
@@ -1536,8 +1726,7 @@ pub fn analyze_repo_with(
             analyses.sort_by(|a, b| a.path.cmp(&b.path));
         }
         Ok((analyses, stats))
-    })?;
-    Ok((files, analyses, stats))
+    })
 }
 
 /// Analyzes one file, containing an analyzer panic to that file so one
@@ -1665,6 +1854,10 @@ pub struct PackageIndex {
     typed_void: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
+    py_plain_cases: std::collections::BTreeSet<String>,
+    /// Python functions that every definition makes `async`, with the
+    /// modules that define them.
+    py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     symbols: crate::index::SymbolIndex,
     index_timing: crate::index::cache::IndexTiming,
     /// Framework-pack assertions per language family (see [`crate::packs`]).
@@ -1709,6 +1902,8 @@ impl PackageIndex {
         let mut typed_value: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
         // Python classes, repository-wide, to find overridden base methods.
         let mut py_classes = Vec::new();
+        let mut py_coroutines: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut py_plain_functions: BTreeSet<String> = BTreeSet::new();
         // Parsing and extraction run on the workers; the merge below runs in
         // file order, so the result does not depend on the worker count.
         let extracted = par_map(files, jobs, |f| {
@@ -1730,7 +1925,7 @@ impl PackageIndex {
             }
             type Extract = Option<(
                 FileHelpers,
-                Option<Vec<(String, Vec<String>, Vec<String>)>>,
+                Option<Vec<helpers::PyClass>>,
                 Option<crate::index::FileSymbols>,
             )>;
             let key = cache.map(|_| crate::analysis_cache::extract_key(f));
@@ -1831,7 +2026,7 @@ impl PackageIndex {
             reused,
             micros: started.elapsed().as_micros() as u64,
         };
-        for item in extracted {
+        for (f, item) in files.iter().zip(extracted) {
             let Some((scope, share, typed, mut h, classes, file_syms, _)) = item else {
                 continue;
             };
@@ -1848,6 +2043,22 @@ impl PackageIndex {
                         .or_default()
                         .extend(h.returns_value.iter().chain(&h.moves_receiver).cloned());
                 }
+                if f.language == Language::Python {
+                    for name in &h.coroutines {
+                        py_coroutines
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(python_module(&f.rel_path).to_string());
+                    }
+                    py_plain_functions.extend(
+                        h.free
+                            .union(&h.methods)
+                            .filter(|n| !h.coroutines.contains(*n))
+                            .cloned(),
+                    );
+                }
+                // A name of one file says nothing about the next one's.
+                h.coroutines.clear();
                 if let Some(classes) = classes {
                     py_classes.extend(classes);
                 }
@@ -1878,11 +2089,14 @@ impl PackageIndex {
             }
         }
         let py_overridden = helpers::python_overridden(&py_classes);
+        py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
         Self {
             scopes,
             typed_void,
             typed_value,
             py_overridden,
+            py_coroutines,
+            py_plain_cases: helpers::python_plain_cases(&py_classes),
             symbols,
             index_timing,
             packs: Default::default(),
@@ -1928,8 +2142,18 @@ impl PackageIndex {
         let value = typed.and_then(|k| self.typed_value.get(k));
         let overridden = (file.language == Language::Python && !self.py_overridden.is_empty())
             .then_some(&self.py_overridden);
-        if void.is_some() || value.is_some() || overridden.is_some() {
+        let cases = (file.language == Language::Python && !self.py_plain_cases.is_empty())
+            .then_some(&self.py_plain_cases);
+        if void.is_some() || value.is_some() || overridden.is_some() || cases.is_some() {
             let idents = identifier_tokens(&file.source);
+            if let Some(cases) = cases {
+                out.plain_cases.extend(
+                    cases
+                        .iter()
+                        .filter(|c| idents.contains(c.as_str()))
+                        .cloned(),
+                );
+            }
             for ident in &idents {
                 if void.is_some_and(|v| v.contains(*ident)) {
                     out.no_return.insert((*ident).to_string());
@@ -1946,6 +2170,18 @@ impl PackageIndex {
                         .cloned(),
                 );
             }
+        }
+        if file.language == Language::Python && !self.py_coroutines.is_empty() {
+            out.coroutines.extend(
+                crate::dataflow::helpers::python_from_imports(&file.source)
+                    .into_iter()
+                    .filter(|(module, name, _)| {
+                        self.py_coroutines
+                            .get(*name)
+                            .is_some_and(|m| m.contains(*module))
+                    })
+                    .map(|(_, _, local)| local.to_string()),
+            );
         }
         if let Some(b) = self.symbols.bindings(&file.rel_path) {
             out.imported_asserting.extend(b.asserting.iter().cloned());
@@ -1983,6 +2219,13 @@ impl PackageIndex {
         }
         (!out.is_empty()).then_some(out)
     }
+}
+
+/// The last segment of the name a Python file is imported by.
+fn python_module(rel_path: &str) -> &str {
+    let path = rel_path.strip_suffix(".py").unwrap_or(rel_path);
+    let path = path.strip_suffix("/__init__").unwrap_or(path);
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Every token of `source` that could name a helper: a superset, so the
@@ -2140,6 +2383,12 @@ fn analyze_source_with_helpers(
                 .then(|| placeholder_lost_to_syntax_errors(root, source))
                 .flatten()
         });
+    if language != Language::JavaScript
+        && language != Language::TypeScript
+        && language != Language::Tsx
+    {
+        scope::attach(language, root, source, &mut analysis.tests);
+    }
     if matches!(language, Language::Python | Language::Ruby) {
         mark_redefined_tests(root, source, rel_path, &mut analysis);
     }
@@ -2233,13 +2482,17 @@ fn apply_inline_suppressions(source: &str, comments: &CommentSpans, analysis: &m
 }
 
 /// What follows `codeproof:ignore` on `line` (lowercased), if a comment has
-/// one.
+/// one. `codeproof:ignored` and `codeproof:ignore-file` are other words.
 fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<String> {
     let lower = line.to_ascii_lowercase();
     let pos = lower
         .match_indices("codeproof:ignore")
         .map(|(at, _)| at)
-        .find(|at| in_comment(*at))?;
+        .find(|at| {
+            in_comment(*at)
+                && !lower[at + "codeproof:ignore".len()..]
+                    .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        })?;
     Some(
         lower[pos + "codeproof:ignore".len()..]
             .trim_start()
@@ -2249,8 +2502,20 @@ fn suppression_marker(line: &str, in_comment: impl Fn(usize) -> bool) -> Option<
 
 /// True when the text after a `codeproof:ignore` marker covers `kind`:
 /// no list of rules, or one that names it. A list that is never closed names
-/// no rule.
+/// no rule. A rule named without brackets (`codeproof:ignore: CP005`) limits
+/// the marker as well: it must not come to cover every rule.
 fn marker_suppresses(rest: &str, kind: FindingKind) -> bool {
+    let names =
+        |tag: &str, k: &FindingKind| tag == k.slug() || tag == k.rule_id().to_ascii_lowercase();
+    let mut listed = rest
+        .trim_start_matches([':', '(', '=', ' ', '\t'])
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .take_while(|w| FindingKind::all().iter().any(|k| names(w, k)))
+        .peekable();
+    if !rest.starts_with('[') && listed.peek().is_some() {
+        return listed.any(|w| names(w, &kind));
+    }
     if let Some(after_bracket) = rest.strip_prefix('[') {
         let Some(end) = after_bracket.find(']') else {
             return false;
@@ -2494,7 +2759,9 @@ pub(crate) fn node_text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
     // A slice of a `str` at char boundaries is valid UTF-8 already;
     // `utf8_text` would validate it again, in time proportional to its
     // length, for every call (quadratic over nested nodes' texts).
-    source.get(node.byte_range()).unwrap_or("")
+    // A Kotlin file's root may hold the line break `parse_text` ends it with.
+    let end = node.end_byte().min(source.len());
+    source.get(node.start_byte()..end).unwrap_or("")
 }
 
 pub(crate) fn first_line_snippet(node: Node<'_>, source: &str) -> String {
@@ -2573,6 +2840,56 @@ pub(crate) fn contains_placeholder_phrase(text: &str) -> bool {
         || lower.contains("todo")
         || lower.contains("stub")
         || lower.contains("placeholder")
+        || says_implement_me(&lower)
+}
+
+/// `implement me`, what GoLand writes into a stub, and not `implement
+/// metrics`. `lower` is in lower case.
+pub(crate) fn says_implement_me(lower: &str) -> bool {
+    lower
+        .match_indices("implement me")
+        .any(|(at, m)| !lower[at + m.len()..].starts_with(|c: char| c.is_alphanumeric()))
+}
+
+/// True for a function whose whole body is to say that it is not written:
+/// `return errors.New("not implemented")`, `bail!("not implemented")`. The
+/// message must be no more than that; one that says what is not supported,
+/// and where, is a refusal. `body` is a block or an expression.
+pub(crate) fn only_says_unwritten(body: Node<'_>, source: &str, makers: &[&str]) -> bool {
+    let mut only = body;
+    while only.kind().contains("block") || only.kind().contains("statement_list") {
+        let mut w = only.walk();
+        let mut stmts = only
+            .named_children(&mut w)
+            .filter(|c| !c.kind().contains("comment"));
+        let (Some(first), None) = (stmts.next(), stmts.next()) else {
+            return false;
+        };
+        only = first;
+    }
+    let text = node_text(only, source);
+    if text.len() > 200 {
+        return false;
+    }
+    let mut quoted = text.split('"');
+    let (Some(before), Some(said), Some(after), None) =
+        (quoted.next(), quoted.next(), quoted.next(), quoted.next())
+    else {
+        return false;
+    };
+    let before: String = before.chars().filter(|c| !c.is_whitespace()).collect();
+    let said = said.to_lowercase();
+    makers.iter().any(|m| before.ends_with(m))
+        && !after.contains('+')
+        && matches!(
+            said.trim_matches(|c: char| !c.is_alphanumeric()),
+            "not implemented"
+                | "not yet implemented"
+                | "not implemented yet"
+                | "unimplemented"
+                | "implement me"
+                | "todo"
+        )
 }
 
 /// Classification of one assertion line for CP015.

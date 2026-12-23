@@ -164,6 +164,8 @@ fn walk<'t>(
                     }
                     out.tests.push(TestCase {
                         reported_as: Vec::new(),
+                        scope: Vec::new(),
+                        titles: Vec::new(),
                         name: t.name,
                         file: file.to_string(),
                         line: t.start.start_position().row + 1,
@@ -250,6 +252,8 @@ fn walk<'t>(
 
                 out.tests.push(TestCase {
                     reported_as: Vec::new(),
+                    scope: Vec::new(),
+                    titles: Vec::new(),
                     name: fn_name,
                     file: file.to_string(),
                     line: node.start_position().row + 1,
@@ -304,6 +308,23 @@ fn walk<'t>(
 
             // Visit the function body for macro placeholders / swallowed errors
             if let Some(body) = node.child_by_field_name("body") {
+                if !in_test_context
+                    && super::only_says_unwritten(
+                        body,
+                        source,
+                        &["Err(", "bail!(", "anyhow!(", "eyre!("],
+                    )
+                {
+                    out.findings.push(make_finding(
+                        FindingKind::PlaceholderImpl,
+                        Severity::Critical,
+                        file,
+                        node,
+                        &fn_name,
+                        format!("Function `{fn_name}` only returns \"not implemented\""),
+                        source,
+                    ));
+                }
                 stack.push(Frame::Body {
                     node: body,
                     in_test_context,
@@ -565,6 +586,20 @@ fn assertions_at(
         // checks nothing.
         let library_assert = crate::dataflow::helpers::rust_assertion_macro(last)
             || (last.starts_with("verify_") && !is_dropped(node, source));
+        // `ensure!(got == 3)` returns the error the test then fails with.
+        let ensures = last == "ensure"
+            && !node_text(node, source)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .contains("ensure!(true");
+        // The branches of `tokio::select!` are tokens to the grammar.
+        if matches!(last, "select" | "join" | "try_join") {
+            count += super::decl::rust_token_assertions(node, source);
+        }
+        if ensures {
+            count += 1;
+        }
         if !is_assert && (h.asserting_macros.contains(macro_name) || library_assert) {
             count += 1;
         }

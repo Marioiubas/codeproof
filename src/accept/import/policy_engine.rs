@@ -14,7 +14,10 @@
 //!   successes and no failures) is inconclusive.
 //! - `opa eval`: one check per query expression, `policy.opa.<query>`. A
 //!   set or array of deny messages passes when empty; a boolean passes when
-//!   true; any other value cannot be judged and is inconclusive.
+//!   true, but a rule named after what is wrong (`deny`, `violation`,
+//!   `not_allowed`, …) when false, and one whose name only touches on it
+//!   (`block_public_access`, `deny == true or …`) is inconclusive. A list under a name for what is right
+//!   (`allow`, `passed`), and any other value, is inconclusive.
 //! - Kyverno: one check per policy rule, `policy.kyverno.<policy>.<rule>`,
 //!   over every resource it reported on: any `fail` fails it, any `error`
 //!   makes it inconclusive, `skip` alone is informational.
@@ -130,6 +133,187 @@ fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
     checks
 }
 
+/// What the name of the rule a query asks for says about its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sense {
+    /// True, or an entry, is bad news: `data.main.deny`.
+    Wrong,
+    /// True, or an entry, is good news: `data.authz.allow`.
+    Right,
+    /// The name does not say: `data.main.encrypted`.
+    Unnamed,
+    /// It names something wrong or right together with something else
+    /// (`block_public_access`, `count(data.main.deny) > 0`), so whether true
+    /// is good news cannot be told.
+    Unclear,
+}
+
+fn sense(query: &str) -> Sense {
+    const WRONG: &[&str] = &[
+        "deny",
+        "denied",
+        "denies",
+        "violation",
+        "violations",
+        "violated",
+        "violates",
+        "error",
+        "errors",
+        "fail",
+        "fails",
+        "failed",
+        "failure",
+        "failures",
+        "block",
+        "blocked",
+        "forbid",
+        "forbidden",
+        "reject",
+        "rejected",
+        "refuse",
+        "refused",
+        "insecure",
+        "unsafe",
+        "invalid",
+        "unauthorized",
+        "unauthorised",
+        "noncompliant",
+        "vulnerable",
+        "disallow",
+        "disallowed",
+        "issue",
+        "issues",
+        "finding",
+        "findings",
+        "warn",
+        "warning",
+        "warnings",
+        "bad",
+        "prohibit",
+        "prohibited",
+        "breach",
+        "breaches",
+        "breached",
+        "illegal",
+        "infraction",
+        "infractions",
+        "problem",
+        "problems",
+    ];
+    const RIGHT: &[&str] = &[
+        "allow",
+        "allowed",
+        "allows",
+        "pass",
+        "passed",
+        "passes",
+        "compliant",
+        "ok",
+        "valid",
+        "authorized",
+        "authorised",
+        "permit",
+        "permitted",
+        "secure",
+        "safe",
+        "approved",
+        "accept",
+        "accepted",
+        "success",
+        "successes",
+    ];
+    const NOT: &[&str] = &["no", "not", "non", "without", "un", "never"];
+    // Words that change nothing about the ones beside them.
+    const FILLER: &[&str] = &[
+        "is", "has", "have", "any", "all", "the", "are", "list", "set",
+    ];
+    let words_of = |name: &str| {
+        let mut words = vec![String::new()];
+        let mut before = ' ';
+        for c in name.chars() {
+            // camelCase too, but not each letter of `DENY`.
+            if !c.is_alphanumeric() || (c.is_uppercase() && before.is_lowercase()) {
+                words.push(String::new());
+            }
+            if c.is_alphanumeric() {
+                words
+                    .last_mut()
+                    .expect("one is always there")
+                    .extend(c.to_lowercase());
+            }
+            before = c;
+        }
+        words.retain(|w| !w.is_empty() && !FILLER.contains(&w.as_str()));
+        words
+    };
+    let of_name = |name: &str| {
+        let words = words_of(name);
+        let count = |of: &[&str]| words.iter().filter(|w| of.contains(&w.as_str())).count();
+        let (wrong, right, not) = (count(WRONG), count(RIGHT), count(NOT));
+        match (wrong, right) {
+            (0, 0) => Sense::Unnamed,
+            _ if wrong + right + not < words.len() || (wrong > 0 && right > 0) || not > 1 => {
+                Sense::Unclear
+            }
+            (0, _) if not == 0 => Sense::Right,
+            (_, 0) if not == 0 => Sense::Wrong,
+            (0, _) => Sense::Wrong,
+            _ => Sense::Right,
+        }
+    };
+    let opposite = |s: Sense| match s {
+        Sense::Wrong => Sense::Right,
+        Sense::Right => Sense::Wrong,
+        other => other,
+    };
+    let query = query.trim();
+    if let Some(q) = query.strip_prefix("not ") {
+        return opposite(sense(q));
+    }
+    // A reference: `data.main.deny`, `data.main["deny"]`, `data.main.deny[x]`.
+    let reference = |q: &str| {
+        !q.is_empty()
+            && q.chars()
+                .all(|c| c.is_alphanumeric() || "._-[]\"'$/".contains(c))
+    };
+    if !reference(query) {
+        // The two comparisons that say what a reference would.
+        if let Some(q) = query.strip_suffix("== true").map(str::trim)
+            && reference(q)
+        {
+            return sense(q);
+        }
+        if let Some(q) = query
+            .strip_prefix("count(")
+            .and_then(|q| q.strip_suffix("== 0"))
+            .and_then(|q| q.trim().strip_suffix(')'))
+            && sense(q) == Sense::Wrong
+        {
+            return Sense::Right;
+        }
+        let says = query
+            .split(|c: char| !(c.is_alphanumeric() || "_-".contains(c)))
+            .any(|name| of_name(name) != Sense::Unnamed);
+        return if says { Sense::Unclear } else { Sense::Unnamed };
+    }
+    let quoted = query.ends_with("\"]") || query.ends_with("']");
+    let indexed = query.ends_with(']') && !quoted;
+    let mut segments = query
+        .split(['.', '[', ']', '"', '\''])
+        .filter(|s| !s.is_empty())
+        .rev();
+    let last = of_name(segments.next().unwrap_or_default());
+    if last != Sense::Unnamed {
+        return last;
+    }
+    // `deny[x]` is an entry of `deny`; `deny.enabled` is something else.
+    match of_name(segments.next().unwrap_or_default()) {
+        above if indexed => above,
+        Sense::Wrong => Sense::Unclear,
+        _ => Sense::Unnamed,
+    }
+}
+
 fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
     let results = v
         .get("result")
@@ -157,7 +341,15 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
             )
             .attr("engine", "opa")
             .attr("query", text.clone());
+            let sense = sense(&text);
             let verdict = match e.get("value") {
+                Some(Value::Array(a)) if sense == Sense::Right => {
+                    c = c.reason(format!(
+                        "`{text}` is a list of {} under a name for what is right: that does not say what is wrong; query the rule that denies",
+                        a.len()
+                    ));
+                    CheckVerdict::Inconclusive
+                }
                 Some(Value::Array(a)) => {
                     c = c.measure("violations", a.len() as f64);
                     for m in msgs(Some(&Value::Array(a.clone()))).iter().take(10) {
@@ -169,6 +361,17 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
                         CheckVerdict::Fail
                     }
                 }
+                Some(Value::Bool(b)) if sense == Sense::Unclear => {
+                    c = c.reason(format!(
+                        "`{text}` is {b}, and its name does not say whether that is good; query a rule named `deny` or `allow`"
+                    ));
+                    CheckVerdict::Inconclusive
+                }
+                Some(Value::Bool(true)) if sense == Sense::Wrong => {
+                    c = c.reason(format!("`{text}` is true"));
+                    CheckVerdict::Fail
+                }
+                Some(Value::Bool(false)) if sense == Sense::Wrong => CheckVerdict::Pass,
                 Some(Value::Bool(true)) => CheckVerdict::Pass,
                 Some(Value::Bool(false)) => {
                     c = c.reason("the query evaluated to false");

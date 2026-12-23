@@ -258,11 +258,10 @@ mod tests {
         assert_eq!(packs.len(), BUILT_IN.len());
         for p in &packs {
             assert!(family(&p.language).is_ok(), "{}", p.name);
-            assert!(
-                !(p.assertions.is_empty() && p.skips.is_empty() && p.focus.is_empty()),
-                "{}",
-                p.name
-            );
+            let empty = p.assertions.is_empty() && p.skips.is_empty() && p.focus.is_empty();
+            // Gomega's assertions are read in code: no name of its own
+            // checks anything. Any other pack without names is a mistake.
+            assert_eq!(empty, p.name == "gomega", "{}", p.name);
         }
         assert!(is_skip("javascript", "xit"));
         assert!(is_skip("javascript", ".skip"));

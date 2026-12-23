@@ -384,6 +384,7 @@ codeproof import flag --otel-file
 codeproof import formal argument <FILE>
 codeproof import formal command
 codeproof import formal flag --color
+codeproof import formal flag --commit
 codeproof import formal flag --name
 codeproof import formal flag --otel-file
 codeproof import formal flag --output

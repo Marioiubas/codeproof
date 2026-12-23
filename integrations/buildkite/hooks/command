@@ -49,8 +49,21 @@ export PATH="$CODEPROOF_INSTALL_DIR:$PATH"
 # an unset variable.
 diff=()
 if [ -n "$base" ]; then
-  git fetch --depth=1 origin "$base" >/dev/null 2>&1 || true
-  diff=(--diff "origin/$base")
+  # Compared with where the branch left the base, not with the base as it is
+  # now: what others changed there since is not this change. Finding that needs
+  # the history, so nothing here may make the clone shallow.
+  if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+    git fetch --quiet --unshallow origin || true
+  fi
+  tip="origin/$base"
+  if git fetch --quiet --end-of-options origin "$base"; then
+    tip="$(git rev-parse --verify FETCH_HEAD)"
+  fi
+  if ! from="$(git merge-base "$tip" HEAD)"; then
+    echo "CodeProof: this build has no commit in common with $base, so the change cannot be told from it (is the clone shallow?)" >&2
+    exit 2
+  fi
+  diff=(--diff "$from")
 fi
 case "$mode" in
   scan) codeproof scan . ${diff[@]+"${diff[@]}"} --fail-on "$fail_on" ;;

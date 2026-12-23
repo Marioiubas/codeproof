@@ -49,7 +49,9 @@ pub fn load_labels(path: &Path) -> Result<(Vec<Label>, String)> {
     let raw = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     let digest = sha256_hex(&raw);
     let mut out = Vec::new();
-    for (i, line) in String::from_utf8_lossy(&raw).lines().enumerate() {
+    let text =
+        std::str::from_utf8(&raw).with_context(|| format!("{} is not UTF-8", path.display()))?;
+    for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }

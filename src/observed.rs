@@ -11,72 +11,214 @@
 //! Vitest default reporters), no per-test evidence is produced and the verifier
 //! reports that limitation instead of guessing.
 
-use crate::model::ObservedTests;
-use std::collections::BTreeSet;
+use crate::model::{LocatedResult, ObservedTests};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// Parses per-test outcomes from combined runner output.
 ///
 /// Returns `None` when no recognised per-test line is present.
 pub fn parse_observed_tests(stdout: &str, stderr: &str, complete: bool) -> Option<ObservedTests> {
-    let mut passed = BTreeSet::new();
-    let mut failed = BTreeSet::new();
-    let mut ignored = BTreeSet::new();
-    let mut formats = BTreeSet::new();
-    let tap = stdout.contains("TAP version") || stderr.contains("TAP version");
-
-    for line in stdout.lines().chain(stderr.lines()) {
-        let line = line.trim_end();
-        if let Some((name, outcome)) = parse_libtest(line) {
-            formats.insert("libtest");
-            record(name, outcome, &mut passed, &mut failed, &mut ignored);
-        } else if let Some((name, outcome)) = parse_go_test(line) {
-            formats.insert("go-test");
-            record(name, outcome, &mut passed, &mut failed, &mut ignored);
-        } else if let Some((name, outcome)) = parse_pytest(line) {
-            formats.insert("pytest");
-            record(name, outcome, &mut passed, &mut failed, &mut ignored);
-        } else if tap && let Some((name, outcome)) = parse_tap(line) {
-            formats.insert("tap");
-            record(name, outcome, &mut passed, &mut failed, &mut ignored);
-        }
-    }
-
-    if formats.is_empty() {
-        return None;
-    }
-    Some(ObservedTests {
-        formats: formats.into_iter().map(str::to_string).collect(),
-        complete,
-        passed: passed.into_iter().collect(),
-        failed: failed.into_iter().collect(),
-        ignored: ignored.into_iter().collect(),
-        located: Vec::new(),
-    })
+    parse_observed_tests_in(None, stdout, stderr, complete)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// [`parse_observed_tests`] of a command that ran in `root`, whose go.mod
+/// files and paths tell which package or file a result is from.
+pub fn parse_observed_tests_in(
+    root: Option<&Path>,
+    stdout: &str,
+    stderr: &str,
+    complete: bool,
+) -> Option<ObservedTests> {
+    let mut found = Found::default();
+    let tap = stdout.contains("TAP version") || stderr.contains("TAP version");
+    let binaries = cargo_binaries(stdout, stderr);
+    for text in [stdout, stderr] {
+        found.read(root, text, tap, &binaries);
+    }
+    found.finish(complete)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Outcome {
     Passed,
     Failed,
     Ignored,
 }
 
-fn record(
-    name: &str,
-    outcome: Outcome,
-    passed: &mut BTreeSet<String>,
-    failed: &mut BTreeSet<String>,
-    ignored: &mut BTreeSet<String>,
-) {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return;
+impl Outcome {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Ignored => "ignored",
+        }
     }
-    match outcome {
-        Outcome::Passed => passed.insert(name),
-        Outcome::Failed => failed.insert(name),
-        Outcome::Ignored => ignored.insert(name),
-    };
+}
+
+/// A test binary as Cargo names it.
+#[derive(Debug, Clone)]
+struct Binary {
+    file: String,
+    krate: String,
+    /// With the hash that tells two of the same name apart.
+    exe: String,
+}
+
+/// Where a result says that its test is: a file and what it is within.
+type Place = (String, Vec<String>);
+
+#[derive(Default)]
+struct Found {
+    formats: std::collections::BTreeSet<&'static str>,
+    passed: Vec<String>,
+    failed: Vec<String>,
+    ignored: Vec<String>,
+    located: BTreeMap<(String, String, Vec<String>, &'static str), u32>,
+    /// By binary or package, what it has reported already.
+    ran: std::collections::HashSet<(String, String, Outcome)>,
+}
+
+impl Found {
+    fn add(&mut self, format: &'static str, name: &str, outcome: Outcome, place: &Place) {
+        self.formats.insert(format);
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if !place.0.is_empty() || !place.1.is_empty() {
+            let key = (
+                name.to_string(),
+                place.0.clone(),
+                place.1.clone(),
+                outcome.word(),
+            );
+            *self.located.entry(key).or_default() += 1;
+        }
+        match outcome {
+            Outcome::Passed => self.passed.push(name.to_string()),
+            Outcome::Failed => self.failed.push(name.to_string()),
+            Outcome::Ignored => self.ignored.push(name.to_string()),
+        }
+    }
+
+    fn read(&mut self, root: Option<&Path>, text: &str, tap: bool, binaries: &[Option<Binary>]) {
+        let nowhere = Place::default();
+        // libtest: which binary printed the block, and how many there were.
+        let mut binary = nowhere.clone();
+        let mut exe = "";
+        let place = |b: &Binary| (b.file.clone(), vec![b.krate.clone()]);
+        let mut blocks = 0usize;
+        // go test: a package's results come before the line that names it.
+        let mut of_package: Vec<(String, Outcome)> = Vec::new();
+        let mut modules: Option<Vec<(String, String)>> = None;
+        // pytest: ids are relative to its `rootdir`.
+        let mut prefix = String::new();
+        let mut nesting = Tap::default();
+        for line in text.lines() {
+            let line = line.trim_end();
+            if let Some(b) = cargo_binary(line) {
+                binary = b.as_ref().map(place).unwrap_or_default();
+                exe = if b.is_some() { line } else { "" };
+            } else if is_libtest_block(line) {
+                if let Some(b) = binaries.get(blocks) {
+                    binary = b.as_ref().map(place).unwrap_or_default();
+                    exe = b.as_ref().map_or("", |b| b.exe.as_str());
+                }
+                blocks += 1;
+            } else if let Some((name, outcome)) = parse_libtest(line) {
+                // Names are unique in a binary: a second result of one is the
+                // same test, run again.
+                if exe.is_empty()
+                    || self
+                        .ran
+                        .insert((exe.to_string(), name.to_string(), outcome))
+                {
+                    self.add("libtest", name, outcome, &binary);
+                }
+            } else if let Some((name, outcome)) = parse_go_test(line) {
+                of_package.push((name.to_string(), outcome));
+            } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
+                let modules = modules.get_or_insert_with(|| go_modules(root));
+                let dir = package_dir(modules, package);
+                let place = match dir {
+                    Some(d) => (d, vec![package.to_string()]),
+                    None => (String::new(), vec![package.to_string()]),
+                };
+                for (name, outcome) in of_package.drain(..) {
+                    if !self
+                        .ran
+                        .insert((package.to_string(), name.clone(), outcome))
+                    {
+                        continue;
+                    }
+                    self.add("go-test", &name, outcome, &place);
+                }
+            } else if let Some(dir) = line.strip_prefix("rootdir: ") {
+                let dir = dir.split(", ").next().unwrap_or(dir).trim();
+                prefix = root
+                    .and_then(|r| below(r, Path::new(dir)))
+                    .unwrap_or_default();
+            } else if let Some((name, outcome)) = parse_pytest(line) {
+                self.add("pytest", &format!("{prefix}{name}"), outcome, &nowhere);
+            } else if tap {
+                nesting.line(line, self);
+            }
+        }
+        for (name, outcome) in of_package {
+            self.add("go-test", &name, outcome, &nowhere);
+        }
+        nesting.flush(self);
+    }
+
+    fn finish(mut self, complete: bool) -> Option<ObservedTests> {
+        if self.formats.is_empty() {
+            return None;
+        }
+        for list in [&mut self.passed, &mut self.failed, &mut self.ignored] {
+            list.sort();
+        }
+        // pytest `-v -rA` prints each result twice, on its line and in the
+        // summary; an id names one test.
+        for list in [&mut self.passed, &mut self.failed, &mut self.ignored] {
+            let mut last = String::new();
+            list.retain(|n| {
+                let again = n.contains(".py::") && *n == last;
+                last.clone_from(n);
+                !again
+            });
+        }
+        Some(ObservedTests {
+            formats: self.formats.into_iter().map(str::to_string).collect(),
+            complete,
+            passed: self.passed,
+            failed: self.failed,
+            ignored: self.ignored,
+            located: self
+                .located
+                .into_iter()
+                .map(|((name, file, within, outcome), times)| LocatedResult {
+                    name,
+                    file,
+                    within,
+                    suites: Vec::new(),
+                    outcome: outcome.to_string(),
+                    line: None,
+                    times,
+                })
+                .collect(),
+        })
+    }
+}
+
+/// `dir` relative to `root` as the start of a path, `None` when it is not
+/// below it (a container has another root).
+fn below(root: &Path, dir: &Path) -> Option<String> {
+    let plain = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let (root, dir): (PathBuf, PathBuf) = (plain(root), plain(dir));
+    let rel = dir.strip_prefix(&root).ok()?;
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    (!rel.is_empty()).then(|| format!("{rel}/"))
 }
 
 /// `test path::to::name ... ok` (also `FAILED`, `ignored`, `ignored, reason`).
@@ -92,7 +234,57 @@ fn parse_libtest(line: &str) -> Option<(&str, Outcome)> {
     } else {
         return None;
     };
+    let name = name.strip_suffix(" - should panic").unwrap_or(name);
     Some((name, outcome))
+}
+
+/// `running 3 tests`, the start of one test binary's block.
+fn is_libtest_block(line: &str) -> bool {
+    line.strip_prefix("running ")
+        .and_then(|r| r.strip_suffix(" tests").or_else(|| r.strip_suffix(" test")))
+        .is_some_and(|n| n.parse::<usize>().is_ok())
+}
+
+/// `Running unittests src/lib.rs (target/debug/deps/pay-0b12)`: the root file
+/// of the binary and its crate. `Some(None)` for a line that starts a block
+/// of documentation tests.
+fn cargo_binary(line: &str) -> Option<Option<Binary>> {
+    let line = line.trim_start();
+    if let Some(krate) = line.strip_prefix("Doc-tests ") {
+        return (!krate.contains(' ')).then_some(None);
+    }
+    let rest = line.strip_prefix("Running ")?.strip_suffix(')')?;
+    let (file, exe) = rest.rsplit_once(" (")?;
+    let file = file.strip_prefix("unittests ").unwrap_or(file);
+    if !file.ends_with(".rs") {
+        return None;
+    }
+    let exe = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    let exe = exe.strip_suffix(".exe").unwrap_or(exe);
+    let krate = exe.rsplit_once('-').map_or(exe, |(c, _)| c);
+    Some(Some(Binary {
+        file: file.replace('\\', "/"),
+        krate: krate.to_string(),
+        exe: exe.to_string(),
+    }))
+}
+
+/// Cargo names each binary on stderr and the binary prints its block on
+/// stdout, in the same order. Empty when the two do not pair up.
+fn cargo_binaries(stdout: &str, stderr: &str) -> Vec<Option<Binary>> {
+    if stdout.lines().any(|l| cargo_binary(l).is_some()) {
+        return Vec::new();
+    }
+    let named: Vec<_> = stderr.lines().filter_map(cargo_binary).collect();
+    let blocks = stdout
+        .lines()
+        .filter(|l| is_libtest_block(l.trim_end()))
+        .count();
+    if named.len() == blocks {
+        named
+    } else {
+        Vec::new()
+    }
 }
 
 /// `--- PASS: TestName (0.00s)` from `go test -v` (subtests are indented).
@@ -109,36 +301,228 @@ fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
     Some((name, outcome))
 }
 
-/// `tests/test_x.py::TestA::test_b PASSED [ 50%]` (verbose) or
-/// `PASSED tests/test_x.py::test_b` (`-rA` summary).
-fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
-    fn outcome_of(word: &str) -> Option<Outcome> {
-        match word {
-            "PASSED" | "XPASS" => Some(Outcome::Passed),
-            "FAILED" | "ERROR" => Some(Outcome::Failed),
-            "SKIPPED" | "XFAIL" => Some(Outcome::Ignored),
-            _ => None,
-        }
+/// `ok  \texample.com/pay\t0.003s`, `FAIL\texample.com/pay\t0.003s`: the end
+/// of a package's results.
+fn go_package(line: &str) -> Option<&str> {
+    let (word, rest) = line.split_once('\t')?;
+    if !matches!(word.trim_end(), "ok" | "FAIL") {
+        return None;
     }
-    let mut words = line.split_whitespace();
-    let first = words.next()?;
-    let second = words.next()?;
-    if first.contains("::")
-        && let Some(o) = outcome_of(second)
-    {
-        return Some((first, o));
-    }
-    if second.contains("::")
-        && let Some(o) = outcome_of(first)
-    {
-        return Some((second, o));
-    }
-    None
+    let package = rest.split('\t').next()?.trim();
+    let package = package.split(' ').next().unwrap_or(package);
+    (!package.is_empty()).then_some(package)
 }
 
-/// `ok 3 - name` / `not ok 3 - name # SKIP` (TAP, only when a TAP header was seen).
-fn parse_tap(line: &str) -> Option<(&str, Outcome)> {
-    let t = line.trim_start();
+/// The Go modules below `root`: name and directory.
+pub(crate) fn go_modules(root: Option<&Path>) -> Vec<(String, String)> {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in ignore::WalkBuilder::new(root)
+        .max_depth(Some(8))
+        .build()
+        .flatten()
+    {
+        if entry.file_name() != "go.mod" || !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(text) = crate::confined::read_confined(root, entry.path(), 1 << 20) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text);
+        let name = text.lines().find_map(|l| {
+            let rest = l.trim().strip_prefix("module")?;
+            let rest = rest.split("//").next().unwrap_or(rest);
+            rest.starts_with([' ', '\t'])
+                .then(|| rest.trim().trim_matches(['"', '`']).to_string())
+        });
+        let dir = entry
+            .path()
+            .parent()
+            .and_then(|p| p.strip_prefix(root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            out.push((name, dir));
+        }
+    }
+    out
+}
+
+/// The directory of `package`, `.` for the root, when one module holds it.
+pub(crate) fn package_dir(modules: &[(String, String)], package: &str) -> Option<String> {
+    let inside = |module: &str| {
+        package
+            .strip_prefix(module)
+            .filter(|r| r.is_empty() || r.starts_with('/'))
+    };
+    let longest = modules
+        .iter()
+        .filter(|(m, _)| inside(m).is_some())
+        .map(|(m, _)| m.len())
+        .max()?;
+    let mut of = modules
+        .iter()
+        .filter(|(m, _)| m.len() == longest && inside(m).is_some());
+    let (module, dir) = of.next()?;
+    if of.next().is_some() {
+        return None;
+    }
+    let path = format!("{dir}{}", inside(module)?);
+    let path = path.trim_matches('/');
+    Some(if path.is_empty() { "." } else { path }.to_string())
+}
+
+/// `tests/test_x.py::TestA::test_b PASSED [ 50%]` (verbose) or
+/// `PASSED tests/test_x.py::test_b` (`-rA` summary). Parameters, and so the
+/// id, may hold spaces.
+fn parse_pytest(line: &str) -> Option<(&str, Outcome)> {
+    const WORDS: [(&str, Outcome); 6] = [
+        ("PASSED", Outcome::Passed),
+        ("XPASS", Outcome::Passed),
+        ("FAILED", Outcome::Failed),
+        ("ERROR", Outcome::Failed),
+        ("SKIPPED", Outcome::Ignored),
+        ("XFAIL", Outcome::Ignored),
+    ];
+    if !line.contains("::") {
+        return None;
+    }
+    let mut line = line.trim();
+    // pytest-xdist: `[gw0] [ 50%] PASSED tests/test_x.py::test_b`.
+    if line.starts_with("[gw") {
+        line = line.split_once(']')?.1.trim_start();
+        if line.starts_with('[') {
+            line = line.split_once(']')?.1.trim_start();
+        }
+    }
+    let line = match line.rsplit_once('[') {
+        Some((head, pct)) if pct.trim_end_matches(']').trim_end().ends_with('%') => head.trim_end(),
+        _ => line,
+    };
+    for (word, outcome) in WORDS {
+        if let Some(rest) = line.strip_prefix(word)
+            && rest.starts_with(' ')
+        {
+            let id = rest.trim_start();
+            // `FAILED tests/test_x.py::test_b[a - b] - assert 1 == 2`.
+            let from = id.find("] - ").map_or(0, |i| i + 1);
+            let id = id[from..].find(" - ").map_or(id, |i| &id[..from + i]);
+            let file = id.split("::").next().unwrap_or(id);
+            return (id.contains("::") && !file.contains(' ')).then_some((id, outcome));
+        }
+    }
+    let mut last: Option<(usize, &str, Outcome)> = None;
+    for (word, outcome) in WORDS {
+        // The word ends the line, or its reason in parentheses does.
+        let at = line.strip_suffix(word).map(str::len).or_else(|| {
+            line.ends_with(')')
+                .then(|| line.find(&format!(" {word} (")))?
+                .map(|i| i + 1)
+        });
+        if let Some(i) = at.filter(|&i| line[..i].ends_with(' '))
+            && last.is_none_or(|(j, ..)| i > j)
+        {
+            last = Some((i, word, outcome));
+        }
+    }
+    let (at, _, outcome) = last?;
+    let id = line[..at].trim_end();
+    let file = id.split("::").next().unwrap_or(id);
+    (id.contains("::") && !file.contains(' ')).then_some((id, outcome))
+}
+
+/// The state of a TAP stream: what each indented line is inside of.
+#[derive(Default)]
+struct Tap {
+    /// Indentation and title.
+    open: Vec<(usize, String)>,
+    /// The last result, held until its `type: 'suite'` would have come.
+    held: Option<(String, Outcome, Place)>,
+}
+
+impl Tap {
+    fn line(&mut self, line: &str, found: &mut Found) {
+        let text = line.trim_start();
+        let indent = line.len() - text.len();
+        if let Some(title) = text.strip_prefix("# Subtest: ") {
+            self.flush(found);
+            self.enter(indent, unescape_tap(title));
+            return;
+        }
+        // node:test reports a `describe` as a test of this type.
+        if matches!(text, "type: 'suite'" | "type: suite" | "type: \"suite\"") {
+            self.held = None;
+            return;
+        }
+        let Some((name, outcome, opens)) = parse_tap(text) else {
+            return;
+        };
+        self.flush(found);
+        let around: Vec<&String> = self
+            .open
+            .iter()
+            .filter(|(i, _)| *i < indent)
+            .map(|(_, t)| t)
+            .collect();
+        if opens {
+            self.enter(indent, name);
+            return;
+        }
+        // A file's own line, and Vitest's `file > suite > title`.
+        let is_file = |s: &str| crate::observed_match::is_js_file(s) && !s.contains(" > ");
+        if is_file(&name) {
+            found.formats.insert("tap");
+            return;
+        }
+        let mut place = Place::default();
+        for t in around {
+            if is_file(t) {
+                place.0.clone_from(t);
+            } else {
+                place.1.push(t.clone());
+            }
+        }
+        let mut name = name;
+        if let Some((file, rest)) = name.split_once(" > ")
+            && is_file(file)
+        {
+            place.0 = file.to_string();
+            name = rest.to_string();
+        }
+        self.held = Some((name, outcome, place));
+    }
+
+    fn enter(&mut self, indent: usize, title: String) {
+        self.open.retain(|(i, _)| *i < indent);
+        self.open.push((indent, title));
+    }
+
+    fn flush(&mut self, found: &mut Found) {
+        if let Some((name, outcome, place)) = self.held.take() {
+            found.add("tap", &name, outcome, &place);
+        }
+    }
+}
+
+/// TAP writes `#` as `\#` and `\` as `\\` in a title.
+fn unescape_tap(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && matches!(chars.peek(), Some('#' | '\\')) {
+            out.extend(chars.next());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `ok 3 - name` / `not ok 3 - name # SKIP` (TAP, only when a TAP header was
+/// seen): the title, the outcome, and whether a block of subtests opens.
+fn parse_tap(t: &str) -> Option<(String, Outcome, bool)> {
     let (failed, rest) = if let Some(r) = t.strip_prefix("not ok ") {
         (true, r)
     } else {
@@ -148,14 +532,28 @@ fn parse_tap(line: &str) -> Option<(&str, Outcome)> {
     if !num.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let name = name.trim_start_matches("- ");
-    let (name, directive) = match name.split_once(" # ") {
-        Some((n, d)) => (n, Some(d.to_ascii_uppercase())),
-        None => (name, None),
-    };
-    let skipped = directive
-        .as_deref()
-        .is_some_and(|d| d.starts_with("SKIP") || d.starts_with("TODO"));
+    let mut name = name.strip_prefix("- ").unwrap_or(name);
+    let opens = name.ends_with(" {");
+    if opens {
+        name = name[..name.len() - 2].trim_end();
+    }
+    // Directives come last: `# SKIP later`, `# TODO`, `# time=1.2ms`.
+    let mut skipped = false;
+    while let Some(i) = name
+        .rfind(" # ")
+        .or_else(|| name.starts_with("# ").then_some(0))
+    {
+        let d = name[i..]
+            .trim_start()
+            .trim_start_matches("# ")
+            .to_ascii_uppercase();
+        if d.starts_with("SKIP") || d.starts_with("TODO") {
+            skipped = true;
+        } else if !(d.starts_with("TIME=") || d.starts_with("DURATION_MS")) {
+            break;
+        }
+        name = name[..i].trim_end();
+    }
     let outcome = if skipped {
         Outcome::Ignored
     } else if failed {
@@ -163,7 +561,7 @@ fn parse_tap(line: &str) -> Option<(&str, Outcome)> {
     } else {
         Outcome::Passed
     };
-    Some((name, outcome))
+    Some((unescape_tap(name), outcome, opens))
 }
 
 /// Reduces a runner-reported test id to the bare test name CodeProof extracts
@@ -173,7 +571,9 @@ pub fn leaf_name(full: &str) -> &str {
         Some(i) if full.ends_with(']') => &full[..i],
         _ => full,
     };
-    no_params.rsplit("::").next().unwrap_or(no_params).trim()
+    let leaf = no_params.rsplit("::").next().unwrap_or(no_params).trim();
+    // JUnit names a method `adds()`.
+    leaf.strip_suffix("()").unwrap_or(leaf)
 }
 
 /// Outcome of looking a source test up in the observed set.
@@ -183,6 +583,8 @@ pub enum Observation {
     Failed,
     Ignored,
     NotObserved,
+    /// Tests share the name, and the results do not tell which of them ran.
+    Ambiguous,
 }
 
 /// True when a results file's path names the repository file `file`:
@@ -195,11 +597,12 @@ fn same_file(reported: &str, file: &str) -> bool {
 }
 
 impl ObservedTests {
-    /// Looks up a test by the name CodeProof extracted from source.
+    /// Looks up a test by its name alone.
     ///
     /// Matching is by leaf name (or full name for TAP-style titles), so two
-    /// tests sharing a name in different modules are indistinguishable here.
-    /// Prefer [`ObservedTests::observe_at`] when the test's file is known.
+    /// tests sharing a name are indistinguishable here. Requirements are
+    /// judged by [`crate::observed_match::match_results`], which knows every
+    /// test of the source.
     pub fn observe(&self, test_name: &str) -> Observation {
         self.lookup(test_name, None)
     }
@@ -210,29 +613,10 @@ impl ObservedTests {
         self.lookup(test_name, Some(file))
     }
 
-    /// Looks up a test, by the names its runner reports it under when those
-    /// are not its own.
+    /// Looks up a test of the source, as if there were no others. See
+    /// [`crate::observed_match::match_results`].
     pub fn observe_test(&self, test: &crate::model::TestCase) -> Observation {
-        if test.reported_as.is_empty() {
-            return self.observe_at(&test.name, &test.file);
-        }
-        let ran = |set: &[String], outcome: &str| {
-            test.reported_as.iter().any(|name| {
-                set.contains(name)
-                    || self.located.iter().any(|r| {
-                        r.outcome == outcome && r.name == *name && same_file(&r.file, &test.file)
-                    })
-            })
-        };
-        if ran(&self.failed, "failed") {
-            Observation::Failed
-        } else if ran(&self.ignored, "ignored") {
-            Observation::Ignored
-        } else if ran(&self.passed, "passed") {
-            Observation::Passed
-        } else {
-            Observation::NotObserved
-        }
+        crate::observed_match::match_results(self, std::slice::from_ref(test)).of(test)
     }
 
     fn lookup(&self, test_name: &str, file: Option<&str>) -> Observation {

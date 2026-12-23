@@ -20,8 +20,7 @@
     "files": 36,
     "findings": {
       "assertionless_test": 2,
-      "disconnected_assertion": 1,
-      "ignored_production_return": 10
+      "disconnected_assertion": 1
     },
     "tests": 279
   },
@@ -36,7 +35,7 @@
     "files": 83,
     "findings": {
       "assertionless_test": 2,
-      "ignored_production_return": 2,
+      "ignored_production_return": 1,
       "swallowed_error": 1
     },
     "tests": 391

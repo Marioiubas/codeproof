@@ -996,7 +996,7 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
         (
             "verification-report.json",
             "0.8",
-            ["0.9.0", "1.0.0", "0.8.2", "x"],
+            ["0.9.0", "1.0.0", "0.8.3", "x"],
         ),
         (
             "acceptance-report.json",

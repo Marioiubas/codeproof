@@ -1199,9 +1199,7 @@
    },
    "tests": 1,
    "exit": 0,
-   "findings": [
-    "ignored_production_return:a.test.js:6"
-   ]
+   "findings": []
   },
   "tap_noplan": {
    "files": {
@@ -1416,9 +1414,7 @@
    },
    "tests": 1,
    "exit": 0,
-   "findings": [
-    "ignored_production_return:ATest.java:6"
-   ]
+   "findings": []
   },
   "mockito_inorder": {
    "files": {

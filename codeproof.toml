@@ -596,8 +596,16 @@ min_assertions = 100
 
 [[requirements]]
 id = "CP-73"
+title = "Fourth audit closure (1.0.0-rc.5): a test counts only by a result of its own, from its own file, package and class; only coverage this run wrote, of files in the project, counts; a mutant that does not compile is no kill, and each starts from the same tree; a check that cannot fail earns no credit, whether nobody waits for it, its table is empty or the test catches it itself; a change answers for the findings it causes elsewhere; a formal log, plan, trace, corpus or query that leaves something open passes nothing; and no edited level, missing commit or repeated report strengthens evidence"
+criticality = "critical"
+files = ["src/observed.rs", "src/observed_match.rs", "src/results_import.rs", "src/runtime.rs", "src/mutation/mod.rs", "src/analyzer/idle.rs", "src/analyzer/inert.rs", "src/accept/manifests.rs", "src/accept/eval/otel.rs", "src/accept/import/formal.rs", "src/accept/import/policy_engine.rs"]
+tests = ["CP-73"]
+min_assertions = 100
+
+[[requirements]]
+id = "CP-74"
 title = "Fuzzing campaign evidence: hours count only when measured outside the fuzzer, at the named implementation, on a worker the caller lists, and within GitHub's own record for a hosted runner; a copied run counts once, a self-reporting distributed worker never; a required target without evidence is inconclusive and a crash fails its target"
 criticality = "critical"
 files = ["src/accept/import/fuzz_campaign.rs"]
-tests = ["CP-73"]
+tests = ["CP-74"]
 min_assertions = 20
