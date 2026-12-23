@@ -5,7 +5,7 @@
 | Rule | Slug | Severity | Category | What It Detects |
 |---|---|---|---|---|
 | `CP001` | `placeholder_impl` | Critical | AST | `todo!()`, `unimplemented!()`, `NotImplementedError` (also after a log line), stub throws, the method stub an IDE generates, empty bodies |
-| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body; and a test its runner never runs: a JUnit 5 `@Test` that is private, static or returns a value, or whose class is not entered (an inner class without `@Nested`, a class declared in a function), and a Python test pytest does not collect (a class with an `__init__`, or not named `Test…`) |
+| `CP002` | `skipped_test` | High | AST | `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body or in a set-up hook that runs before the test; and a test its runner never runs: a JUnit 5 `@Test` that is private, static or returns a value, or whose class is not entered (an inner class without `@Nested`, a class declared in a function), and a Python test pytest does not collect (a class with an `__init__`, or not named `Test…`) |
 | `CP003` | `assertionless_test` | High | AST | Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …) |
 | `CP004` | `tautological_assertion` | High | AST | Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals("msg", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal; and a value given where the message goes, so that only the first operand is checked (`self.assertTrue(price(), 100)`, `assert price(), 100`) |
 | `CP005` | `swallowed_error` | Medium | AST | Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}` |
@@ -30,7 +30,7 @@
 - **Severity:** Critical
 - **Evidence:** AST
 - **Languages:** all
-- **Suppress:** `codeproof:ignore[placeholder_impl]` on the line or the line above
+- **Suppress:** `codeproof:ignore[placeholder_impl]` behind the line, or on a line of its own above
 
 **Detects.** `todo!()`, `unimplemented!()`, `NotImplementedError` (also after a log line), stub throws, the method stub an IDE generates, empty bodies
 
@@ -38,7 +38,7 @@
 
 **Fix.** Replace placeholder stubs or empty bodies with full production logic.
 
-**False positives and limits.** Which files are production code is decided by path. A web framework's route file in a directory called `tests` (`app/api/tests/route.ts`, `pages/tests/[id].tsx`) and a `*_test.py` outside a test directory with no test in it are production code (1.0.0-rc.6). A TypeScript constructor whose empty body only declares parameter properties is not flagged. An empty body that is deliberate (a no-op hook) is flagged; suppress it with `codeproof:ignore[placeholder_impl]`. In every rule, a marker that names rules in another form (`codeproof:ignore(rule)`, `codeproof:ignore: rule`) covers those rules only, and nothing when it names none that exists: any text in parentheses, and a first word written like a rule (`assertionles_test`, `CP0O3`), counts as a name (1.0.0-rc.6). A bare `codeproof:ignore`, also with a reason after it (`codeproof:ignore: checked by hand`), covers all.
+**False positives and limits.** Which files are production code is decided by path. A web framework's route file in a directory called `tests` (`app/api/tests/route.ts`, `pages/tests/[id].tsx`) and a `*_test.py` outside a test directory with no test in it are production code (1.0.0-rc.6). A TypeScript constructor whose empty body only declares parameter properties is not flagged. An empty body that is deliberate (a no-op hook) is flagged; suppress it with `codeproof:ignore[placeholder_impl]`. In every rule, a marker that names rules in another form (`codeproof:ignore(rule)`, `codeproof:ignore: rule`) covers those rules only, and nothing when it names none that exists: any text in parentheses, and a first word written like a rule (`assertionles_test`, `CP0O3`), counts as a name (1.0.0-rc.6). A bare `codeproof:ignore`, also with a reason after it (`codeproof:ignore: checked by hand`), covers all. A marker behind code covers its own line only; one in a comment that stands alone on its line covers the next line as well (1.0.0-rc.7). The comment must begin with the marker, or the marker must follow a comment sign of its own (`# noqa  # codeproof:ignore`): a comment that only mentions it covers nothing.
 
 Bad:
 
@@ -62,15 +62,15 @@ fn charge(cents: u64) -> bool {
 - **Severity:** High
 - **Evidence:** AST
 - **Languages:** all
-- **Suppress:** `codeproof:ignore[skipped_test]` on the line or the line above
+- **Suppress:** `codeproof:ignore[skipped_test]` behind the line, or on a line of its own above
 
-**Detects.** `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body; and a test its runner never runs: a JUnit 5 `@Test` that is private, static or returns a value, or whose class is not entered (an inner class without `@Nested`, a class declared in a function), and a Python test pytest does not collect (a class with an `__init__`, or not named `Test…`)
+**Detects.** `#[ignore]`, `#[cfg_attr(…, ignore)]`, `.skip`, `.todo`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, `@Disabled`, TestNG `@Test(enabled = false)`, and the same markers on a class or module, or an unconditional skip in a Python test body or in a set-up hook that runs before the test; and a test its runner never runs: a JUnit 5 `@Test` that is private, static or returns a value, or whose class is not entered (an inner class without `@Nested`, a class declared in a function), and a Python test pytest does not collect (a class with an `__init__`, or not named `Test…`)
 
 **Why it matters.** A skipped test is evidence of nothing, but it still looks like coverage of its requirement.
 
 **Fix.** Re-enable the skipped test and fix the underlying flakiness or assertion.
 
-**False positives and limits.** Which tests a runner never runs is judged for JUnit 5 and pytest alone (1.0.0-rc.6). A `suspend` test, a `static` nested class, a Kotlin expression body whose type is not plain, and a Python class whose base class is not known keep their credit; so does an inner class that is `abstract` or that a class of the package extends, whose tests run there. A Python class that inherits its `__init__` or `__test__ = False` from a known base, or gets an `__init__` from `@dataclass`, is not collected either. So does every Python class or function when `python_classes` or `python_functions` is set in a configuration file between the test and the scanned directory; one above that directory is not read. A skip marker on a class (`@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `[Ignore]`) or a module (`pytestmark`), and a top-level `pytest.skip()`, `self.skipTest()` or `raise SkipTest(...)` in a Python test body, skip every test they cover and are reported on each. Only unconditional skips are flagged; a condition written as a constant (`skipif(True)`, `it.skipIf(true)`, `if true { t.Skip() }`) is no condition. A skip that applies under a real condition (`pytest.mark.skipif`, `unittest.skipIf`, a `t.Skip()` or `pytest.skip()` inside an `if`, `@DisabledOnOs`) is not reported, so a test that never runs on the CI platform for such a reason goes unflagged. A Go test with a subtest that always skips is reported, but its other subtests count (1.0.0-rc.6). The same holds for a test that returns early under a real condition, such as a missing environment variable (docs/AUDIT_1.0_RC3.md, S4): use the runner's own skip, which shows in its output. `#[cfg_attr(miri, ignore)]` is reported like any other conditional `ignore`, although the test runs everywhere but under Miri. A project-specific skip marker is recognised only once a framework pack names it.
+**False positives and limits.** Which tests a runner never runs is judged for JUnit 5 and pytest alone (1.0.0-rc.6). A `suspend` test, a `static` nested class, a Kotlin expression body whose type is not plain, and a Python class whose base class is not known keep their credit; so does an inner class that is `abstract` or that a class of the package extends, whose tests run there. A Python class that inherits its `__init__` or `__test__ = False` from a known base, or gets an `__init__` from `@dataclass`, is not collected either. So does every Python class or function when `python_classes` or `python_functions` is set in a configuration file between the test and the scanned directory; one above that directory is not read. A skip marker on a class (`@pytest.mark.skip`, `@unittest.skip`, `@Disabled`, `@Ignore`, `[Ignore]`) or a module (`pytestmark`), and a top-level `pytest.skip()`, `self.skipTest()` or `raise SkipTest(...)` in a Python test body, skip every test they cover and are reported on each. Only unconditional skips are flagged; a condition written as a constant (`skipif(True)`, `it.skipIf(true)`, `if true { t.Skip() }`) is no condition. A skip that applies under a real condition (`pytest.mark.skipif`, `unittest.skipIf`, a `t.Skip()` or `pytest.skip()` inside an `if`, `@DisabledOnOs`) is not reported, so a test that never runs on the CI platform for such a reason goes unflagged. A Go test with a subtest that always skips is reported, but its other subtests count (1.0.0-rc.6). A set-up hook that always skips (`setUp`, an autouse or requested fixture, `@BeforeEach`, `[SetUp]`, `before`, `beforeEach`, testify's `SetupTest`, a base class's hook, or a Go or Python helper called in every case) skips every test it applies to, and each is reported (1.0.0-rc.7). One that skips under a condition, or returns early and otherwise skips, is not. Neither are these, which are not followed: a skip in a helper that a base class in a third file imports, a Go base suite from another package, NUnit's `[SetUpFixture]`, a shared RSpec context from another file, and a skip in a Kotest hook, which fails there. The same holds for a test that returns early under a real condition, such as a missing environment variable (docs/AUDIT_1.0_RC3.md, S4): use the runner's own skip, which shows in its output. `#[cfg_attr(miri, ignore)]` is reported like any other conditional `ignore`, although the test runs everywhere but under Miri. A project-specific skip marker is recognised only once a framework pack names it.
 
 Bad:
 
@@ -95,7 +95,7 @@ fn test_tenant_isolation() {
 - **Severity:** High
 - **Evidence:** AST
 - **Languages:** all
-- **Suppress:** `codeproof:ignore[assertionless_test]` on the line or the line above
+- **Suppress:** `codeproof:ignore[assertionless_test]` behind the line, or on a line of its own above
 
 **Detects.** Active tests with zero non-tautological assertions, however declared (`test.each`, `.concurrent`, Vitest options, `@ParameterizedTest`, `#[rstest]`, `#[test_case]`, `proptest!`, …)
 
@@ -103,7 +103,7 @@ fn test_tenant_isolation() {
 
 **Fix.** Add meaningful behavioral assertions verifying observable outputs or errors.
 
-**False positives and limits.** Assertions inside a project's own helper are counted only when the helper is recognised (TS/JS helpers are followed across files); other custom assertion helpers can make a test look assertionless. Known limits (1.0.0-rc.1 audit, docs/AUDIT_1.0_RC1.md): Ginkgo specs are not modelled, so a Ginkgo suite's `RunSpecs` entry point is flagged (S7). Missed, not flagged: on .NET a `Should()` with nothing after it is credited as an assertion (S8); a JS namespace helper such as `h.check` is credited when an unrelated helper of the same name asserts, and `order.validate()` when a class in the tests has a `validate` that asserts (S11; S10 in docs/AUDIT_1.0_RC3.md); and a JS `expect` in a `setTimeout` callback is counted although it may run after the test ends (S12). An assertion whose failure cannot reach the test (caught and dropped, after an unconditional `return` or skip, under `if false`, in a function never called) earns no credit since 1.0.0-rc.2, and since 1.0.0-rc.6 not in a helper either. A helper the project defines is judged by the assertions its body reaches, not by its name: an `assertPaid` that was emptied, commented out, always skips or only returns a boolean checks nothing, and neither does a chain on the project's own type of which every step was emptied (`assertThat(order).isPaid()`). In Java, Kotlin, C# and Ruby a bare name is the project's helper only when the test's class, what it extends or is nested in, or an import supplies it, and `x.assertPaid()` only when the file shows that `x` is of a type of the project: Mockito's `verify(repo)` keeps its credit although a fake has an empty `verify`. A call named `assert…` whose definition is not found is credited as a library's; so is a Java or Kotlin helper imported statically from another package, and one that hands the value to something that sounds like a check (`validator.validate(x)`). Neither does one that only runs once something was thrown (in a `catch`, `except` or `rescue`), unless the test also fails when nothing is thrown (1.0.0-rc.4). Since 1.0.0-rc.5 these earn none either: a test body that never runs (an `async` method of a plain `unittest.TestCase`); a check nobody waits for or concludes (an async assertion without `await`, a goroutine or thread that is not joined, `StepVerifier` without `verify`, soft assertions that are not collected); a loop over a table that is empty in the source; and a failure the test raises and catches itself. Since 1.0.0-rc.6 neither does a failure left in a result nobody reads (Rust `let _ = handle.join();`, C# `var ex = Record.Exception(…)`), and a Go `TestMain` that never calls `m.Run` (a call below a `return` or `os.Exit`, or in a comment, is none) or exits 0 whatever it returns is reported; one that returns early under a condition, such as a missing `DATABASE_URL`, is not. A Go function in a table (`{"refund", testRefund}`, or a function literal there) counts only when an element of the table is called or handed on, as in `t.Run(c.name, c.fn)`; one in a table that is a package variable is not followed. Nor does an assertion in a chain that nothing waits for: a JavaScript promise that is neither awaited, returned nor passed on (`request(app).get("/").expect(200);`, `load().then(v => expect(v)…)`), and a `CompletableFuture`, Reactor, RxJava, executor or coroutine pipeline on the JVM that is never joined, blocked on or verified. What a test runner's zone or a digest waits for is waited for: Angular's `waitForAsync` and `fakeAsync`, and a later `$digest()`, `$apply()` or `$httpBackend.flush()`. One that is stored in a field or handed to an unknown function keeps its credit, and so does one that these rules cannot follow: an asserting `async` helper from another file or on an object (`page.check()`) called without `await`, a method reference (`subscribe(this::check)`), an anonymous class, and `subscribe` on a value whose type is not evident. Nor do calls that only look like a check: `pytest.raises(E)` as a statement, `pytest.raises(Exception)` around an assertion, `m.called_with(3)` on a mock, `assertThat(x);`. A Java, Kotlin or C# helper that throws an `AssertionError` checks something only where a condition on what it was given (or on a field, or a call of the code) decides so, and the helper gives back nothing it worked out: not in a `catch`, not in a `default:` or the last `else` of a chain, and not in an overriding method. A helper's name does not lend its check to a value of the language's own library (`list.add(x)`). Further forms of these that are still credited are listed in docs/AUDIT_1.0_RC4.md. Still credited: an assertion that only runs in an ordinary `if`, a loop over what may be an empty list, or a `match` arm. Not credited, so flagged: assertions made only in an after-hook of Kotest or a JavaScript runner, a check that a plugin or setting makes (`requireAssertions`), and type tests outside Vitest's `*.test-d.ts` files. QUnit tests are not found at all.
+**False positives and limits.** Assertions inside a project's own helper are counted only when the helper is recognised (TS/JS helpers are followed across files); other custom assertion helpers can make a test look assertionless. Known limits (1.0.0-rc.1 audit, docs/AUDIT_1.0_RC1.md): Ginkgo specs are not modelled, so a Ginkgo suite's `RunSpecs` entry point is flagged (S7). Missed, not flagged: on .NET a `Should()` with nothing after it is credited as an assertion (S8); a JS namespace helper such as `h.check` is credited when an unrelated helper of the same name asserts, and `order.validate()` when a class in the tests has a `validate` that asserts (S11; S10 in docs/AUDIT_1.0_RC3.md); and a JS `expect` in a `setTimeout` callback is counted although it may run after the test ends (S12). An assertion whose failure cannot reach the test (caught and dropped, after an unconditional `return` or skip, under `if false`, in a function never called) earns no credit since 1.0.0-rc.2, and since 1.0.0-rc.6 not in a helper either. A helper the project defines is judged by the assertions its body reaches, not by its name: an `assertPaid` that was emptied, commented out, always skips or only returns a boolean checks nothing, and neither does a chain on the project's own type of which every step was emptied (`assertThat(order).isPaid()`). In Java, Kotlin, C# and Ruby a bare name is the project's helper only when the test's class, what it extends or is nested in, or an import supplies it, and `x.assertPaid()` only when the file shows that `x` is of a type of the project: Mockito's `verify(repo)` keeps its credit although a fake has an empty `verify`. A call named `assert…` whose definition is not found is credited as a library's; so is a Java or Kotlin helper imported statically from another package, and one that hands the value to something that sounds like a check (`validator.validate(x)`). Neither does one that only runs once something was thrown (in a `catch`, `except` or `rescue`), unless the test also fails when nothing is thrown (1.0.0-rc.4). Since 1.0.0-rc.5 these earn none either: a test body that never runs (an `async` method of a plain `unittest.TestCase`); a check nobody waits for or concludes (an async assertion without `await`, a goroutine or thread that is not joined, `StepVerifier` without `verify`, soft assertions that are not collected); a loop over a table that is empty in the source; and a failure the test raises and catches itself. Since 1.0.0-rc.6 neither does a failure left in a result nobody reads (Rust `let _ = handle.join();`, C# `var ex = Record.Exception(…)`), and a Go `TestMain` that never calls `m.Run` (a call below a `return` or `os.Exit`, or in a comment, is none) or exits 0 whatever it returns is reported; one that returns early under a condition, such as a missing `DATABASE_URL`, is not. A Go function in a table (`{"refund", testRefund}`, or a function literal there) counts only when an element of the table is called or handed on, as in `t.Run(c.name, c.fn)`; one in a table that is a package variable is not followed. Nor does an assertion in a chain that nothing waits for: a JavaScript promise that is neither awaited, returned nor passed on (`request(app).get("/").expect(200);`, `load().then(v => expect(v)…)`), and a `CompletableFuture`, Reactor, RxJava, executor or coroutine pipeline on the JVM that is never joined, blocked on or verified. What a test runner's zone or a digest waits for is waited for: Angular's `waitForAsync` and `fakeAsync`, and a later `$digest()`, `$apply()` or `$httpBackend.flush()`. One that is stored in a field or handed to an unknown function keeps its credit, and so does one that these rules cannot follow: an asserting `async` helper from another file or on an object (`page.check()`) called without `await`, a method reference (`subscribe(this::check)`), an anonymous class, and `subscribe` on a value whose type is not evident. Nor do calls that only look like a check: `pytest.raises(E)` as a statement, `pytest.raises(Exception)` around an assertion, `m.called_with(3)` on a mock, `assertThat(x);`. A Java, Kotlin or C# helper that throws an `AssertionError` checks something only where a condition on what it was given (or on a field, or a call of the code) decides so, and the helper gives back nothing it worked out: not in a `catch`, not in a `default:` or the last `else` of a chain, and not in an overriding method. A helper's name does not lend its check to a value of the language's own library (`list.add(x)`). Since 1.0.0-rc.7 these earn none either: a check under a condition that never holds as written (`1 != 1`, `a != a`, `case false`, a constant of the same file that is `false`), or in a loop of no rounds; the results of several Rust threads or tasks that are waited for and dropped (`for h in hs { let _ = h.join(); }`, `join_all(hs).await;`, `tokio::join!(a, b);`, a `JoinSet` drained unread); what follows a `return` in `proptest!`; a Go check on a `testing.T` made by hand, or a panic the helper recovers from; `suite.Run` of a suite without tests; and in C# an `AssertionScope` that nothing disposes, `Times.AtLeast(0)`, and a query that nobody reads. Still credited there: join results collected in a variable of which only the length is read, a thread in .NET that nobody joins (an exception in it ends the process), and an event handler that is never called. Further forms of these that are still credited are listed in docs/AUDIT_1.0_RC4.md. Still credited: an assertion that only runs in an ordinary `if`, a loop over what may be an empty list, or a `match` arm. Not credited, so flagged: assertions made only in an after-hook of Kotest or a JavaScript runner, a check that a plugin or setting makes (`requireAssertions`), and type tests outside Vitest's `*.test-d.ts` files. QUnit tests are not found at all.
 
 Bad:
 
@@ -129,7 +129,7 @@ fn test_smoke() {
 - **Severity:** High
 - **Evidence:** AST
 - **Languages:** all
-- **Suppress:** `codeproof:ignore[tautological_assertion]` on the line or the line above
+- **Suppress:** `codeproof:ignore[tautological_assertion]` behind the line, or on a line of its own above
 
 **Detects.** Assertions that cannot fail, judged by one model for every API: self-comparisons (`self.assertEqual(x, x)`, `assertEquals("msg", x, x)`, `assert!(x == x)`), constants (`assert not False`, `assert.False(t, false)`), distinct literals compared as unequal; and a value given where the message goes, so that only the first operand is checked (`self.assertTrue(price(), 100)`, `assert price(), 100`)
 
@@ -163,7 +163,7 @@ fn test_valid() {
 - **Severity:** Medium
 - **Evidence:** AST
 - **Languages:** all
-- **Suppress:** `codeproof:ignore[swallowed_error]` on the line or the line above
+- **Suppress:** `codeproof:ignore[swallowed_error]` behind the line, or on a line of its own above
 
 **Detects.** Empty `catch {}` / `except: pass` / `Err(_) => {}` / `if err != nil {}`
 
@@ -194,7 +194,7 @@ save_order().map_err(|e| log_and_propagate(e))?;
 - **Severity:** High
 - **Evidence:** AST
 - **Languages:** all
-- **Suppress:** `codeproof:ignore[mocked_production]` on the line or the line above
+- **Suppress:** `codeproof:ignore[mocked_production]` behind the line, or on a line of its own above
 
 **Detects.** Production symbols prefixed with `mock`/`fake`/`stub` outside test paths
 
@@ -222,7 +222,7 @@ pub fn charge_gateway(client: &impl Gateway) -> Result<(), Error> { client.charg
 - **Severity:** Critical
 - **Evidence:** Secret
 - **Languages:** all
-- **Suppress:** `codeproof:ignore[hardcoded_secret]` on the line or the line above
+- **Suppress:** `codeproof:ignore[hardcoded_secret]` behind the line, or on a line of its own above
 
 **Detects.** Embedded private keys, cloud keys, and token literals in production files
 
@@ -250,7 +250,7 @@ let key = std::env::var("API_KEY")?;
 - **Severity:** Medium
 - **Evidence:** AST
 - **Languages:** TypeScript, JavaScript, Python
-- **Suppress:** `codeproof:ignore[excessive_mocking]` on the line or the line above
+- **Suppress:** `codeproof:ignore[excessive_mocking]` behind the line, or on a line of its own above
 
 **Detects.** Heavy mock setup within a single test case
 
@@ -284,7 +284,7 @@ test("flow", () => {
 - **Severity:** High
 - **Evidence:** Data-Flow
 - **Languages:** TypeScript, JavaScript, Rust, Python, Go, Java, Kotlin, C#, Ruby
-- **Suppress:** `codeproof:ignore[disconnected_assertion]` on the line or the line above
+- **Suppress:** `codeproof:ignore[disconnected_assertion]` behind the line, or on a line of its own above
 
 **Detects.** Assertions depending solely on local constants, literals, or pure fixture helpers
 
@@ -374,7 +374,7 @@ Good:
 - **Severity:** Medium
 - **Evidence:** Data-Flow
 - **Languages:** TypeScript, JavaScript, Rust, Python, Go, Java, Kotlin, C#, Ruby
-- **Suppress:** `codeproof:ignore[ignored_production_return]` on the line or the line above
+- **Suppress:** `codeproof:ignore[ignored_production_return]` behind the line, or on a line of its own above
 
 **Detects.** Production call whose return value is discarded without asserting derived state
 
@@ -410,7 +410,7 @@ test("rejects expired", () => {
 - **Severity:** High
 - **Evidence:** Data-Flow
 - **Languages:** TypeScript, JavaScript, Python, Kotlin, C#, Ruby
-- **Suppress:** `codeproof:ignore[critical_behavior_hidden_behind_mocks]` on the line or the line above
+- **Suppress:** `codeproof:ignore[critical_behavior_hidden_behind_mocks]` behind the line, or on a line of its own above
 
 **Detects.** Test mocks/patches the module under test and asserts only mocked results
 
@@ -473,7 +473,7 @@ Good:
 - **Severity:** Medium
 - **Evidence:** AST
 - **Languages:** TypeScript, JavaScript, Rust, Python, Go, Java, Kotlin
-- **Suppress:** `codeproof:ignore[weak_oracle]` on the line or the line above
+- **Suppress:** `codeproof:ignore[weak_oracle]` behind the line, or on a line of its own above
 
 **Detects.** Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`)
 
@@ -507,7 +507,7 @@ fn parses_token() {
 - **Severity:** High
 - **Evidence:** AST
 - **Languages:** TypeScript, JavaScript, Kotlin, Ruby
-- **Suppress:** `codeproof:ignore[focused_test]` on the line or the line above
+- **Suppress:** `codeproof:ignore[focused_test]` behind the line, or on a line of its own above
 
 **Detects.** `.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped
 
@@ -541,7 +541,7 @@ it("refunds", () => { /* runs */ });
 - **Severity:** Medium
 - **Evidence:** AST
 - **Languages:** TypeScript, JavaScript
-- **Suppress:** `codeproof:ignore[unawaited_assertion]` on the line or the line above
+- **Suppress:** `codeproof:ignore[unawaited_assertion]` behind the line, or on a line of its own above
 
 **Detects.** `expect(p).resolves`/`.rejects` neither awaited nor returned, and `expect(p).to.eventually…` and Node's `assert.rejects(p)` as a statement, so the test ends before it is checked; and any assertion in a promise nobody waits for, in a test that has others that count
 
