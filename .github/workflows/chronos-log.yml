@@ -1,0 +1,75 @@
+name: Chronos log harness
+
+# Kills and pauses real codeproof processes that share one decision log, at a pinned commit, and keeps everything they
+# left. See tests/chronos-log/README.md. It judges whether the faults struck, not whether CodeProof's results are good.
+
+on:
+  pull_request:
+    paths:
+      - "tests/chronos-log/**"
+      - ".github/workflows/chronos-log.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chronos-log-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUNS: 3
+  # 30 days by default, 90 for a milestone.
+  RETENTION_DAYS: 90
+
+jobs:
+  harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      # The branch itself, with its history: observations name the last commit that changed the harness.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.97.0
+      - name: Install strace
+        run: sudo apt-get update && sudo apt-get install -y strace
+      - name: Build the pinned commit
+        run: tests/chronos-log/build.sh "$RUNNER_TEMP/build"
+      - name: Check the harness
+        run: |
+          mkdir "$RUNNER_TEMP/results"
+          python3 tests/chronos-log/check_harness.py "$RUNNER_TEMP/build" "$RUNNER_TEMP/results/check" --jobs 3 \
+            | tee "$RUNNER_TEMP/check.txt"
+      # Fails if a run did not happen as its scenario says. All of them run first.
+      - name: Run the scenarios
+        run: |
+          python3 tests/chronos-log/harness.py "$RUNNER_TEMP/build" "$RUNNER_TEMP/results/runs" --runs "$RUNS" --jobs 3 \
+            | tee "$RUNNER_TEMP/runs.txt"
+      - name: Collect the results
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          cd "$RUNNER_TEMP"
+          for f in check.txt runs.txt build/build.json; do
+            if [ -e "$f" ]; then cp "$f" results/; fi
+          done
+          # A run that was cut off could have left its private key.
+          find results -name codeproof-ed25519.pem -delete
+          if [ -e runs.txt ]; then
+            { echo '```'; cat runs.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: chronos-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+          retention-days: ${{ env.RETENTION_DAYS }}
+          if-no-files-found: error

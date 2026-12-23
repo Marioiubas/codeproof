@@ -1,0 +1,21 @@
+{
+  "schema": "chronos-scenario/1",
+  "name": "control-same-delays",
+  "model": "codeproof-log-1.0.0-rc.5",
+  "scenario": "control-same-delays",
+  "seed": 1,
+  "conditions": {"jitter": 3, "loss": 0},
+  "cluster": {"writers": 2, "lock_wait": 2000},
+  "horizon": 5000,
+  "workload": [
+    {"at": 1, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 200, "node": "n1", "append": {"kind": "policy"}},
+    {"at": 300, "node": "n2", "append": {"kind": "policy"}},
+    {"at": 2000, "node": "n1", "verify": {}}
+  ],
+  "faults": [
+    {"at": 200, "kind": "pause", "node": "n1", "before": "write-entry", "ticks": 800},
+    {"at": 300, "kind": "pause", "node": "n2", "before": "write-entry", "ticks": 400}
+  ],
+  "description": "Known from the trials' second control. Two paused writers and no dead lock."
+}
