@@ -55,9 +55,51 @@ if [ -n "$base" ]; then
   if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
     git fetch --quiet --unshallow origin || true
   fi
-  tip="origin/$base"
-  if git fetch --quiet --end-of-options origin "$base"; then
-    tip="$(git rev-parse --verify FETCH_HEAD)"
+  # In full, or the server takes `main` for a tag of that name before it takes
+  # it for the branch, and whoever can push a tag chooses the base.
+  kept=""
+  case "$base" in
+    refs/heads/*) ref="$base" kept="refs/remotes/origin/${base#refs/heads/}" ;;
+    refs/*) ref="$base" kept="$base" ;;
+    *)
+      ref="refs/heads/$base" kept="refs/remotes/origin/$base"
+      if [ "${#base}" = 40 ] || [ "${#base}" = 64 ]; then
+        case "$base" in
+          *[!0-9a-f]*) ;;
+          *) ref="$base" kept="$base" ;;
+        esac
+      fi
+      ;;
+  esac
+  # A name from the settings can be that of a tag, if no branch has it.
+  if [ "$ref" = "refs/heads/$base" ] && [ -n "$(setting BASE "")" ] \
+    && refs="$(git ls-remote --end-of-options origin "$ref" "refs/tags/$base" "refs/tags/$base^{}")"; then
+    branch="" tag=""
+    while read -r id name; do
+      case "$name" in
+        "$ref") branch="$id" ;;
+        # The commit of an annotated tag comes after the tag itself.
+        "refs/tags/$base" | "refs/tags/$base^{}") tag="$id" ;;
+      esac
+    done <<< "$refs"
+    if [ -n "$branch" ] && [ -n "$tag" ] && [ "$branch" != "$tag" ]; then
+      echo "CodeProof: the base $base is a branch and a tag, at different commits: write $ref or refs/tags/$base, or a commit id" >&2
+      exit 2
+    fi
+    if [ -z "$branch" ] && [ -n "$tag" ]; then
+      ref="refs/tags/$base" kept="refs/tags/$base"
+    fi
+  fi
+  tip=""
+  if git fetch --quiet --end-of-options origin "$ref"; then
+    tip="$(git rev-parse --verify --quiet "FETCH_HEAD^{commit}")" || tip=""
+  elif [ "$kept" = "$base" ] && [ "$ref" = "$base" ] || git show-ref --verify --quiet "$kept"; then
+    # What the clone has of it.
+    tip="$(git rev-parse --verify --quiet "$kept^{commit}")" || tip=""
+  fi
+  if [ -z "$tip" ]; then
+    echo "CodeProof: there is no $ref to compare with, on the server or in this clone: set \`base\` to a branch, the full name of a ref, or (best) a commit id" >&2
+    exit 2
   fi
   if ! from="$(git merge-base --all "$tip" HEAD)"; then
     echo "CodeProof: this build has no commit in common with $base, so the change cannot be told from it (is the clone shallow?)" >&2

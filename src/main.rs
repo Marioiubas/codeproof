@@ -742,6 +742,16 @@ fn verdict_exit_code(verdict: Verdict) -> ExitCode {
 /// Sets how repositories are analysed for this process: `jobs` workers
 /// (0 = one per core) and the per-file cache in the user's cache directory,
 /// unless `no_cache` or `CODEPROOF_NO_CACHE` is set.
+/// Says which commit a name stands for, so a comparison with the wrong one
+/// can be seen. What cannot be resolved is an error where it is used.
+fn note_base(root: &Path, base: &str) {
+    if let Ok(commit) = codeproof::git::resolve_commit(root, base)
+        && commit != base
+    {
+        note!("note: comparing with {base}, which is commit {commit}");
+    }
+}
+
 fn set_analysis_options(jobs: usize, no_cache: bool) {
     let disabled =
         no_cache || std::env::var_os("CODEPROOF_NO_CACHE").is_some_and(|v| !v.is_empty());
@@ -845,6 +855,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 baseline_report: baseline,
             };
             let ws_root = codeproof::verifier::resolve_project_root(&opts.root)?;
+            for base in opts.diff_ref.iter().chain(&affected) {
+                note_base(&ws_root, base);
+            }
             let (ws_config, ws_path) =
                 codeproof::config::CodeProofConfig::load(&ws_root, opts.config_path.as_deref())?;
             if let Some(ws) = &ws_config.workspace {
@@ -915,6 +928,7 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let mut scan = scan_only(&path, config.as_deref())?;
             if let Some(ref base) = diff {
                 let root = codeproof::verifier::resolve_project_root(&path)?;
+                note_base(&root, base);
                 let scope = codeproof::git_diff::compute_diff_scope(&root, base)?;
                 let (mut shown, elsewhere): (Vec<_>, Vec<_>) = scan
                     .findings
@@ -1078,7 +1092,10 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             let (cfg, resolved_cfg) = CodeProofConfig::load(&root, config.as_deref())?;
             let scan = scan_only(&root, config.as_deref())?;
             let diff_scope = match diff {
-                Some(ref base) => Some(compute_diff_scope(&root, base)?),
+                Some(ref base) => {
+                    note_base(&root, base);
+                    Some(compute_diff_scope(&root, base)?)
+                }
                 None => None,
             };
             let mode: ExecutionMode = exec_mode.into();

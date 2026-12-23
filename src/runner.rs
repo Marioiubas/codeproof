@@ -45,10 +45,11 @@ impl CommandExecution {
             output_truncated: self.output_truncated,
             stdout_tail: tail_lines(&redact_secrets(&self.stdout), 40),
             stderr_tail: tail_lines(&redact_secrets(&self.stderr), 40),
+            // Below the cut, what a line is within is not known.
             observed_tests: crate::observed::parse_observed_tests_in(
                 root,
-                &self.stdout,
-                &self.stderr,
+                before_the_cut(&self.stdout, self.output_truncated),
+                before_the_cut(&self.stderr, self.output_truncated),
                 !self.output_truncated,
             ),
             refused_results: Vec::new(),
@@ -279,10 +280,10 @@ pub(crate) fn run_command_leaving_out(
     let (out_tx, out_rx) = std::sync::mpsc::channel();
     let (err_tx, err_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = out_tx.send(read_bounded(stdout_pipe, max_bytes));
+        let _ = out_tx.send(read_output(stdout_pipe, max_bytes));
     });
     std::thread::spawn(move || {
-        let _ = err_tx.send(read_bounded(stderr_pipe, max_bytes));
+        let _ = err_tx.send(read_output(stderr_pipe, max_bytes));
     });
 
     let wait_res = child
@@ -325,18 +326,20 @@ pub(crate) fn run_command_leaving_out(
     // grace for buffered output): a pipe still held open is a timeout, never
     // a pass.
     let deadline = spawned_at + wait_for + Duration::from_secs(2);
-    let mut recv = |rx: std::sync::mpsc::Receiver<(String, bool)>| {
+    let mut recv = |rx: std::sync::mpsc::Receiver<Output>| {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(v) => v,
             Err(_) => {
                 timed_out = true;
-                (String::new(), true)
+                Output::default()
             }
         }
     };
-    let (stdout, out_trunc) = recv(out_rx);
-    let (stderr, err_trunc) = recv(err_rx);
+    let (out, err) = (recv(out_rx), recv(err_rx));
+    let output_truncated = timed_out || out.cut.is_some() || err.cut.is_some();
+    let cut = [out.cut, err.cut];
+    let (stdout, stderr) = (out.text, err.text);
     let mut exit_code = if timed_out { -1 } else { exit_code };
     let mut broker_evidence = None;
     if let Some((_, request, res_path)) = &brokered {
@@ -364,11 +367,22 @@ pub(crate) fn run_command_leaving_out(
         );
     }
     let duration_ms = spawned_at.elapsed().as_millis() as u64;
-    // Of an output that was cut short, the part with the count may be missing.
     let zero_tests_detected = !timed_out
         && exit_code == 0
-        && !(out_trunc || err_trunc)
-        && no_test_ran(command, &stdout, &stderr);
+        && match cut {
+            [None, None] => {
+                crate::zero_tests::no_test_ran_by(command, Some(working_dir), &stdout, &stderr)
+            }
+            // The part that was left out was read for it, as far as it goes.
+            cut => {
+                let mut said = crate::zero_tests::said(Some(working_dir), &stdout, &stderr);
+                for c in cut.iter().flatten() {
+                    said.ran |= c.said.ran || !c.all_read;
+                    said.none |= c.said.none;
+                }
+                crate::zero_tests::none_ran(command, said)
+            }
+        };
 
     Ok((
         CommandExecution {
@@ -376,7 +390,7 @@ pub(crate) fn run_command_leaving_out(
             passed: !timed_out && exit_code == 0,
             timed_out,
             zero_tests_detected,
-            output_truncated: out_trunc || err_trunc,
+            output_truncated,
             duration_ms,
             stdout,
             stderr,
@@ -683,6 +697,149 @@ pub(crate) fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (Strin
     (String::from_utf8_lossy(&kept).into_owned(), truncated)
 }
 
+/// What a command printed, as far as it is kept.
+#[derive(Default)]
+struct Output {
+    text: String,
+    /// Set if the middle was left out.
+    cut: Option<Cut>,
+}
+
+/// What the part of an output that is not kept says of tests.
+struct Cut {
+    said: crate::zero_tests::Said,
+    /// The line it ends in, so far.
+    line: Vec<u8>,
+    /// How much of it was read, at most [`MAX_READ_OF_CUT`].
+    read: usize,
+    all_read: bool,
+}
+
+/// How much of a part that is not kept is read, and how much of a line in
+/// it: no runner writes a sum that long.
+const MAX_READ_OF_CUT: usize = 64 * 1024 * 1024;
+const MAX_LINE_OF_CUT: usize = 64 * 1024;
+
+impl Cut {
+    fn read(&mut self, bytes: &[u8]) {
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            self.read = self.read.saturating_add(part.len());
+            if self.read > MAX_READ_OF_CUT {
+                self.all_read = false;
+                return;
+            }
+            let room = MAX_LINE_OF_CUT.saturating_sub(self.line.len());
+            self.line.extend_from_slice(&part[..part.len().min(room)]);
+            if part.ends_with(b"\n") {
+                self.end_line();
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        let says = crate::zero_tests::line_says(&String::from_utf8_lossy(&self.line));
+        self.said.ran |= says.ran;
+        self.said.none |= says.none;
+        self.line.clear();
+    }
+}
+
+const CUT_MARK: &str = "\n[codeproof: this output is long, and a part of it is left out here]\n";
+
+/// The text up to the mark that [`read_output`] sets.
+fn before_the_cut(text: &str, truncated: bool) -> &str {
+    if !truncated {
+        return text;
+    }
+    text.rsplit_once(CUT_MARK)
+        .map_or(text, |(before, _)| before)
+}
+
+/// Reads all of `pipe` and keeps up to `max_bytes` of it: the start, and the
+/// end, where runners print their sum. What lies between is only read for
+/// whether tests ran, so noise cannot hide it (1.0.0-rc.6 audit).
+fn read_output<R: Read>(pipe: Option<R>, max_bytes: usize) -> Output {
+    let Some(mut reader) = pipe else {
+        return Output::default();
+    };
+    let half = max_bytes / 2;
+    let (mut head, mut tail) = (Vec::new(), Vec::new());
+    let mut cut: Option<Cut> = None;
+    // Leaves out all but the last `half` bytes of what follows the start.
+    let leave_out = |head: &mut Vec<u8>, tail: &mut Vec<u8>, cut: &mut Option<Cut>| {
+        let cut = cut.get_or_insert_with(|| {
+            // The line that the start ends in goes on in this part.
+            let whole = head.iter().rposition(|b| *b == b'\n').map(|i| i + 1);
+            let line = whole.map_or_else(Vec::new, |at| head.split_off(at));
+            let mut cut = Cut {
+                said: Default::default(),
+                line: Vec::new(),
+                read: 0,
+                all_read: true,
+            };
+            cut.read(&line);
+            cut
+        });
+        let out = tail.len() - half;
+        cut.read(&tail[..out]);
+        tail.drain(..out);
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let to_head = if cut.is_some() {
+            0
+        } else {
+            n.min(half - head.len())
+        };
+        head.extend_from_slice(&chunk[..to_head]);
+        tail.extend_from_slice(&chunk[to_head..n]);
+        // Not each time: what is kept is moved to the front.
+        if tail.len() > 2 * half {
+            leave_out(&mut head, &mut tail, &mut cut);
+        }
+    }
+    if cut.is_some() || head.len() + tail.len() > max_bytes {
+        leave_out(&mut head, &mut tail, &mut cut);
+    }
+    let Some(mut cut) = cut else {
+        head.extend_from_slice(&tail);
+        return Output {
+            text: String::from_utf8_lossy(&head).into_owned(),
+            cut: None,
+        };
+    };
+    // The end starts with a whole line, or at least a whole word, and not in a
+    // private key: redaction would not know either by its second half.
+    let within = &tail[..tail.len().saturating_sub(1)];
+    let whole = within
+        .iter()
+        .position(|b| *b == b'\n')
+        .or_else(|| within.iter().position(u8::is_ascii_whitespace))
+        .map_or(tail.len(), |at| at + 1);
+    cut.read(&tail[..whole]);
+    tail.drain(..whole);
+    // Half a line says nothing.
+    cut.all_read &= cut.line.is_empty();
+    let mut tail = String::from_utf8_lossy(&tail).into_owned();
+    if let Some((before, after)) = tail.split_once(concat!("PRIVATE KEY", "-----"))
+        && before
+            .rsplit("-----")
+            .next()
+            .is_some_and(|w| w.starts_with("END "))
+    {
+        tail = after.trim_start().to_string();
+    }
+    let head = String::from_utf8_lossy(&head);
+    Output {
+        text: format!("{}{CUT_MARK}{tail}", head.trim_end_matches('\n')),
+        cut: Some(cut),
+    }
+}
+
 /// Detects test runner outputs where zero tests actually executed despite exit code 0.
 pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
     crate::zero_tests::no_test_ran(stdout, stderr)
@@ -690,8 +847,7 @@ pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
 
 /// [`detect_zero_tests`], also by what `command` would have printed of tests.
 pub fn no_test_ran(command: &str, stdout: &str, stderr: &str) -> bool {
-    detect_zero_tests(stdout, stderr)
-        || crate::zero_tests::go_named_no_test(command, stdout, stderr)
+    crate::zero_tests::no_test_ran_by(command, None, stdout, stderr)
 }
 
 fn tail_lines(text: &str, max_lines: usize) -> String {

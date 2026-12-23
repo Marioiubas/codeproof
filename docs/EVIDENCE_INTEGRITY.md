@@ -72,8 +72,10 @@ strict = true
 
 ```bash
 codeproof gate --strict --policy release.toml --policy-digest "$PINNED" \
-  --diff origin/main --evidence-key ci.pub.pem --report evidence.json
+  --diff "$BASE_SHA" --evidence-key ci.pub.pem --report evidence.json
 ```
+
+- **Give `--diff` a commit id** that the platform names (`github.event.pull_request.base.sha`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`). A name such as `origin/main` works too, but whoever can push a tag of that name can make it mean two things: then the gate is refused (exit 2) until the ref is given in full (1.0.0-rc.7; before, the tag won).
 
 - **Use `--strict` in the pipeline.** A policy that is not pinned can be edited by the change it judges, which could remove `strict` along with everything else. The flag is out of its reach.
 - Neither place can switch the other off, and no policy layer can drop what a layer above it asked for.
