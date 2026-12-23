@@ -734,6 +734,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         Family::Kotlin,
         &none,
     );
+    let guards = super::guards::Guards::new(root, source);
     let summaries = crate::walk::fold_subtrees(
         root,
         &bodies,
@@ -742,7 +743,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 && node_text(c, source).trim_start().starts_with("throw")
                 && reach.counts(c)
             {
-                s.throws(node_text(c, source));
+                s.throws(c, &guards, source);
             }
             let call = call_parts(c, source);
             let asserts = matches!(assertion_in(c, source, &memo), Assertion::Yes);
@@ -799,7 +800,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         if !leaves_nothing_to_check(n, source) || s.callees.iter().any(given) {
             h.note_ways(&name, [crate::dataflow::helpers::BY_ITSELF.to_string()]);
         }
-        if s.is_check(body) {
+        if s.is_check(body, source) {
             // Kept as well: `assertPaid` may turn out to check nothing.
             h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
@@ -809,6 +810,8 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
     }
     crate::dataflow::helpers::note_receivers(&mut h, root, source);
+    h.collection.extended = super::collected::extended_classes(root, source);
+    h.library_values = crate::dataflow::library_types::values(root, source, Family::Kotlin);
     h
 }
 

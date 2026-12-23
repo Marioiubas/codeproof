@@ -4,7 +4,9 @@ pub(crate) mod collected;
 pub mod common;
 pub mod csharp;
 pub mod decl;
+mod flushed;
 pub mod go;
+pub(crate) mod guards;
 mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;
@@ -1899,6 +1901,8 @@ pub struct PackageIndex {
     py_plain_cases: std::collections::BTreeSet<String>,
     /// See [`collected::bare_classes`].
     py_bare: std::collections::BTreeSet<String>,
+    /// See [`collected::refused_classes`].
+    py_refused: std::collections::BTreeMap<String, String>,
     /// Directories whose pytest configuration names test classes.
     py_renamed: std::collections::BTreeSet<std::path::PathBuf>,
     /// Python functions that every definition makes `async`, with the
@@ -2148,6 +2152,7 @@ impl PackageIndex {
             py_coroutines,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
             py_bare: collected::bare_classes(&py_classes),
+            py_refused: collected::refused_classes(&py_classes),
             py_renamed,
             symbols,
             index_timing,
@@ -2236,6 +2241,13 @@ impl PackageIndex {
                     .abs_path
                     .ancestors()
                     .any(|d| self.py_renamed.contains(d)),
+                extended: Default::default(),
+                refused: self
+                    .py_refused
+                    .iter()
+                    .filter(|(c, _)| idents.contains(c.as_str()))
+                    .map(|(c, why)| (c.clone(), why.clone()))
+                    .collect(),
             };
         }
         if file.language == Language::Python && !self.py_coroutines.is_empty() {
@@ -2492,13 +2504,15 @@ fn analyze_source_with_helpers(
     let collection = match package {
         Some(p) => &p.collection,
         None => {
+            let classes = if ts_helpers.is_none() && language == Language::Python {
+                crate::dataflow::helpers::python_classes(root, source)
+            } else {
+                Vec::new()
+            };
             own = collected::Collection {
-                bare: if ts_helpers.is_none() && language == Language::Python {
-                    collected::bare_classes(&crate::dataflow::helpers::python_classes(root, source))
-                } else {
-                    Default::default()
-                },
-                renamed: false,
+                bare: collected::bare_classes(&classes),
+                refused: collected::refused_classes(&classes),
+                ..Default::default()
             };
             &own
         }

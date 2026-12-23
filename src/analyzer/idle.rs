@@ -10,7 +10,8 @@
 use super::inert::{Span, callee, is_block, is_closure, named, short, span, tail};
 use super::node_text;
 use crate::dataflow::assertion::Family;
-use crate::dataflow::helpers::FileHelpers;
+use crate::dataflow::helpers::{FileHelpers, js_dealias};
+use crate::dataflow::py_names::canonical;
 use crate::walk::{Visit, preorder};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tree_sitter::Node;
@@ -119,14 +120,26 @@ impl<'t> Idle<'t> {
         };
         if let Some((library, matcher)) = playwright
             && let Some(f) = callee(n)
-            && node_text(f, source).starts_with("expect")
         {
-            let last = tail(f, source).rsplit('.').next().unwrap_or("");
-            let waits = family == Family::Python && node_text(f, source).contains(matcher)
-                || WEB_FIRST.contains(&last)
-                || node_text(f, source).starts_with("expect.poll(");
-            if waits && self.imports(library, source) {
-                self.dead.push(span(n));
+            // By the library's own name, whatever the file calls it.
+            let text = node_text(f, source);
+            let (named, known) = if family == Family::Python {
+                let named = canonical(&helpers.py_names, text, f.start_byte());
+                match named.strip_prefix("playwright.async_api.") {
+                    Some(rest) => (rest.to_string().into(), true),
+                    None => (named, false),
+                }
+            } else {
+                (js_dealias(&helpers.js_names.aliases, text), false)
+            };
+            if named.starts_with("expect") {
+                let last = tail(f, source).rsplit('.').next().unwrap_or("");
+                let waits = family == Family::Python && named.contains(matcher)
+                    || WEB_FIRST.contains(&last)
+                    || named.starts_with("expect.poll(");
+                if waits && (known || self.imports(library, source)) {
+                    self.dead.push(span(n));
+                }
             }
         }
         // `_ = act.Should().ThrowAsync<E>();`, `void waitFor(…);`.

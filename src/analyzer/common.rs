@@ -242,7 +242,8 @@ impl ChainMemo {
 #[derive(Default)]
 pub(crate) struct CallSummary {
     pub asserts: bool,
-    /// It throws an assertion's error (`if (…) throw new AssertionError()`).
+    /// It throws an assertion's error when a condition on what it was given
+    /// says so: see [`super::guards`].
     pub throws_failure: bool,
     pub callees: std::collections::BTreeSet<String>,
     pub sites: std::collections::BTreeSet<String>,
@@ -269,14 +270,21 @@ impl CallSummary {
     }
 
     /// It holds `statement`, a `throw` whose exception reaches the test.
-    pub fn throws(&mut self, statement: &str) {
+    pub fn throws<'t>(
+        &mut self,
+        statement: Node<'t>,
+        guards: &super::guards::Guards<'t, '_>,
+        source: &str,
+    ) {
         self.fails();
-        self.throws_failure |= crate::dataflow::helpers::throws_assertion_error(statement);
+        self.throws_failure |=
+            crate::dataflow::helpers::throws_assertion_error(node_text(statement, source))
+                && guards.checks(statement);
     }
 
     /// Whether the function whose body this is asserts something.
-    pub fn is_check(&self, body: Node<'_>) -> bool {
-        self.asserts || self.throws_failure && !crate::dataflow::helpers::only_throws(body)
+    pub fn is_check(&self, body: Node<'_>, source: &str) -> bool {
+        (self.asserts && !super::guards::is_stub(body, source)) || self.throws_failure
     }
 
     /// Adds what a body nested in this one calls.

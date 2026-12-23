@@ -51,7 +51,10 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    Whether a failed assertion reaches the test is decided in
    `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
    `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the
-   chains nothing waits for. Whether the runner runs a test at all is decided
+   chains nothing waits for, and `analyzer::flushed` for what an Angular zone
+   or an AngularJS digest waits for. `analyzer::guards` tells which `throw` of
+   an assertion's error in a helper is a check, and `dataflow::library_types`
+   which variables hold a value of the platform's own. Whether the runner runs a test at all is decided
    in `analyzer::collected` (JUnit 5, pytest). The names a file imports for
    assertions are resolved in `dataflow::py_names` and `dataflow::js_names`.
    `analyzer` also contains per-file panics so one bad file cannot abort a run.

@@ -349,7 +349,9 @@ fn python_assertions_at(
     let called = node
         .child_by_field_name("function")
         .map_or("", |f| node_text(f, source).trim());
-    if let Some((subject, value)) = super::hollow::misplaced(node, called, source, Family::Python) {
+    if let Some((subject, value)) =
+        super::hollow::misplaced(node, called, source, Family::Python, h)
+    {
         out.findings.push(make_finding(
             FindingKind::TautologicalAssertion,
             Severity::High,

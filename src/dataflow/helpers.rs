@@ -59,6 +59,11 @@ pub struct FileHelpers {
     /// through one (`ReactDOM.render`) is never a call to a helper, whatever
     /// its method is named. Per file, so not merged by [`FileHelpers::extend`].
     pub foreign: BTreeSet<String>,
+    /// Variables that hold a value of the language's own library (`List<Integer>
+    /// all`): `all.add(1)` is no call of a helper named `add`. Per file, like
+    /// `foreign`.
+    #[serde(default)]
+    pub library_values: BTreeSet<String>,
     /// Callees, exactly as written in this file, that the symbol index
     /// resolved through an import to an asserting definition (`check`,
     /// `h.check`, `testutil.Equal`). Per file, like `foreign`.
@@ -204,10 +209,10 @@ pub struct FileHelpers {
     /// Per file.
     #[serde(default)]
     pub py_names: super::py_names::Names,
-    /// Python: the file makes mocks, and none of its own functions is named
-    /// like a check of theirs. Per file.
+    /// Python: what holds a mock, as it is written (`repo`, `self.repo`).
+    /// Per file.
     #[serde(default)]
-    pub uses_mocks: bool,
+    pub mocks: BTreeSet<String>,
     /// JavaScript/TypeScript: what the names of assertion modules stand
     /// for, and the calls that check something. Per file.
     #[serde(default)]
@@ -242,6 +247,9 @@ pub struct PyClass {
     /// The names in a base that is an expression (`mixin(Base)`).
     #[serde(default)]
     pub mentions: Vec<String>,
+    /// What it sets `__test__` to.
+    #[serde(default)]
+    pub collected: Option<bool>,
 }
 
 /// The standard library's `TestCase`, in [`PyClass::bases`].
@@ -608,6 +616,9 @@ impl FileHelpers {
             .extend(other.moves_receiver.iter().cloned());
         self.throws.extend(other.throws.iter().cloned());
         self.plain_cases.extend(other.plain_cases.iter().cloned());
+        self.collection
+            .extended
+            .extend(other.collection.extended.iter().cloned());
         self.coroutines.extend(other.coroutines.iter().cloned());
         self.free.extend(other.free.iter().cloned());
         self.methods.extend(other.methods.iter().cloned());
@@ -746,6 +757,8 @@ impl FileHelpers {
             && self.plain_cases.is_empty()
             && self.coroutines.is_empty()
             && self.collection.bare.is_empty()
+            && self.collection.extended.is_empty()
+            && self.collection.refused.is_empty()
             && self.imported_asserting.is_empty()
             && self.shadowed.is_empty()
             && self.go_suites.is_empty()
@@ -841,6 +854,13 @@ impl FileHelpers {
             return true;
         };
         let base = base.trim();
+        let held = receiver.trim();
+        if self
+            .library_values
+            .contains(held.strip_prefix("this.").unwrap_or(held))
+        {
+            return false;
+        }
         if !self.free.contains(base) || self.methods.contains(base) {
             return true;
         }
@@ -1869,6 +1889,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         super::assertion::Family::Java,
         &none,
     );
+    let guards = crate::analyzer::guards::Guards::new(root, source);
     let summaries = crate::walk::fold_subtrees(
         root,
         &bodies,
@@ -1877,8 +1898,8 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 // Only an assertion that is not tautological
                 // (`assertEquals(v, v)`) checks something; a chain is read
                 // at its end.
-                let asserts = is_java_assertion_call(c, source, &none)
-                    && !is_chain_receiver(c, source)
+                let asserts = !is_chain_receiver(c, source)
+                    && is_java_assertion_call(c, source, &none)
                     && checks_something(c, source, super::assertion::Family::Java)
                     && reach.counts(c);
                 s.asserts |= asserts;
@@ -1898,7 +1919,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     s.callees.insert(m);
                 }
             } else if c.kind() == "throw_statement" && reach.counts(c) {
-                s.throws(node_text(c, source));
+                s.throws(c, &guards, source);
             }
         },
         crate::analyzer::common::CallSummary::merge,
@@ -1912,7 +1933,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         if kept {
             h.note_ways(&name, [BY_ITSELF.to_string()]);
         }
-        if s.is_check(body) {
+        if s.is_check(body, source) {
             // Kept as well: `assertPaid` may turn out to check nothing.
             h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
@@ -1934,41 +1955,9 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         }
     }
     note_receivers(&mut h, root, source);
+    h.collection.extended = crate::analyzer::collected::extended_classes(root, source);
+    h.library_values = super::library_types::values(root, source, super::assertion::Family::Java);
     h
-}
-
-/// Whether a function does nothing but throw. A stub that must not be called
-/// does that (`add(E e) { throw new AssertionError("not used"); }`): it
-/// checks nothing, and shares its name with what it stands in for.
-pub(crate) fn only_throws(body: Node<'_>) -> bool {
-    let mut n = body;
-    loop {
-        if matches!(n.kind(), "throw_statement" | "throw_expression") {
-            return true;
-        }
-        let mut w = n.walk();
-        if n.kind() == "jump_expression" {
-            return n
-                .children(&mut w)
-                .next()
-                .is_some_and(|c| c.kind() == "throw");
-        }
-        if !matches!(
-            n.kind(),
-            "block"
-                | "statements"
-                | "function_body"
-                | "expression_statement"
-                | "arrow_expression_clause"
-        ) {
-            return false;
-        }
-        let first = n
-            .named_children(&mut w)
-            .find(|c| !c.kind().contains("comment"));
-        let Some(first) = first else { return false };
-        n = first;
-    }
 }
 
 /// `throw new AssertionError(…)`, or another of the frameworks' own.
@@ -2248,8 +2237,68 @@ pub fn python_is_test_function<'t>(
 pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
     let mut out = Vec::new();
     let testcase = python_testcase_names(root, source);
+    let text = |n: Node<'_>| node_text(n, source).trim();
+    // `from base import PriceTests as Base`
+    let mut aliases: BTreeMap<&str, &str> = BTreeMap::new();
+    crate::walk::preorder(root, |n, _| {
+        if n.kind() == "import_from_statement" {
+            let mut w = n.walk();
+            for i in n.children_by_field_name("name", &mut w) {
+                if let (Some(what), Some(local)) = (
+                    i.child_by_field_name("name"),
+                    i.child_by_field_name("alias"),
+                ) {
+                    aliases.insert(text(local), text(what));
+                }
+            }
+        }
+        crate::walk::Visit::Descend
+    });
+    let named = |written: &str| {
+        if testcase.contains(written) {
+            return PLAIN_CASE.to_string();
+        }
+        let last = written.rsplit('.').next().unwrap_or(written);
+        aliases.get(written).copied().unwrap_or(last).to_string()
+    };
+    // A class of another module under a name that pytest collects: imported
+    // so, assigned, or made by `type("TestB", (PriceTests,), {})`.
+    let also = |name: &str, bases: Vec<String>| PyClass {
+        name: name.to_string(),
+        bases,
+        ..PyClass::default()
+    };
+    for (local, what) in &aliases {
+        if local.starts_with("Test") && !testcase.contains(*local) {
+            out.push(also(local, vec![(*what).to_string()]));
+        }
+    }
     let mut stack = vec![(root, false)];
     while let Some((n, decorated)) = stack.pop() {
+        if n.kind() == "assignment"
+            && let (Some(l), Some(r)) = (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            )
+            && text(l).starts_with("Test")
+            && matches!(r.kind(), "identifier" | "attribute")
+        {
+            out.push(also(text(l), vec![named(text(r))]));
+        }
+        if n.kind() == "call"
+            && n.child_by_field_name("function")
+                .is_some_and(|f| text(f) == "type")
+            && let Some(args) = n.child_by_field_name("arguments")
+            && let (Some(name), Some(bases)) = (args.named_child(0), args.named_child(1))
+        {
+            let mut w = bases.walk();
+            let bases = bases
+                .named_children(&mut w)
+                .filter(|b| matches!(b.kind(), "identifier" | "attribute"))
+                .map(|b| named(text(b)))
+                .collect();
+            out.push(also(text(name).trim_matches(['"', '\'']), bases));
+        }
         if n.kind() == "class_definition"
             && let Some(name) = n.child_by_field_name("name")
         {
@@ -2260,12 +2309,7 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                 let mut w = sup.walk();
                 for b in sup.named_children(&mut w) {
                     if matches!(b.kind(), "identifier" | "attribute") {
-                        let t = node_text(b, source).trim();
-                        bases.push(if testcase.contains(t) {
-                            PLAIN_CASE.to_string()
-                        } else {
-                            t.rsplit('.').next().unwrap_or(t).to_string()
-                        });
+                        bases.push(named(text(b)));
                     } else if b.kind() != "comment" {
                         opaque = true;
                         mentions.extend(
@@ -2277,9 +2321,29 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                 }
             }
             let mut methods = Vec::new();
+            let mut collected = None;
+            if decorated && makes_constructor(n, source) {
+                // What a data class adds is known.
+                opaque = !mentions.is_empty();
+                methods.push("__init__".to_string());
+            }
             if let Some(body) = n.child_by_field_name("body") {
                 let mut w = body.walk();
                 for item in body.named_children(&mut w) {
+                    if item.kind() == "expression_statement"
+                        && let Some(a) = item.named_child(0).filter(|a| a.kind() == "assignment")
+                        && let (Some(l), Some(r)) = (
+                            a.child_by_field_name("left"),
+                            a.child_by_field_name("right"),
+                        )
+                        && text(l) == "__test__"
+                    {
+                        collected = match r.kind() {
+                            "true" => Some(true),
+                            "false" => Some(false),
+                            _ => None,
+                        };
+                    }
                     let def = if item.kind() == "decorated_definition" {
                         item.child_by_field_name("definition")
                     } else {
@@ -2298,6 +2362,7 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                 methods,
                 opaque,
                 mentions,
+                collected,
             });
         }
         let decorated = n.kind() == "decorated_definition";
@@ -2305,6 +2370,31 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
         stack.extend(n.children(&mut w).map(|c| (c, decorated)));
     }
     out
+}
+
+/// Whether a decorated class is a data class, with an `__init__` made for
+/// it: `@dataclass`, `@attrs.define`.
+fn makes_constructor(class: Node<'_>, source: &str) -> bool {
+    // The decorators come right before it.
+    let mut at = class.prev_named_sibling();
+    let mut found = false;
+    while let Some(d) = at.filter(|d| matches!(d.kind(), "decorator" | "comment")) {
+        let text = node_text(d, source);
+        let name = text.trim_start_matches('@').split('(').next().unwrap_or("");
+        if d.kind() == "decorator" {
+            // Another may do anything.
+            if !matches!(
+                name.trim(),
+                "dataclass" | "dataclasses.dataclass" | "attr.s" | "attrs.define" | "define"
+            ) || text.contains("init")
+            {
+                return false;
+            }
+            found = true;
+        }
+        at = d.prev_named_sibling();
+    }
+    found
 }
 
 /// `Base.method` for every method a class overrides from any ancestor
@@ -2387,7 +2477,7 @@ pub fn python_call_asserts(call: Node<'_>, source: &str, names: &super::py_names
     ];
     let call_text = node_text(call, source);
     let written = call_text.split('(').next().unwrap_or("").trim();
-    let callee = super::py_names::canonical(names, written);
+    let callee = super::py_names::canonical(names, written, call.start_byte());
     let callee: &str = &callee;
     // `m.sent("x").assert_called_once()`: what is called, whatever its
     // receiver looks like.
@@ -2422,24 +2512,20 @@ pub fn python_call_asserts(call: Node<'_>, source: &str, names: &super::py_names
 pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers {
         foreign: python_stdlib_bindings(root, source),
+        library_values: super::library_types::values(
+            root,
+            source,
+            super::assertion::Family::Python,
+        ),
         ..FileHelpers::default()
     };
     let imported = python_testing_imports(root, source);
     h.py_names = super::py_names::imported(root, source);
-    h.uses_mocks = ["Mock", "mock"].iter().any(|m| source.contains(m))
-        && ![
-            "def called",
-            "def not_",
-            "def has_",
-            "def any_",
-            "def awaited",
-        ]
-        .iter()
-        .any(|d| source.contains(d));
+    h.mocks = super::py_names::mocks(root, source);
     let fam = crate::walk::Links::new(root);
     let none = FileHelpers {
         py_names: h.py_names.clone(),
-        uses_mocks: h.uses_mocks,
+        mocks: h.mocks.clone(),
         ..FileHelpers::default()
     };
     let mut bodies = Vec::new();
@@ -2991,6 +3077,8 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h.foreign = js_package_bindings(root, source);
     h.foreign
         .extend(JS_GLOBALS.iter().map(|g| (*g).to_string()));
+    h.library_values =
+        super::library_types::values(root, source, super::assertion::Family::JavaScript);
     note_receivers(&mut h, root, source);
     h
 }

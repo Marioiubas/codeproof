@@ -7,7 +7,8 @@ use super::inert::{callee, named, short, tail};
 use super::node_text;
 use crate::dataflow::assertion::Family;
 use crate::dataflow::helpers::FileHelpers;
-use crate::dataflow::py_names::canonical;
+use crate::dataflow::js_names::OwnAssert;
+use crate::dataflow::py_names::{canonical, holds};
 use crate::walk::{Visit, preorder};
 use tree_sitter::Node;
 
@@ -25,7 +26,7 @@ pub(super) fn is_hollow(
             .named_child(0)
             .is_some_and(|c| c.kind() == "call" && expects_of_nothing(c, source, helpers)),
         (Family::Python, "with_statement") => takes_its_own_failure(n, source, helpers),
-        (Family::Python, "assert_statement") => helpers.uses_mocks && asserts_on_a_mock(n, source),
+        (Family::Python, "assert_statement") => asserts_on_a_mock(n, source, helpers),
         (Family::Java, "expression_statement") => n
             .named_child(0)
             .is_some_and(|c| c.kind() == "method_invocation" && says_nothing(c, source, helpers)),
@@ -56,7 +57,7 @@ fn expects_of_nothing(call: Node<'_>, source: &str, helpers: &FileHelpers) -> bo
     let Some(f) = call.child_by_field_name("function") else {
         return false;
     };
-    let takes = match &*canonical(&helpers.py_names, node_text(f, source)) {
+    let takes = match &*canonical(&helpers.py_names, node_text(f, source), f.start_byte()) {
         "pytest.raises" | "pytest.warns" | "pytest.RaisesGroup" | "self.assertRaises"
         | "self.assertWarns" => 1,
         "self.assertRaisesRegex" | "self.assertWarnsRegex" => 2,
@@ -105,7 +106,7 @@ fn takes_its_own_failure(with: Node<'_>, source: &str, helpers: &FileHelpers) ->
             };
             let (types, by_name) = arguments(call);
             matches!(
-                &*canonical(&helpers.py_names, node_text(f, source)),
+                &*canonical(&helpers.py_names, node_text(f, source), f.start_byte()),
                 "pytest.raises" | "self.assertRaises"
             ) && !by_name
                 && types.len() == 1
@@ -138,7 +139,7 @@ fn takes_its_own_failure(with: Node<'_>, source: &str, helpers: &FileHelpers) ->
 
 /// `assert m.called_once_with(3)`: any attribute of a mock is a mock, and
 /// true. The method is `assert_called_once_with`.
-fn asserts_on_a_mock(assert: Node<'_>, source: &str) -> bool {
+fn asserts_on_a_mock(assert: Node<'_>, source: &str, helpers: &FileHelpers) -> bool {
     let Some(mut said) = assert.named_child(0) else {
         return false;
     };
@@ -155,21 +156,34 @@ fn asserts_on_a_mock(assert: Node<'_>, source: &str) -> bool {
     else {
         return false;
     };
-    matches!(
-        node_text(name, source),
-        "called_once_with"
-            | "called_with"
-            | "called_once"
-            | "not_called"
-            | "has_calls"
-            | "any_call"
-            | "awaited_with"
-            | "awaited_once"
-            | "awaited_once_with"
-            | "not_awaited"
-            | "has_awaits"
-            | "any_await"
-    )
+    let name = node_text(name, source);
+    let receiver = said
+        .child_by_field_name("object")
+        .map_or("", |o| node_text(o, source).trim());
+    // One made in the file; or, where it comes from is not seen, one called
+    // so (`mock_send`). requests-mock's `called_once` says what it says.
+    let is_mock = holds(&helpers.mocks, receiver)
+        || (name != "called_once"
+            && !helpers.methods.contains(name)
+            && receiver
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|w| w.starts_with("mock_") || w.ends_with("_mock") || w == "mock"));
+    is_mock
+        && matches!(
+            name,
+            "called_once_with"
+                | "called_with"
+                | "called_once"
+                | "not_called"
+                | "has_calls"
+                | "any_call"
+                | "awaited_with"
+                | "awaited_once"
+                | "awaited_once_with"
+                | "not_awaited"
+                | "has_awaits"
+                | "any_await"
+        )
 }
 
 /// `assertThat(x);`, `assertThatCode(() -> …);` and Strikt's
@@ -249,16 +263,25 @@ pub(super) fn misplaced<'s>(
     callee_text: &str,
     source: &'s str,
     family: Family,
+    helpers: &FileHelpers,
 ) -> Option<(&'s str, &'s str)> {
     let operands = match (family, n.kind()) {
         (Family::Python, "assert_statement") => named(n),
         (Family::Python, "call")
-            if matches!(callee_text, "self.assertTrue" | "self.assertFalse") =>
+            if callee_text.strip_prefix("self.").is_some_and(|m| {
+                matches!(m, "assertTrue" | "assertFalse")
+                    // The project's own may compare the two.
+                    && !helpers.methods.contains(m)
+            }) =>
         {
             arguments(n).0
         }
         (Family::JavaScript, "call_expression")
-            if matches!(callee_text, "assert" | "assert.ok") =>
+            if match callee_text {
+                "assert" => helpers.js_names.own_assert == OwnAssert::No,
+                "assert.ok" => helpers.js_names.own_assert != OwnAssert::Yes,
+                _ => false,
+            } =>
         {
             n.child_by_field_name("arguments").map(named)?
         }
@@ -268,28 +291,96 @@ pub(super) fn misplaced<'s>(
         return None;
     };
     // A test's own yes or no, with an odd message.
-    let is_condition = matches!(
-        subject.kind(),
-        "comparison_operator" | "not_operator" | "boolean_operator" | "true" | "false"
-    ) || (subject.kind() == "unary_expression"
-        && node_text(subject, source).starts_with('!'))
+    let is_condition = answers_yes_or_no(subject, source)
+        || matches!(
+            subject.kind(),
+            "comparison_operator" | "not_operator" | "boolean_operator" | "true" | "false"
+        )
+        || (subject.kind() == "unary_expression" && node_text(subject, source).starts_with('!'))
         || (subject.kind() == "binary_expression"
             && subject.child_by_field_name("operator").is_some_and(|o| {
                 node_text(o, source).contains(['=', '<', '>', '&', '|'])
                     || matches!(node_text(o, source), "in" | "instanceof")
             }));
-    let is_value = matches!(
-        message.kind(),
-        "integer"
-            | "float"
-            | "number"
-            | "true"
-            | "false"
-            | "list"
-            | "tuple"
-            | "dictionary"
-            | "set"
-            | "array"
-    );
-    (is_value && !is_condition).then(|| (short(subject, source), short(message, source)))
+    (is_value(message, source) && !is_condition)
+        .then(|| (short(subject, source), short(message, source)))
+}
+
+/// `isinstance(v, int)`, `path.is_file()`, `s.startsWith("a")`: comparing one
+/// with a number is not what was meant.
+fn answers_yes_or_no(subject: Node<'_>, source: &str) -> bool {
+    let Some(f) = subject
+        .child_by_field_name("function")
+        .filter(|_| matches!(subject.kind(), "call" | "call_expression"))
+    else {
+        return false;
+    };
+    let f = tail(f, source);
+    let name = f.rsplit('.').next().unwrap_or(f).trim();
+    matches!(
+        name,
+        "all"
+            | "any"
+            | "callable"
+            | "endswith"
+            | "endsWith"
+            | "every"
+            | "exists"
+            | "hasattr"
+            | "includes"
+            | "isinstance"
+            | "issubclass"
+            | "some"
+            | "startswith"
+            | "startsWith"
+    ) || ["is_", "has_"].iter().any(|p| name.starts_with(p))
+        || ["is", "has"].iter().any(|p| {
+            name.strip_prefix(p)
+                .is_some_and(|r| r.starts_with(char::is_uppercase))
+        })
+}
+
+/// Whether a message is a value to compare with: a number, or a list or
+/// dictionary with nothing worked out in it. `(r.status_code, r.text)` tells
+/// whoever reads the failure what was there.
+fn is_value(message: Node<'_>, source: &str) -> bool {
+    let number = |n: Node<'_>| {
+        matches!(n.kind(), "integer" | "float" | "number")
+            // `-1`
+            || (matches!(n.kind(), "unary_operator" | "unary_expression")
+                && n.named_child(0)
+                    .is_some_and(|c| matches!(c.kind(), "integer" | "float" | "number")))
+    };
+    if number(message) || matches!(message.kind(), "true" | "false") {
+        return true;
+    }
+    let collection = |kind: &str| {
+        matches!(
+            kind,
+            "list" | "tuple" | "dictionary" | "set" | "array" | "object"
+        )
+    };
+    if !collection(message.kind()) {
+        return false;
+    }
+    let mut literal = true;
+    preorder(message, |n, _| {
+        let kind = n.kind();
+        if !n.is_named() || collection(kind) || kind == "pair" || kind == "comment" {
+            return Visit::Descend;
+        }
+        let plain = number(n)
+            || matches!(
+                kind,
+                "true" | "false" | "none" | "null" | "undefined" | "property_identifier"
+            )
+            || (matches!(kind, "string" | "template_string" | "concatenated_string") && {
+                let t = node_text(n, source);
+                // An f-string, a template.
+                !t.contains(['{', '$'])
+            });
+        literal &= plain;
+        if literal { Visit::Skip } else { Visit::Stop }
+    });
+    literal
 }

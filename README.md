@@ -195,7 +195,7 @@ cargo run -- verify fixtures/demo-auth --mutate --jobs 2 --no-artifact
 | `CP014` | `stale_requirement_evidence` | High | Diff / Coverage | Mapped production file changed under `--diff` without passing tests or covered lines |
 | `CP015` | `weak_oracle` | Medium | AST | Test whose every assertion only checks existence or success (`is not None`, `is_ok()`, `toBeDefined()`, `assertNotNull`, `assert.NotNil`) |
 | `CP016` | `focused_test` | High | AST | `.only`, `fit`, `fdescribe`: every other test in the file stops running and is treated as skipped |
-| `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, so the test ends before it is checked; and any assertion in a promise nobody waits for, in a test that has others that count |
+| `CP017` | `unawaited_assertion` | Medium | AST | `expect(p).resolves`/`.rejects` neither awaited nor returned, and `expect(p).to.eventually…` and Node's `assert.rejects(p)` as a statement, so the test ends before it is checked; and any assertion in a promise nobody waits for, in a test that has others that count |
 | `CP100` | `unanalysed_file` | Error | Analysis | File that could not be read, or whose syntax tree is too deep to walk safely, so its findings are unknown |
 | `CP101` | `surviving_mutant` | Warning | Mutation | AST-guided mutant not killed by the test suite |
 <!-- END GENERATED: rules -->

@@ -5318,5 +5318,2207 @@
    "tests": 1,
    "findings": []
   }
+ },
+ "review_throws": {
+  "java_catch": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static String read(String n) { try { return new String(PayTest.class.getResourceAsStream(n).readAllBytes()); } catch (java.io.IOException e) { throw new AssertionError(e); } }\n\n  @Test\n  void pays() {\n    read(\"a\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_catch_void": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void load(String n) { try { Pay.go(); } catch (RuntimeException e) { throw new AssertionError(e); } }\n\n  @Test\n  void pays() {\n    load(\"a\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_catch_if": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void load(String n) { try { Pay.go(); } catch (RuntimeException e) { if (n != null) { throw new AssertionError(e); } } }\n\n  @Test\n  void pays() {\n    load(\"a\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_default": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static int kind(String s) { switch (s) { case \"eur\": return 1; default: throw new AssertionError(s); } }\n\n  @Test\n  void pays() {\n    kind(\"eur\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_default_void": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void kind(String s) { switch (s) { case \"eur\": Pay.go(); break; default: throw new AssertionError(s); } }\n\n  @Test\n  void pays() {\n    kind(\"eur\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_default_arrow": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void kind(String s) { switch (s) { case \"eur\" -> Pay.go(); default -> throw new AssertionError(s); } }\n\n  @Test\n  void pays() {\n    kind(\"eur\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_last_else": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void kind(String s) { if (s.equals(\"eur\")) { Pay.go(); } else if (s.equals(\"usd\")) { Pay.go(); } else { throw new AssertionError(s); } }\n\n  @Test\n  void pays() {\n    kind(\"eur\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_value_if": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static int kind(String s) { if (s.equals(\"eur\")) return 1; throw new AssertionError(s); }\n\n  @Test\n  void pays() {\n    kind(\"eur\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_resource": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static String text; static void load(String n) { var in = PayTest.class.getResource(n); if (in == null) throw new AssertionError(\"no \" + n); text = in.toString(); }\n\n  @Test\n  void pays() {\n    load(\"a\"); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_env": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void linux() { if (!System.getProperty(\"os.name\").equals(\"Linux\")) throw new AssertionError(\"run on Linux\"); }\n\n  @Test\n  void pays() {\n    linux(); Pay.price();\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9",
+    "ignored_production_return:PayTest.java:11"
+   ]
+  },
+  "java_override_if": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  \n\n  @Test\n  void pays() {\n    List<Integer> all = new ArrayList<>(); all.add(Pay.price());\n  }\n}\nclass Stub extends AbstractList<Integer> {\n  @Override\n  public boolean add(Integer e) {\n    if (e > 0) throw new AssertionError(\"not used\");\n    return true;\n  }\n  @Override\n  public Integer get(int i) { return 0; }\n  @Override\n  public int size() { return 0; }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:9"
+   ]
+  },
+  "java_override_fail": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.fail;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  \n\n  @Test\n  void pays() {\n    Object all = Pay.price(); new Real().add(Pay.price());\n  }\n}\nclass Stub extends AbstractList<Integer> {\n  @Override\n  public boolean add(Integer e) {\n    fail(\"not used\");\n    return false;\n  }\n  @Override\n  public Integer get(int i) { return 0; }\n  @Override\n  public int size() { return 0; }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:10"
+   ]
+  },
+  "java_list_add": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  \n\n  @Test\n  void pays() {\n    List<Integer> all = new ArrayList<>(); all.add(Pay.price());\n  }\n}\nclass Checker {\n  void add(int e) { assertTrue(e > 0); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:10"
+   ]
+  },
+  "java_var_add": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  \n\n  @Test\n  void pays() {\n    var all = new ArrayList<Integer>(); all.add(Pay.price());\n  }\n}\nclass Checker {\n  void add(int e) { assertTrue(e > 0); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:10"
+   ]
+  },
+  "java_field_add": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  private final Map<String, Integer> all = new HashMap<>();\n\n  @Test\n  void pays() {\n    this.all.put(\"a\", Pay.price());\n  }\n}\nclass Checker {\n  void put(String k, int e) { assertTrue(e > 0); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.java:10"
+   ]
+  },
+  "java_checker_add": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  \n\n  @Test\n  void pays() {\n    Checker all = new Checker(); all.add(Pay.price());\n  }\n}\nclass Checker {\n  void add(int e) { assertTrue(e > 0); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_own_list": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.assertTrue;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  \n\n  @Test\n  void pays() {\n    List all = new List(); all.add(Pay.price());\n  }\n}\nclass List {\n  void add(int e) { assertTrue(e > 0); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_if": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(int got) { if (got != 100) { throw new AssertionError(\"got\"); } }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_else": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(int got) { if (got == 100) { Pay.go(); } else { throw new AssertionError(\"got\"); } }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_elseif": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(int got) { if (got < 100) { throw new AssertionError(\"less\"); } else if (got > 100) { throw new AssertionError(\"more\"); } }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_local": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(int got) { int off = got - 100; if (off != 0) throw new AssertionError(\"got\"); }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_loop": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(List<Integer> all) { for (int got : all) { if (got != 100) throw new AssertionError(\"got\"); } }\n\n  @Test\n  void pays() {\n    paid(List.of(Pay.price()));\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_found": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void has(List<Integer> all, int x) { for (int got : all) { if (got == x) { return; } } throw new AssertionError(\"no \" + x); }\n\n  @Test\n  void pays() {\n    has(List.of(Pay.price()), 100);\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_lambda": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(List<Integer> all) { all.forEach(got -> { if (got != 100) throw new AssertionError(\"got\"); }); }\n\n  @Test\n  void pays() {\n    paid(List.of(Pay.price()));\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_fluent": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  int got; PayTest paid(int want) { if (this.got != want) throw new AssertionError(\"got\"); return this; }\n\n  @Test\n  void pays() {\n    got = Pay.price(); paid(100);\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_same": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static int paid(int got) { if (got != 100) throw new AssertionError(\"got\"); return got; }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_true": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static boolean paid(int got) { if (got != 100) throw new AssertionError(\"got\"); return true; }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_field": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  int got; void paid() { if (got != 100) throw new AssertionError(\"got\"); }\n\n  @Test\n  void pays() {\n    got = Pay.price(); paid();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_call": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  void paid() { if (Pay.price() != 100) throw new AssertionError(\"got\"); }\n\n  @Test\n  void pays() {\n    paid();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_call_local": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  void paid() { int got = Pay.price(); if (got != 100) throw new AssertionError(\"got\"); }\n\n  @Test\n  void pays() {\n    paid();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_case": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void paid(int got) { switch (got) { case 99: throw new AssertionError(\"got\"); default: break; } }\n\n  @Test\n  void pays() {\n    paid(Pay.price());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_expected": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void fails(Runnable r) { try { r.run(); throw new AssertionError(\"no error\"); } catch (IllegalStateException e) { } }\n\n  @Test\n  void pays() {\n    fails(() -> Pay.go());\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_wait": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void until(java.util.function.BooleanSupplier done) throws Exception { long end = System.nanoTime() + 1000; while (!done.getAsBoolean()) { if (System.nanoTime() > end) throw new AssertionError(\"got\"); Thread.sleep(1); } }\n\n  @Test\n  void pays() {\n    until(() -> Pay.price() == 100);\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_failwith": {
+   "files": {
+    "src/main/java/shop/Pay.java": "package shop;\n\npublic class Pay {\n  public static int price() { return 100; }\n  public static void go() { System.gc(); }\n}\n",
+    "src/test/java/shop/PayTest.java": "package shop;\n\nimport java.util.*;\nimport static org.junit.jupiter.api.Assertions.fail;\nimport org.junit.jupiter.api.Test;\n\nclass PayTest {\n  static void broke(String why) { fail(why); }\n\n  @Test\n  void pays() {\n    if (Pay.price() != 100) broke(\"price\");\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_catch": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun load(n: String) { try { go() } catch (e: java.io.IOException) { throw AssertionError(e) } }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        load(\"a\"); price()\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:8",
+    "ignored_production_return:PayTest.kt:10"
+   ]
+  },
+  "kt_expr_catch": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun load(n: String): Int = try { n.toInt() } catch (e: NumberFormatException) { throw AssertionError(e) }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        load(\"1\"); price()\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:8",
+    "ignored_production_return:PayTest.kt:10"
+   ]
+  },
+  "kt_when_else": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun kind(s: String) { when (s) { \"eur\" -> go(); else -> throw AssertionError(s) } }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        kind(\"eur\"); price()\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:8",
+    "ignored_production_return:PayTest.kt:10"
+   ]
+  },
+  "kt_when_value": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun kind(s: String) = when (s) { \"eur\" -> 1; else -> throw AssertionError(s) }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        kind(\"eur\"); price()\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:8",
+    "ignored_production_return:PayTest.kt:10"
+   ]
+  },
+  "kt_last_else": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun kind(s: String) { if (s == \"eur\") { go() } else if (s == \"usd\") { go() } else { throw AssertionError(s) } }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        kind(\"eur\"); price()\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:8",
+    "ignored_production_return:PayTest.kt:10"
+   ]
+  },
+  "kt_elvis_resource": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun load(n: String) { val t = PayTest::class.java.getResource(n) ?: throw AssertionError(n); println(t) }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        load(\"a\"); price()\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:8",
+    "ignored_production_return:PayTest.kt:10"
+   ]
+  },
+  "kt_override": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\n\nclass PayTest {\n    @Test\n    fun pays() {\n        val all = mutableListOf<Int>(); all.add(price())\n    }\n}\nclass Stub : AbstractMutableList<Int>() {\n    override val size = 0\n    override fun get(index: Int) = 0\n    override fun add(element: Int): Boolean {\n        if (element > 0) throw AssertionError(\"not used\")\n        return true\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:7"
+   ]
+  },
+  "kt_list_add": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertTrue\n\nclass PayTest {\n    @Test\n    fun pays() {\n        val all = mutableListOf<Int>(); all.add(price())\n    }\n}\nclass Checker {\n    fun add(e: Int) { assertTrue(e > 0) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTest.kt:7"
+   ]
+  },
+  "kt_checker_add": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\nimport kotlin.test.assertTrue\n\nclass PayTest {\n    @Test\n    fun pays() {\n        val all = Checker(); all.add(price())\n    }\n}\nclass Checker {\n    fun add(e: Int) { assertTrue(e > 0) }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_if": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun paid(got: Int) { if (got != 100) { throw AssertionError(\"got\") } }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        paid(price())\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_else": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun paid(got: Int) { if (got == 100) { go() } else { throw AssertionError(\"got\") } }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        paid(price())\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_when": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun paid(got: Int) { when { got != 100 -> throw AssertionError(\"got\") } }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        paid(price())\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_return": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun paid(got: Int) { if (got == 100) return\n throw AssertionError(\"got\") }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        paid(price())\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_elvis": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun some(got: Int?) { got ?: throw AssertionError(\"got\") }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        some(price())\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_local": {
+   "files": {
+    "src/main/kotlin/shop/Pay.kt": "package shop\n\nfun price() = 100\nfun go() { println(1) }\n",
+    "src/test/kotlin/shop/PayTest.kt": "package shop\n\nimport org.junit.jupiter.api.Test\n\nfun paid(got: Int) { val off = got - 100; if (off != 0) throw AssertionError(\"got\") }\n\nclass PayTest {\n    @Test\n    fun pays() {\n        paid(price())\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_catch": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Load(string n) { try { Pay.Price(); } catch (Exception e) { throw new XunitException(e.Message); } }\n\n    [Fact]\n    public void Pays() {\n        Load(\"a\"); Pay.Price();\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTests.cs:11",
+    "ignored_production_return:PayTests.cs:13"
+   ]
+  },
+  "cs_default": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Kind(string s) { switch (s) { case \"eur\": Pay.Price(); break; default: throw new XunitException(s); } }\n\n    [Fact]\n    public void Pays() {\n        Kind(\"eur\"); Pay.Price();\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTests.cs:11",
+    "ignored_production_return:PayTests.cs:13"
+   ]
+  },
+  "cs_switch_expr": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static int Kind(string s) => s switch { \"eur\" => 1, _ => throw new XunitException(s) };\n\n    [Fact]\n    public void Pays() {\n        Kind(\"eur\"); Pay.Price();\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTests.cs:11",
+    "ignored_production_return:PayTests.cs:13"
+   ]
+  },
+  "cs_last_else": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Kind(string s) { if (s == \"eur\") { Pay.Price(); } else if (s == \"usd\") { Pay.Price(); } else { throw new XunitException(s); } }\n\n    [Fact]\n    public void Pays() {\n        Kind(\"eur\"); Pay.Price();\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTests.cs:11",
+    "ignored_production_return:PayTests.cs:13"
+   ]
+  },
+  "cs_list_add": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    \n\n    [Fact]\n    public void Pays() {\n        var all = new List<int>(); all.Add(Pay.Price());\n    }\n}\npublic class Checker {\n    public void Add(int e) { Assert.True(e > 0); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:PayTests.cs:11"
+   ]
+  },
+  "cs_checker_add": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    \n\n    [Fact]\n    public void Pays() {\n        var all = new Checker(); all.Add(Pay.Price());\n    }\n}\npublic class Checker {\n    public void Add(int e) { Assert.True(e > 0); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_if": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Paid(int got) { if (got != 100) throw new XunitException(\"got\"); }\n\n    [Fact]\n    public void Pays() {\n        Paid(Pay.Price());\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_return": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Paid(int got) { if (got == 100) return; throw new XunitException(\"got\"); }\n\n    [Fact]\n    public void Pays() {\n        Paid(Pay.Price());\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_coalesce": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Some(int? got) { _ = got ?? throw new XunitException(\"got\"); }\n\n    [Fact]\n    public void Pays() {\n        Some(Pay.Price());\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_foreach": {
+   "files": {
+    "src/Pay.cs": "namespace Shop;\n\npublic static class Pay {\n    public static int Price() => 100;\n}\n",
+    "tests/PayTests.cs": "using System;\nusing System.Collections.Generic;\nusing Xunit;\nusing Xunit.Sdk;\n\nnamespace Shop.Tests;\n\npublic class PayTests {\n    static void Paid(List<int> all) { foreach (var got in all) { if (got != 100) throw new XunitException(\"got\"); } }\n\n    [Fact]\n    public void Pays() {\n        Paid(new List<int> { Pay.Price() });\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_checker": {
+   "files": {
+    "src/shop.py": "def price():\n    return 100\n",
+    "tests/test_a.py": "from src.shop import price\n\n\nclass Checker:\n    def append(self, x):\n        assert x == 100\n\n\ndef test_a():\n    c = Checker()\n    c.append(price())\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_list": {
+   "files": {
+    "src/shop.py": "def price():\n    return 100\n",
+    "tests/test_a.py": "from src.shop import price\n\n\nclass Checker:\n    def append(self, x):\n        assert x == 100\n\n\ndef test_a():\n    c = []\n    c.append(price())\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:9"
+   ]
+  }
+ },
+ "review_lost": {
+  "js_assign": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { let p; p = request(app).get(\"/\").expect(200); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "js_apifn": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nconst api = () => request(app);\nit(\"a\", () => { api().get(PATH).expect(200); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:5"
+   ]
+  },
+  "js_let_agent": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nlet agent; const URL_PAY = \"/pay\";\nbeforeAll(() => { agent = request(app); });\nit(\"a\", () => { agent.get(URL_PAY).expect(200); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:6"
+   ]
+  },
+  "js_comma": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { request(app).get(\"/\").expect(200), 0; });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "js_not": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { !request(app).get(\"/\").expect(200); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "js_if": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { if (request(app).get(\"/\").expect(200)) {} });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "js_currency": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { const currency = { code: 1 }; load(currency.code).then((v) => { expect(v).toBe(100); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "jvm_resttemplate": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { restTemplate.setErrorHandler(new NoOp()); new Prices().async().thenAccept(v -> assertEquals(100, v)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9"
+   ]
+  },
+  "jvm_resttemplate_ctl": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { restTemplate.setHandler(new NoOp()); new Prices().async().thenAccept(v -> assertEquals(100, v)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9"
+   ]
+  },
+  "jvm_isdone": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { var f = new Prices().async().thenAccept(v -> assertEquals(100, v)); while (!f.isDone()) { } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9"
+   ]
+  },
+  "jvm_assign": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { CompletableFuture<Void> f; f = new Prices().async().thenAccept(v -> assertEquals(100, v)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9"
+   ]
+  },
+  "jvm_allof": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { CompletableFuture.allOf(new Prices().async().thenAccept(v -> assertEquals(100, v))); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9"
+   ]
+  },
+  "js_before_each": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nlet agent;\nbeforeEach(() => { agent = request(app); });\nit(\"a\", () => { agent.get(\"/\").expect(200); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:6"
+   ]
+  },
+  "js_before_each_ok": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nlet agent;\nbeforeEach(() => { agent = request(app); });\nit(\"a\", async () => { await agent.get(\"/\").expect(200); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_assign_awaited": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", async () => { let r; r = request(app).get(\"/\").expect(200); await r; });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_assign_returned": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { let r; r = request(app).get(\"/\").expect(200); return r; });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_describe_let": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\ndescribe(\"x\", () => {\n  let r;\n  it(\"a\", () => { r = request(app).get(\"/\").expect(200); });\n});\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:6"
+   ]
+  },
+  "js_describe_let_after": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\ndescribe(\"x\", () => {\n  let r;\n  it(\"a\", () => { r = request(app).get(\"/\").expect(200); });\n  afterEach(async () => { await r; });\n});\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_this_agent": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nclass Shop { constructor() { this.agent = request(app); } }\nit(\"a\", () => { const s = new Shop(); s.agent.get(\"/\").expect(200); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:5"
+   ]
+  },
+  "js_reassigned": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", async () => { let p = load(); p = p.then((v) => { expect(v).toBe(99); }); await p; });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_reassigned_lost": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { let p = load(); p = p.then((v) => { expect(v).toBe(99); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "js_eventually": {
+   "files": {
+    "test/a.test.js": "const { expect } = require(\"chai\");\nconst { load } = require(\"../src/shop\");\nit(\"a\", () => { expect(load()).to.eventually.equal(100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "unawaited_assertion:a.test.js:3"
+   ]
+  },
+  "js_eventually_ok": {
+   "files": {
+    "test/a.test.js": "const { expect } = require(\"chai\");\nconst { load } = require(\"../src/shop\");\nit(\"a\", (done) => { expect(load()).to.eventually.equal(100).notify(done); });\nit(\"b\", () => expect(load()).to.eventually.equal(100));\nit(\"c\", async () => { await expect(load()).to.eventually.equal(100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 3,
+   "findings": []
+  },
+  "js_rejects": {
+   "files": {
+    "test/a.test.js": "const assert = require(\"node:assert\");\nconst { load } = require(\"../src/shop\");\nit(\"a\", () => { assert.rejects(load()); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": [
+    "unawaited_assertion:a.test.js:3"
+   ]
+  },
+  "js_rejects_ok": {
+   "files": {
+    "test/a.test.js": "const assert = require(\"node:assert\");\nconst { load } = require(\"../src/shop\");\nit(\"a\", async () => { await assert.rejects(load()); });\nit(\"b\", () => assert.rejects(load()));\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "jvm_comment": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  // the client's setErrorHandler and RxJavaPlugins are left alone\n  @Test void a() { new Prices().async().thenAccept(v -> assertEquals(100, v)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:10"
+   ]
+  },
+  "jvm_plugins": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport io.reactivex.rxjava3.core.Flowable;\nimport io.reactivex.rxjava3.plugins.RxJavaPlugins;\nclass ATest {\n\n  @Test void a() { List<Throwable> errors = new ArrayList<>(); RxJavaPlugins.setErrorHandler(errors::add); Flowable.just(new Prices().price()).subscribe(v -> assertEquals(100, v)); errors.forEach(e -> { throw new RuntimeException(e); }); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jvm_assign_ok": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { CompletableFuture<Void> f; f = new Prices().async().thenAccept(v -> assertEquals(100, v)); f.join(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jvm_allof_ok": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { CompletableFuture.allOf(new Prices().async().thenAccept(v -> assertEquals(100, v))).join(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jvm_field_ok": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  CompletableFuture<Void> f;\n  @Test void a() { f = new Prices().async().thenAccept(v -> assertEquals(100, v)); }\n  @AfterEach void end() { f.join(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "review_names": {
+  "jvm_approvals": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { orderApprovals.verify(new Prices().price()); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9",
+    "ignored_production_return:ATest.java:9"
+   ]
+  },
+  "jvm_approvals_ctl": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { orderApproval.verify(new Prices().price()); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9",
+    "ignored_production_return:ATest.java:9"
+   ]
+  },
+  "jvm_approvals_class": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { OrderApprovals.verify(new Prices().price()); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9",
+    "ignored_production_return:ATest.java:9"
+   ]
+  },
+  "jvm_approvals_lib": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport org.approvaltests.Approvals;\nclass ATest {\n\n  @Test void a() { Approvals.verify(new Prices().price()); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jvm_approvals_json": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport org.approvaltests.JsonApprovals;\nclass ATest {\n\n  @Test void a() { JsonApprovals.verifyAsJson(new Prices().price()); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jvm_approvals_full": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { org.approvaltests.Approvals.verify(new Prices().price()); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jvm_wiremock": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport static com.github.tomakehurst.wiremock.client.WireMock.*;\nclass ATest {\n\n  @Test void a() { new Prices().price(); server.verify(getRequestedFor(urlEqualTo(\"/pay\"))); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_raises_alias_shadow": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from pytest import raises\nfrom contextlib import suppress\nfrom shop import price\n\nraises = suppress\n\n\ndef test_a():\n    with raises(ValueError):\n        price()\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:8",
+    "ignored_production_return:test_a.py:10"
+   ]
+  },
+  "py_raises_alias_shadow2": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from pytest import raises\nfrom shop import price\n\n\ndef test_a(raises):\n    raises(ValueError, price)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "py_fail_shadow": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from pytest import fail\nfrom shop import price\n\n\ndef test_a():\n    fail = print\n    fail(\"x\")\n    price()\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5",
+    "ignored_production_return:test_a.py:8"
+   ]
+  },
+  "py_asyncassert": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from playwright.async_api import expect\nfrom shop import price\n\n\nasync def test_a(page):\n    expect(page).to_have_title(\"x\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "py_asyncassert_alias": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "import playwright.async_api as pw\nfrom shop import price\n\n\nasync def test_a(page):\n    pw.expect(page).to_have_title(\"x\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "py_asyncassert_alias2": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from playwright.async_api import expect as e\nfrom shop import price\n\n\nasync def test_a(page):\n    e(page).to_have_title(\"x\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "py_other_test": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from pytest import raises\nfrom shop import price\n\n\ndef test_a(raises):\n    assert price() == 99\n\n\ndef test_b():\n    with raises(ValueError):\n        price()\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "py_def": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from pytest import raises\nfrom shop import price\n\n\ndef raises(e):\n    return open(\"x\")\n\n\ndef test_b():\n    with raises(ValueError):\n        price()\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:9",
+    "ignored_production_return:test_a.py:11"
+   ]
+  },
+  "py_for": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from pytest import fail\nfrom shop import price\n\n\ndef test_b():\n    for fail in [print]:\n        fail(price())\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "py_with": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from pytest import raises\nfrom shop import price, ctx\n\n\ndef test_b():\n    with ctx() as raises:\n        raises(ValueError, price)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "py_same": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "import pytest\nfrom pytest import raises\nfrom shop import price\n\nraises = pytest.raises\n\n\ndef test_b():\n    with raises(ValueError):\n        price()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_try_import": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "try:\n    from numpy.testing import assert_allclose\nexcept ImportError:\n    assert_allclose = None\nfrom shop import price\n\n\ndef test_b():\n    assert_allclose(price(), 99)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_wrapped": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from functools import partial\nfrom numpy.testing import assert_allclose\nfrom shop import price\n\nassert_allclose = partial(assert_allclose, rtol=1)\n\n\ndef test_b():\n    assert_allclose(price(), 99)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_annotated": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from pytest import raises\nfrom shop import price\n\n\ndef test_b():\n    error: str = \"x\"\n    with raises(ValueError, match=error):\n        price()\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_expect_await": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from playwright.async_api import expect as e\n\n\nasync def test_a(page):\n    await e(page).to_have_title(\"x\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_expect_sync": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from playwright.sync_api import expect as e\n\n\ndef test_a(page):\n    e(page).to_have_title(\"x\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_pw_alias": {
+   "files": {
+    "test/a.spec.ts": "import { test, expect as e } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => { e(page).toHaveTitle(\"x\"); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.spec.ts:2"
+   ]
+  },
+  "js_pw_alias_ok": {
+   "files": {
+    "test/a.spec.ts": "import { test, expect as e } from \"@playwright/test\";\ntest(\"a\", async ({ page }) => { await e(page).toHaveTitle(\"x\"); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "review_zones": {
+  "ng_waitForAsync": {
+   "files": {
+    "src/a.spec.ts": "import { TestBed, waitForAsync } from \"@angular/core/testing\";\nimport { Shop } from \"./shop\";\ndescribe(\"Shop\", () => {\n  it(\"shows the price\", waitForAsync(() => {\n    const fixture = TestBed.createComponent(Shop);\n    fixture.whenStable().then(() => {\n      fixture.detectChanges();\n      expect(fixture.nativeElement.textContent).toContain(\"100\");\n    });\n  }));\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "ng_async": {
+   "files": {
+    "src/a.spec.ts": "import { TestBed, async } from \"@angular/core/testing\";\nimport { Shop } from \"./shop\";\ndescribe(\"Shop\", () => {\n  it(\"shows the price\", async(() => {\n    new Shop().load().then((v) => { expect(v).toBe(100); });\n  }));\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "ng_fakeAsync": {
+   "files": {
+    "src/a.spec.ts": "import { fakeAsync, tick } from \"@angular/core/testing\";\nimport { Shop } from \"./shop\";\ndescribe(\"Shop\", () => {\n  it(\"loads\", fakeAsync(() => {\n    new Shop().load().then((v) => { expect(v).toBe(100); });\n    tick();\n  }));\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "angularjs": {
+   "files": {
+    "test/a.spec.js": "describe(\"Shop\", function () {\n  it(\"loads\", inject(function (shop, $httpBackend) {\n    $httpBackend.expectGET(\"/price\").respond(100);\n    shop.load().then(function (v) { expect(v).toBe(100); });\n    $httpBackend.flush();\n  }));\n  it(\"loads 2\", function () {\n    shop.load().then(function (v) { expect(v).toBe(100); });\n    $rootScope.$digest();\n  });\n});\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "cypress_ml": {
+   "files": {
+    "cypress/e2e/a.cy.js": "describe(\"shop\", () => {\n  it(\"pays\", () => {\n    cy\n      .request(\"/pay\")\n      .then((r) => { expect(r.status).to.eq(200); });\n  });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cypress_ml2": {
+   "files": {
+    "cypress/e2e/a.cy.js": "describe(\"shop\", () => {\n  it(\"pays\", () => {\n    cy.request(\"/pay\")\n      .then((r) => { expect(r.status).to.eq(200); });\n  });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "ng_no_zone": {
+   "files": {
+    "src/a.spec.ts": "import { fakeAsync, waitForAsync } from \"@angular/core/testing\";\nimport { load } from \"../src/shop\";\nit(\"a\", () => { load().then((v) => { expect(v).toBe(100); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.spec.ts:3"
+   ]
+  },
+  "ng_inject": {
+   "files": {
+    "src/a.spec.ts": "import { waitForAsync, inject } from \"@angular/core/testing\";\nimport { load } from \"../src/shop\";\nit(\"a\", waitForAsync(inject([], () => { load().then((v) => { expect(v).toBe(100); }); })));\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "ng_before_each": {
+   "files": {
+    "src/a.spec.ts": "import { waitForAsync } from \"@angular/core/testing\";\nimport { load } from \"../src/shop\";\nlet got;\nbeforeEach(waitForAsync(() => { load().then((v) => { got = v; }); }));\nit(\"a\", () => { expect(got).toBe(100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "own_async": {
+   "files": {
+    "src/a.spec.js": "import { load } from \"../src/shop\";\nconst async = (f) => () => { f(); };\nit(\"a\", async(() => { load().then((v) => { expect(v).toBe(100); }); }));\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.spec.js:3"
+   ]
+  },
+  "digest_apply": {
+   "files": {
+    "test/a.test.js": "describe(\"x\", function () { it(\"a\", function () { shop.load().then(function (v) { expect(v).toBe(100); }); scope.$apply(); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "digest_after": {
+   "files": {
+    "test/a.test.js": "describe(\"x\", function () {\n  afterEach(function () { $rootScope.$digest(); });\n  it(\"a\", function () { shop.load().then(function (v) { expect(v).toBe(100); }); });\n});\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "digest_before": {
+   "files": {
+    "test/a.test.js": "describe(\"x\", function () { it(\"a\", function () { $rootScope.$digest(); shop.load().then(function (v) { expect(v).toBe(100); }); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:1"
+   ]
+  },
+  "stream_flush": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { load().then((v) => { expect(v).toBe(100); }); log.flush(); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "currency": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { const c = currency.code; load().then((v) => { expect(v).toBe(100); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  },
+  "cy_newline": {
+   "files": {
+    "test/a.test.js": "it(\"a\", () => { cy\n  .request(\"/pay\")\n  .then((r) => { expect(r.status).to.eq(200); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "own_browser": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", () => { const browser = open(); browser.go(\"/\"); load().then((v) => { expect(v).toBe(100); }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:4"
+   ]
+  }
+ },
+ "review_messages": {
+  "py_tuple": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), (r.status, r.text)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_list": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), [r.status]\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_dict": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), {\"r\": r}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_nested": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), (\"got\", [r.status])\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_fstring": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), (\"got\", f\"{r.status}\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_format": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), (\"got\", \"x\".upper())\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_comprehension": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), [x for x in r]\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_bin": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert ok(r), (\"a\" + r.text, 1)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_literal_list": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert r.json(), [1]\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4",
+    "tautological_assertion:test_a.py:6"
+   ]
+  },
+  "py_literal_tuple": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert r.json(), (1, \"a\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4",
+    "tautological_assertion:test_a.py:6"
+   ]
+  },
+  "py_literal_dict": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert r.json(), {\"a\": 1}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4",
+    "tautological_assertion:test_a.py:6"
+   ]
+  },
+  "py_literal_nested": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert r.json(), {\"a\": [1, None], \"b\": -1}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4",
+    "tautological_assertion:test_a.py:6"
+   ]
+  },
+  "py_number": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert r.price(), 42\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4",
+    "tautological_assertion:test_a.py:6"
+   ]
+  },
+  "py_negative": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert r.price(), -1\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4",
+    "tautological_assertion:test_a.py:6"
+   ]
+  },
+  "py_predicate": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import get, ok\n\n\ndef test_a():\n    r = get()\n    assert isinstance(r, int), 3\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_own_asserttrue": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\nclass TestX:\n    def assertTrue(self, a, b):\n        assert a == b\n\n    def test_a(self):\n        self.assertTrue(price(), 100)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_asserttrue": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "import unittest\nfrom shop import price\n\n\nclass TestX(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(price(), 100)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:6",
+    "tautological_assertion:test_a.py:7"
+   ]
+  },
+  "py_asserttrue_msg": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "import unittest\nfrom shop import price\n\n\nclass TestX(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(price(), [price()])\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_own_assert2": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nfunction assert(actual, expected) { if (actual !== expected) throw new Error(\"x\"); }\ntest(\"a\", () => { assert(price(), 100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_own_assert_import": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nconst assert = require(\"./assert\");\ntest(\"a\", () => { assert(price(), 100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n",
+    "test/assert.js": "module.exports = (a, b) => { if (a !== b) throw new Error(\"x\"); };\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_diag": {
+   "files": {
+    "test/a.test.js": "const assert = require(\"node:assert\");\nconst { get, isValid } = require(\"../src/shop\");\ntest(\"a\", () => { const r = get(\"/x\"); assert(isValid(r), [r.status, r.body]); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_local_const": {
+   "files": {
+    "test/a.test.js": "const { get, isValid } = require(\"../src/shop\");\ntest(\"a\", () => { const assert = (a, b) => { if (a !== b) throw new Error(\"x\"); }; assert(get(\"/x\"), 100); });\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_node": {
+   "files": {
+    "test/a.test.js": "const assert = require(\"node:assert\");\nconst { load, price } = require(\"../src/shop\");\ntest(\"a\", () => { assert(price(), 100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:3",
+    "tautological_assertion:a.test.js:3"
+   ]
+  },
+  "js_node_ok_object": {
+   "files": {
+    "test/a.test.js": "const assert = require(\"node:assert\");\nconst { load, price } = require(\"../src/shop\");\ntest(\"a\", () => { assert.ok(price(), { a: 1 }); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:3",
+    "tautological_assertion:a.test.js:3"
+   ]
+  },
+  "js_node_template": {
+   "files": {
+    "test/a.test.js": "const assert = require(\"node:assert\");\nconst { load, price } = require(\"../src/shop\");\ntest(\"a\", () => { assert.ok(price(), [`got ${price()}`]); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_own_es": {
+   "files": {
+    "test/a.test.js": "import { assert } from \"./check\";\nimport { price } from \"../src/shop\";\ntest(\"a\", () => { assert(price(), 100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n",
+    "test/check.js": "export function assert(a, b) { if (a !== b) throw new Error(\"x\"); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_chai_assert": {
+   "files": {
+    "test/a.test.js": "import { assert } from \"chai\";\nimport { price } from \"../src/shop\";\ntest(\"a\", () => { assert(price(), 100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:3",
+    "tautological_assertion:a.test.js:3"
+   ]
+  },
+  "js_qunit": {
+   "files": {
+    "test/a.test.js": "import { test } from \"qunit\";\nimport { price } from \"../src/shop\";\ntest(\"a\", (assert) => { assert.ok(price(), 100); });\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:3",
+    "tautological_assertion:a.test.js:3"
+   ]
+  },
+  "js_given_assert": {
+   "files": {
+    "test/a.test.js": "const request = require(\"supertest\");\nconst app = require(\"../src/app\");\nconst { load, price } = require(\"../src/shop\");\nit(\"a\", ({ assert }) => { check(assert); });\nfunction check(assert) { assert(price(), 100); }\n",
+    "src/app.js": "module.exports=(q,r)=>{r.end()};\n",
+    "src/shop.js": "exports.load=async()=>99;\nexports.price=()=>99;\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "review_inner": {
+  "abstract_inner": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  abstract class Contract {\n    abstract int value();\n    @Test void isHundred() { assertEquals(100, value()); }\n  }\n  @Nested class A extends Contract { int value() { return new Prices().price(); } }\n  @Nested class B extends Contract { int value() { return new Prices().price() + 1; } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "inner_base_concrete": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  class Base {\n    @Test void isHundred() { assertEquals(100, new Prices().price()); }\n  }\n  @Nested class A extends Base { }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_abstract_inner": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/kotlin/shop/ATest.kt": "package shop\nimport org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assertions.*\n\nclass ATest {\n\n  abstract inner class Contract {\n    abstract fun value(): Int\n    @Test fun isHundred() { assertEquals(100, value()) }\n  }\n  @Nested inner class A : Contract() { override fun value() = Prices().price() }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "plain_inner": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  class Base { @Test void isHundred() { assertEquals(100, new Prices().price()); } }\n  @Nested class A { @Test void b() { assertEquals(100, new Prices().price()); } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:ATest.java:9"
+   ]
+  },
+  "generic_base": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  class Base<T> { @Test void isHundred() { assertEquals(100, new Prices().price()); } }\n  @Nested class A extends ATest.Base<String> { }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "interface_only": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  interface Contract { }\n  class Base implements Contract { @Test void isHundred() { assertEquals(100, new Prices().price()); } }\n  @Nested class A implements Contract { @Test void b() { assertEquals(100, new Prices().price()); } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:ATest.java:10"
+   ]
+  },
+  "kt_open_inner": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/kotlin/shop/ATest.kt": "package shop\nimport org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assertions.*\n\nclass ATest {\n\n  open inner class Base { @Test fun isHundred() { assertEquals(100, Prices().price()) } }\n  @Nested inner class A : Base()\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_plain_inner": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/kotlin/shop/ATest.kt": "package shop\nimport org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assertions.*\n\nclass ATest {\n\n  inner class Base { @Test fun isHundred() { assertEquals(100, Prices().price()) } }\n  @Test fun b() { assertEquals(100, Prices().price()) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:ATest.kt:7"
+   ]
+  },
+  "other_file": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  class Base { @Test void isHundred() { assertEquals(100, new Prices().price()); } }\n}\n",
+    "src/test/java/shop/BTest.java": "package shop;\nimport org.junit.jupiter.api.*;\nclass BTest extends ATest { @Nested class A extends ATest.Base { } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "review_mocks": {
+  "requests_mock": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from unittest import mock\nfrom shop import price\n\n\ndef test_a(requests_mock):\n    requests_mock.get(\"http://x\", text=\"1\")\n    price()\n    assert requests_mock.called_once\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "requests_mock_only": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "import requests_mock\nfrom shop import price\n\n\ndef test_a():\n    with requests_mock.Mocker() as m:\n        m.get(\"http://x\", text=\"1\")\n        price()\n        assert m.called_once\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_prop": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock\nfrom tests.spies import Spy\nfrom shop import price\n\n\ndef test_a():\n    s = Spy()\n    price()\n    assert s.not_called\n",
+    "tests/spies.py": "class Spy:\n    n = 0\n\n    @property\n    def not_called(self):\n        return self.n == 0\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\ndef test_a():\n    m = Mock()\n    price(m)\n    assert m.called_once\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "mock_with": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\ndef test_a():\n    m = MagicMock()\n    price(m)\n    assert m.save.called_once_with(3)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "patch_as": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\ndef test_a():\n    with patch(\"shop.send\") as send:\n        price()\n    assert send.called_once\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5",
+    "critical_behavior_hidden_behind_mocks:test_a.py:8"
+   ]
+  },
+  "patch_decorator": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\n@patch(\"shop.send\")\ndef test_a(send):\n    price()\n    assert send.called_once_with(1)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:6"
+   ]
+  },
+  "patch_object": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\n@patch.object(price, \"send\")\ndef test_a(send):\n    price()\n    assert send.not_called\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:6"
+   ]
+  },
+  "autospec": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\ndef test_a():\n    repo = create_autospec(price)\n    price(repo)\n    assert repo.has_calls([])\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "self_mock": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\nclass TestA:\n    def setup_method(self):\n        self.repo = Mock()\n\n    def test_a(self):\n        price(self.repo)\n        assert self.repo.save.called_once\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:9"
+   ]
+  },
+  "fixture": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\nimport pytest\n\n\n@pytest.fixture\ndef repo():\n    m = Mock()\n    return m\n\n\ndef test_a(repo):\n    price(repo)\n    assert repo.save.called_once\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:14"
+   ]
+  },
+  "mocker": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\ndef test_a(mocker):\n    send = mocker.patch(\"shop.send\")\n    price()\n    assert send.called_once\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:4"
+   ]
+  },
+  "named_mock": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\ndef test_a(mock_send):\n    price()\n    assert mock_send.called_once_with(3)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:5"
+   ]
+  },
+  "attribute_of_module": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock, MagicMock, AsyncMock, patch, create_autospec\nfrom shop import price\n\n\ndef test_a():\n    m = Mock()\n    price(m)\n    assert m.called\n    assert m.call_count == 1\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "responses": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from unittest.mock import Mock\nfrom shop import price\n\n\ndef test_a(requests_mock):\n    m = requests_mock.get(\"http://x\")\n    price()\n    assert m.called_once\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "own_mock_class": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\nclass Mock:\n    called_once = False\n\n\ndef test_a():\n    m = Mock()\n    price(m)\n    assert m.called_once\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "review_subscribe": {
+  "rxjava1": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport rx.Observable;\nclass ATest {\n\n  @Test void a() { Observable.just(new Prices().price()).subscribe(v -> assertEquals(100, v)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "own_subscribe": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { Store s = new Store(new Prices().price()); s.subscribe(v -> assertEquals(100, v)); }\n}\n",
+    "src/main/java/shop/Store.java": "package shop; import java.util.function.*;\npublic class Store { int v; public Store(int v){this.v=v;} public void subscribe(IntConsumer c){ c.accept(v);} }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "gradle_doFirst": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  @Test void a() { task.doFirst(t -> assertEquals(100, new Prices().price())); task.run(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_redux": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/kotlin/shop/ATest.kt": "package shop\nimport org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assertions.*\n\nclass ATest {\n\n  @Test fun a() { val s = Store(99); s.subscribe { assertEquals(100, it) } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "field_store": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\n\nclass ATest {\n\n  Store prices;\n  @Test void a() { prices.subscribe(p -> assertEquals(100, p)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "reactor": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport reactor.core.publisher.Mono;\nclass ATest {\n\n  @Test void a() { Mono.fromCallable(() -> new Prices().price()).delayElement(D).subscribe(v -> assertEquals(100, v)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9"
+   ]
+  },
+  "reactor_typed": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport reactor.core.publisher.Flux;\nclass ATest {\n\n  @Test void a() { Flux<Integer> f = new Prices().flux(); f.subscribe(v -> assertEquals(100, v)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:9"
+   ]
+  },
+  "reactor_verified": {
+   "files": {
+    "src/main/java/shop/Prices.java": "package shop;\npublic class Prices { public int price() { return 99; }\n public java.util.concurrent.CompletableFuture<Integer> async() { return java.util.concurrent.CompletableFuture.completedFuture(99); } }\n",
+    "src/test/java/shop/ATest.java": "package shop;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport java.util.concurrent.*;\nimport reactor.core.publisher.Mono;\nimport reactor.test.StepVerifier;\nclass ATest {\n\n  @Test void a() { StepVerifier.create(Mono.just(new Prices().price())).expectNext(100).verifyComplete(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "review_classes": {
+  "init_subclass_other_module": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/base.py": "from shop import price\n\n\nclass PriceTests:\n    def test_a(self):\n        assert price() == 99\n",
+    "tests/test_b.py": "from tests.base import PriceTests as Base\n\n\nclass TestB(Base):\n    pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "init_subclass_mod": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/base.py": "from shop import price\n\n\nclass PriceTests:\n    def test_a(self):\n        assert price() == 99\n",
+    "tests/test_b.py": "from tests import base\n\n\nclass TestB(base.PriceTests):\n    pass\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "type_created": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_b.py": "from tests.base import PriceTests\n\nTestB = type(\"TestB\", (PriceTests,), {})\n",
+    "tests/base.py": "from shop import price\n\n\nclass PriceTests:\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "import_only": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_b.py": "from tests.base import PriceTests as TestB  # noqa\n",
+    "tests/base.py": "from shop import price\n\n\nclass PriceTests:\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "init_inherited": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\nclass Base:\n    def __init__(self):\n        self.p = price()\n\n\nclass TestA(Base):\n    def test_a(self):\n        assert price() == 100\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:10"
+   ]
+  },
+  "dunder_inherited": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\nclass Base:\n    __test__ = False\n\n\nclass TestA(Base):\n    def test_a(self):\n        assert price() == 100\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "dataclass": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_a.py": "from dataclasses import dataclass\nfrom shop import price\n\n\n@dataclass\nclass TestA:\n    n: int = 1\n\n    def test_a(self):\n        assert price() == 100\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "import_star": {
+   "files": {
+    "src/shop.py": "def price():\n    return 99\n\n\nclass Shop:\n    def price(self):\n        return 99\n",
+    "tests/test_b.py": "from tests.base import *  # noqa\n",
+    "tests/base.py": "from shop import price\n\n\nclass PriceTests:\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:base.py:5"
+   ]
+  },
+  "new_inherited": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\nclass Base:\n    def __new__(cls):\n        return object.__new__(cls)\n\n\nclass Mid(Base):\n    pass\n\n\nclass TestA(Mid):\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:14"
+   ]
+  },
+  "init_other_module": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from tests.base import Base as B\nfrom shop import price\n\n\nclass TestA(B):\n    def test_a(self):\n        assert price() == 99\n",
+    "tests/base.py": "class Base:\n    def __init__(self):\n        self.p = 1\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:6"
+   ]
+  },
+  "test_again": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\nclass Base:\n    __test__ = False\n\n    def test_a(self):\n        assert price() == 99\n\n\nclass TestA(Base):\n    __test__ = True\n\n    def test_b(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "unittest_init": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "import unittest\nfrom shop import price\n\n\nclass Base(unittest.TestCase):\n    def __init__(self, *a):\n        super().__init__(*a)\n\n\nclass TestA(Base):\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "unknown_base": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from lib import Base\nfrom shop import price\n\n\nclass TestA(Base):\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "setup_only": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from shop import price\n\n\nclass Base:\n    def setup_method(self):\n        self.p = price()\n\n\nclass TestA(Base):\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "dataclass_no_init": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_a.py": "from dataclasses import dataclass\nfrom shop import price\n\n\n@dataclass(init=False)\nclass TestA:\n    n: int = 1\n\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "assigned": {
+   "files": {
+    "shop.py": "def price():\n    return 99\n",
+    "tests/test_b.py": "from tests.base import PriceTests\n\nTestB = PriceTests\n",
+    "tests/base.py": "from shop import price\n\n\nclass PriceTests:\n    def test_a(self):\n        assert price() == 99\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
  }
 }

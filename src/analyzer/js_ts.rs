@@ -603,7 +603,7 @@ fn js_assertions_at<'t>(
             || is_type_check;
 
         if let Some((subject, value)) =
-            super::hollow::misplaced(node, fn_text, source, Family::JavaScript)
+            super::hollow::misplaced(node, fn_text, source, Family::JavaScript, &ctx.helpers)
         {
             out.findings.push(make_finding(
                 FindingKind::TautologicalAssertion,
@@ -627,7 +627,12 @@ fn js_assertions_at<'t>(
 
         if is_expect_chain {
             let full: &str = &full_owned;
-            if settles_later(fn_text) && !is_awaited_or_returned(node, callback, &ctx.links) {
+            let dropped = is_dropped(node, &ctx.links)
+                && fn_text.contains("eventually")
+                && !fn_text.ends_with(".notify");
+            if dropped
+                || (settles_later(fn_text) && !is_awaited_or_returned(node, callback, &ctx.links))
+            {
                 // Jest/Vitest check `.resolves`/`.rejects` only when the
                 // test waits for them; otherwise the test ends first.
                 out.findings.push(make_finding(
@@ -663,6 +668,24 @@ fn js_assertions_at<'t>(
             return (count, false);
         } else if is_assert_call {
             let full: &str = &full_owned;
+            // Node's `assert.rejects(p)` gives a promise as well.
+            if matches!(fn_text, "assert.rejects" | "assert.doesNotReject")
+                && is_dropped(node, &ctx.links)
+            {
+                out.findings.push(make_finding(
+                    FindingKind::UnawaitedAssertion,
+                    Severity::Medium,
+                    file,
+                    node,
+                    test_name,
+                    format!(
+                        "Assertion `{}` in `{test_name}` is neither awaited nor returned, so the test ends before it is checked",
+                        super::clip_chars(full, 120)
+                    ),
+                    source,
+                ));
+                return (count, false);
+            }
             if asserts_literal_true(node, fn_text)
                 || (!is_helper_call && assertion::is_tautological(Family::JavaScript, full))
             {
@@ -809,6 +832,13 @@ fn settles_later(callee: &str) -> bool {
     compact.contains(").resolves.") || compact.contains(").rejects.")
 }
 
+/// Whether what `node` gives is all a statement does.
+fn is_dropped<'t>(node: Node<'t>, links: &crate::walk::Links<'t>) -> bool {
+    links
+        .parent(node)
+        .is_some_and(|p| p.kind() == "expression_statement")
+}
+
 /// True when the test waits for `node`: it sits under an `await`, is
 /// returned, or is the expression body of the test's own arrow function,
 /// before the enclosing statement or function ends. An inner arrow's
@@ -940,16 +970,22 @@ fn is_empty_statement_block(block: Node<'_>) -> bool {
 
 fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
     let mut count = 0;
+    // Up to where the text of a callee is known to name none of these: a
+    // long chain is not searched again at each link.
+    let mut none_until = 0;
     preorder(root, |node, _| {
         if node.kind() == "call_expression"
             && let Some(func) = node.child_by_field_name("function")
         {
             let txt = node_text(func, source);
-            if txt.contains("jest.mock")
-                || txt.contains("vi.mock")
-                || txt.contains("jest.fn")
-                || txt.contains("vi.fn")
-                || txt.contains("sinon.stub")
+            let named = func.end_byte() > none_until
+                && ["jest.mock", "vi.mock", "jest.fn", "vi.fn", "sinon.stub"]
+                    .iter()
+                    .any(|m| txt.contains(m));
+            if !named {
+                none_until = none_until.max(func.end_byte());
+            }
+            if named
                 || txt.ends_with(".mockReturnValue")
                 || txt.ends_with(".mockResolvedValue")
                 || txt.ends_with(".mockImplementation")
