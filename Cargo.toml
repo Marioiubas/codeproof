@@ -76,5 +76,13 @@ codegen-units = 1
 strip = "symbols"
 panic = "unwind"
 
+# `cargo test`: optimised a little, because the suite parses a lot and took as
+# long as its time limit on Windows. Overflow checks and debug assertions stay.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
 [dev-dependencies]
 jsonschema = { version = "0.66", default-features = false }
