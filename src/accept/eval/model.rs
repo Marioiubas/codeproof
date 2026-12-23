@@ -526,19 +526,31 @@ pub fn evaluate_model(
             .collect()
     };
     // Of all items, or it says nothing of the evaluation: a request that ran
-    // into its timeout is the one without a latency (1.0.0-rc.6 audit).
-    let complete = |c: Check, have: usize, what: &str| {
-        let c = c
+    // into its timeout is the one without a latency (1.0.0-rc.6 audit). The
+    // gate takes no figure of such a check. That a failed request has none
+    // is no fault in the predictions, though, and by itself no reason to
+    // leave the evaluation open (1.0.0-rc.7 review).
+    let complete = |c: Check, have: usize, what: &str, of: fn(&Prediction) -> Option<f64>| {
+        let mut c = c
             .measure("n", have as f64)
             .measure("samples", have as f64)
-            .measure("missing", (n - have) as f64);
-        if have == n {
-            return c.verdict(CheckVerdict::Info);
+            .measure("missing", (n - have) as f64)
+            .verdict(CheckVerdict::Info);
+        let without = |it: &&Item| preds.by_id.get(&it.id).and_then(of).is_none();
+        let items = ds.items.iter().zip(&outs);
+        let answered = items.filter(|(it, o)| without(it) && o.is_some()).count();
+        let failed = n - have - answered;
+        if failed > 0 {
+            c = c.reason(format!(
+                "{failed} of {n} item(s) failed and have no {what}: the figures are of the others only, and a rule on them stays unresolved"
+            ));
         }
-        c.verdict(CheckVerdict::Inconclusive).reason(format!(
-            "{} of {n} item(s) have no {what}: the figures are of the others only; record it for every item, errors too",
-            n - have
-        ))
+        if answered > 0 {
+            c = c.verdict(CheckVerdict::Inconclusive).reason(format!(
+                "{answered} of {n} item(s) have an answer and no {what}: the figures are of the others only; record it for every item"
+            ));
+        }
+        c
     };
     let lat = recorded(|p| p.latency_ms);
     if !lat.is_empty() {
@@ -550,7 +562,7 @@ pub fn evaluate_model(
         .measure("p50_ms", quantile(&lat, 0.50))
         .measure("p95_ms", quantile(&lat, 0.95))
         .measure("p99_ms", quantile(&lat, 0.99));
-        checks.push(complete(c, lat.len(), "`latency_ms`"));
+        checks.push(complete(c, lat.len(), "`latency_ms`", |p| p.latency_ms));
     }
     let costs = recorded(|p| p.cost_usd);
     if !costs.is_empty() {
@@ -562,7 +574,7 @@ pub fn evaluate_model(
         if successes > 0 && costs.len() == n {
             cost = cost.measure("usd_per_success", total / successes as f64);
         }
-        checks.push(complete(cost, costs.len(), "`cost_usd`"));
+        checks.push(complete(cost, costs.len(), "`cost_usd`", |p| p.cost_usd));
     }
 
     let mut report = AcceptanceReport::new(model_subject(model), checks);

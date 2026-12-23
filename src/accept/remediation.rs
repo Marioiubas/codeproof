@@ -44,11 +44,82 @@ pub struct RemediationInput<'a> {
     pub proposer_keys: &'a [std::path::PathBuf],
 }
 
-/// The commit a base names in every run: not one that is counted from the
-/// commit it is run at, as `HEAD~1` is.
+/// Whether a base names the same place in every run, as a branch or a tag
+/// does: `HEAD~1` and `fix~1` are counted from what goes on.
 fn is_fixed_name(base: &str) -> bool {
-    let first = base.split(['~', '^', '@', ':']).next().unwrap_or_default();
-    !first.is_empty() && !["HEAD", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD"].contains(&first)
+    let moves = ["", "@", "HEAD", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD"];
+    !moves.contains(&base) && !base.contains(['~', '^', ':']) && !base.contains("@{")
+}
+
+/// The commits whose changes `d` judged.
+fn judged(d: &Decision) -> Vec<String> {
+    let software = d
+        .subjects
+        .iter()
+        .filter(|s| s.kind == SubjectKind::Software);
+    let versions = software.filter_map(|s| s.version.clone());
+    // From before the decision recorded it.
+    let named = versions.filter(|v| super::gate::is_commit_id(v));
+    match &d.protection.changed_paths_head {
+        Some(head) => vec![head.clone()],
+        None => named.collect(),
+    }
+}
+
+/// `Err` with why a fresh decision that compared with commit `is` may not
+/// have seen all of the change that commits `judged` hold over `was`.
+///
+/// Whatever the base was called: a branch such as `origin/main` goes on, and
+/// so does the id that CI passes for it, while `fix~1` and `origin/fix` go on
+/// with the change itself (1.0.0-rc.7 review). A base that comes after the
+/// old one, and has nothing of the change, hides nothing of it.
+fn base_went_on(repo: &Path, was: &str, is: &str, judged: &[String]) -> Result<(), String> {
+    let git = |args: &[&str]| crate::git::hardened_git(repo).args(args).output();
+    let has = |id: &str| crate::git::resolve_commit(repo, id).is_ok();
+    let ancestor = |a: &str, b: &str| match git(&["merge-base", "--is-ancestor", a, b]) {
+        Ok(o) if o.status.success() => Ok(true),
+        Ok(o) if o.status.code() == Some(1) => Ok(false),
+        _ => Err(format!("git cannot compare {a} with {b}")),
+    };
+    let whole = git(&["rev-parse", "--is-shallow-repository"])
+        .is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"false");
+    if !whole || !has(was) || !has(is) {
+        return Err(format!(
+            "whether the new base has some of the change in it cannot be seen in {}: pass --repo with a clone that has both commits and the history before them (`fetch-depth: 0`)",
+            repo.display()
+        ));
+    }
+    if !ancestor(was, is)? {
+        return Err("the new base does not come after the old one".into());
+    }
+    if judged.is_empty() {
+        return Err("the original decision does not record which commit it judged".into());
+    }
+    for commit in judged {
+        // The history of the new base is here, so a commit that is not here,
+        // as after a rebase, is not in it.
+        if !has(commit) {
+            continue;
+        }
+        if ancestor(commit, is)? {
+            return Err(format!(
+                "the new base contains {commit}, which the original decision judged"
+            ));
+        }
+        let shared = git(&["merge-base", "--all", commit, is]).ok();
+        let shared = shared.filter(|o| matches!(o.status.code(), Some(0 | 1)));
+        let Some(shared) = shared else {
+            return Err(format!("git cannot compare {commit} with {is}"));
+        };
+        for at in String::from_utf8_lossy(&shared.stdout).split_whitespace() {
+            if !ancestor(at, was)? {
+                return Err(format!(
+                    "the new base contains {at}, a part of the change that the original decision judged"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Compares what the change was measured against in both decisions: `Err`
@@ -57,7 +128,7 @@ fn is_fixed_name(base: &str) -> bool {
 /// `gate --diff HEAD` finds no change at all in what is committed, so that
 /// a protected change nobody approved was in no fresh decision
 /// (1.0.0-rc.6 audit).
-fn same_base(o: &Decision, f: &Decision) -> Result<Option<String>, String> {
+fn same_base(o: &Decision, f: &Decision, repo: Option<&Path>) -> Result<Option<String>, String> {
     let of = |d: &Decision| {
         let from = d.protection.changed_paths_from.clone();
         let name = from.and_then(|f| f.strip_prefix("diff:").map(|b| b.trim().to_string()));
@@ -67,38 +138,44 @@ fn same_base(o: &Decision, f: &Decision) -> Result<Option<String>, String> {
     let (Some((was, was_at)), Some((is, is_at))) = (of(o), of(f)) else {
         return Ok(None);
     };
-    let at = |c: &Option<String>| c.clone().unwrap_or_else(|| "not recorded".into());
-    let both = format!("`{was}` ({}) and `{is}` ({})", at(&was_at), at(&is_at));
     if was_at.is_some() && was_at == is_at {
         return Ok(None);
     }
-    let gated = f.subjects.iter().filter_map(|s| s.version.as_deref());
+    let again = format!(
+        "run the gate with --diff {}",
+        was_at.as_deref().unwrap_or(&was)
+    );
     if let Some(base) = &is_at
-        && gated.into_iter().any(|v| v.eq_ignore_ascii_case(base))
+        && judged(f).iter().any(|v| v.eq_ignore_ascii_case(base))
     {
         return Err(format!(
-            "the fresh decision compared the change with `{is}`, which is the commit it judged, so it saw nothing that is committed: run the gate with --diff {}",
-            was_at.as_deref().unwrap_or(&was)
+            "the fresh decision compared the change with `{is}`, which is the commit it judged, so it saw nothing that is committed: {again}"
         ));
     }
-    let recorded = was_at.is_some() && is_at.is_some();
-    if was == is && (is_fixed_name(&is) || !recorded) {
-        // A branch such as `origin/main` goes on in the meantime. Decisions
-        // from before 1.0.0-rc.7 have the name only.
-        return Ok(if recorded {
-            Some(format!("the base of the change has moved: {both}"))
-        } else if !is_fixed_name(&is) {
-            Some(format!(
-                "both decisions compared the change with `{is}`, but not both record which commit that was: gate again with this version"
-            ))
-        } else {
-            None
-        });
+    let at = |c: &Option<String>| c.clone().unwrap_or_else(|| "not recorded".into());
+    let both = format!("`{was}` ({}) and `{is}` ({})", at(&was_at), at(&is_at));
+    let different = format!("the decisions compared the change with different bases, {both}");
+    if let (Some(was), Some(is)) = (&was_at, &is_at) {
+        let went_on = match repo {
+            Some(repo) => base_went_on(repo, was, is, &judged(o)),
+            None => Err("no repository was given to compare them in".into()),
+        };
+        return match went_on {
+            Ok(()) => Ok(Some(format!("the base of the change has moved: {both}"))),
+            Err(why) => Err(format!("{different}, and {why}. Or {again}")),
+        };
     }
-    Err(format!(
-        "the decisions compared the change with different bases, {both}, so the fresh one may not have seen all of it: run the gate with --diff {}",
-        was_at.as_deref().unwrap_or(&was)
-    ))
+    // Decisions from before 1.0.0-rc.7 have the name only.
+    if was != is {
+        return Err(format!(
+            "{different}, so the fresh one may not have seen all of it: {again}"
+        ));
+    }
+    Ok((!is_fixed_name(&is)).then(|| {
+        format!(
+            "both decisions compared the change with `{is}`, but not both record which commit that was: gate again with this version"
+        )
+    }))
 }
 
 /// The checks an unmet rule of `o` judged that the same rule of `f` judged
@@ -284,6 +361,12 @@ fn pass_or_fail(c: Check, ok: bool, why: impl Into<String>) -> Check {
 }
 
 pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
+    reevaluate_in(input, None)
+}
+
+/// [`reevaluate`], with the repository of the change: only there can it be
+/// seen whether a base that has moved hides some of the change.
+pub fn reevaluate_in(input: &RemediationInput, repo: Option<&Path>) -> Result<AcceptanceReport> {
     let (o, f) = (input.original, input.fresh);
     let proposer: BTreeSet<String> = input
         .proposer_keys
@@ -471,7 +554,7 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
         }
     }
     let mut note = None;
-    match same_base(o, f) {
+    match same_base(o, f, repo) {
         Ok(n) => note = n,
         Err(why) => unchecked.push(why),
     }

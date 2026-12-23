@@ -370,16 +370,17 @@ fn refuse_revoked(revoked: &keys::RevocationList, what: &str, key: Option<&Path>
 
 pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
-    let changed_paths = match (&a.diff, &a.changed_files) {
-        (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
+    let (changed_paths, changed_submodules) = match (&a.diff, &a.changed_files) {
+        (Some(base), _) => (
+            Some(changed_paths_since(&a.repo, base)?),
+            gate::changed_submodules_since(&a.repo, base)?,
+        ),
         (None, Some(f)) => {
-            let listed = gate::parse_changed_files(
-                &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
-            )?;
-            gate::check_changed_files(&repo_top, &listed)?;
-            Some(listed)
+            let list = fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?;
+            let listed = gate::changed_files(&repo_top, &list)?;
+            (Some(listed.paths), listed.trees)
         }
-        (None, None) => None,
+        (None, None) => (None, Vec::new()),
     };
     // Before any of them is used: the change must not have put its own keys
     // and lists in place of those it is judged with.
@@ -492,7 +493,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
     // Only of this repository's own layer: an organisation protects paths
     // that some repositories do not have.
     let unused = changed_paths.as_deref().and_then(|changed| {
-        gate::protects_nothing_note(&policy.policy.protect.paths, &repo_top, changed)
+        gate::protects_nothing_note(&policy.policy.protect, &repo_top, changed)
     });
     let mut layer_refs = Vec::new();
     // A layer the log's decisions used and this run was not given: its
@@ -542,13 +543,12 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
         reports.push(report);
         evidence.push(integrity);
     }
-    let changed_submodules = match &a.diff {
-        Some(base) => gate::changed_submodules_since(&a.repo, base)?,
-        None => Vec::new(),
-    };
-    let changed_paths_base = match &a.diff {
-        Some(base) => Some(codeproof::git::resolve_commit(&a.repo, base)?),
-        None => None,
+    let (changed_paths_base, changed_paths_head) = match &a.diff {
+        Some(base) => (
+            Some(codeproof::git::resolve_commit(&a.repo, base)?),
+            codeproof::git::resolve_commit(&a.repo, "HEAD").ok(),
+        ),
+        None => (None, None),
     };
     let approval = match &a.approval {
         Some(p) => Some(api::read_approval(p)?),
@@ -564,6 +564,7 @@ pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
             policy_repo_path: gate::policy_repo_path(&repo_top, &a.policy)?,
             changed_paths_from: a.diff.as_ref().map(|b| format!("diff:{b}")),
             changed_paths_base,
+            changed_paths_head,
             approval,
             approver_key: a.approver_key.clone(),
             repo_root: Some(repo_top.clone()),
@@ -723,7 +724,8 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         .with_context(|| format!("Failed to read {}", a.decision.display()))?;
     let d: Decision = codeproof::schemas::read_signed("decision", raw.as_bytes())
         .with_context(|| format!("{} is not a decision record", a.decision.display()))?;
-    let mut ok = d.verify(a.verify_key.as_deref())?;
+    let intact = d.verify(a.verify_key.as_deref())?;
+    let mut ok = intact;
     // Every key the record relies on, with the role it acted in.
     let mut used: Vec<(String, String, String)> = Vec::new();
     if let Some(sig) = &d.signature {
@@ -871,7 +873,15 @@ pub fn run_check_decision(a: CheckDecisionArgs) -> Result<ExitCode> {
         );
         Ok(ExitCode::from(d.outcome.exit_code()))
     } else {
-        say!("Decision record does NOT verify: it was altered or not signed by the given key");
+        say!(
+            "Decision record does NOT verify: {}",
+            match &a.verify_key {
+                _ if intact =>
+                    "the record itself is intact, but something it relies on is not in order (named above)",
+                Some(_) => "it was altered or not signed by the given key",
+                None => "it was altered",
+            }
+        );
         Ok(ExitCode::from(2))
     }
 }
@@ -2363,6 +2373,10 @@ pub struct RemediationArgs {
     /// Public key of whoever proposed the fix; repeatable
     #[arg(long = "proposer-key")]
     pub proposer_keys: Vec<PathBuf>,
+    /// The repository of the change, with its history: shows whether a base
+    /// that has moved since the original decision hides some of the change
+    #[arg(long, default_value = ".")]
+    pub repo: PathBuf,
     /// Write the acceptance report here (default: stdout)
     #[arg(long, short)]
     pub output: Option<PathBuf>,
@@ -2375,7 +2389,7 @@ pub fn run_remediation(a: RemediationArgs) -> Result<ExitCode> {
             .with_context(|| format!("{} is not a decision record", p.display()))
     };
     let (o, f) = (load(&a.original)?, load(&a.fresh)?);
-    let report = codeproof::accept::remediation::reevaluate(
+    let report = codeproof::accept::remediation::reevaluate_in(
         &codeproof::accept::remediation::RemediationInput {
             original: &o,
             original_path: &a.original,
@@ -2384,6 +2398,7 @@ pub fn run_remediation(a: RemediationArgs) -> Result<ExitCode> {
             gate_key: &a.gate_key,
             proposer_keys: &a.proposer_keys,
         },
+        Some(&a.repo),
     )?;
     finish(&report, a.output.as_deref())
 }

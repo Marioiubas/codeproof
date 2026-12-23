@@ -243,6 +243,13 @@
             "null"
           ]
         },
+        "changed_paths_head": {
+          "description": "The commit that was checked out then, whose changes since the base\nwere looked at (schema 1.2.0; absent as the base is).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "outcome": {
           "$ref": "#/$defs/RuleOutcome"
         },

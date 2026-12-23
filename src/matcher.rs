@@ -39,6 +39,14 @@ static ACCENTED: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SEPARATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{M}\u{1160}-\u{11FF}]").expect("a valid pattern"));
+/// A class of a glob; also `[[]`, which is how a glob spells `[`.
+static CLASS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[[!^]?\]?[^\]]*\]").expect("a valid pattern"));
+
+/// Stands for any accented or non-ASCII letter. One byte, because `?` and a
+/// class of a glob match one: `golden/caf?` protected no `golden/café`
+/// (1.0.0-rc.7 review).
+const LETTER: &str = "\u{1}";
 
 /// A name as macOS and Windows compare it with others. Both ignore the case
 /// of letters, and macOS also whether an accent is part of its letter (`é`)
@@ -63,7 +71,7 @@ impl Folded {
             };
         }
         Self {
-            alike: ACCENTED.replace_all(&lower, "\u{FFFD}").into_owned(),
+            alike: ACCENTED.replace_all(&lower, LETTER).into_owned(),
             separate: SEPARATE.is_match(&lower),
             lower,
         }
@@ -93,38 +101,95 @@ impl Folded {
     }
 }
 
+/// A path pattern in the forms of [`Folded`].
+struct FoldedGlob {
+    lower: Glob,
+    alike: Glob,
+    separate: bool,
+    /// Has a `?` or a class, which match a byte and not a letter.
+    single: bool,
+}
+
+impl FoldedGlob {
+    fn new(pattern: &str) -> Result<Self, globset::Error> {
+        let glob = |p: &str| GlobBuilder::new(p).case_insensitive(true).build();
+        // Not within a class: `[Z-a]` and `[A-z]` are ranges, and `[z-a]` is
+        // none (1.0.0-rc.7 review). The matcher ignores their case itself.
+        let mut lower = String::with_capacity(pattern.len());
+        let mut single = false;
+        let mut at = 0;
+        for class in CLASS.find_iter(pattern) {
+            lower.push_str(&pattern[at..class.start()].to_lowercase());
+            lower.push_str(class.as_str());
+            at = class.end();
+            single |= !matches!(
+                class.as_str(),
+                "[[]" | "[]]" | "[{]" | "[}]" | "[*]" | "[?]"
+            );
+        }
+        lower.push_str(&pattern[at..].to_lowercase());
+        single |= CLASS.replace_all(pattern, "").contains('?');
+        let alike = ACCENTED.replace_all(&lower, LETTER);
+        // Which letters a class then holds or excludes is not known.
+        let alike = CLASS.replace_all(&alike, |c: &regex::Captures| {
+            let class = &c[0];
+            if class.contains(LETTER) { "?" } else { class }.to_string()
+        });
+        Ok(Self {
+            separate: SEPARATE.is_match(pattern),
+            single,
+            alike: glob(&alike).or_else(|_| glob(&lower))?,
+            lower: glob(&lower)?,
+        })
+    }
+
+    /// Whether `name` is also compared with accented letters alike.
+    fn loosely(&self, name: &Folded) -> bool {
+        name.separate || self.separate || (self.single && !name.lower.is_ascii())
+    }
+}
+
 /// Path patterns that match a name however a file system would spell it.
 pub struct FoldedSet {
+    globs: Vec<FoldedGlob>,
     lower: GlobSet,
     alike: GlobSet,
-    separate: Vec<bool>,
 }
 
 impl FoldedSet {
     pub fn new(patterns: &[String]) -> Result<Self, globset::Error> {
-        let folded: Vec<Folded> = patterns.iter().map(|p| Folded::new(p)).collect();
-        let set = |form: fn(&Folded) -> &String| {
+        let globs = patterns.iter().map(|p| FoldedGlob::new(p));
+        let globs = globs.collect::<Result<Vec<_>, _>>()?;
+        let set = |form: fn(&FoldedGlob) -> &Glob| {
             let mut set = GlobSetBuilder::new();
-            for p in &folded {
-                set.add(GlobBuilder::new(form(p)).case_insensitive(true).build()?);
+            for g in &globs {
+                set.add(form(g).clone());
             }
             set.build()
         };
         Ok(Self {
-            lower: set(|f| &f.lower)?,
-            alike: set(|f| &f.alike)?,
-            separate: folded.iter().map(|f| f.separate).collect(),
+            lower: set(|g| &g.lower)?,
+            alike: set(|g| &g.alike)?,
+            globs,
         })
     }
 
     /// The positions of the patterns that match `name`.
     pub fn matches(&self, name: &Folded) -> Vec<usize> {
         let mut out = self.lower.matches(&name.lower);
-        if name.separate || self.separate.contains(&true) {
+        if self.globs.iter().any(|g| g.loosely(name)) {
             let more = self.alike.matches(&name.alike);
-            out.extend(more.iter().filter(|i| name.separate || self.separate[**i]));
+            out.extend(more.iter().filter(|i| self.globs[**i].loosely(name)));
         }
         out
+    }
+
+    /// Whether `test` holds for a pattern and `name`, in a form in which the
+    /// two are compared.
+    pub fn any(&self, name: &Folded, test: impl Fn(&Glob, &str) -> bool) -> bool {
+        self.globs.iter().any(|g| {
+            test(&g.lower, &name.lower) || (g.loosely(name) && test(&g.alike, &name.alike))
+        })
     }
 }
 

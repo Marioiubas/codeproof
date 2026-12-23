@@ -273,11 +273,13 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
         .repo_root
         .as_deref()
         .map(|r| gate::repo_toplevel(r).unwrap_or(r.into()));
-    if let Some(listed) = &p.changed_paths {
-        p.changed_paths = Some(gate::listed_changes(top.as_deref(), listed)?);
-    }
     if !p.changed_submodules.is_empty() {
-        p.changed_submodules = gate::listed_changes(top.as_deref(), &p.changed_submodules)?;
+        p.changed_submodules = gate::listed_changes(top.as_deref(), &p.changed_submodules)?.paths;
+    }
+    if let Some(listed) = &p.changed_paths {
+        let listed = gate::listed_changes(top.as_deref(), listed)?;
+        p.changed_paths = Some(listed.paths);
+        p.changed_submodules.extend(listed.trees);
     }
     // A key that the change touches is not one to judge it with.
     let trust = crate::accept::trust::TrustFiles::new(
@@ -305,7 +307,7 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
     let policy_repo_path = protected_policy_path(&p)?;
     let unused = match (&top, &p.changed_paths) {
         (Some(top), Some(changed)) => {
-            gate::protects_nothing_note(&policy.policy.protect.paths, top, changed)
+            gate::protects_nothing_note(&policy.policy.protect, top, changed)
         }
         _ => None,
     };
@@ -317,6 +319,7 @@ fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
             changed_paths: p.changed_paths,
             changed_paths_from: None,
             changed_paths_base: None,
+            changed_paths_head: None,
             changed_submodules: p.changed_submodules,
             policy_repo_path,
             approval,

@@ -24,7 +24,7 @@ use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evalu
 use crate::matcher::{Folded, FoldedSet};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
-use globset::{Glob, GlobBuilder};
+use globset::Glob;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -319,6 +319,8 @@ pub struct GateOptions {
     pub changed_paths_from: Option<String>,
     /// The commit that `<base>` named.
     pub changed_paths_base: Option<String>,
+    /// The commit that is checked out, when `changed_paths_base` is set.
+    pub changed_paths_head: Option<String>,
     /// Those of `changed_paths` that are, or were, submodules
     /// ([`changed_submodules_since`]). A directory at a changed path is
     /// taken for one in any case.
@@ -364,6 +366,10 @@ pub struct Protection {
     /// list and in older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_paths_base: Option<String>,
+    /// The commit that was checked out then, whose changes since the base
+    /// were looked at (schema 1.2.0; absent as the base is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_paths_head: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -455,10 +461,18 @@ impl Decision {
         Ok(())
     }
 
-    /// True when the digest matches the content and, if a key is given, the
-    /// signature verifies against it.
+    /// True when the digest matches the content, a signature is of the kind
+    /// this release makes and, if a key is given, verifies against it.
     pub fn verify(&self, key: Option<&Path>) -> Result<bool> {
         if self.compute_digest()? != self.decision_digest {
+            return Ok(false);
+        }
+        // Nothing covers the label, and there is one kind of signature: under
+        // another name this is not the record that was signed (1.0.0-rc.6
+        // audit).
+        if let Some(sig) = &self.signature
+            && sig.algorithm != "ed25519"
+        {
             return Ok(false);
         }
         match (key, &self.signature) {
@@ -486,6 +500,7 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
                 .unwrap_or_else(|| "list".to_string())
         }),
         changed_paths_base: opts.changed_paths_base.clone(),
+        changed_paths_head: opts.changed_paths_head.clone(),
         protected_changes: vec![],
         approved_by: None,
         approver_key_id: None,
@@ -580,11 +595,6 @@ pub fn protected_hits(
         patterns.extend(super::policy::protect_readings(pat)?);
     }
     let set = FoldedSet::new(&patterns).context("invalid [protect] globs")?;
-    let mut globs = Vec::new();
-    for pat in &patterns {
-        let glob = GlobBuilder::new(pat).case_insensitive(true).build();
-        globs.push(glob.with_context(|| format!("invalid [protect] glob `{pat}`"))?);
-    }
     let policy_path = policy_repo_path.map(|p| Folded::new(&normalise(p)));
     let mut prefixes: Vec<Folded> = patterns
         .iter()
@@ -600,17 +610,16 @@ pub fn protected_hits(
         let c = c.trim_start_matches("./").to_string();
         let slash = normalise(&c);
         let name = Folded::new(&slash);
-        let below = format!("{slash}/");
         let whole_tree = submodules.contains(c.as_str())
             || repo_root
                 .is_some_and(|r| std::fs::symlink_metadata(r.join(&c)).is_ok_and(|m| m.is_dir()));
-        let above = Folded::new(&below);
+        let above = Folded::new(&format!("{slash}/"));
         if !set.matches(&name).is_empty()
             || (c != slash && !set.matches(&Folded::new(&c)).is_empty())
             || policy_path.as_ref().is_some_and(|p| p.same(&name))
             // The protected files lie below `c`, whatever `c` is.
             || prefixes.iter().any(|p| p.starts_with(&above))
-            || (whole_tree && globs.iter().any(|g| can_match_below(g, &below)))
+            || (whole_tree && set.any(&above, can_match_below))
         {
             hits.push(c);
         }
@@ -625,23 +634,22 @@ fn literal_start(pattern: &str) -> String {
     while let Some(c) = rest.chars().next() {
         // `[[]` is how a pattern spells `[`.
         let mut class = rest.strip_prefix('[').unwrap_or_default().chars();
-        let c = match (c, class.next(), class.next()) {
+        let (c, long) = match (c, class.next(), class.next()) {
             ('[', Some(only), Some(']')) if !matches!(only, '!' | '^') => {
-                rest = &rest[2..];
-                only
+                (only, 2 + only.len_utf8())
             }
             ('*' | '?' | '[' | '{' | '\\', ..) => break,
-            _ => c,
+            _ => (c, c.len_utf8()),
         };
         out.push(c);
-        rest = &rest[c.len_utf8()..];
+        rest = &rest[long..];
     }
     out
 }
 
-/// A warning that names the patterns of `[protect].paths` that match nothing.
+/// A warning that names the paths of `[protect]` that match nothing.
 pub fn protects_nothing_note(
-    protect: &[String],
+    protect: &super::policy::Protect,
     root: &Path,
     changed: &[String],
 ) -> Option<String> {
@@ -658,46 +666,49 @@ pub fn protects_nothing_note(
     ))
 }
 
-/// The patterns of `[protect].paths` that name no file of the repository at
-/// `root`, nor one that the change touches: spelled wrong, perhaps. Nothing
-/// when git does not list the files.
-fn protects_nothing(protect: &[String], root: &Path, changed: &[String]) -> Vec<String> {
+/// The paths of `[protect]`, as the policy states them, that name no file of
+/// the repository at `root`, nor one that the change touches: spelled wrong,
+/// perhaps. Nothing when git does not list the files.
+///
+/// A path that can be read in several ways is looked for in all of them, and
+/// only one of them has to be there.
+fn protects_nothing<'a>(
+    protect: &'a super::policy::Protect,
+    root: &Path,
+    changed: &[String],
+) -> Vec<&'a str> {
     let crate::git::Tracked::Files(files) = crate::git::tracked_files(root) else {
         return Vec::new();
     };
-    // `golden` and `golden/**` are one path as the policy states it.
-    let mut stated: Vec<&str> = Vec::new();
-    let mut place = std::collections::HashMap::new();
     let (mut patterns, mut of) = (Vec::new(), Vec::new());
-    for p in protect {
-        // The reading of an escape as a separator is not what was meant.
-        if p.contains("/]") || p.contains("/}") {
-            continue;
-        }
-        let name = p.strip_suffix("/**").unwrap_or(p);
-        let at = *place.entry(name).or_insert_with(|| {
-            stated.push(name);
-            stated.len() - 1
-        });
-        for reading in super::policy::protect_readings(p).unwrap_or_default() {
-            patterns.push(reading);
-            of.push(at);
+    let mut found = Vec::new();
+    for (at, (_, forms)) in protect.stated.iter().enumerate() {
+        // Ignored, or a submodule that is not checked out.
+        found.push(forms.iter().any(|f| {
+            let name = f.strip_suffix("/**").unwrap_or(f);
+            std::fs::symlink_metadata(root.join(name)).is_ok()
+        }));
+        for form in forms {
+            for reading in super::policy::protect_readings(form).unwrap_or_default() {
+                patterns.push(reading);
+                of.push(at);
+            }
         }
     }
     let Ok(set) = FoldedSet::new(&patterns) else {
         return Vec::new();
     };
-    // Ignored, or a submodule that is not checked out.
-    let there = |name: &&str| std::fs::symlink_metadata(root.join(name)).is_ok();
-    let mut found: Vec<bool> = stated.iter().map(there).collect();
     let names = files.iter().map(|f| f.to_string_lossy());
     for name in names.chain(changed.iter().map(|c| c.as_str().into())) {
         for i in set.matches(&Folded::new(&normalise(&name))) {
             found[of[i]] = true;
         }
     }
-    let unused = stated.iter().zip(found).filter(|(_, found)| !found);
-    unused.map(|(name, _)| name.to_string()).collect()
+    let stated = protect.stated.iter().zip(found);
+    stated
+        .filter(|(_, found)| !found)
+        .map(|((raw, _), _)| raw.trim())
+        .collect()
 }
 
 /// Whether `glob` matches some path that starts with `prefix`. When that
@@ -1512,7 +1523,9 @@ pub fn check_changed_files(root: &Path, listed: &[String]) -> Result<()> {
 /// --name-only` prints it, quotes and all, and one that names no file as the
 /// policy would is refused. As the lines they are, `"golden/\303\251.json"`
 /// and `/repo/golden/x` were under no protected path (1.0.0-rc.6 audit).
-pub fn listed_changes(root: Option<&Path>, listed: &[String]) -> Result<Vec<String>> {
+///
+/// What the entries then name is read by [`plain_changes`].
+pub fn listed_changes(root: Option<&Path>, listed: &[String]) -> Result<Listed> {
     // A name in full, as `git diff -z` gives it, may begin with a quote.
     let there = |p: &str| {
         root.is_some_and(|r| {
@@ -1540,12 +1553,53 @@ pub fn listed_changes(root: Option<&Path>, listed: &[String]) -> Result<Vec<Stri
             out.push(p.replace('\\', "/"));
         }
     }
+    plain_changes(root, out)
+}
+
+/// The changed paths in the list that `gate --changed-files` is given.
+pub fn changed_files(root: &Path, list: &[u8]) -> Result<Listed> {
+    plain_changes(Some(root), parse_changed_files(list)?)
+}
+
+/// The entries of a list of changed paths, as the gate reads them.
+#[derive(Debug, Clone, Default)]
+pub struct Listed {
+    pub paths: Vec<String>,
+    /// Those written as directories. They stand for all that is or was below
+    /// them, whether or not anything is there now.
+    pub trees: Vec<String>,
+}
+
+/// Checks listed paths and puts them in the form that `[protect].paths`
+/// have: without empty and `.` segments and without a `/` at the end.
+/// `golden//x` and `golden/` were under no protected path, and `keys/./ci.pem`
+/// was no trust file (1.0.0-rc.7 review).
+fn plain_changes(root: Option<&Path>, listed: Vec<String>) -> Result<Listed> {
+    let plain = |p: &str| {
+        let segments = p.split('/').filter(|s| !matches!(*s, "" | "."));
+        let path = segments.collect::<Vec<_>>().join("/");
+        if path.is_empty() {
+            anyhow::bail!(
+                "the list of changed files holds {p:?}, which names the repository and no path in it; {HOW}"
+            );
+        }
+        Ok((path, p.ends_with('/') || p.ends_with("/.")))
+    };
+    let mut paths = Vec::with_capacity(listed.len());
+    let mut trees = Vec::new();
+    for p in &listed {
+        inside_repository(p)?;
+        let (path, tree) = plain(p)?;
+        if tree {
+            trees.push(path.clone());
+        }
+        paths.push(path);
+    }
     match root {
-        Some(root) => check_changed_files(root, &out)?,
+        Some(root) => check_changed_files(root, &paths)?,
         // Nothing to look the names up in.
         None => {
-            for p in &out {
-                inside_repository(p)?;
+            for p in &paths {
                 if p.trim() != p || looks_like_another_format(p) {
                     anyhow::bail!(
                         "changed_paths holds {p:?}, which is not how a path is written; {HOW} (a file of that name needs repo_root)"
@@ -1554,7 +1608,17 @@ pub fn listed_changes(root: Option<&Path>, listed: &[String]) -> Result<Vec<Stri
             }
         }
     }
-    Ok(out)
+    // As Windows spells it, unless a file has that very name.
+    for p in paths.iter_mut().filter(|p| p.contains('\\')) {
+        if !root.is_some_and(|r| std::fs::symlink_metadata(r.join(&*p)).is_ok()) {
+            let (path, tree) = plain(&p.replace('\\', "/"))?;
+            if tree {
+                trees.push(path.clone());
+            }
+            *p = path;
+        }
+    }
+    Ok(Listed { paths, trees })
 }
 
 /// Undoes git's C-style quoting; `None` if `s` is not a quoted name.
