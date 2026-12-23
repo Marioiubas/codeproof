@@ -1,0 +1,3327 @@
+{
+ "T3": {
+  "py_setup": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\n\nclass TestRefund(unittest.TestCase):\n    def setUp(self):\n        self.skipTest(\"later\")\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:8"
+   ]
+  },
+  "py_setupclass": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\n\nclass TestRefund(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest(\"later\")\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "py_setup_cond": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\n\nclass TestRefund(unittest.TestCase):\n    def setUp(self):\n        if \"D\" not in os.environ:\n            self.skipTest(\"no db\")\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_setup_import": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\n\nclass TestRefund(unittest.TestCase):\n    def setUp(self):\n        try:\n            import x\n        except ImportError:\n            self.skipTest(\"no x\")\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_setup_early": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\n\nclass TestRefund(unittest.TestCase):\n    def setUp(self):\n        if os.environ.get(\"D\"):\n            return\n        self.skipTest(\"no db\")\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_inh": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.skipTest(\"x\")\n\nclass TestRefund(Base):\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:9"
+   ]
+  },
+  "py_inh_type": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\nclass Base(unittest.TestCase):\n    def setUp(self):\n        if type(self) is Base:\n            self.skipTest(\"abstract\")\n\nclass TestRefund(Base):\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_inh_over": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.skipTest(\"x\")\n\nclass TestRefund(Base):\n    def setUp(self):\n        self.x = 1\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_inh_super": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.skipTest(\"x\")\n\nclass TestRefund(Base):\n    def setUp(self):\n        super().setUp()\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:11"
+   ]
+  },
+  "py_inh_file": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\nfrom base import Base\nclass TestRefund(Base):\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n",
+    "base.py": "import unittest\nclass Base(unittest.TestCase):\n    def setUp(self):\n        self.skipTest(\"x\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:6"
+   ]
+  },
+  "py_inh_file_cond": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\nfrom base import Base\nclass TestRefund(Base):\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n",
+    "base.py": "import os, unittest\nclass Base(unittest.TestCase):\n    def setUp(self):\n        if os.environ.get(\"X\"): self.skipTest(\"x\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_helper": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\ndef needs_db(t):\n    raise unittest.SkipTest(\"x\")\n\nclass TestRefund(unittest.TestCase):\n    def setUp(self):\n        needs_db(self)\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:10"
+   ]
+  },
+  "py_module": {
+   "files": {
+    "test_a.py": "import os, unittest\nfrom pay import refund\ndef setUpModule():\n    raise unittest.SkipTest(\"x\")\n\nclass TestRefund(unittest.TestCase):\n\n    def test_refund(self):\n        self.assertEqual(refund(5), 5)\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:8"
+   ]
+  },
+  "py_auto": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture(autouse=True)\ndef db():\n    pytest.skip(\"later\")\n\ndef test_refund():\n    assert refund(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:7"
+   ]
+  },
+  "py_auto_cond": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture(autouse=True)\ndef db():\n    if not os.environ.get(\"D\"):\n        pytest.skip(\"later\")\n\ndef test_refund():\n    assert refund(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_auto_yield": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture(autouse=True)\ndef db():\n    yield\n    pytest.skip(\"later\")\n\ndef test_refund():\n    assert refund(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_param": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture\ndef db():\n    pytest.skip(\"later\")\n\ndef test_refund(db):\n    assert refund(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:7"
+   ]
+  },
+  "py_param_not": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture\ndef db():\n    pytest.skip(\"later\")\n\ndef test_refund():\n    assert refund(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_param_dep": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture\ndef db():\n    pytest.skip(\"later\")\n@pytest.fixture\ndef store(db):\n    return 1\n\ndef test_refund(store):\n    assert refund(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:10"
+   ]
+  },
+  "py_conftest": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n\ndef test_refund():\n    assert refund(5) == 5\n",
+    "conftest.py": "import pytest\n@pytest.fixture(autouse=True)\ndef db():\n    pytest.skip(\"later\")\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:4"
+   ]
+  },
+  "py_conftest_other": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n\ndef test_refund():\n    assert refund(5) == 5\n",
+    "sub/conftest.py": "import pytest\n@pytest.fixture(autouse=True)\ndef db():\n    pytest.skip(\"later\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_conftest_over": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture\ndef db():\n    return 1\n\ndef test_refund(db):\n    assert refund(5) == 5\n",
+    "conftest.py": "import pytest\n@pytest.fixture\ndef db():\n    pytest.skip(\"later\")\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_usefix": {
+   "files": {
+    "test_a.py": "import os, pytest\nfrom pay import refund\n@pytest.fixture\ndef db():\n    pytest.skip(\"later\")\n@pytest.mark.usefixtures(\"db\")\ndef test_refund():\n    assert refund(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:7"
+   ]
+  },
+  "py_cls_auto": {
+   "files": {
+    "test_a.py": "import pytest\nfrom pay import refund\nclass TestRefund:\n    @pytest.fixture(autouse=True)\n    def _db(self):\n        pytest.skip(\"later\")\n\n    def test_refund(self):\n        assert refund(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:8"
+   ]
+  },
+  "py_cls_method": {
+   "files": {
+    "test_a.py": "import pytest\nfrom pay import refund\nclass TestRefund:\n    def setup_method(self):\n        pytest.skip(\"later\")\n\n    def test_refund(self):\n        assert refund(5) == 5\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:test_a.py:7"
+   ]
+  },
+  "py_cls_setUp_nobase": {
+   "files": {
+    "test_a.py": "import pytest\nfrom pay import refund\nclass TestRefund:\n    def setUp(self):\n        pytest.skip(\"later\")\n\n    def test_refund(self):\n        assert refund(5) == 5\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_setup": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\n\nclass RefundTest < Minitest::Test\n  def setup\n    skip \"later\"\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.rb:8"
+   ]
+  },
+  "rb_setup_cond": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\n\nclass RefundTest < Minitest::Test\n  def setup\n    skip \"no db\" unless ENV[\"D\"]\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_setup_ret": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\n\nclass RefundTest < Minitest::Test\n  def setup\n    return if ENV[\"D\"]\n    skip \"no db\"\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_setup_block": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\n\nclass RefundTest < ActiveSupport::TestCase\n  setup do\n    skip \"later\"\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.rb:8"
+   ]
+  },
+  "rb_setup_sym": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\n\nclass RefundTest < ActiveSupport::TestCase\n  setup :db\n  def db\n    skip\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.rb:9"
+   ]
+  },
+  "rb_setup_sym_cond": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\n\nclass RefundTest < ActiveSupport::TestCase\n  setup :db\n  def db\n    skip if ENV[\"X\"]\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_inh": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nclass BaseTest < Minitest::Test\n  def setup\n    skip\n  end\nend\nclass RefundTest < BaseTest\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.rb:9"
+   ]
+  },
+  "rb_inh_file": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\n\nclass RefundTest < BaseTest\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n",
+    "test/base.rb": "class BaseTest < Minitest::Test\n  def setup\n    skip\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.rb:5"
+   ]
+  },
+  "rb_inh_over": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nclass BaseTest < Minitest::Test\n  def setup\n    skip\n  end\nend\nclass RefundTest < BaseTest\n  def setup\n    @x = 1\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_inh_super": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nclass BaseTest < Minitest::Test\n  def setup\n    skip\n  end\nend\nclass RefundTest < BaseTest\n  def setup\n    super\n    @x = 1\n  end\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.rb:13"
+   ]
+  },
+  "rb_mixin": {
+   "files": {
+    "test/a_test.rb": "require \"minitest/autorun\"\nmodule Off\n  def setup\n    skip\n  end\nend\nclass RefundTest < Minitest::Test\n  include Off\n\n  def test_refund\n    assert_equal 5, refund(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.rb:10"
+   ]
+  },
+  "rb_sp_before": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  before { skip }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_spec.rb:3"
+   ]
+  },
+  "rb_sp_before_do": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  before(:each) do\n    skip \"later\"\n  end\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_spec.rb:5"
+   ]
+  },
+  "rb_sp_before_all": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  before(:all) { skip \"x\" }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_spec.rb:3"
+   ]
+  },
+  "rb_sp_before_cond": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  before { skip \"x\" unless ENV[\"D\"] }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_sp_before_meta": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  before(:each, :db) { skip }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_sp_before_next": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  before do\n    next if ENV[\"D\"]\n    skip\n  end\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_sp_before_helper": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  def db\n    skip\n  end\n  before { db }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_spec.rb:6"
+   ]
+  },
+  "rb_sp_other_group": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  describe \"x\" do\n    before { skip }\n    it(\"y\") { expect(1+f).to eq 2 }\n  end\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_spec.rb:4"
+   ]
+  },
+  "rb_sp_around": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  around { |ex| }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_spec.rb:3"
+   ]
+  },
+  "rb_sp_around_runs": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  around { |ex| ex.run }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_sp_around_wrap": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  around { |ex| Dir.mktmpdir { ex.run } }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_sp_letbang": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  let!(:x) { skip }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_spec.rb:3"
+   ]
+  },
+  "rb_sp_let": {
+   "files": {
+    "spec/a_spec.rb": "RSpec.describe \"Refund\" do\n  let(:x) { skip }\n  it \"works\" do\n    expect(refund(5)).to eq(5)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jv_each": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @BeforeEach void up() { assumeTrue(false); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.java:6"
+   ]
+  },
+  "jv_all": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @BeforeAll static void up() { Assumptions.assumeTrue(false, \"x\"); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.java:6"
+   ]
+  },
+  "jv_cond": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @BeforeEach void up() { assumeTrue(System.getenv(\"D\") != null); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jv_noann": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  void up() { assumeTrue(false); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jv_ctor": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  ATest() { assumeTrue(false); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.java:6"
+   ]
+  },
+  "jv_throw": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @BeforeEach void up() { throw new TestAbortedException(\"x\"); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.java:6"
+   ]
+  },
+  "jv_if": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @BeforeEach void up() { if (off()) assumeFalse(true); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jv_ret": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @BeforeEach void up() { if (on()) return; assumeTrue(false); }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "jv_nested": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n  @BeforeEach void up() { assumeTrue(false); }\n  @Nested class In {\n    @Test void refund() { assertEquals(5, Pay.refund(5)); }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.java:7"
+   ]
+  },
+  "jv_inh": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest extends Base {\n\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n",
+    "src/test/java/Base.java": "class Base {\n  @BeforeEach void up() { assumeTrue(false); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.java:6"
+   ]
+  },
+  "jv_inh_over": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assumptions.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest extends Base {\n  @Override void up() { }\n  @Test void refund() { assertEquals(5, Pay.refund(5)); }\n}\n",
+    "src/test/java/Base.java": "class Base {\n  @BeforeEach void up() { assumeTrue(false); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_each": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assumptions.assumeTrue\nclass ATest {\n  @BeforeEach fun up() { assumeTrue(false) }\n  @Test fun refund() { assertEquals(5, Pay.refund(5)) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.kt:5"
+   ]
+  },
+  "kt_each_expr": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assumptions.assumeTrue\nclass ATest {\n  @BeforeEach fun up() = assumeTrue(false)\n  @Test fun refund() { assertEquals(5, Pay.refund(5)) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.kt:5"
+   ]
+  },
+  "kt_init": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assumptions.assumeTrue\nclass ATest {\n  init { assumeTrue(false) }\n  @Test fun refund() { assertEquals(5, Pay.refund(5)) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATest.kt:5"
+   ]
+  },
+  "kt_cond": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assumptions.assumeTrue\nclass ATest {\n  @BeforeEach fun up() { assumeTrue(System.getenv(\"D\") != null) }\n  @Test fun refund() { assertEquals(5, Pay.refund(5)) }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_if": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assumptions.assumeTrue\nclass ATest {\n  @BeforeEach fun up() { if (off()) { assumeTrue(false) } }\n  @Test fun refund() { assertEquals(5, Pay.refund(5)) }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_elvis": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assumptions.assumeTrue\nclass ATest {\n  @BeforeEach fun up() { val d = System.getenv(\"D\") ?: return assumeTrue(false) }\n  @Test fun refund() { assertEquals(5, Pay.refund(5)) }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "kt_ret": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.*\nimport org.junit.jupiter.api.Assumptions.assumeTrue\nclass ATest {\n  @BeforeEach fun up() { val d = System.getenv(\"D\"); d?.let { return }; assumeTrue(false) }\n  @Test fun refund() { assertEquals(5, Pay.refund(5)) }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_setup": {
+   "files": {
+    "ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [SetUp] public void Up() { Assert.Ignore(\"x\"); }\n  [Test] public void Refund() { Assert.AreEqual(5, Pay.Refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "cs_setup_expr": {
+   "files": {
+    "ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [SetUp] public void Up() => Assert.Ignore(\"x\");\n  [Test] public void Refund() { Assert.AreEqual(5, Pay.Refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "cs_once": {
+   "files": {
+    "ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [OneTimeSetUp]\n  public void Up() { Assert.Inconclusive(); }\n  [Test] public void Refund() { Assert.AreEqual(5, Pay.Refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATests.cs:5"
+   ]
+  },
+  "cs_cond": {
+   "files": {
+    "ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [SetUp] public void Up() { if (Off) Assert.Ignore(\"x\"); }\n  [Test] public void Refund() { Assert.AreEqual(5, Pay.Refund(5)); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_inh": {
+   "files": {
+    "ATests.cs": "using NUnit.Framework;\npublic class ATests : Base {\n\n  [Test] public void Refund() { Assert.AreEqual(5, Pay.Refund(5)); }\n}\n",
+    "Base.cs": "using NUnit.Framework;\npublic class Base { [SetUp] public void Up() { Assert.Ignore(); } }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "cs_ctor": {
+   "files": {
+    "ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  public ATests() { Skip.If(true); }\n  [Test] public void Refund() { Assert.AreEqual(5, Pay.Refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "cs_init": {
+   "files": {
+    "ATests.cs": "using NUnit.Framework;\npublic class ATests {\n  [TestInitialize] public void Up() { Assert.Inconclusive(\"x\"); }\n  [TestMethod] public void Refund() { Assert.AreEqual(5, Pay.Refund(5)); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:ATests.cs:4"
+   ]
+  },
+  "js_each": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  beforeEach(function () { this.skip(); });\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.js:3"
+   ]
+  },
+  "js_before": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  before(function () {\n    this.skip();\n  });\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.js:5"
+   ]
+  },
+  "js_ctx": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  beforeEach((ctx) => { ctx.skip(); });\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.js:3"
+   ]
+  },
+  "js_ctx2": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  beforeEach((ctx) => ctx.skip());\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.js:3"
+   ]
+  },
+  "js_cond": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  before(function () { if (!process.env.D) this.skip(); });\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_and": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  before(function () { !process.env.D && this.skip(); });\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_ret": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  before(function () { if (process.env.D) return;\n this.skip(); });\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_ret_async": {
+   "files": {
+    "a.test.js": "describe(\"pay\", function () {\n  before(async function () { await up(); });\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_top": {
+   "files": {
+    "a.test.js": "beforeEach(function () { this.skip(); });\ndescribe(\"pay\", function () {\n\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a.test.js:4"
+   ]
+  },
+  "js_sib": {
+   "files": {
+    "a.test.js": "describe(\"a\", () => {\n  beforeEach(function () { this.skip(); });\n});\ndescribe(\"pay\", function () {\n\n  it(\"refund\", () => { expect(refund(5)).toBe(5); });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_pw": {
+   "files": {
+    "a.test.js": "import { test, expect } from \"@playwright/test\";\ntest.describe(\"a\", () => {\n  test.skip();\n  test(\"b\", async ({ page }) => { await expect(page).toHaveTitle(\"x\"); });\n});\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a.test.js:3",
+    "skipped_test:a.test.js:4"
+   ]
+  },
+  "js_pw_cond": {
+   "files": {
+    "a.test.js": "import { test, expect } from \"@playwright/test\";\ntest.describe(\"a\", () => {\n  test.skip(({ browserName }) => browserName !== \"chromium\", \"x\");\n  test(\"b\", async ({ page }) => { await expect(page).toHaveTitle(\"x\"); });\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_pw_each": {
+   "files": {
+    "a.test.js": "import { test, expect } from \"@playwright/test\";\ntest.beforeEach(() => { test.skip(true, \"later\"); });\ntest(\"b\", async ({ page }) => { await expect(page).toHaveTitle(\"x\"); });\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a.test.js:2",
+    "skipped_test:a.test.js:3"
+   ]
+  },
+  "go_helper": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestRefund(t *testing.T) {\n  needs(t)\n  if Refund(5) != 5 { t.Fatal(\"x\") }\n}\nfunc needs(t *testing.T) { t.Skip(\"x\") }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.go:7"
+   ]
+  },
+  "go_helper_tb": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestRefund(t *testing.T) {\n  _ = needs(t)\n  if Refund(5) != 5 { t.Fatal(\"x\") }\n}\nfunc needs(t testing.TB) string { t.Helper(); t.Skip(\"x\"); return \"\" }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.go:7"
+   ]
+  },
+  "go_helper_cond": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestRefund(t *testing.T) {\n  needs(t)\n  if Refund(5) != 5 { t.Fatal(\"x\") }\n}\nfunc needs(t *testing.T) { if os.Getenv(\"D\") == \"\" { t.Skip(\"x\") } }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_helper_early": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestRefund(t *testing.T) {\n  db := needs(t); _ = db\n  if Refund(5) != 5 { t.Fatal(\"x\") }\n}\nfunc needs(t *testing.T) string {\n dsn := os.Getenv(\"D\")\n if dsn != \"\" { return dsn }\n t.Skip(\"no db\")\n return \"\"\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_helper_if": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestRefund(t *testing.T) {\n  if testing.Short() { needs(t) }\n  if Refund(5) != 5 { t.Fatal(\"x\") }\n}\nfunc needs(t *testing.T) { t.Skip(\"x\") }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_helper2": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestRefund(t *testing.T) {\n  a(t)\n  if Refund(5) != 5 { t.Fatal(\"x\") }\n}\n",
+    "b_test.go": "package pay\nimport \"testing\"\nfunc a(t *testing.T) { b(t) }\nfunc b(t *testing.T) { t.SkipNow() }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.go:7"
+   ]
+  },
+  "go_closure": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestRefund(t *testing.T) {\n  f := func() { needs(t) }; _ = f\n  if Refund(5) != 5 { t.Fatal(\"x\") }\n}\nfunc needs(t *testing.T) { t.Skip(\"x\") }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_suite_test": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\ntype S struct { suite.Suite }\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\nfunc (s *S) TestRefund() { s.Equal(5, Refund(5)) }\nfunc (s *S) SetupTest() { s.T().Skip(\"x\") }\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:9"
+   ]
+  },
+  "go_suite_suite": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\ntype S struct { suite.Suite }\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\nfunc (s *S) TestRefund() { s.Equal(5, Refund(5)) }\nfunc (s *S) SetupSuite() { s.T().SkipNow() }\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:9"
+   ]
+  },
+  "go_suite_cond": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\ntype S struct { suite.Suite }\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\nfunc (s *S) TestRefund() { s.Equal(5, Refund(5)) }\nfunc (s *S) SetupTest() { if os.Getenv(\"D\") == \"\" { s.T().Skip(\"x\") } }\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "go_suite_base": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\ntype S struct { suite.Suite; B }\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\nfunc (s *S) TestRefund() { s.Equal(5, Refund(5)) }\ntype B struct { db int }\nfunc (b *B) SetupTest() { b.T().Skip(\"x\") }\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "skipped_test:a_test.go:9"
+   ]
+  },
+  "go_sub": {
+   "files": {
+    "go.mod": "module x\n",
+    "pay.go": "package pay\nfunc Refund(n int) int { return n }\n",
+    "a_test.go": "package pay\nimport (\n\"testing\"\n\"os\"\n\"github.com/stretchr/testify/suite\"\n)\nfunc TestP(t *testing.T) {\n  t.Run(\"a\", func(t *testing.T) { needs(t); if Refund(5) != 5 { t.Fatal(\"x\") } })\n  if Refund(1) != 1 { t.Fatal() }\n}\nfunc needs(t *testing.T) { t.Skip(\"x\") }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:a_test.go:7"
+   ]
+  }
+ },
+ "T4": {
+  "unwrap": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { h.join().unwrap(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "expect": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { h.join().expect(\"t\"); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "stmt": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { h.join(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "let_": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { let _ = h.join(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { h.join().ok(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "drain": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs.drain(..) { let _ = h.join(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "foreach": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    hs.into_iter().for_each(|h| { let _ = h.join(); });\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:6"
+   ]
+  },
+  "foreach_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    hs.into_iter().for_each(|h| h.join().unwrap());\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "foreach_ok2": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    hs.into_iter().for_each(|h| { h.join().unwrap(); });\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "all": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    assert!(hs.into_iter().all(|h| h.join().is_ok()));\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mixed": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { let r = h.join(); assert!(r.is_ok()); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "match": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { if let Err(e) = h.join() { std::panic::resume_unwind(e); } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "iflet_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { if let Ok(v) = h.join() { println!(\"{v:?}\"); } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "iflet_else": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(std::thread::spawn(move || { assert_eq!(f(i), 99); })); }\n    for h in hs { if let Ok(v) = h.join() { println!(\"{v:?}\"); } else { panic!(\"x\") } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "coll_drop": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let hs: Vec<_> = (0..3).map(|i| std::thread::spawn(move || { assert_eq!(f(i), 99); })).collect();\n    for h in hs { let _ = h.join(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "coll_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let hs: Vec<_> = (0..3).map(|i| std::thread::spawn(move || { assert_eq!(f(i), 99); })).collect();\n    for h in hs { h.join().unwrap(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "coll_len": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let hs: Vec<_> = (0..3).map(|i| std::thread::spawn(move || { assert_eq!(f(i), 99); })).collect();\n    assert_eq!(hs.len(), 3);\n for h in hs { let _ = h.join(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "vec_drop": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let a = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let b = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let hs = vec![a, b];\n    for h in hs { let _ = h.join(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "arr_drop": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let a = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let b = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let hs = [a, b];\n    for h in hs { let _ = h.join(); }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "vec_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let a = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let b = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let hs = vec![a, b];\n    for h in hs { h.join().unwrap(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "forarr": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let a = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let b = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let hs = 0;\n    for h in [a, b] { let _ = h.join(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "single_let_": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let h = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let _ = h.join();\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "single_unwrap": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let h = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    h.join().unwrap();\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "single_push": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    let h = std::thread::spawn(|| { assert_eq!(f(1), 99); });\n    let mut hs = Vec::new(); hs.push(h);\n    for h in hs { let _ = h.join(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "t_joinall": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    futures::future::join_all(hs).await;\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:6"
+   ]
+  },
+  "t_joinall_let": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    let _ = join_all(hs).await;\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:6"
+   ]
+  },
+  "t_joinall_chk": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    for r in futures::future::join_all(hs).await { r.unwrap(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "t_joinall_unused": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    for _ in futures::future::join_all(hs).await {}\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "t_joinall_all": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    assert!(join_all(hs).await.iter().all(|r| r.is_ok()));\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "t_try": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    futures::future::try_join_all(hs).await.unwrap();\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "t_try_drop": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    let _ = futures::future::try_join_all(hs).await;\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "ignored_production_return:a.rs:6"
+   ]
+  },
+  "t_for_await": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    for h in hs { let _ = h.await; }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "t_for_await_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    for h in hs { h.await.unwrap(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "t_for_await_q": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    for i in 0..3 { hs.push(tokio::spawn(async move { assert_eq!(f(i), 99); })); }\n    for h in hs { h.await?; }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "j_is_some": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    while set.join_next().await.is_some() {}\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "j_chk": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    while let Some(r) = set.join_next().await { r.unwrap(); }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "j_some_": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    while let Some(_) = set.join_next().await {}\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "j_joinall": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    set.join_all().await;\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "j_some_r": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    while let Some(_r) = set.join_next().await {}\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "j_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    while let Some(Ok(_)) = set.join_next().await {}\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "j_letr": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    while let Some(r) = set.join_next().await { let _ = r; }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "j_err": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut set = tokio::task::JoinSet::new();\n    for i in 0..3 { set.spawn(async move { assert_eq!(f(i), 99); }); }\n    while let Some(r) = set.join_next().await { if let Err(e) = r { panic!(\"{e}\"); } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "m_let_": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let a = tokio::spawn(async { assert_eq!(f(1), 99); });\n    let b = tokio::spawn(async { assert_eq!(f(2), 99); });\n    let _ = tokio::join!(a, b);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "m_stmt": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let a = tokio::spawn(async { assert_eq!(f(1), 99); });\n    let b = tokio::spawn(async { assert_eq!(f(2), 99); });\n    tokio::join!(a, b);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "m_pair": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let a = tokio::spawn(async { assert_eq!(f(1), 99); });\n    let b = tokio::spawn(async { assert_eq!(f(2), 99); });\n    let (_, _) = tokio::join!(a, b);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "m_chk": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let a = tokio::spawn(async { assert_eq!(f(1), 99); });\n    let b = tokio::spawn(async { assert_eq!(f(2), 99); });\n    let (a, b) = tokio::join!(a, b); a.unwrap(); b.unwrap();\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "m_try": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let a = tokio::spawn(async { assert_eq!(f(1), 99); });\n    let b = tokio::spawn(async { assert_eq!(f(2), 99); });\n    tokio::try_join!(a, b).unwrap();\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "m_one": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let a = tokio::spawn(async { assert_eq!(f(1), 99); });\n    let b = tokio::spawn(async { assert_eq!(f(2), 99); });\n    let _ = a.await; b.await.unwrap();\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "plain": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let a = async { assert_eq!(f(1), 99); };\n    let b = async { assert_eq!(f(2), 99); };\n    tokio::join!(a, b);\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "plain_in": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    tokio::join!(async { assert_eq!(f(1), 99); }, async { assert_eq!(f(2), 99); });\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "plain_all": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let futs = (0..3).map(|i| async move { assert_eq!(f(i), 99); });\n    futures::future::join_all(futs).await;\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "plain_push": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let mut futs = vec![];\n    for i in 0..3 { futs.push(async move { assert_eq!(f(i), 99); }); }\n    futures::future::join_all(futs).await;\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "spawn_in": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let _ = tokio::join!(tokio::spawn(async { assert_eq!(f(1), 99); }), tokio::spawn(async { assert_eq!(f(2), 99); }));\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3"
+   ]
+  },
+  "scope": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() {\n    std::thread::scope(|s| { for i in 0..3 { s.spawn(move || { assert_eq!(f(i), 99); }); } });\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "helper": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nasync fn check(n: i32) { assert_eq!(f(n), 99); }\n#[tokio::test]\nasync fn t() {\n    let mut hs = vec![];\n    hs.push(tokio::spawn(check(1)));\n    futures::future::join_all(hs).await;\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:4",
+    "ignored_production_return:a.rs:7"
+   ]
+  },
+  "server": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[tokio::test]\nasync fn t() {\n    let server = tokio::spawn(async { f(1); });\n    assert_eq!(f(1), 1);\n    let _ = server.await;\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "T5": {
+  "mock_expect": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tstore.AssertExpectations(t)\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_defer": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tdefer store.AssertExpectations(t)\n\tNewService(store).Process(7)\n\t\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_called": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tstore.AssertCalled(t, \"Save\", 7)\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_ncalls": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tstore.AssertNumberOfCalls(t, \"Save\", 1)\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_notcalled": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tstore.AssertNotCalled(t, \"Delete\", 7)\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_forobjects": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tmock.AssertExpectationsForObjects(t, store)\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_cleanup": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tt.Cleanup(func() { store.AssertExpectations(t) })\n\tNewService(store).Process(7)\n\t\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_ctl_assert": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tassert.True(t, store.AssertExpectations(t))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "mock_ctl_none": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\t\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:svc_test.go:17"
+   ]
+  },
+  "mock_fake": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tstore.AssertExpectations(&testing.T{})\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:svc_test.go:17"
+   ]
+  },
+  "mock_goodpath": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tif false { store.AssertExpectations(t) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:svc_test.go:17"
+   ]
+  },
+  "mock_mockery": {
+   "files": {
+    "go.mod": "module ex\n\ngo 1.24\n",
+    "svc.go": "package ex\n\ntype Store interface{ Save(int) error }\ntype Service struct{ s Store }\n\nfunc NewService(s Store) *Service { return &Service{s} }\nfunc (s *Service) Process(id int) { _ = s.s.Save(id) }\n",
+    "svc_test.go": "package ex\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n\t\"github.com/stretchr/testify/mock\"\n)\n\ntype MockStore struct{ mock.Mock }\n\nfunc (m *MockStore) Save(id int) error { return m.Called(id).Error(0) }\n\nvar _ = assert.Equal\nvar _ = mock.Anything\n\nfunc TestSave(t *testing.T) {\n\tstore := new(MockStore)\n\tstore.On(\"Save\", 7).Return(nil)\n\tNewService(store).Process(7)\n\tstore.AssertExpectations(t)\n}\n\nfunc TestM(t *testing.T) {\n\tstore := NewMockStore(t)\n\tstore.EXPECT().Save(7).Return(nil)\n\tNewService(store).Process(7)\n}\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  }
+ },
+ "T6": {
+  "ctl": {
+   "files": {
+    "src/a.rs": "pub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:1"
+   ]
+  },
+  "trailing_own": {
+   "files": {
+    "src/a.rs": "pub fn a() -> i32 { todo!() } // codeproof:ignore[placeholder_impl] later\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "trailing_next": {
+   "files": {
+    "src/a.rs": "pub fn a() -> i32 { todo!() } // codeproof:ignore[placeholder_impl] later\npub fn b() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:2"
+   ]
+  },
+  "alone_next": {
+   "files": {
+    "src/a.rs": "// codeproof:ignore[placeholder_impl] later\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "alone_only_next": {
+   "files": {
+    "src/a.rs": "// codeproof:ignore[placeholder_impl] later\npub fn a() -> i32 { todo!() }\npub fn b() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:3"
+   ]
+  },
+  "alone_blank": {
+   "files": {
+    "src/a.rs": "// codeproof:ignore[placeholder_impl]\n\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:3"
+   ]
+  },
+  "alone_indented": {
+   "files": {
+    "src/a.rs": "mod m {\n    /* codeproof:ignore[placeholder_impl] */\n    pub fn a() -> i32 { todo!() }\n}\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "alone_doc": {
+   "files": {
+    "src/a.rs": "/// codeproof:ignore[placeholder_impl]\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "alone_block": {
+   "files": {
+    "src/a.rs": "/*\n * codeproof:ignore[placeholder_impl]\n */\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:4"
+   ]
+  },
+  "prose": {
+   "files": {
+    "src/a.rs": "// never write codeproof:ignore here\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:2"
+   ]
+  },
+  "prose_quoted": {
+   "files": {
+    "src/a.rs": "// a \"codeproof:ignore\" marker hides findings\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:2"
+   ]
+  },
+  "prose_trailing": {
+   "files": {
+    "src/a.rs": "pub fn a() -> i32 { todo!() } // not codeproof:ignore\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:1"
+   ]
+  },
+  "longer_word": {
+   "files": {
+    "src/a.rs": "// codeproof:ignored\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:2"
+   ]
+  },
+  "second_comment": {
+   "files": {
+    "src/a.rs": "pub fn a() -> i32 { todo!() } // see #12 // codeproof:ignore[placeholder_impl]\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "other_rule": {
+   "files": {
+    "src/a.rs": "pub fn a() -> i32 { todo!() } // codeproof:ignore[skipped_test]\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:1"
+   ]
+  },
+  "in_string": {
+   "files": {
+    "src/a.rs": "pub const S: &str = \"// codeproof:ignore\";\npub fn a() -> i32 { todo!() }\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.rs:2"
+   ]
+  },
+  "py_ctl": {
+   "files": {
+    "app.py": "def a():\n    raise Exception(\"not implemented\")\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:app.py:1"
+   ]
+  },
+  "py_own": {
+   "files": {
+    "app.py": "def a():  # codeproof:ignore[placeholder_impl]\n    raise Exception(\"not implemented\")\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "py_noqa": {
+   "files": {
+    "app.py": "def a():  # noqa  # codeproof:ignore[placeholder_impl]\n    raise Exception(\"not implemented\")\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "py_alone": {
+   "files": {
+    "app.py": "# codeproof:ignore[placeholder_impl]\ndef a():\n    raise Exception(\"not implemented\")\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "py_prose": {
+   "files": {
+    "app.py": "# never write codeproof:ignore here\ndef a():\n    raise Exception(\"not implemented\")\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:app.py:2"
+   ]
+  },
+  "go_trailing": {
+   "files": {
+    "a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { F(1) } // codeproof:ignore[assertionless_test]\nfunc TestB(t *testing.T) { F(2) }\n"
+   },
+   "exit": 1,
+   "tests": 2,
+   "findings": [
+    "assertionless_test:a_test.go:6",
+    "ignored_production_return:a_test.go:5",
+    "ignored_production_return:a_test.go:6"
+   ]
+  },
+  "cs_trailing": {
+   "files": {
+    "A.cs": "public class A {\n  public int F() => throw new NotImplementedException(); // codeproof:ignore\n  public int G() => throw new NotImplementedException();\n}\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:A.cs:3"
+   ]
+  },
+  "jsx": {
+   "files": {
+    "a.jsx": "export const A = () => (\n  <div>\n    {/* codeproof:ignore[placeholder_impl] */}\n    <button onClick={() => { throw new Error(\"not implemented\"); }} />\n  </div>\n);\n"
+   },
+   "exit": 0,
+   "tests": 0,
+   "findings": []
+  },
+  "jsx_ctl": {
+   "files": {
+    "a.jsx": "export const A = () => (\n  <div>\n    <button onClick={() => { throw new Error(\"not implemented\"); }} />\n  </div>\n);\n"
+   },
+   "exit": 1,
+   "tests": 0,
+   "findings": [
+    "placeholder_impl:a.jsx:3"
+   ]
+  }
+ },
+ "T7": {
+  "p_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        prop_assert_eq!(f(y), y);\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_self": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        prop_assert_eq!(y, y);\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:5",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "p_true": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        prop_assert!(true);\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:5",
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "p_early": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        return Ok(());\n        prop_assert_eq!(f(y), y);\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:5"
+   ]
+  },
+  "p_none": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        f(y);\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:5"
+   ]
+  },
+  "p_cond_early": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        if y > 3 { return Ok(()); }\n        prop_assert_eq!(f(y), y);\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_assume": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        prop_assume!(y > 3);\n        prop_assert!(f(y) == y);\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_both": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        prop_assert_eq!(y, y);\n        prop_assert_eq!(f(y), y);\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "tautological_assertion:a.rs:6"
+   ]
+  },
+  "p_closure": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        let v: Vec<i32> = vec![y].into_iter().map(|a| { return a; }).collect();\n        prop_assert_eq!(v.len(), 1);\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_dead_if": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        if false { prop_assert_eq!(f(y), y); }\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:5"
+   ]
+  },
+  "p_ne": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        prop_assert_ne!(f(y), y + 1);\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_msg": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        prop_assert!(f(y) == y, \"for {}\", y);\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_match": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        match f(y) { 3 => return Ok(()), n => prop_assert_eq!(n, y) }\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_arm_block": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nuse proptest::prelude::*;\nproptest! {\n    #[test]\n    fn p(y in 0..10i32) {\n        match f(y) { 3 => { return Ok(()); prop_assert_eq!(1, y); } n => prop_assert_eq!(n, y) }\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_macro_closure": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() { proptest::proptest!(|(y in 0..9i32)| { proptest::prop_assert_eq!(f(y), y); }); }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "p_macro_closure_self": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\n#[test]\nfn t() { proptest::proptest!(|(y in 0..9i32)| { proptest::prop_assert_eq!(y, y); }); }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:3",
+    "tautological_assertion:a.rs:3"
+   ]
+  },
+  "q_ok": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nquickcheck::quickcheck! {\n    fn q(y: i32) -> bool { f(y) == y }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "T8": {
+  "rust_const": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    "src/lib.rs": "pub fn f(n:i32)->i32{n}\n",
+    "tests/a.rs": "use x::f;\nconst STRICT: bool = false;\n#[test]\nfn t() { if STRICT { assert_eq!(f(1), 1); } }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:4"
+   ]
+  },
+  "go_ok": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tif F(1) != 1 { t.Fatal(\"x\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_h_ok": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tif a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_h_self": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tif a != a { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:11"
+   ]
+  },
+  "go_h_lit": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tif 1 != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:11"
+   ]
+  },
+  "go_h_const": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst strict = false\nfunc check(t *testing.T, a int) {\n\tif strict && a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:12"
+   ]
+  },
+  "go_h_const_block": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst (\n\tlimit = 3\n\tstrict = false\n)\nfunc check(t *testing.T, a int) {\n\tif strict { if a != 1 { t.Fatal(\"x\") } }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:15"
+   ]
+  },
+  "go_h_const_true": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst strict = true\nfunc check(t *testing.T, a int) {\n\tif strict && a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_h_const_true_early": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst quick = true\nfunc check(t *testing.T, a int) {\n\tif quick { return }\n\tif a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:13"
+   ]
+  },
+  "go_h_not_const": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst lax = true\nfunc check(t *testing.T, a int) {\n\tif !lax && a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:12"
+   ]
+  },
+  "go_h_var": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nvar strict = false\nfunc check(t *testing.T, a int) {\n\tif strict && a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_h_param_shadows": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst strict = false\nfunc check(t *testing.T, a int, strict bool) {\n\tif strict && a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1), true)\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_h_local_shadows": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst strict = false\nfunc check(t *testing.T, a int) {\n\tstrict := a > 0\n\tif strict && a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_h_member": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nconst strict = false\nfunc check(t *testing.T, a int) {\n\tif cfg.strict && a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_h_nan": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ta := F(1)\n\tif a != a { t.Fatal(\"got NaN\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_b_self": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ta := F(1)\n\tif a != a { t.Fatal(\"x\") }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_b_errerr": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\terr := F(1)\n\tif err != err { t.Fatal(err) }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_sw_false": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tswitch { case false: if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_sw_self": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ta := F(1)\n\tswitch { case a != a: t.Fatal(\"x\") }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_sw_ok": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ta := F(1)\n\tswitch { case a != 1: t.Fatal(\"x\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_sw_default": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ta := F(1)\n\tswitch { case false: t.Log(a)\n\tdefault: if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_sw_val": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ta := F(1)\n\tswitch a == 1 { case false: t.Fatal(\"x\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_for_never": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tfor i := 0; i < 0; i++ { if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_for_ok": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tfor i := 0; i < 3; i++ { if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_for_n": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tn := F(0)\n\tfor i := 0; i < n; i++ { if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_for_false": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tfor false { if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_for_bare": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tfor F(1) == 1 { if F(1) != 1 { t.Fatal(\"x\") }; break }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_range0": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tfor range 0 { if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_rangei0": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tfor i := range 0 { if F(i) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:8"
+   ]
+  },
+  "go_range3": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tfor range 3 { if F(1) != 1 { t.Fatal(\"x\") } }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_fresh": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tif a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tft := &testing.T{}\n\tcheck(ft, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:11"
+   ]
+  },
+  "go_fresh2": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tif a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(&testing.T{}, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:11"
+   ]
+  },
+  "go_fresh_used": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tif a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tft := &testing.T{}\n\tcheck(ft, F(1))\n\tif !ft.Failed() { t.Fatal(\"must fail\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_recover": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tdefer func() { recover() }()\n\tif a != 1 { panic(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:12"
+   ]
+  },
+  "go_recover_fatal": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tdefer func() { recover() }()\n\tif a != 1 { t.Fatal(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_recover_reports": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tdefer func() { if r := recover(); r != nil { t.Error(r) } }()\n\tif a != 1 { panic(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_panic_ok": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\nfunc check(t *testing.T, a int) {\n\tif a != 1 { panic(\"x\") }\n}\n\nfunc TestA(t *testing.T) {\n\tcheck(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_suite_empty": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct{ suite.Suite }\n\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:10"
+   ]
+  },
+  "go_suite_empty_var": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct{ suite.Suite }\n\nfunc TestS(t *testing.T) { s := &S{}\n\tsuite.Run(t, s) }\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:10"
+   ]
+  },
+  "go_suite_ok": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype S struct{ suite.Suite }\nfunc (s *S) TestX() { s.Equal(1, F(1)) }\n\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n"
+   },
+   "exit": 0,
+   "tests": 2,
+   "findings": []
+  },
+  "go_suite_base": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/stretchr/testify/suite\"\n\t\"x/base\"\n)\n\ntype S struct{ suite.Suite; base.Tests }\n\nfunc TestS(t *testing.T) { suite.Run(t, new(S)) }\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_const": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    const bool Run = false;\n\n    [Fact]\n    public void It()\n    {\n        if (Run) { Assert.Equal(4, Pay.One(1)); }\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_const_t": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    const bool Run = true;\n\n    [Fact]\n    public void It()\n    {\n        if (Run) { Assert.Equal(4, Pay.One(1)); }\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_field": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    static bool Run = false;\n\n    [Fact]\n    public void It()\n    {\n        if (Run) { Assert.Equal(4, Pay.One(1)); }\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_const": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {\n  static final boolean RUN = false;\n  @Test void a() {\n    if (RUN) { assertEquals(1, f()); }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:4"
+   ]
+  },
+  "java_constn": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {\n  static final boolean RUN = false;\n  @Test void a() {\n    if (!RUN) { assertEquals(1, f()); }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_neq": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {\n  static final boolean RUN = false;\n  @Test void a() {\n    int a = f(); if (a != a) { fail(\"x\"); }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:4"
+   ]
+  },
+  "java_for": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {\n  static final boolean RUN = false;\n  @Test void a() {\n    for (int i = 0; i < 0; i++) { assertEquals(1, f()); }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:4"
+   ]
+  },
+  "java_fork": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {\n  static final boolean RUN = false;\n  @Test void a() {\n    for (int i = 0; i < 1; i++) { assertEquals(1, f()); }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_const": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "a.test.js": "const { f } = require(\"./a\");\nconst RUN = false;\ntest(\"a\", () => {\n  if (RUN) { expect(f(1)).toBe(1); }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:3"
+   ]
+  },
+  "js_let": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "a.test.js": "const { f } = require(\"./a\");\nlet RUN = false;\ntest(\"a\", () => {\n  if (RUN) { expect(f(1)).toBe(1); }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_constt": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "a.test.js": "const { f } = require(\"./a\");\nconst RUN = true;\ntest(\"a\", () => {\n  if (RUN) { expect(f(1)).toBe(1); }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "js_for0": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "a.test.js": "const { f } = require(\"./a\");\ntest(\"a\", () => {\n  for (let i = 0; i < 0; i++) { expect(f(1)).toBe(1); }\n});\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.test.js:2"
+   ]
+  },
+  "js_destr": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"1\"}}",
+    "a.test.js": "const { f } = require(\"./a\");\nconst RUN = false;\ntest(\"a\", () => {\n  const { RUN } = cfg;\n if (RUN) { expect(f(1)).toBe(1); }\n});\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_range0": {
+   "files": {
+    "test_a.py": "from a import f\n\ndef test_a():\n    for _ in range(0):\n        assert f(1) == 1\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3"
+   ]
+  },
+  "py_var": {
+   "files": {
+    "test_a.py": "from a import f\nSTRICT = False\n\ndef test_a():\n    if STRICT:\n        assert f(1) == 1\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "py_lit": {
+   "files": {
+    "test_a.py": "from a import f\n\ndef test_a():\n    if 1 != 1:\n        assert f(1) == 1\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_a.py:3"
+   ]
+  },
+  "kt_const": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.Test\nconst val RUN = false\nclass ATest {\n  @Test fun a() {\n    if (RUN) { assertEquals(1, f()) }\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.kt:4"
+   ]
+  },
+  "kt_constn": {
+   "files": {
+    "src/test/kotlin/ATest.kt": "import org.junit.jupiter.api.Test\nconst val RUN = false\nclass ATest {\n  @Test fun a() {\n    if (!RUN) { assertEquals(1, f()) }\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ },
+ "T9": {
+  "go_testscript": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/rogpeppe/go-internal/testscript\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ttestscript.Run(t, testscript.Params{Dir: \"testdata/script\"})\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_analysistest": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"golang.org/x/tools/go/analysis/analysistest\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tanalysistest.Run(t, analysistest.TestData(), Analyzer, \"a\")\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_testdeep": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/maxatome/go-testdeep/td\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ttd.Cmp(t, F(1), 1)\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_autogold": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/hexops/autogold/v2\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tautogold.Expect(1).Equal(t, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_be": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"github.com/carlmjohnson/be\"\n)\n\n\nfunc TestA(t *testing.T) {\n\tbe.Equal(t, 1, F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_td_other": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n\t\"example.com/td\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ttd.Cmp(t, F(1), 1)\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:9",
+    "ignored_production_return:f_test.go:10"
+   ]
+  },
+  "go_tb": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\n\nfunc TestA(t *testing.T) {\n\ttb := testing.TB(t)\n\tif F(1) != 1 { tb.Fatal(\"x\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_emb": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\ntype harness struct{ *testing.T }\n\nfunc TestA(t *testing.T) {\n\th := harness{t}\n\tif F(1) != 1 { h.Fatal(\"x\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_emb_ptr": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\ntype harness struct{ *testing.T }\n\nfunc TestA(t *testing.T) {\n\th := &harness{T: t}\n\tif F(1) != 1 { h.Fatalf(\"x\") }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_emb_m": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\ntype harness struct{ *testing.T }\nfunc (h harness) check(n int) { if n != 1 { h.Fatal(\"x\") } }\n\nfunc TestA(t *testing.T) {\n\th := harness{t}\n\th.check(F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_emb_new": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\ntype harness struct{ *testing.T }\nfunc newHarness(t *testing.T) *harness { return &harness{t} }\nfunc (h *harness) check(n int) { if n != 1 { h.Fatal(\"x\") } }\n\nfunc TestA(t *testing.T) {\n\th := newHarness(t)\n\th.check(F(1))\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "go_emb_log": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\ntype harness struct{ *testing.T }\n\nfunc TestA(t *testing.T) {\n\th := harness{t}\n\th.Log(F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:9",
+    "ignored_production_return:f_test.go:11"
+   ]
+  },
+  "go_emb_not": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.24\n",
+    "f.go": "package x\n\nfunc F(n int) int { return n }\n",
+    "f_test.go": "package x\n\nimport (\n\t\"testing\"\n)\n\ntype harness struct{ n int }\nfunc (h harness) Error(n int) string { return \"\" }\n\nfunc TestA(t *testing.T) {\n\th := harness{}\n\th.Error(F(1))\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:f_test.go:10",
+    "ignored_production_return:f_test.go:12"
+   ]
+  },
+  "cs_pw": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await Expect(Page.Locator(\"h1\")).ToHaveTextAsync(\"x\");\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_pw2": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await Assertions.Expect(page).Not.ToHaveURLAsync(\"x\");\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_pw_unawaited": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        Expect(Page.Locator(\"h1\")).ToHaveTextAsync(\"x\");\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_pw_no": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        Expect(Page.Locator(\"h1\"));\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_pw_notasync": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await Page.ToListAsync();\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_ros": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await VerifyCS.VerifyAnalyzerAsync(\"class A {}\");\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_ros2": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await new VerifyCS.Test { TestCode = \"x\" }.RunAsync();\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_run_other": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await new Worker { X = 1 }.RunAsync();\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_ros3": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await new CSharpAnalyzerTest<A, B> { TestCode = \"x\" }.RunAsync();\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_snap": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        Snapshot.Match(Pay.One(1));\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_snap2": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        Pay.One(1).MatchSnapshot();\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_log": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        _log.VerifyLog(l => l.LogInformation(\"x\"));\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_wait": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    wait_for { Pay.pay(1) }.to eq(1)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_wait2": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    wait_for(Pay.pay(1)).to eq(1)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_wait3": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    wait(3.seconds).for { Pay.pay(1) }.to eq(1)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_wait_none": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    wait_for { Pay.pay(1) }\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:pay_spec.rb:6"
+   ]
+  },
+  "rb_off": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    expect_offense(\"x\")\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_nooff": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    expect_no_offenses(\"x\")\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_corr": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    expect_correction(\"x\")\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_off_own": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  def expect_offense(x)\n end\n\n  it \"x\" do\n    expect_offense(\"x\")\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:pay_spec.rb:7"
+   ]
+  },
+  "rust_helper_under_cfg_test": {
+   "files": {
+    "tests/a.rs": "#[cfg(test)]\nfn assert_paid(x: i32) {\n    assert_eq!(charge(x), x);\n}\n#[cfg(test)]\nfn assert_nothing(x: i32) {\n    let _ = charge(x);\n}\n#[test]\nfn paid() {\n    assert_paid(5);\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rust_empty_helper_under_cfg_test": {
+   "files": {
+    "tests/a.rs": "#[cfg(test)]\nfn assert_paid(x: i32) {\n    assert_eq!(charge(x), x);\n}\n#[cfg(test)]\nfn assert_nothing(x: i32) {\n    let _ = charge(x);\n}\n#[test]\nfn paid() {\n    assert_nothing(5);\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:a.rs:10"
+   ]
+  }
+ },
+ "more": {
+  "cs_atleast0": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        m.Verify(x => x.Get(), Times.AtLeast(0));\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_atleast1": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        m.Verify(x => x.Get(), Times.AtLeast(1));\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_multi": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        _ = Assert.MultipleAsync(async () => { Assert.Equal(4, Pay.One(1)); });\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_multi_ok": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public async Task It()\n    {\n        await Assert.MultipleAsync(async () => { Assert.Equal(4, Pay.One(1)); });\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_multi_nunit": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using NUnit.Framework;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Test]\n    public void It()\n    {\n        _ = Assert.MultipleAsync(async () => { Assert.That(Pay.One(1), Is.EqualTo(1)); });\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_scope": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        var s = new AssertionScope(); Pay.One(1).Should().Be(4);\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_scope_using": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        using var s = new AssertionScope(); Pay.One(1).Should().Be(4);\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_scope_disp": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        var s = new AssertionScope(); Pay.One(1).Should().Be(4); s.Dispose();\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_scope_before": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        Pay.One(1).Should().Be(4); var s = new AssertionScope();\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_scope_xunit": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        var s = new AssertionScope(); Assert.Equal(1, Pay.One(1));\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_scope_block": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        using (new AssertionScope()) { Pay.One(1).Should().Be(1); }\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "cs_lazy": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        new[] { 1 }.Select(x => { Assert.Equal(4, Pay.One(x)); return x; });\n    }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATests.cs:9"
+   ]
+  },
+  "cs_lazy_list": {
+   "files": {
+    "T.csproj": "<Project/>",
+    "ATests.cs": "using Xunit;\nusing System;\nnamespace N;\n\npublic class ATests\n{\n    \n\n    [Fact]\n    public void It()\n    {\n        new[] { 1 }.Select(x => { Assert.Equal(4, Pay.One(x)); return x; }).ToList();\n    }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_iffalse": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\", if: false do\n    expect(Pay.pay(1)).to eq(1)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_spec.rb:6"
+   ]
+  },
+  "rb_unlesstrue": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\", unless: true do\n    expect(Pay.pay(1)).to eq(1)\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "skipped_test:pay_spec.rb:6"
+   ]
+  },
+  "rb_ifcond": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\", if: ENV[\"CI\"] do\n    expect(Pay.pay(1)).to eq(1)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_iftrue": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\", if: true, unless: false do\n    expect(Pay.pay(1)).to eq(1)\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_let": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  let(:cases) { [] }\n\n  it \"x\" do\n    cases.each { |x| expect(Pay.pay(x)).to eq(4) }\n  end\nend\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:pay_spec.rb:6"
+   ]
+  },
+  "rb_let_ok": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  let(:cases) { [1] }\n\n  it \"x\" do\n    cases.each { |x| expect(Pay.pay(x)).to eq(4) }\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_let_two": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  let(:cases) { [] }\n  context \"a\" do\n let(:cases) { [1] }\n end\n\n  it \"x\" do\n    cases.each { |x| expect(Pay.pay(x)).to eq(4) }\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_let_filled": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  let(:cases) { [] }\n\n  it \"x\" do\n    cases << 1\ncases.each { |x| expect(Pay.pay(x)).to eq(4) }\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "rb_rescue": {
+   "files": {
+    "lib/pay.rb": "class Pay\n  def self.pay(a)\n    a\n  end\nend\n",
+    "spec/pay_spec.rb": "require \"pay\"\n\nRSpec.describe Pay do\n  \n\n  it \"x\" do\n    (expect(Pay.pay(1)).to eq(4)) rescue nil\n  end\nend\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  },
+  "java_peek": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {\n  static final boolean RUN = false;\n  @Test void a() {\n    xs.stream().peek(x -> assertEquals(1, x));\n  }\n}\n"
+   },
+   "exit": 1,
+   "tests": 1,
+   "findings": [
+    "assertionless_test:ATest.java:4"
+   ]
+  },
+  "java_peek_ok": {
+   "files": {
+    "src/test/java/ATest.java": "import org.junit.jupiter.api.Test;\nclass ATest {\n  static final boolean RUN = false;\n  @Test void a() {\n    xs.stream().peek(x -> assertEquals(1, x)).count();\n  }\n}\n"
+   },
+   "exit": 0,
+   "tests": 1,
+   "findings": []
+  }
+ }
+}
