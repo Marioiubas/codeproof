@@ -218,6 +218,8 @@ fn lines_of(document: &str, file: &str, text: &str) -> Result<(Vec<usize>, Vec<u
     both.into_iter().next().unwrap()
 }
 
+const PYTEST_RAN: &str = "collected 2 items\n\n====== 1 passed, 1 deselected in 0.01s ======\n";
+
 // E1: the offsets are of the text that the loader made, and were looked up
 // in the file on disk: a function no test calls stood there as executed.
 // @req(CP-74)
@@ -433,7 +435,6 @@ fn a_runner_that_says_it_ran_nothing_is_believed() {
         "ok 1 - adds\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# skipped 0\n";
     const MAVEN: &str = "[INFO] --- maven-resources-plugin:3.3.1:testResources (default-testResources) @ z ---\n[INFO] --- surefire:3.2.5:test (default-test) @ z ---\n[INFO] BUILD SUCCESS\n";
     const MAVEN_RAN: &str = "[INFO] --- surefire:3.2.5:test (default-test) @ z ---\n[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.03 s -- in z.AddTest\n[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1\n[INFO] BUILD SUCCESS\n";
-    const PYTEST_RAN: &str = "collected 2 items\n\n====== 1 passed, 1 deselected in 0.01s ======\n";
     let table: &[(&str, &str, bool)] = &[
         ("node", NODE, true),
         ("node", NODE_RAN, false),
@@ -711,6 +712,57 @@ fn a_runner_that_says_it_ran_nothing_is_believed() {
         );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A `TestMain` that never calls `m.Run` ends with `ok`, and `go test -v`
+// names no test. It passed as "traced".
+// @req(CP-74)
+#[test]
+fn a_verbose_go_run_that_names_no_test_ran_none() {
+    const OK: &str = "ok  \texample.com/pay\t0.002s\n";
+    const RAN: &str = "=== RUN   TestPay\n--- PASS: TestPay (0.00s)\nPASS\n";
+    let json = |s: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({"Action": "output", "Package": "p", "Output": s})
+        )
+    };
+    for (command, out, zero) in [
+        ("go test -v ./...", OK.to_string(), true),
+        ("cd api && go test -count=1 -v .", OK.to_string(), true),
+        ("go test -json ./...", json(OK), true),
+        ("go test -v ./...", format!("{RAN}{OK}"), false),
+        ("go test -v ./...", format!("{OK}{RAN}{OK}"), false),
+        (
+            "go test -json ./...",
+            json("=== RUN   TestPay\n") + &json(OK),
+            false,
+        ),
+        // Go says no more without `-v`, or what it says is not shown.
+        ("go test ./...", OK.to_string(), false),
+        ("go vet -v ./... && go test ./...", OK.to_string(), false),
+        ("go test ./... -args -v", OK.to_string(), false),
+        ("go test -v ./... | grep -v RUN", OK.to_string(), false),
+        (
+            "go test -v ./... > all.log; tail -1 all.log",
+            OK.to_string(),
+            false,
+        ),
+        // Another runner ran some.
+        (
+            "go test -v ./... && pytest",
+            format!("{OK}{PYTEST_RAN}"),
+            false,
+        ),
+    ] {
+        for (stdout, stderr) in [(out.as_str(), ""), ("", out.as_str())] {
+            assert_eq!(
+                codeproof::runner::no_test_ran(command, stdout, stderr),
+                zero,
+                "{command}: {out}"
+            );
+        }
+    }
 }
 
 // @req(CP-74)

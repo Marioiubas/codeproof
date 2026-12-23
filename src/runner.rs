@@ -368,7 +368,7 @@ pub(crate) fn run_command_leaving_out(
     let zero_tests_detected = !timed_out
         && exit_code == 0
         && !(out_trunc || err_trunc)
-        && detect_zero_tests(&stdout, &stderr);
+        && no_test_ran(command, &stdout, &stderr);
 
     Ok((
         CommandExecution {
@@ -686,6 +686,12 @@ pub(crate) fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (Strin
 /// Detects test runner outputs where zero tests actually executed despite exit code 0.
 pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
     crate::zero_tests::no_test_ran(stdout, stderr)
+}
+
+/// [`detect_zero_tests`], also by what `command` would have printed of tests.
+pub fn no_test_ran(command: &str, stdout: &str, stderr: &str) -> bool {
+    detect_zero_tests(stdout, stderr)
+        || crate::zero_tests::go_named_no_test(command, stdout, stderr)
 }
 
 fn tail_lines(text: &str, max_lines: usize) -> String {

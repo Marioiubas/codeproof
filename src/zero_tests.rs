@@ -53,6 +53,38 @@ pub(crate) fn no_test_ran(stdout: &str, stderr: &str) -> bool {
     none || (surefire && !surefire_counts)
 }
 
+/// Whether `go test -v` names no test, though packages passed: a `TestMain`
+/// that never calls `m.Run`, say. Without `-v` Go names none in any case, and
+/// what goes through a pipe or into a file is not all here.
+pub(crate) fn go_named_no_test(command: &str, stdout: &str, stderr: &str) -> bool {
+    let verbose = command.split(['\n', ';', '&']).any(|c| {
+        let mut words = c.split_whitespace().skip_while(|w| *w != "go").skip(1);
+        words.next() == Some("test")
+            && words
+                .take_while(|w| *w != "-args")
+                .any(|w| matches!(w, "-v" | "-v=true" | "-test.v" | "--v" | "-json"))
+    });
+    if !verbose || command.contains(['|', '>', '`']) || command.contains("$(") {
+        return false;
+    }
+    let mut passed = false;
+    for text in [stdout, stderr] {
+        let text = crate::term::strip_ansi(text);
+        for line in text.lines() {
+            let line = line.trim();
+            let from_go = go_json(line);
+            let line = from_go.as_deref().unwrap_or(line).trim();
+            if GO_PACKAGE.is_match(line) {
+                passed = true;
+            } else if line.starts_with("=== RUN") || says(line) == Some(Says::Ran) {
+                // By Go, or by another runner after it.
+                return false;
+            }
+        }
+    }
+    passed
+}
+
 /// What Go would have printed without `-json`.
 fn go_json(line: &str) -> Option<String> {
     if !(line.starts_with('{') && line.contains("\"Output\"")) {
