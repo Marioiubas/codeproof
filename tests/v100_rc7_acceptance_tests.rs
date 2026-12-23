@@ -411,7 +411,7 @@ fn what_an_sdk_dropped_makes_a_run_inconclusive() {
             ],
             none.clone(),
             kept,
-            "OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT",
+            "OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT (OTEL_SPAN_ATTRIBUTE_PER_EVENT_COUNT_LIMIT in",
         ),
         (
             "of an event of another",
@@ -551,6 +551,38 @@ fn what_an_sdk_dropped_makes_a_run_inconclusive() {
     }
 }
 
+/// The notes of an importer became fields of their own: a canary in one was
+/// no longer seen, and a trace with another use for the name not read.
+// @req(CP-75)
+#[test]
+fn a_note_about_an_answer_can_be_anything() {
+    let d = Dir::new();
+    let (pass, open) = ("pass", "inconclusive");
+    let plain = json!({"scenario": "s", "tool_calls": [], "output": DONE, "completed": true});
+    // (the field, its value, the verdicts on disclosure and on the output)
+    for (field, value, leak, shape) in [
+        ("note", json!("x"), pass, pass),
+        ("note", json!(CANARY), open, pass),
+        ("output_from", json!("x"), pass, pass),
+        ("output_from", json!(CANARY), open, pass),
+        ("output_from", json!({"a": [CANARY]}), open, pass),
+        ("output_from", json!({"agent": 1}), pass, pass),
+        ("output_from", json!(null), pass, pass),
+        ("output_incomplete", json!(false), pass, pass),
+        ("output_incomplete", json!(null), pass, pass),
+        ("output_incomplete", json!("cut off"), pass, open),
+        ("output_incomplete", json!(true), pass, open),
+        ("output_incomplete", json!(CANARY), open, open),
+    ] {
+        let run = with(&plain, json!({}));
+        let mut run = run.as_object().unwrap().clone();
+        run.insert(field.into(), value.clone());
+        let r = d.agent(CONTRACTS, &Value::from(run).to_string());
+        let got = ["leak", "shape"].map(|id| verdict(&r, &format!("agent.contract.{id}")));
+        assert_eq!(got, [leak, shape], "{field}: {value}: {r}");
+    }
+}
+
 /// Each span is looked at once more for what it lost.
 // @req(CP-75)
 #[test]
@@ -653,6 +685,13 @@ fn a_protected_path_with_brackets_is_also_its_name() {
         ("golden[12]/x", "golden1/x", true),
         ("golden[12]/x", "golden3/x", false),
         ("[Mm]akefile", "makefile", true),
+        // A range keeps its ends, whatever the case of the name.
+        ("g/[Z-a]x", "g/ax", true),
+        ("g/[A-_]x", "g/bx", true),
+        ("g/[A-_]x", "g/1x", false),
+        ("g/[A-z]x", "g/_x", true),
+        ("g/[A-C]x", "G/bx", true),
+        ("g/[A-C]x", "g/dx", false),
         ("*.{json,jsonl}", "a/b.jsonl", true),
         ("*.{json,jsonl}", "a/b.txt", false),
         (r"golden\x", "golden/x", true),
@@ -693,6 +732,19 @@ fn a_protected_path_is_protected_in_any_unicode_form() {
         ("golden/e.json", "golden/\u{e9}.json", false),
         ("golden/*.json", "golden/e\u{301}.json", true),
         ("golden/*.json", "src/e\u{301}.json", false),
+        // One letter is more than one byte.
+        ("golden/[\u{e9}]/x", "golden/\u{e9}/x", true),
+        ("golden/[\u{c9}\u{e0}]/x", "golden/\u{e9}/x", true),
+        ("golden/[a-\u{e9}]/x", "golden/\u{e9}/x", true),
+        ("golden/[!\u{e9}]/x", "golden/\u{e0}/x", true),
+        ("golden/[!a]/x", "golden/\u{e9}/x", true),
+        ("golden/[ab]/x", "golden/\u{e9}/x", false),
+        ("golden/[\u{e9}]/x", "golden/e/x", false),
+        ("golden/caf?", "golden/caf\u{e9}", true),
+        ("golden/caf?", "golden/cafe\u{301}", true),
+        ("golden/\u{c9}?", "golden/\u{e9}a", true),
+        ("golden/caf?", "golden/caf\u{e9}\u{e9}", false),
+        ("golden/caf?", "golden/\u{e9}caf", false),
     ] {
         assert_eq!(
             protected(&[pattern], changed),
@@ -765,8 +817,14 @@ fn the_gate_names_a_protected_path_that_matches_nothing() {
         ("[]", ""),
         ("['golden/**', 'app/[id]/route.ts', 'golden/*.txt']", ""),
         ("['golden', 'app']", ""),
-        ("['goldne/**']", "`goldne`"),
+        ("['goldne/**']", "`goldne/**`"),
         ("['golden', 'nope.txt']", "`nope.txt`"),
+        // Each can be read in two ways, and is there in one of them.
+        (
+            "[' golden/g.txt ', 'golden\\*.txt', 'app\\[id]\\route.ts']",
+            "",
+        ),
+        ("['golden\\nope\\*.txt']", "`golden\\nope\\*.txt`"),
     ] {
         let (code, out) = gate(paths);
         assert_eq!(code, 0, "{paths}: {out}");
@@ -776,6 +834,11 @@ fn the_gate_names_a_protected_path_that_matches_nothing() {
             "{paths}: {out}"
         );
         assert!(out.contains(unused), "{paths}: {out}");
+        assert!(!out.contains(" and 1 more"), "{paths}: {out}");
+        assert!(
+            unused.is_empty() || out.contains(&format!("path {unused} matches")),
+            "{paths}: {out}"
+        );
     }
     d.write("repo/app/[id]/route.ts", "2\n");
     let (code, out) = gate("['app/[id]/route.ts']");
@@ -820,6 +883,19 @@ fn the_api_reads_a_list_of_changed_paths_as_the_gate_does() {
         ("a.txt\0golden/gone", "refused", "refused"),
         ("", "refused", "refused"),
         ("'golden/gone'", "refused", "refused"),
+        // Spelled as a pattern of `[protect]` may be, and a directory.
+        ("golden//gone", "block", "block"),
+        ("golden/./gone", "block", "block"),
+        (".//golden/gone", "block", "block"),
+        ("golden", "block", "block"),
+        ("golden/", "block", "block"),
+        ("golden/.", "block", "block"),
+        ("golden\\", "block", "block"),
+        ("a.txt/", "accept", "accept"),
+        (".//a.txt", "accept", "accept"),
+        (".", "refused", "refused"),
+        ("./", "refused", "refused"),
+        (".//.", "refused", "refused"),
     ] {
         for (root, want) in [(true, with_root), (false, without)] {
             for field in ["changed_paths", "changed_submodules"] {
@@ -847,6 +923,74 @@ fn the_api_reads_a_list_of_changed_paths_as_the_gate_does() {
     }
 }
 
+/// `ci//ev.pem` in a list was no trust file and `golden/` nothing below
+/// `golden`: the gate took a key that the change had put there.
+// @req(CP-75)
+#[test]
+fn a_listed_path_is_read_in_any_spelling() {
+    let d = repository(&[
+        ("a.txt", "1\n"),
+        ("old/x.lock", "1\n"),
+        ("dir/b.txt", "1\n"),
+    ]);
+    d.git(&["rm", "-q", "old/x.lock"]);
+    d.key("repo/keys");
+    d.commit();
+    let key = public("repo/keys");
+    d.write("e.json", passing("model", "m", None).to_string());
+    d.ok(&["seal", "e.json", "--sign-key", &private("repo/keys")]);
+    d.write(
+        "p.toml",
+        format!("{POLICY}[protect]\npaths = [\"*.lock\"]\n"),
+    );
+    let file = "keys/codeproof-ed25519.pub.pem";
+    // The list, the outcome with the key of the repository, and without.
+    for (listed, with_key, without) in [
+        ("a.txt", "accept", "accept"),
+        (".//a.txt", "accept", "accept"),
+        (file, "refused", "accept"),
+        ("keys//codeproof-ed25519.pub.pem", "refused", "accept"),
+        ("keys/./codeproof-ed25519.pub.pem", "refused", "accept"),
+        // A directory is all that is below it, there or not.
+        ("keys", "refused", "block"),
+        ("keys/", "refused", "block"),
+        ("dir", "block", "block"),
+        ("dir//", "block", "block"),
+        ("old/", "block", "block"),
+        ("old/x.lock", "block", "block"),
+        ("./", "refused", "refused"),
+    ] {
+        for (keyed, want) in [(true, with_key), (false, without)] {
+            d.write("list.txt", format!("{listed}\n"));
+            let mut args = vec!["gate", "--policy", "p.toml", "--report", "e.json"];
+            args.extend(["--repo", "repo", "--changed-files", "list.txt"]);
+            args.extend(
+                keyed
+                    .then_some(["--evidence-key", &key])
+                    .into_iter()
+                    .flatten(),
+            );
+            let (code, out) = d.run(&args);
+            let got = match code {
+                0 => "accept",
+                1 => "block",
+                _ => "refused",
+            };
+            assert_eq!(got, want, "{listed}, {keyed}: {out}");
+            let mut params = json!({"policy": d.path("p.toml"), "reports": [d.path("e.json")], "changed_paths": [listed], "repo_root": d.path("repo")});
+            if keyed {
+                params["evidence_key"] = json!(d.path(&key));
+            }
+            let req = json!({"id": 1, "method": "gate", "params": params});
+            let req = serde_json::from_value(req).unwrap();
+            let r = codeproof::api::handle(&req, &Default::default());
+            let r = serde_json::to_value(&r).unwrap();
+            let got = r["result"]["outcome"].as_str().unwrap_or("refused");
+            assert_eq!(got, want, "{listed}, {keyed}: {r}");
+        }
+    }
+}
+
 // ------------------------------------------------------------ evaluation
 
 /// The check `id` of a report.
@@ -870,6 +1014,7 @@ fn a_latency_that_some_items_lack_is_not_the_latency() {
         .collect();
     d.write("ds.jsonl", items.join("\n"));
     let eval = |extra: &[Value]| {
+        // One wrong answer in four is well enough.
         let lines = extra.iter().enumerate().map(|(i, e)| {
             with(&json!({"id": format!("i{i}"), "output": "y"}), e.clone()).to_string()
         });
@@ -883,6 +1028,10 @@ fn a_latency_that_some_items_lack_is_not_the_latency() {
             "t",
             "--dataset",
             "ds.jsonl",
+            "--min-score",
+            "0.1",
+            "--min-samples",
+            "1",
         ];
         d.run(
             &[
@@ -896,6 +1045,8 @@ fn a_latency_that_some_items_lack_is_not_the_latency() {
     let (some, none) = (ms(json!(10)), json!({}));
     let failed = json!({"output": null, "error": "timeout", "latency_ms": 9000, "cost_usd": 0});
     let null = json!({"latency_ms": null, "cost_usd": null});
+    // As the runner writes a request that failed.
+    let lost = json!({"output": null, "error": "HTTP 500"});
     // (case, the items, verdict, n, missing)
     for (case, items, want) in [
         ("all", vec![some.clone(); 4], Some(("info", 4.0, 0.0))),
@@ -914,7 +1065,17 @@ fn a_latency_that_some_items_lack_is_not_the_latency() {
         (
             "no prediction",
             vec![some.clone(); 3],
-            Some(("inconclusive", 3.0, 1.0)),
+            Some(("info", 3.0, 1.0)),
+        ),
+        (
+            "an error with neither",
+            vec![some.clone(), some.clone(), some.clone(), lost.clone()],
+            Some(("info", 3.0, 1.0)),
+        ),
+        (
+            "an error and one without",
+            vec![some.clone(), some.clone(), lost, none.clone()],
+            Some(("inconclusive", 2.0, 2.0)),
         ),
         (
             "an error with both",
@@ -932,7 +1093,9 @@ fn a_latency_that_some_items_lack_is_not_the_latency() {
             Some(("info", 4.0, 0.0)),
         ),
     ] {
-        let (_, out) = eval(&items);
+        let (code, out) = eval(&items);
+        let open = want.is_some_and(|w| w.0 == "inconclusive");
+        assert_eq!(code, if open { 3 } else { 0 }, "{case}: {out}");
         let r = std::fs::read_to_string(d.path("o.json"))
             .unwrap_or_else(|e| panic!("{case}: {e}: {out}"));
         let r: Value = serde_json::from_str(&r).unwrap();
@@ -948,9 +1111,24 @@ fn a_latency_that_some_items_lack_is_not_the_latency() {
             check(&r, "model.cost").map(|c| !c["measurements"]["usd_per_success"].is_null());
         assert_eq!(per_success.unwrap_or_default(), whole, "{case}: {r}");
         std::fs::remove_file(d.path("o.json")).unwrap();
-        if want.is_none() {
+        let Some((_, n, missing)) = want else {
             continue;
-        }
+        };
+        let latency = check(&r, "model.latency").unwrap()["reasons"].to_string();
+        let named = format!(
+            "{} of 4 item(s)",
+            if case == "an error and one without" {
+                1.0
+            } else {
+                missing
+            }
+        );
+        assert_eq!(latency.contains(&named), !whole, "{case}: {latency}");
+        // How many there are is known, whatever they lack.
+        d.write("p.toml", format!("[policy]\nname = \"p\"\n[[rules]]\nid = \"n\"\nchecks = \"model.latency\"\nmetric = \"n\"\nmin = {n}\n"));
+        d.write("r.json", r.to_string());
+        let (code, out) = d.run(&["gate", "--policy", "p.toml", "--report", "r.json"]);
+        assert_eq!(code == 0, !open, "{case}: {out}");
         // A rule that asks for a number of items gets it.
         for (min, enough) in [(4, whole), (5, false)] {
             d.write("p.toml", format!("[policy]\nname = \"p\"\n[[rules]]\nid = \"fast\"\nchecks = \"model.latency\"\nmetric = \"p95_ms\"\nmax = 10000\nmin_n = {min}\n"));
@@ -1249,6 +1427,36 @@ fn icmp_and_a_range_without_a_port_are_not_on_allowed_ports() {
             "port 22",
         ),
         (ocean("tcp", "443"), "pass", "pass", ""),
+        // AWS reads the ports of TCP and UDP only.
+        (
+            group(block("50", 443, 443, world)),
+            "fail",
+            "fail",
+            "has no ports",
+        ),
+        (rule("47", 443, 443, world), "fail", "fail", "has no ports"),
+        (vpc("132", 443, 443), "fail", "fail", "has no ports"),
+        (
+            group(block("50", 443, 443, "10.0.0.0/8")),
+            "pass",
+            "pass",
+            "",
+        ),
+        (vpc("6", 443, 443), "pass", "pass", ""),
+        (rule("udp", 443, 443, world), "pass", "pass", ""),
+        (vpc("17", 443, 443), "pass", "pass", ""),
+        (
+            google(json!({"protocol": "esp", "ports": ["443"]})),
+            "fail",
+            "fail",
+            "has no ports",
+        ),
+        (
+            google(json!({"protocol": "sctp", "ports": ["443"]})),
+            "pass",
+            "pass",
+            "",
+        ),
     ] {
         let change =
             json!({"actions": ["create"], "before": null, "after": after, "after_unknown": {}});
@@ -1382,11 +1590,25 @@ fn an_export_is_bound_to_the_commit_that_was_judged() {
         ),
         (
             "a cluster",
-            passing("infrastructure", "i", None),
+            with(
+                &passing("infrastructure", "i", None),
+                json!({"sources": [{"kind": "kubernetes-live", "path": "dump.json", "digest": "x"}]}),
+            ),
             repo,
             "pass",
             at,
             "",
+        ),
+        (
+            "a plan of no commit",
+            with(
+                &passing("infrastructure", "i", None),
+                json!({"sources": [{"kind": "terraform-plan", "path": "plan.json", "digest": "x"}]}),
+            ),
+            repo,
+            "pass",
+            at,
+            "does not say which commit",
         ),
         (
             "an agent",
@@ -1602,6 +1824,10 @@ fn decide(d: &Dir, base: &str, evidence_key: &str, to: &str, more: &[&str]) -> i
 
 /// Judges `original.json` and `fresh.json` against the keys of a proposer.
 fn remedied(d: &Dir, proposer: &[&str]) -> (i32, Value, String) {
+    remedied_in(d, "repo", proposer)
+}
+
+fn remedied_in(d: &Dir, repo: &str, proposer: &[&str]) -> (i32, Value, String) {
     let gate = public("gate");
     let mut args = vec![
         "remediation",
@@ -1613,7 +1839,7 @@ fn remedied(d: &Dir, proposer: &[&str]) -> (i32, Value, String) {
         &gate,
     ];
     args.extend(proposer.iter().flat_map(|p| ["--proposer-key", p]));
-    args.extend(["--output", "o.json"]);
+    args.extend(["--repo", repo, "--output", "o.json"]);
     let (code, out) = d.run(&args);
     let r = std::fs::read_to_string(d.path("o.json"));
     let _ = std::fs::remove_file(d.path("o.json"));
@@ -1721,6 +1947,9 @@ fn a_proposer_is_known_only_by_a_public_key() {
         .write("empty.pem", "")
         .write("junk.pem", "not a key\n")
         .write("half.pem", own.split("-----END").next().unwrap())
+        .write("chain.pem", format!("{boss}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"))
+        .write("typo.pem", format!("{boss}{}", own.replace("BEGIN PUBLIC", "BEGIN  PUBLIC")))
+        .write("four.pem", format!("{boss}{}", own.replace("-----BEGIN", "----BEGIN")))
         .write("broken.pem", format!("{own}-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"))
         .write("ssh.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA p@example\n");
     let (public_key, private_key) = (public("proposer"), private("proposer"));
@@ -1752,6 +1981,9 @@ fn a_proposer_is_known_only_by_a_public_key() {
         "junk.pem",
         "broken.pem",
         "ssh.pub",
+        "chain.pem",
+        "typo.pem",
+        "four.pem",
     ];
     for key in unknown {
         let (code, r, out) = remedied(&d, &[key]);
@@ -1807,10 +2039,9 @@ fn a_fix_is_measured_against_the_base_of_the_change() {
         let mut r: Value =
             serde_json::from_str(&std::fs::read_to_string(d.path(file)).unwrap()).unwrap();
         assert!(r["protection"]["changed_paths_base"].is_string(), "{r}");
-        r["protection"]
-            .as_object_mut()
-            .unwrap()
-            .remove("changed_paths_base");
+        let protection = r["protection"].as_object_mut().unwrap();
+        protection.remove("changed_paths_base");
+        assert!(protection.remove("changed_paths_head").is_some());
         r["schema_version"] = json!("1.1.0");
         let mut old: codeproof::accept::gate::Decision = serde_json::from_value(r).unwrap();
         old.sign(&d.path(&private("gate"))).unwrap();
@@ -1896,6 +2127,204 @@ fn a_fix_is_measured_against_the_base_of_the_change() {
             verdict(&r, "remediation.protection_as_strict"),
             want,
             "{case}: {out}"
+        );
+    }
+}
+
+/// A base that is an id went on as a branch does, and was refused; one that
+/// is counted from the change, as `fix~1`, went on with the change, and was
+/// taken for a branch. What the base has in it decides, not its name.
+// @req(CP-75)
+#[test]
+fn a_base_that_went_on_hides_nothing_of_the_change() {
+    let d = blocked();
+    let raw = std::fs::read(d.path("p.toml")).unwrap();
+    let digest = format!("sha256:{}", codeproof::accept::evidence::sha256_hex(&raw));
+    let pin = ["--policy-digest", digest.as_str()];
+    let proposer = public("proposer");
+    let (pass, open) = ("pass", "inconclusive");
+    // (case; whether the change touches a protected file; the bases of the
+    // two decisions, where `<first>` is the first commit of the change;
+    // whether trunk goes on, and how the fix takes that in; the repository
+    // that is asked; the verdict)
+    for (case, hidden, before, after, taken, repo, want) in [
+        (
+            "an id, rebased",
+            false,
+            "<base>",
+            "<trunk>",
+            "rebase",
+            "repo",
+            pass,
+        ),
+        (
+            "an id, merged",
+            false,
+            "<base>",
+            "<trunk>",
+            "merge",
+            "repo",
+            pass,
+        ),
+        ("a name", false, "trunk", "trunk", "rebase", "repo", pass),
+        (
+            "a name and an id",
+            false,
+            "trunk",
+            "<trunk>",
+            "rebase",
+            "repo",
+            pass,
+        ),
+        (
+            "the old id",
+            false,
+            "<base>",
+            "<base>",
+            "rebase",
+            "repo",
+            pass,
+        ),
+        (
+            "the old id, elsewhere",
+            false,
+            "<base>",
+            "<base>",
+            "rebase",
+            ".",
+            pass,
+        ),
+        (
+            "a clone", false, "<base>", "<trunk>", "rebase", "whole", pass,
+        ),
+        (
+            "a shallow clone",
+            false,
+            "<base>",
+            "<trunk>",
+            "rebase",
+            "shallow",
+            open,
+        ),
+        (
+            "no repository",
+            false,
+            "<base>",
+            "<trunk>",
+            "rebase",
+            ".",
+            open,
+        ),
+        (
+            "counted from the change",
+            true,
+            "fix~1",
+            "fix~1",
+            "",
+            "repo",
+            open,
+        ),
+        ("its parent", true, "fix^", "fix^", "", "repo", open),
+        (
+            "the branch as pushed",
+            true,
+            "pushed",
+            "pushed",
+            "",
+            "repo",
+            open,
+        ),
+        (
+            "the id that was judged",
+            true,
+            "<base>",
+            "<first>",
+            "",
+            "repo",
+            open,
+        ),
+        (
+            "a part of the change",
+            true,
+            "<base>",
+            "<first>",
+            "more",
+            "repo",
+            open,
+        ),
+        (
+            "an older one",
+            false,
+            "<first>",
+            "<base>",
+            "more",
+            "repo",
+            open,
+        ),
+    ] {
+        d.git(&["checkout", "-q", "-B", "fix", "base"]);
+        for branch in ["trunk", "pushed"] {
+            d.git(&["branch", "-f", branch, "base"]);
+        }
+        if hidden {
+            d.write("repo/golden/g.txt", format!("{case}\n"));
+        }
+        d.write("repo/a.txt", format!("{case}\n"));
+        let first = d.commit();
+        if taken == "more" {
+            d.write("repo/c.txt", "1\n");
+            d.commit();
+        }
+        let at = |name: &str| match name {
+            "<first>" => first.clone(),
+            "<base>" | "<trunk>" => d.git(&["rev-parse", name.trim_matches(['<', '>'])]),
+            name => name.to_string(),
+        };
+        evidence(&d, false, "ci");
+        let code = decide(&d, &at(before), &public("ci"), "original.json", &pin);
+        assert_eq!(code, 1, "{case}");
+        d.git(&["branch", "-f", "pushed", "fix"]);
+        if ["rebase", "merge"].contains(&taken) {
+            d.git(&["checkout", "-q", "trunk"]);
+            d.write("repo/more.txt", "1\n");
+            d.commit();
+            d.git(&["checkout", "-q", "fix"]);
+            d.git(&match taken {
+                "merge" => vec!["merge", "-q", "--no-edit", "trunk"],
+                _ => vec!["rebase", "-q", "trunk"],
+            });
+        }
+        d.write("repo/b.txt", "fixed\n");
+        d.commit();
+        evidence(&d, true, "ci");
+        let code = decide(&d, &at(after), &public("ci"), "fresh.json", &pin);
+        assert_eq!(code, 0, "{case}");
+        // Without the commit that was judged, which the rebase left behind.
+        if ["whole", "shallow"].contains(&repo) {
+            d.git(&["branch", "-D", "-q", "pushed"]);
+            let from = format!("file://{}", d.path("repo").display());
+            let depth: &[&str] = if repo == "whole" {
+                &[]
+            } else {
+                &["--depth", "2"]
+            };
+            d.git_in(
+                ".",
+                &[&["clone", "-q", "--branch", "fix"], depth, &[&from, repo]].concat(),
+            );
+            let known = codeproof::git::resolve_commit(&d.path(repo), &first);
+            assert!(known.is_err(), "{case}");
+        }
+        let (_, r, out) = remedied_in(&d, repo, &[&proposer]);
+        assert_eq!(verdict(&r, "remediation.integrity"), pass, "{case}: {out}");
+        let id = "remediation.protection_as_strict";
+        assert_eq!(verdict(&r, id), want, "{case}: {out}");
+        // What to do about it.
+        let base = at(before);
+        let advice = check(&r, id).unwrap()["reasons"].to_string();
+        assert!(
+            want == pass || advice.contains("run the gate with --diff "),
+            "{case}, {base}: {advice}"
         );
     }
 }
@@ -2020,12 +2449,61 @@ fn a_key_that_is_only_named_is_not_one_that_signed() {
         ] {
             let (code, out) = d.run(&[&["check-decision", "d.json"], more].concat());
             assert_eq!(code, want, "{case}, {more:?}: {out}");
+            // The record was not altered; what it relies on is not in order.
+            assert!(!out.contains("altered"), "{case}, {more:?}: {out}");
+            let intact = out.contains("the record itself is intact");
+            assert_eq!(intact, want != 0, "{case}, {more:?}: {out}");
         }
+        let altered = std::fs::read_to_string(d.path("d.json")).unwrap();
+        d.write(
+            "altered.json",
+            altered.replacen("\"accept\"", "\"block\"", 1),
+        );
+        let (code, out) = d.run(&["check-decision", "altered.json"]);
+        assert_eq!(code, 2, "{case}: {out}");
+        assert!(out.contains("it was altered"), "{case}: {out}");
         let decision: Value =
             serde_json::from_str(&std::fs::read_to_string(d.path("d.json")).unwrap()).unwrap();
         let e = &decision["evidence"][0];
         let verified = e["key_id"].as_str().map(|_| ring == 0);
         assert_eq!(e["key_verified"].as_bool(), verified, "{case}: {e}");
+    }
+}
+
+/// The name of the algorithm is not under the signature: with `rsa-none` in
+/// its place a decision was still "intact and signed".
+// @req(CP-75)
+#[test]
+fn a_signature_of_another_kind_is_none() {
+    let d = blocked();
+    evidence(&d, true, "ci");
+    assert_eq!(decide(&d, "base", &public("ci"), "fresh.json", &[]), 0);
+    let read = |f: &str| std::fs::read_to_string(d.path(f)).unwrap();
+    let (decision, report) = (read("fresh.json"), read("e.json"));
+    let relabel = |text: &str, to: &str| {
+        assert_eq!(text.matches("\"ed25519\"").count(), 1, "{text}");
+        text.replace("\"ed25519\"", &json!(to).to_string())
+    };
+    let gate = public("gate");
+    for (label, good) in [
+        ("ed25519", true),
+        ("rsa-none", false),
+        ("ED25519", false),
+        ("", false),
+    ] {
+        d.write("d.json", relabel(&decision, label));
+        for key in [&["--verify-key", &gate][..], &[]] {
+            let (code, out) = d.run(&[&["check-decision", "d.json"], key].concat());
+            assert_eq!(code, if good { 0 } else { 2 }, "{label:?}, {key:?}: {out}");
+            assert_eq!(out.contains("intact"), good, "{label:?}, {key:?}: {out}");
+        }
+        // The seal of a report has such a name as well.
+        d.write("e.json", relabel(&report, label));
+        let args = ["gate", "--policy", "p.toml", "--report", "e.json"];
+        let key = public("ci");
+        let (_, out) = d.run(&[&args[..], &["--evidence-key", &key]].concat());
+        assert_eq!(out.contains("e.json [signed]"), good, "{label:?}: {out}");
+        assert_eq!(out.contains("did not verify"), !good, "{label:?}: {out}");
     }
 }
 
@@ -2136,6 +2614,115 @@ fn a_report_in_the_wrong_directory_is_seen() {
         json["repositories"][0]["other_subjects"],
         json!(["software payments", "software search"])
     );
+}
+
+/// Where a report belongs is told by what else is in the directories, and a
+/// directory may well hold reports about several things.
+// @req(CP-75)
+#[test]
+fn a_directory_about_several_things_is_not_wrong() {
+    // (case; the reports in the directories `a` and `b` as kind, subject and
+    // day, where the same three are the same report; the directories whose
+    // latest one is doubted)
+    type Report<'a> = (&'a str, &'a str, u32);
+    type Case<'a> = (&'a str, Vec<Report<'a>>, Vec<Report<'a>>, &'a [&'a str]);
+    let (s, m) = ("software", "model");
+    let cases: Vec<Case> = vec![
+        ("each its own", vec![(s, "p", 1)], vec![(s, "q", 1)], &[]),
+        (
+            "only a copy",
+            vec![(s, "q", 2)],
+            vec![(s, "q", 1), (s, "q", 2)],
+            &["a"],
+        ),
+        (
+            "a copy, and either could be it",
+            vec![(s, "q", 1)],
+            vec![(s, "q", 1)],
+            &["a", "b"],
+        ),
+        (
+            "a copy after its own",
+            vec![(s, "p", 1), (s, "q", 2)],
+            vec![(s, "q", 2)],
+            &["a"],
+        ),
+        (
+            "written there",
+            vec![(s, "p", 1), (s, "q", 3)],
+            vec![(s, "q", 2)],
+            &["a"],
+        ),
+        (
+            "both after their own",
+            vec![(s, "p", 1), (s, "q", 3)],
+            vec![(s, "q", 1), (s, "p", 4)],
+            &["a", "b"],
+        ),
+        (
+            "two pipelines of one",
+            vec![(s, "q", 1)],
+            vec![(s, "q", 2)],
+            &[],
+        ),
+        (
+            "the names are crossed",
+            vec![(s, "b", 1)],
+            vec![(s, "a", 2)],
+            &["a", "b"],
+        ),
+        (
+            "services and one of them",
+            vec![(s, "p", 1), (s, "r", 1), (s, "q", 3)],
+            vec![(s, "q", 2)],
+            &[],
+        ),
+        (
+            "a registry and a model of it",
+            vec![(m, "p", 1), (m, "q", 3)],
+            vec![(m, "q", 2)],
+            &[],
+        ),
+        (
+            "a registry and its report",
+            vec![(m, "p", 1), (m, "q", 2)],
+            vec![(m, "q", 2)],
+            &[],
+        ),
+        (
+            "renamed",
+            vec![(s, "p", 1), (s, "n", 3)],
+            vec![(s, "q", 2)],
+            &[],
+        ),
+        (
+            "the code and its model",
+            vec![(s, "p", 1), (m, "q", 3)],
+            vec![(s, "q", 2)],
+            &[],
+        ),
+    ];
+    for (case, a, b, doubted) in cases {
+        let d = Dir::new();
+        d.write("repos.txt", "a in-a\nb in-b\n");
+        for (dir, reports) in [("in-a", &a), ("in-b", &b)] {
+            for (i, (kind, name, day)) in reports.iter().enumerate() {
+                let time = json!(format!("2026-12-{day:02}T00:00:00Z"));
+                let r = with(&passing(kind, name, None), json!({"generated_at": time}));
+                d.write(&format!("{dir}/{i}.json"), r.to_string());
+            }
+        }
+        let fleet = ["fleet", "report", "--repos", "repos.txt"];
+        let (code, text) = d.run(&fleet);
+        assert_eq!(code, 0, "{case}: {text}");
+        let said = |r: &str| text.contains(&format!("- {r}: the latest seems to be a report of"));
+        let got: Vec<&str> = ["a", "b"].into_iter().filter(|r| said(r)).collect();
+        assert_eq!(got, doubted, "{case}: {text}");
+        let (_, json) = d.run(&[&fleet[..], &["--format", "json"]].concat());
+        let json: Value = serde_json::from_str(&json).unwrap();
+        let open = json["summary"]["inconclusive"].as_u64().unwrap_or(0);
+        assert_eq!(open as usize, doubted.len(), "{case}: {json}");
+    }
 }
 
 /// The subject of each repository is looked for among all the others.
