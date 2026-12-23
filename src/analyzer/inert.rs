@@ -1799,9 +1799,28 @@ impl<'s> Inert<'s> {
         if count > 0 && (self.covers(n) || self.needs_failure(n)) {
             0
         } else {
+            if count > 0 {
+                CREDITED.with_borrow_mut(|places| {
+                    if let Some(places) = places {
+                        places.push(span(n));
+                    }
+                });
+            }
             count
         }
     }
+}
+
+thread_local! {
+    /// Where assertions were credited, while someone asks for it.
+    static CREDITED: std::cell::RefCell<Option<Vec<Span>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Where the assertions stand that `analysis` credits on this thread.
+pub(super) fn credited_during(analysis: impl FnOnce()) -> Vec<Span> {
+    CREDITED.set(Some(Vec::new()));
+    analysis();
+    CREDITED.take().unwrap_or_default()
 }
 
 /// Where code in the bodies of a file's helpers runs and can fail the test

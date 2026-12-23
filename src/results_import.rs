@@ -14,7 +14,7 @@
 //! results = ["build/test-results/test/*.xml"]
 //! ```
 
-use crate::model::{LocatedResult, ObservedTests};
+use crate::model::{LocatedResult, ObservedTests, ResultHints};
 use crate::results_xml::{self, Event, attr};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,6 +128,7 @@ pub fn import_new(
     let (mut passed, mut failed, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
     let mut located: BTreeMap<LocatedResult, u32> = BTreeMap::new();
     let mut formats = BTreeSet::new();
+    let mut hints = ResultHints::default();
     let mut complete = true;
     let mut read = 0usize;
     for (path, rel_s) in matching(root, &set) {
@@ -204,6 +205,8 @@ pub fn import_new(
                     ));
                     complete = false;
                 }
+                // By class and place in this report.
+                let mut first: BTreeMap<(String, Vec<String>, usize), u32> = BTreeMap::new();
                 for mut r in parsed.results {
                     settle(root, &rel_s, &mut r.place);
                     if parsed.contradiction.is_some() && r.outcome != Outcome::Failed {
@@ -219,6 +222,12 @@ pub fn import_new(
                     if r.place.file.is_empty() {
                         list.push(r.name.clone());
                     }
+                    if outcome == "passed" && crate::observed_match::case_number(&r.name) == Some(1)
+                    {
+                        let class = r.place.class.iter().cloned().collect();
+                        let key = (r.place.file.clone(), class, r.block);
+                        *first.entry(key).or_default() += 1;
+                    }
                     if r.place != Place::default() {
                         let key = LocatedResult {
                             name: r.name,
@@ -231,6 +240,10 @@ pub fn import_new(
                         };
                         *located.entry(key).or_default() += 1;
                     }
+                }
+                for ((file, class, _), n) in first {
+                    let most = hints.first_cases.entry((file, class)).or_default();
+                    *most = n.max(*most);
                 }
             }
             None => {
@@ -254,6 +267,7 @@ pub fn import_new(
                 .into_iter()
                 .map(|(r, times)| LocatedResult { times, ..r })
                 .collect(),
+            hints,
         });
     }
     out
@@ -264,10 +278,19 @@ pub fn import_new(
 /// is the one.
 fn settle(root: &Path, results: &str, place: &mut Place) {
     let is = |p: &str| root.join(p).is_file();
+    // Vitest and Jest may write the file as the class or the suite.
+    let script = place
+        .class
+        .iter()
+        .chain(&place.suites)
+        .find(|n| crate::observed_match::is_js_file(n))
+        .filter(|_| place.file.is_empty());
     // pytest's class name: `tests.test_m.TestA` is in `tests/test_m.py`.
     let mut names: Vec<String> = Vec::new();
     if !place.file.is_empty() {
         names.push(place.file.replace('\\', "/"));
+    } else if let Some(file) = script {
+        names.push(file.replace('\\', "/"));
     } else if let Some(class) = place.class.as_deref().filter(|c| c.contains('.')) {
         let parts: Vec<&str> = class.split('.').collect();
         if parts.iter().all(|p| !p.is_empty() && !p.contains('/')) {
@@ -275,6 +298,22 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
         }
     }
     if names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
+        // A package that the report is in has a file of that path too: the
+        // report does not say whose it is.
+        let nearer = |n: &String| {
+            std::iter::successors(results.rsplit_once('/'), |(d, _)| d.rsplit_once('/'))
+                .any(|(dir, _)| is(&format!("{dir}/{n}")))
+        };
+        if names
+            .iter()
+            .any(|n| crate::observed_match::is_js_file(n) && nearer(n))
+        {
+            place.file = String::new();
+            place.class = None;
+            place
+                .suites
+                .retain(|s| !crate::observed_match::is_js_file(s));
+        }
         return;
     }
     // Two modules of a build may each have a class of this name, and each
@@ -410,6 +449,11 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                 let have = located.entry(LocatedResult { times: 1, ..r }).or_default();
                 *have = times.max(*have);
             }
+            let mut hints = a.hints;
+            for (key, n) in b.hints.first_cases {
+                let most = hints.first_cases.entry(key).or_default();
+                *most = n.max(*most);
+            }
             Some(ObservedTests {
                 formats: join(a.formats, b.formats),
                 // Either source alone lists every test it saw.
@@ -421,6 +465,7 @@ pub fn merge(a: Option<ObservedTests>, b: Option<ObservedTests>) -> Option<Obser
                     .into_iter()
                     .map(|(r, times)| LocatedResult { times, ..r })
                     .collect(),
+                hints,
             })
         }
     }
@@ -438,6 +483,9 @@ struct Reported {
     name: String,
     outcome: Outcome,
     place: Place,
+    /// Which of the file's suites it is in: a merged file has those of
+    /// several runs one after the other.
+    block: usize,
 }
 
 /// Where the format says that a test is.
@@ -577,6 +625,7 @@ fn json_results(
                         .collect(),
                     line: line.map(|n| n as usize),
                 },
+                block: 0,
             });
         }
     }
@@ -669,6 +718,7 @@ fn parse_trx(text: &str) -> Parsed {
                 class: class.filter(|c| !c.is_empty()),
                 ..Place::default()
             },
+            block: 0,
         });
     }
     let mut p = Parsed::new("trx", results, listed, listed_failed, failed, total);
@@ -701,12 +751,15 @@ fn parse_junit(text: &str) -> Parsed {
         place: Place,
         outcome: Outcome,
         failures: u64,
+        /// Marked as still to be done: that it fails is expected.
+        todo: bool,
     }
     let mut results = Vec::new();
     let mut suites: Vec<Suite> = Vec::new();
     let mut case: Option<Case> = None;
     let mut path: Vec<&str> = Vec::new();
     let (mut cases, mut failures) = (0u64, 0u64);
+    let mut block = 0;
     let mut contradiction = None;
     let mut short = None;
     let read = results_xml::read(text, &mut |e| match e {
@@ -714,14 +767,18 @@ fn parse_junit(text: &str) -> Parsed {
             let parent = path.last().copied();
             path.push(name);
             match name {
-                "testsuite" | "testsuites" => suites.push(Suite {
-                    name: attr(tag, "name").unwrap_or_default().trim().to_string(),
-                    file: attr(tag, "file"),
-                    failed: count_attr(tag, "failures").saturating_add(count_attr(tag, "errors")),
-                    total: count_attr(tag, "tests"),
-                    cases_before: cases,
-                    failures_before: failures,
-                }),
+                "testsuite" | "testsuites" => {
+                    block += 1;
+                    suites.push(Suite {
+                        name: attr(tag, "name").unwrap_or_default().trim().to_string(),
+                        file: attr(tag, "file"),
+                        failed: count_attr(tag, "failures")
+                            .saturating_add(count_attr(tag, "errors")),
+                        total: count_attr(tag, "tests"),
+                        cases_before: cases,
+                        failures_before: failures,
+                    });
+                }
                 "testcase" if case.is_none() => {
                     cases += 1;
                     // bazel and absl write both: `run` and `skipped`.
@@ -790,6 +847,7 @@ fn parse_junit(text: &str) -> Parsed {
                         },
                         outcome,
                         failures: 0,
+                        todo: false,
                     });
                 }
                 "failure" | "error" if parent == Some("testcase") => {
@@ -802,10 +860,11 @@ fn parse_junit(text: &str) -> Parsed {
                     contradiction = Some("a suite reports an error outside its tests".to_string());
                 }
                 "skipped" if parent == Some("testcase") => {
-                    if let Some(c) = &mut case
-                        && c.outcome == Outcome::Passed
-                    {
-                        c.outcome = Outcome::Ignored;
+                    if let Some(c) = &mut case {
+                        c.todo |= attr(tag, "type").is_some_and(|t| t.eq_ignore_ascii_case("todo"));
+                        if c.outcome == Outcome::Passed {
+                            c.outcome = Outcome::Ignored;
+                        }
                     }
                 }
                 _ => {}
@@ -819,11 +878,13 @@ fn parse_junit(text: &str) -> Parsed {
                     if c.outcome == Outcome::Failed {
                         failures += c.failures.max(1);
                     }
+                    let outcome = if c.todo { Outcome::Ignored } else { c.outcome };
                     if !c.name.is_empty() {
                         results.push(Reported {
                             name: c.name,
-                            outcome: c.outcome,
+                            outcome,
                             place: c.place,
+                            block,
                         });
                     }
                 }
@@ -868,6 +929,7 @@ mod tests {
             failed: vec![],
             ignored: vec![],
             located: vec![],
+            hints: Default::default(),
         };
         for r in r {
             match r.outcome {
@@ -969,6 +1031,7 @@ mod tests {
             failed: vec![],
             ignored: vec![],
             located: vec![],
+            hints: Default::default(),
         };
         let b = ObservedTests {
             formats: vec!["junit-xml".into()],
@@ -977,6 +1040,7 @@ mod tests {
             failed: vec!["c".into()],
             ignored: vec![],
             located: vec![],
+            hints: Default::default(),
         };
         let m = merge(Some(a), Some(b)).unwrap();
         assert_eq!(m.formats, vec!["junit-xml", "libtest"]);

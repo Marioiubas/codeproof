@@ -167,8 +167,22 @@ impl Found {
         // pytest: ids are relative to its `rootdir`.
         let mut prefix = String::new();
         let mut nesting = Tap::default();
+        // Go tests that were seen to start, and what libtest has begun to say.
+        let mut started: BTreeSet<&str> = BTreeSet::new();
+        let mut open = OpenLibtest::default();
         for line in text.lines() {
             let line = line.trim_end();
+            if let Some(name) = go_start(line) {
+                started.insert(name);
+            }
+            if let Some((name, outcome)) = open.next(line)
+                && (exe.is_empty()
+                    || self
+                        .ran
+                        .insert((exe.to_string(), name.to_string(), outcome)))
+            {
+                self.add("libtest", name, outcome, &binary);
+            }
             if let Some(b) = cargo_binary(line) {
                 binary = b.as_ref().map(place).unwrap_or_default();
                 exe = if b.is_some() { line } else { "" };
@@ -188,7 +202,9 @@ impl Found {
                 {
                     self.add("libtest", name, outcome, &binary);
                 }
-            } else if let Some((name, outcome)) = parse_go_test(line) {
+            } else if let Some((name, outcome)) =
+                parse_go_test(line).or_else(|| glued_go_test(line, &started))
+            {
                 of_package.push((name.to_string(), outcome));
             } else if let Some(package) = go_package(line).filter(|_| !of_package.is_empty()) {
                 let modules = modules.get_or_insert_with(|| go_modules(root));
@@ -205,14 +221,20 @@ impl Found {
                     .map(|(n, _)| n.clone())
                     .collect();
                 of_package.retain(|(n, o)| *o != Outcome::Passed || !skipped.contains(n));
-                for (name, outcome) in of_package.drain(..) {
-                    if !self
-                        .ran
-                        .insert((package.to_string(), name.clone(), outcome))
-                    {
+                started.clear();
+                // A package that is tested again has the same tests again.
+                // Two lines of one run are two tests: of `package a` and of
+                // `package a_test`.
+                let before: Vec<bool> = of_package
+                    .iter()
+                    .map(|(n, o)| self.ran.contains(&(package.to_string(), n.clone(), *o)))
+                    .collect();
+                for ((name, outcome), again) in of_package.drain(..).zip(before) {
+                    if again {
                         continue;
                     }
                     self.add("go-test", &name, outcome, &place);
+                    self.ran.insert((package.to_string(), name, outcome));
                 }
             } else if let Some(dir) = line.strip_prefix("rootdir: ") {
                 let dir = dir.split(", ").next().unwrap_or(dir).trim();
@@ -320,6 +342,7 @@ impl Found {
                 })
                 .chain(self.skipped_at)
                 .collect(),
+            hints: Default::default(),
         })
     }
 }
@@ -412,6 +435,64 @@ fn parse_go_test(line: &str) -> Option<(&str, Outcome)> {
     };
     let name = rest.rsplit_once(" (").map_or(rest, |(n, _)| n);
     Some((name, outcome))
+}
+
+/// `=== RUN   TestName`, also behind what a test printed.
+fn go_start(line: &str) -> Option<&str> {
+    let (_, name) = line.rsplit_once("=== RUN   ")?;
+    (!name.is_empty()).then_some(name)
+}
+
+/// The result of a test that has started, on a line that the test itself
+/// began: `fmt.Print("working")` leaves no line end before it.
+fn glued_go_test<'a>(line: &'a str, started: &BTreeSet<&str>) -> Option<(&'a str, Outcome)> {
+    let at = line.rfind("--- ").filter(|&i| i > 0)?;
+    let end = line.strip_suffix("s)")?;
+    let (_, seconds) = end.rsplit_once(" (")?;
+    seconds.parse::<f64>().ok()?;
+    parse_go_test(&line[at..]).filter(|(name, _)| started.contains(name))
+}
+
+/// A test that libtest has announced and not yet judged: with `--nocapture`
+/// and one thread, what the test prints comes between the two.
+#[derive(Default)]
+struct OpenLibtest<'a> {
+    name: Option<&'a str>,
+    last: &'a str,
+}
+
+impl<'a> OpenLibtest<'a> {
+    /// The test that is judged by the line before `line`: libtest writes the
+    /// outcome last, and then goes on to the next test or the summary.
+    fn next(&mut self, line: &'a str) -> Option<(&'a str, Outcome)> {
+        let begun = line
+            .strip_prefix("test ")
+            .and_then(|r| {
+                r.split_once(" ... ")
+                    .or(r.strip_suffix(" ...").map(|n| (n, "")))
+            })
+            .filter(|(n, _)| !n.strip_suffix(" - should panic").unwrap_or(n).contains(' '));
+        let ends = begun.is_some() || line.starts_with("test result: ") || line == "failures:";
+        let mut out = None;
+        if ends && let Some(name) = self.name.take() {
+            let outcome = if self.last.ends_with("ok") {
+                Some(Outcome::Passed)
+            } else if self.last.ends_with("FAILED") {
+                Some(Outcome::Failed)
+            } else {
+                None
+            };
+            out = outcome.map(|o| (name.strip_suffix(" - should panic").unwrap_or(name), o));
+        }
+        if let Some((name, said)) = begun
+            && parse_libtest(line).is_none()
+        {
+            (self.name, self.last) = (Some(name), said);
+        } else if self.name.is_some() && !line.is_empty() {
+            self.last = line;
+        }
+        out
+    }
 }
 
 /// `ok  \texample.com/pay\t0.003s`, `FAIL\texample.com/pay\t0.003s`: the end

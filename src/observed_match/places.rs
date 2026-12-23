@@ -1,7 +1,6 @@
 //! What the project's own files say about where a test is and which build has
-//! it: Cargo's packages and `#[path]` modules, Go's build constraints, the
-//! titles of JavaScript tests that are not in the list, and whether a test
-//! asserts outside its subtests.
+//! it: Cargo's packages and `#[path]` modules, and whether a test asserts
+//! outside its subtests.
 
 use super::parts;
 use crate::language::Language;
@@ -19,7 +18,7 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
 
-fn read(root: &Path, rel: &str) -> Option<String> {
+pub(super) fn read(root: &Path, rel: &str) -> Option<String> {
     crate::confined::read_confined(root, &root.join(rel), MOST_BYTES)
         .ok()
         .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -313,202 +312,9 @@ pub(super) fn crate_of_root(root: &str) -> String {
     stem.replace('-', "_")
 }
 
-// ------------------------------------------------------------------- Go
-
-const SYSTEMS: &[&str] = &[
-    "aix",
-    "android",
-    "darwin",
-    "dragonfly",
-    "freebsd",
-    "hurd",
-    "illumos",
-    "ios",
-    "js",
-    "linux",
-    "nacl",
-    "netbsd",
-    "openbsd",
-    "plan9",
-    "solaris",
-    "wasip1",
-    "windows",
-    "zos",
-];
-const MACHINES: &[&str] = &[
-    "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64",
-    "ppc64le", "riscv64", "s390x", "wasm",
-];
-
-/// How `go test` was called, as far as the command says.
-#[derive(Default)]
-pub(super) struct GoRun {
-    /// `None` when the command does not tell: a script or `make` runs it.
-    tags: Option<BTreeSet<String>>,
-}
-
-impl GoRun {
-    /// Reads the flags of the one `go test` in `command`: those of a
-    /// `go vet` before it are not its own.
-    pub fn new(command: Option<&str>) -> Self {
-        static TAGS: LazyLock<Regex> =
-            LazyLock::new(|| regex(r#"(?:^|\s)--?tags[= ]\s*(?:"([^"]*)"|'([^']*)'|(\S+))"#));
-        let Some(command) = command else {
-            return Self::default();
-        };
-        let runs = |c: &str| c.matches("go test").count() + c.matches("gotestsum").count();
-        let commands = simple_commands(command);
-        let mut tested = commands.iter().filter(|c| runs(c) > 0);
-        let (Some(run), None) = (tested.next(), tested.next()) else {
-            return Self::default();
-        };
-        // What comes after `-args` is for the tests.
-        let end = ["-args", "--args"]
-            .iter()
-            .filter_map(|a| run.find(&format!(" {a} ")))
-            .min();
-        let run = &run[..end.unwrap_or(run.len())];
-        // `$(go list ./...)` gives packages; another variable may be a flag.
-        static PACKAGES: LazyLock<Regex> =
-            LazyLock::new(|| regex(r"\$\(\s*go list\b[^()]*\)|`\s*go list\b[^`]*`"));
-        let run = PACKAGES.replace_all(run, " ");
-        let set = std::env::var("GOFLAGS").unwrap_or_default();
-        let other = ["GOOS", "GOARCH", "GOFLAGS"]
-            .iter()
-            .any(|v| command.contains(v));
-        if runs(&run) != 1 || other || run.contains(['$', '`']) || set.contains("tags") {
-            return Self::default();
-        }
-        let tags = TAGS
-            .captures_iter(&run)
-            .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)))
-            .flat_map(|m| m.as_str().split([',', ' ']))
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .collect();
-        Self { tags: Some(tags) }
-    }
-
-    /// Whether a build tag is set, when that can be told.
-    fn is_set(&self, tag: &str) -> Option<bool> {
-        let host = match std::env::consts::OS {
-            "macos" => "darwin",
-            other => other,
-        };
-        let on = |os: &str| match tag {
-            "unix" => !matches!(os, "windows" | "js" | "plan9" | "wasip1"),
-            _ => tag == os,
-        };
-        if tag == "unix" || SYSTEMS.contains(&tag) {
-            // A container runs Linux, whatever the host is.
-            return (on(host) == on("linux")).then(|| on(host));
-        }
-        if MACHINES.contains(&tag) {
-            let machine = match std::env::consts::ARCH {
-                "x86_64" => "amd64",
-                "aarch64" => "arm64",
-                "x86" => "386",
-                other => other,
-            };
-            return Some(tag == machine);
-        }
-        match tag {
-            "gc" => Some(true),
-            "gccgo" => Some(false),
-            "cgo" | "race" | "msan" | "asan" => None,
-            _ if tag.starts_with("go1.") => Some(true),
-            _ => self.tags.as_ref().map(|t| t.contains(tag)),
-        }
-    }
-
-    /// Whether the build has `file`, and the package it says it is.
-    pub fn builds(&self, root: &Path, file: &str) -> (Option<bool>, String) {
-        let name = parts(file).pop().unwrap_or_default();
-        let stem = name.strip_suffix(".go").unwrap_or(name);
-        let stem = stem.strip_suffix("_test").unwrap_or(stem);
-        let words: Vec<&str> = stem.split('_').skip(1).collect();
-        // `x_windows_test.go`, `x_linux_arm64.go`.
-        let mut built = Some(true);
-        if let Some(last) = words.last() {
-            let before = words.len().checked_sub(2).map(|i| words[i]);
-            if MACHINES.contains(last) {
-                built = self.is_set(last);
-                if let Some(system) = before.filter(|w| SYSTEMS.contains(w)) {
-                    built = and(built, self.is_set(system));
-                }
-            } else if SYSTEMS.contains(last) {
-                built = self.is_set(last);
-            }
-        }
-        let Some(text) = read(root, file) else {
-            return (None, String::new());
-        };
-        let mut package = String::new();
-        for line in text.lines().map(str::trim) {
-            if let Some(expr) = line.strip_prefix("//go:build ") {
-                built = and(built, self.holds(expr));
-            } else if line.starts_with("// +build ") && !text.contains("//go:build ") {
-                built = and(built, None);
-            } else if let Some(p) = line.strip_prefix("package ") {
-                package = p.split_whitespace().next().unwrap_or_default().to_string();
-                break;
-            }
-        }
-        (built, package)
-    }
-
-    /// The value of a `//go:build` expression.
-    fn holds(&self, expr: &str) -> Option<bool> {
-        let expr = expr.split("//").next().unwrap_or(expr);
-        let spaced = ["(", ")", "!", "&&", "||"]
-            .iter()
-            .fold(expr.to_string(), |s, op| s.replace(op, &format!(" {op} ")));
-        let words: Vec<&str> = spaced.split_whitespace().collect();
-        // Each open parenthesis has an `or` of an `and`, and its negation.
-        let start = (Some(false), Some(true), false);
-        let mut open = vec![start];
-        let mut not = false;
-        for w in words {
-            let value = match w {
-                "!" => {
-                    not = !not;
-                    continue;
-                }
-                "(" => {
-                    open.push((Some(false), Some(true), not));
-                    not = false;
-                    continue;
-                }
-                "&&" => continue,
-                "||" => {
-                    let top = open.last_mut()?;
-                    top.0 = or(top.0, top.1);
-                    top.1 = Some(true);
-                    continue;
-                }
-                ")" => {
-                    let (any, all, negated) = open.pop()?;
-                    let v = or(any, all);
-                    if negated { v.map(|v| !v) } else { v }
-                }
-                tag => {
-                    let v = self.is_set(tag);
-                    let v = if not { v.map(|v| !v) } else { v };
-                    not = false;
-                    v
-                }
-            };
-            let top = open.last_mut()?;
-            top.1 = and(top.1, value);
-        }
-        let (any, all, _) = open.pop()?;
-        or(any, all)
-    }
-}
-
 /// The commands of a shell line, apart at `&&`, `||`, `;`, `|`, `&` and line
 /// ends outside quotes.
-fn simple_commands(line: &str) -> Vec<String> {
+pub(super) fn simple_commands(line: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut quote = None;
     let mut escaped = false;
@@ -534,164 +340,6 @@ fn simple_commands(line: &str) -> Vec<String> {
         out.last_mut().expect("never empty").push(c);
     }
     out
-}
-
-fn and(a: Option<bool>, b: Option<bool>) -> Option<bool> {
-    match (a, b) {
-        (Some(false), _) | (_, Some(false)) => Some(false),
-        (Some(true), Some(true)) => Some(true),
-        _ => None,
-    }
-}
-
-fn or(a: Option<bool>, b: Option<bool>) -> Option<bool> {
-    and(a.map(|v| !v), b.map(|v| !v)).map(|v| !v)
-}
-
-// ----------------------------------------------------------- JavaScript
-
-fn is_script(p: &Path) -> bool {
-    matches!(
-        Language::from_path(p),
-        Some(Language::JavaScript | Language::TypeScript | Language::Tsx)
-    )
-}
-
-/// The titles that tests in JavaScript files can have.
-#[derive(Default)]
-pub(super) struct Titles {
-    /// Those in files without a test in the list: left out by the
-    /// configuration, or without one that is recognised.
-    unlisted: BTreeMap<String, Vec<String>>,
-    /// Files with a test whose title is computed: `test(name, …)` in a loop.
-    computed: BTreeSet<String>,
-    /// Other strings, which such a title may be, and the file of each;
-    /// `None` when several have it. Only read when some title is computed.
-    strings: BTreeMap<String, Option<String>>,
-    /// Files that were asked about their suites.
-    asked: std::cell::RefCell<BTreeMap<String, ScriptFile>>,
-}
-
-impl Titles {
-    /// Reads the files of `root`, of which `own` have a test in the list.
-    pub fn new(root: &Path, own: &BTreeSet<&str>) -> Self {
-        static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-            regex(
-                r#"\b(?:it|test|specify)(?:\.\w+)*\s*\(\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)"#,
-            )
-        });
-        static COMPUTED: LazyLock<Regex> = LazyLock::new(|| {
-            regex(
-                r#"\b(?:it|test|specify)(?:\.\w+)*\s*\(\s*[A-Za-z_$][\w$.]*(?:\[[^\]\n]*\]|\([^()\n]*\))*\s*[,+]|\.each\b[^;]{0,4000}?\)\s*\(\s*["'`]\s*[%$]"#,
-            )
-        });
-        static STRING: LazyLock<Regex> = LazyLock::new(|| {
-            regex(r#""((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`"#)
-        });
-        let text = |c: &regex::Captures<'_>| {
-            let m = c.get(1).or(c.get(2)).or(c.get(3));
-            super::squeeze(&m.map_or("", |m| m.as_str()).replace('\\', ""))
-        };
-        let mut out = Self::default();
-        let mut listed = Vec::new();
-        for rel in files(root, is_script) {
-            let Some(source) = read(root, &rel) else {
-                continue;
-            };
-            if COMPUTED.is_match(&source) {
-                out.computed.insert(rel.clone());
-            }
-            if !own.contains(rel.as_str()) {
-                for title in TITLE.captures_iter(&source).map(|c| text(&c)) {
-                    let files = out.unlisted.entry(title).or_default();
-                    if files.last() != Some(&rel) {
-                        files.push(rel.clone());
-                    }
-                }
-            }
-            listed.push(rel);
-        }
-        if out.computed.is_empty() {
-            return out;
-        }
-        for rel in listed {
-            let Some(source) = read(root, &rel) else {
-                continue;
-            };
-            // A title is no other test's.
-            let rest = TITLE.replace_all(&source, " ");
-            for s in STRING.captures_iter(&rest).map(|c| text(&c)) {
-                out.strings
-                    .entry(s)
-                    .and_modify(|f| *f = f.take().filter(|f| *f == rel))
-                    .or_insert_with(|| Some(rel.clone()));
-            }
-        }
-        out
-    }
-
-    /// Whether a test that is not in the list, or one of a file other than
-    /// `file` that computes its title, can have this title in these suites.
-    pub fn may_be_elsewhere(&self, root: &Path, title: &str, suites: &[&str], file: &str) -> bool {
-        let has_suites = |f: &String| {
-            suites.is_empty()
-                || self
-                    .asked
-                    .borrow_mut()
-                    .entry(f.clone())
-                    .or_insert_with(|| ScriptFile::new(Some(root), f))
-                    .has_all(suites.iter().copied())
-        };
-        self.unlisted
-            .get(title)
-            .is_some_and(|files| files.iter().any(has_suites))
-            || (self
-                .strings
-                .get(title)
-                .is_some_and(|f| f.as_deref() != Some(file))
-                && self.computed.iter().any(|f| f != file && has_suites(f)))
-    }
-}
-
-/// What a JavaScript file with tests says about its suites.
-#[derive(Default)]
-pub(super) struct ScriptFile {
-    text: String,
-    /// Names that are given as a title: `describe(NAME, () => …)`.
-    names: BTreeSet<String>,
-}
-
-impl ScriptFile {
-    pub fn new(root: Option<&Path>, file: &str) -> Self {
-        static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-            regex(
-                r"\(\s*([A-Za-z_$][\w$]*)\s*,\s*(?:\{[^{}]*\}\s*,\s*)?(?:async\b\s*)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|\w+\s*=>)",
-            )
-        });
-        let text = root.and_then(|r| read(r, file)).unwrap_or_default();
-        let names = NAMED.captures_iter(&text).map(|c| c[1].to_string());
-        Self {
-            names: names.collect(),
-            text: super::squeeze(&text),
-        }
-    }
-
-    /// Whether `name` is a variable that holds the title of a suite.
-    pub fn names_a_suite(&self, name: &str) -> bool {
-        self.names.contains(name)
-    }
-
-    /// Whether each of these titles is written in the file.
-    pub fn has_all<'t>(&self, titles: impl Iterator<Item = &'t str>) -> bool {
-        titles
-            .map(str::trim)
-            .filter(|t| t.contains(char::is_alphanumeric))
-            .all(|t| {
-                ['"', '\'', '`']
-                    .iter()
-                    .any(|q| self.text.contains(&format!("{q}{t}{q}")))
-            })
-    }
 }
 
 // -------------------------------------------------------------- Kotlin
@@ -733,19 +381,69 @@ pub(super) fn kotlin_classes(text: &str) -> Vec<(&str, &str)> {
 
 // ------------------------------------------------------------- Subtests
 
+/// A check for an error of what comes before the test's own work.
+static GUARD: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"\bif\b[^{}]*\berr\w*\s*!=\s*nil[^{}]*\{[^{}]*\}|\b(?:assert|require)\.(?:NoError|Nil)f?\s*\([^,()]*,\s*err\b",
+    )
+});
+/// What fails a Go test by itself.
+static GO: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"\b\w+\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|\b(?:assert|require)\.\w+\s*\(")
+});
+/// A helper that sounds like a check: `requireEqual(t, a, b)`.
+static HELPER: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"\b((?i:assert|require|check|expect|verify|compare|want|equal|ensure)\w*)\s*\(\s*t\s*,")
+});
+
+/// Whether the Go function `name` of the package in `dir` can fail its test.
+/// `requireDocker(t, url)` may only log. One that is not found is taken at
+/// its name.
+fn helper_can_fail(root: &Path, dir: &str, name: &str, asked: &mut BTreeSet<String>) -> bool {
+    if !asked.insert(name.to_string()) {
+        return false;
+    }
+    let head = regex(&format!(r"(?m)^func\s+{}\s*[\[(]", regex::escape(name)));
+    let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+        return true;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".go"))
+        .collect();
+    names.sort();
+    let mut found = false;
+    for file in names {
+        let rel = if dir.is_empty() {
+            file
+        } else {
+            format!("{dir}/{file}")
+        };
+        let Some(text) = read(root, &rel) else {
+            continue;
+        };
+        let Some(m) = head.find(&text) else {
+            continue;
+        };
+        found = true;
+        let body = &text[m.end()..];
+        let body = &body[..body.find("\n}").unwrap_or(body.len())];
+        let body = GUARD.replace_all(body, " ");
+        if GO.is_match(&body)
+            || HELPER
+                .captures_iter(&body)
+                .any(|c| helper_can_fail(root, dir, &c[1], asked))
+        {
+            return true;
+        }
+    }
+    !found
+}
+
 /// Whether `t` asserts something outside its subtests. When they are all
 /// skipped, that is all it can have checked.
 pub(super) fn asserts_itself(root: Option<&Path>, t: &TestCase, lang: Option<Language>) -> bool {
-    static GUARD: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"\bif\b[^{}]*\berr\w*\s*!=\s*nil[^{}]*\{[^{}]*\}|\b(?:assert|require)\.(?:NoError|Nil)f?\s*\([^,()]*,\s*err\b",
-        )
-    });
-    static GO: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"\b\w+\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|\b(?:assert|require)\.\w+\s*\(|\b(?i:assert|require|check|expect|verify|compare|want|equal|ensure)\w*\s*\(\s*t\s*,",
-        )
-    });
     static JS: LazyLock<Regex> = LazyLock::new(|| {
         regex(
             r"\b(?:assert|expect)\b\s*[.(]|\b(?:strictEqual|deepStrictEqual|deepEqual)\s*\(|\.assert\.\w+\s*\(|\bt\.(?:equal|equals|is|ok|same|true|false|throws|like|not|truthy|falsy)\s*\(",
@@ -765,7 +463,12 @@ pub(super) fn asserts_itself(root: Option<&Path>, t: &TestCase, lang: Option<Lan
     match lang {
         Some(Language::Go) => {
             let own = without_calls(&body.join("\n"), &[".Run"], false);
-            GO.is_match(&GUARD.replace_all(&without_functions(&own, false), " "))
+            let own = without_functions(&own, false);
+            let own = GUARD.replace_all(&own, " ");
+            HELPER.captures_iter(&own).any(|c| {
+                let dir = t.file.rsplit_once('/').map_or("", |(d, _)| d);
+                root.is_none_or(|r| helper_can_fail(r, dir, &c[1], &mut BTreeSet::new()))
+            }) || GO.is_match(&own)
         }
         Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => {
             let own = without_calls(&body.join("\n"), &["test", "it", "describe"], true);
@@ -774,6 +477,65 @@ pub(super) fn asserts_itself(root: Option<&Path>, t: &TestCase, lang: Option<Lan
         Some(Language::Python) => PY.is_match(&without_subtests(body)),
         _ => false,
     }
+}
+
+/// The group of shared examples that `t` stands in, by its name.
+pub(super) fn shared_group(root: Option<&Path>, t: &TestCase) -> Option<String> {
+    static GROUP: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r#"^\s*(?:RSpec\.)?(?:shared_examples|shared_examples_for|shared_context)[\s(]+(?:"([^"]+)"|'([^']+)'|:(\w+))"#,
+        )
+    });
+    let text = read(root?, &t.file)?;
+    let lines: Vec<&str> = text.lines().take(t.line).collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut around = lines.last().map(|l| indent(l))?;
+    for line in lines.iter().rev().filter(|l| !l.trim().is_empty()) {
+        if indent(line) >= around {
+            continue;
+        }
+        around = indent(line);
+        if let Some(c) = GROUP.captures(line) {
+            let name = c.get(1).or(c.get(2)).or(c.get(3))?;
+            return Some(name.as_str().to_string());
+        }
+    }
+    None
+}
+
+/// Whether a spec file has the shared examples of the group `name`.
+pub(super) fn includes_group(root: Option<&Path>, file: &str, name: &str) -> bool {
+    let Some(text) = root.and_then(|r| read(r, file.trim_start_matches("./"))) else {
+        return false;
+    };
+    let includes = regex(&format!(
+        r#"\b(?:include_examples|include_context|it_behaves_like|it_should_behave_like)[\s(]+["':]{}(?:["']|\b)"#,
+        regex::escape(name)
+    ));
+    includes.is_match(&text)
+}
+
+/// Whether the source of `t` skips it in the class it is declared in and
+/// not in those that inherit it: `if type(self) is Base: self.skipTest()`.
+pub(super) fn skips_only_itself(root: Option<&Path>, t: &TestCase) -> bool {
+    let Some(class) = t.scope.last() else {
+        return false;
+    };
+    let Some(text) = root.and_then(|r| read(r, &t.file)) else {
+        return false;
+    };
+    let name = format!(r#"(?:\w+\.)*["']?{}\b["']?"#, regex::escape(class));
+    let is = r"(?:is\s+not|is|===?|!==?)";
+    let about = regex(&format!(
+        r"(?:{is}\s*{name}|{name}\s*{is}|\binstance_of\?\s*\(?\s*{name})"
+    ));
+    let lines: Vec<&str> = text.lines().collect();
+    let skips = |l: &&str| l.to_ascii_lowercase().contains("skip");
+    (0..lines.len()).any(|i| {
+        lines[i].contains(class.as_str())
+            && about.is_match(lines[i])
+            && lines[i..].iter().take(3).any(skips)
+    })
 }
 
 /// Whether the body of `t` opens a subtest of pytest or unittest.
@@ -786,6 +548,15 @@ pub(super) fn has_subtests(root: Option<&Path>, t: &TestCase) -> bool {
         .skip(from)
         .take(t.end_line.saturating_sub(from))
         .any(|l| OPENS_SUBTEST.is_match(l))
+}
+
+/// Whether the body of a JavaScript test has a `t.test(…)`.
+pub(super) fn has_script_subtests(root: Option<&Path>, t: &TestCase) -> bool {
+    let text = root.and_then(|r| read(r, &t.file)).unwrap_or_default();
+    text.lines()
+        .skip(t.line.saturating_sub(1))
+        .take((t.end_line + 1).saturating_sub(t.line))
+        .any(|l| l.contains(".test("))
 }
 
 /// `text`, from [`without_calls`], without the functions that are only
@@ -1049,53 +820,6 @@ fn without_subtests(lines: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_build_constraint_is_worked_out() {
-        let run = |c: &str| GoRun::new(Some(c));
-        let plain = run("go test ./...");
-        for (expr, expected) in [
-            ("integration", Some(false)),
-            ("!integration", Some(true)),
-            ("integration || !slow", Some(true)),
-            ("(integration || slow) && gc", Some(false)),
-            ("!(integration || slow)", Some(true)),
-            ("cgo", None),
-            ("cgo && integration", Some(false)),
-            ("go1.21", Some(true)),
-        ] {
-            assert_eq!(plain.holds(expr), expected, "{expr}");
-        }
-        assert_eq!(
-            run("go test -tags=a,integration .").holds("integration"),
-            Some(true)
-        );
-        assert_eq!(
-            run("go test -tags 'a integration' .").holds("integration"),
-            Some(true)
-        );
-        assert_eq!(run("make test").holds("integration"), None);
-        assert_eq!(run("go test . && go test -tags x .").holds("x"), None);
-        // Only the flags of `go test` itself count.
-        for (command, expected) in [
-            ("go vet -tags=x ./... && go test ./...", Some(false)),
-            (
-                "go vet ./... ; go test -run 'A|B' -tags x ./...",
-                Some(true),
-            ),
-            ("go test \\\n  -tags x \\\n  ./...", Some(true)),
-            ("go test ./... | tee -tags x", Some(false)),
-            ("go test ./... -args -tags x", Some(false)),
-            ("gotestsum --junitfile r.xml -- -tags=x ./...", Some(true)),
-            ("go test $(go list ./... | grep -v /gen/)", None),
-            ("go test $(go list ./...)", Some(false)),
-            ("go test $FLAGS ./...", None),
-            ("go test -tags \"$TAGS\" ./...", None),
-        ] {
-            assert_eq!(run(command).holds("x"), expected, "{command}");
-        }
-        assert_eq!(GoRun::new(None).holds("integration"), None);
-    }
 
     #[test]
     fn subtests_are_left_out() {

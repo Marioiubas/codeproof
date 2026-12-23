@@ -51,6 +51,9 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    not cover the requirement, binds to nothing; what a sentence says about the
    code does not matter. A tag that binds to no test is named by
    `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
+   Which subtest a tag in a test's body is about is decided in
+   `analyzer::subtests`, and what the results say of it in
+   `observed_match::subtests`.
    Whether a failed assertion reaches the test is decided in
    `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
    `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the

@@ -18,6 +18,7 @@ use crate::model::{
 };
 use crate::mutation::{MutationOptions, run_mutation_testing};
 use crate::observed::Observation;
+use crate::observed_match::Skipped;
 use crate::paths::PathExt as _;
 use crate::runner::run_command_keeping_workspace;
 use crate::runtime::{
@@ -342,6 +343,10 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     };
     crate::deadline::check()?;
 
+    let skips = test_run
+        .as_ref()
+        .filter(|t| t.observed_tests.is_none())
+        .map(|t| &t.skips);
     let requirements = evaluate_requirements(
         &config.requirements,
         &tests,
@@ -352,8 +357,16 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         &contract_results,
         runtime_status,
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
+        &Beside {
+            focuses: crate::analyzer::subtest_tags(&scanned_files, &tests, &config),
+            can_skip: skips
+                .filter(|s| s.named.is_empty() && s.counted > 0)
+                .map(|_| crate::observed_match::CanSkip::read(&scanned_files, &tests))
+                .unwrap_or_default(),
+            skips,
+            root: &root,
+        },
         config.thresholds.min_evidence_level,
-        &root,
         config.project.test_command.as_deref(),
     );
     // The results are matched by now: the report needs no names in full.
@@ -448,6 +461,7 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         limitations,
     };
 
+    redact_test_names(&mut report.requirements, report.execution_graph.as_mut());
     if let Some(ref key_path) = opts.sign_key {
         sign_report_ed25519(&mut report, key_path)?;
     } else {
@@ -463,7 +477,27 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
 fn sanitize_finding(mut finding: Finding) -> Finding {
     finding.snippet = crate::term::neutralize(&strip_escapes(&redact_secrets(&finding.snippet)));
     finding.message = crate::term::sanitize(&redact_secrets(&finding.message));
+    // The title of a test can hold what it is about.
+    finding.symbol = redact_secrets(&finding.symbol);
     finding
+}
+
+/// Leaves the credentials out that stand in the titles of tests. Done last:
+/// until then the names are matched in full.
+fn redact_test_names(
+    requirements: &mut [RequirementResult],
+    graph: Option<&mut crate::model::ExecutionGraph>,
+) {
+    let of_requirements = requirements.iter_mut().flat_map(|r| {
+        let texts = r.matched_tests.iter_mut().chain(&mut r.reasons);
+        texts.chain(&mut r.limitations)
+    });
+    let of_graph = graph
+        .into_iter()
+        .flat_map(|g| g.edges.iter_mut().map(|e| &mut e.test_name));
+    for text in of_requirements.chain(of_graph) {
+        *text = redact_secrets(text);
+    }
 }
 
 /// Repository text carries no colour of ours: drop the ESC of any sequence
@@ -873,6 +907,16 @@ fn collect_diff_invalidation_findings(
     }
 }
 
+/// What is known of the tests beside their results.
+struct Beside<'a> {
+    /// The tags that are about subtests.
+    focuses: Vec<crate::analyzer::subtests::Focus>,
+    /// The skips of an output that names no tests.
+    skips: Option<&'a crate::model::RunSkips>,
+    can_skip: crate::observed_match::CanSkip,
+    root: &'a Path,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_requirements(
     specs: &[RequirementSpec],
@@ -884,12 +928,19 @@ fn evaluate_requirements(
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<&ObservedTests>,
+    beside: &Beside<'_>,
     min_level: Option<EvidenceLevel>,
-    root: &Path,
     command: Option<&str>,
 ) -> Vec<RequirementResult> {
-    let matches =
-        observed.map(|o| crate::observed_match::match_results_of(Some(root), command, o, tests));
+    let matches = observed.map(|o| {
+        crate::observed_match::match_results_about(
+            Some(beside.root),
+            command,
+            o,
+            tests,
+            &beside.focuses,
+        )
+    });
     let observed = observed.zip(matches.as_ref());
     specs
         .iter()
@@ -904,6 +955,7 @@ fn evaluate_requirements(
                 contract_results,
                 runtime_status,
                 observed,
+                beside,
                 min_level,
             )
         })
@@ -921,6 +973,7 @@ fn evaluate_single_requirement(
     contract_results: &[ContractResult],
     runtime_status: RuntimeEvidenceStatus,
     observed: Option<(&ObservedTests, &crate::observed_match::Matches)>,
+    beside: &Beside<'_>,
     global_min_level: Option<EvidenceLevel>,
 ) -> RequirementResult {
     let matched: Vec<&TestCase> = tests
@@ -1104,18 +1157,19 @@ fn evaluate_single_requirement(
                 let mut unclear = Vec::new();
                 let mut doubtful = Vec::new();
                 for t in &active_tests {
-                    match matches.of(t) {
+                    let (said, why) = matches.for_requirement(t, spec);
+                    match said {
                         Observation::Passed => {}
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ambiguous => {
                             let at = format!("{} ({}:{})", t.name, t.file, t.line);
-                            match matches.why(t) {
+                            match why {
                                 Some(why) => doubtful.push(format!("{at}: {why}")),
                                 None => unclear.push(at),
                             }
                         }
                         Observation::Ignored | Observation::NotObserved => {
-                            missing.push(match matches.why(t) {
+                            missing.push(match why {
                                 Some(why) => format!("{} ({why})", t.name),
                                 None => t.name.clone(),
                             })
@@ -1160,10 +1214,63 @@ fn evaluate_single_requirement(
                     force_inconclusive = true;
                 }
             }
-            None => limitations.push(
-                "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) for per-test evidence."
-                    .to_string(),
-            ),
+            None => {
+                limitations.push(
+                    "Per-test execution could not be observed from the runner's output format; the suite's exit code is the only runtime evidence. Use a verbose reporter (cargo test, pytest -v, node --test with TAP) for per-test evidence."
+                        .to_string(),
+                );
+                let (mut missing, mut counted, mut perhaps) = (Vec::new(), Vec::new(), Vec::new());
+                let mut unchecked = Vec::new();
+                for t in &active_tests {
+                    if let Some(why) =
+                        crate::observed_match::unchecked_subtests(&beside.focuses, tests, t, spec)
+                    {
+                        unchecked.push(format!("{} ({}:{}): {why}", t.name, t.file, t.line));
+                    }
+                    let said = beside.skips.and_then(|skips| {
+                        crate::observed_match::skipped_of(
+                            skips,
+                            &beside.can_skip,
+                            beside.root,
+                            tests,
+                            &beside.focuses,
+                            t,
+                            spec,
+                        )
+                    });
+                    match said {
+                        Some(Skipped::Named(why)) => missing.push(format!("{} ({why})", t.name)),
+                        Some(Skipped::Counted) => counted.push(t.name.clone()),
+                        Some(Skipped::Perhaps) => perhaps.push(t.name.clone()),
+                        None => {}
+                    }
+                }
+                let count = beside.skips.map_or(0, |s| s.counted);
+                if !missing.is_empty() {
+                    reasons.push(format!(
+                        "Mapped test(s) never observed running (not compiled, not collected, or ignored): {}",
+                        missing.join(", ")
+                    ));
+                    force_not_tested = true;
+                } else if !counted.is_empty() {
+                    reasons.push(format!(
+                        "The run skipped {count} test(s) without naming them, which is every test that can be skipped, these mapped test(s) among them: {}. Use a verbose reporter to see which ran (python -m unittest -v, pytest -v, Minitest --verbose)",
+                        counted.join(", ")
+                    ));
+                    force_inconclusive = true;
+                } else if !unchecked.is_empty() {
+                    reasons.push(format!(
+                        "The runner's results do not show that these mapped test(s) ran and checked something: {}",
+                        unchecked.join("; ")
+                    ));
+                    force_inconclusive = true;
+                } else if !perhaps.is_empty() {
+                    limitations.push(format!(
+                        "The run skipped {count} test(s) without naming them, and these mapped test(s) can be among them: {}. Use a verbose reporter to see which ran.",
+                        perhaps.join(", ")
+                    ));
+                }
+            }
         }
     }
 
