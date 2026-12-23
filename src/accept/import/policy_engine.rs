@@ -69,34 +69,6 @@ fn id_part(s: &str) -> String {
     if t.is_empty() { "_".into() } else { t }
 }
 
-/// One check id for each of `keys`, the names an id is made of. Several keys
-/// can read the same as an id (`a/b.yaml` and `a_b.yaml`): one keeps it, the
-/// one that is spelled like it if there is one, and the others get a digest
-/// of the key appended, whatever order they come in.
-fn ids_of(engine: &str, keys: &[Vec<&str>]) -> Vec<String> {
-    let plain = |key: &[&str]| {
-        let parts: Vec<String> = key.iter().map(|k| id_part(k)).collect();
-        parts.join(".")
-    };
-    let mut owner: BTreeMap<String, (bool, &[&str])> = BTreeMap::new();
-    for key in keys {
-        let id = plain(key);
-        let claim = (id != key.join("."), key.as_slice());
-        let first = owner.entry(id).or_insert(claim);
-        *first = claim.min(*first);
-    }
-    let id_of = |key: &Vec<&str>| {
-        let id = plain(key);
-        let full = format!("policy.{engine}.{id}");
-        if owner.get(&id).is_some_and(|(_, k)| *k == key.as_slice()) {
-            return full;
-        }
-        let digest = crate::accept::evidence::sha256_hex(key.join("\0").as_bytes());
-        format!("{full}~{}", &digest[..12])
-    };
-    keys.iter().map(id_of).collect()
-}
-
 fn msgs(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|a| {
@@ -115,17 +87,17 @@ fn msgs(v: Option<&Value>) -> Vec<String> {
 
 fn conftest(v: &[Value], kind: EvidenceKind) -> Vec<Check> {
     let mut checks = Vec::new();
-    let named = |file: &'_ Value, field: &str, or: &'static str| {
-        let given = file.get(field).and_then(Value::as_str);
-        given.unwrap_or(or).to_string()
-    };
-    let names: Vec<(String, String)> = v
-        .iter()
-        .map(|f| (named(f, "filename", "input"), named(f, "namespace", "main")))
-        .collect();
-    let keys: Vec<Vec<&str>> = names.iter().map(|(f, n)| vec![f.as_str(), n]).collect();
-    let ids = ids_of("conftest", &keys);
-    for ((file, (name, ns)), id) in v.iter().zip(&names).zip(ids) {
+    for file in v {
+        let named = |field: &str, or: &'static str| {
+            let given = file.get(field).and_then(Value::as_str);
+            given.unwrap_or(or).to_string()
+        };
+        let (name, ns) = (named("filename", "input"), named("namespace", "main"));
+        // Two files can read the same as an id (`a/b.yaml`, `a_b.yaml`). They
+        // share it, so that a rule which names one judges both: with ids of
+        // their own, a file that passes could take the place of one that
+        // fails. The title tells them apart.
+        let id = format!("policy.conftest.{}.{}", id_part(&name), id_part(&ns));
         let successes = file.get("successes").and_then(Value::as_u64).unwrap_or(0);
         let failures = msgs(file.get("failures"));
         let warnings = msgs(file.get("warnings"));
@@ -405,21 +377,16 @@ fn opa_eval(v: &Value, kind: EvidenceKind) -> Result<Vec<Check>> {
         .filter_map(|r| r.get("expressions")?.as_array())
         .flatten()
         .collect();
-    let texts: Vec<String> = expressions
-        .iter()
-        .enumerate()
-        .map(|(n, e)| match e.get("text").and_then(Value::as_str) {
+    for (n, e) in expressions.into_iter().enumerate() {
+        let text = match e.get("text").and_then(Value::as_str) {
             Some(text) => text.to_string(),
             None => format!("expression{}", n + 1),
-        })
-        .collect();
-    let keys: Vec<Vec<&str>> = texts.iter().map(|t| vec![t.as_str()]).collect();
-    let ids = ids_of("opa", &keys);
-    for ((e, text), id) in expressions.into_iter().zip(&texts).zip(ids) {
+        };
+        let id = format!("policy.opa.{}", id_part(&text));
         let mut c = Check::new(id, format!("Rego query `{text}`"), kind)
             .attr("engine", "opa")
             .attr("query", text.clone());
-        let (sense, listed) = (sense(text), listed(text));
+        let (sense, listed) = (sense(&text), listed(&text));
         let verdict = match e.get("value") {
             Some(Value::Array(a)) if listed == Listed::Right => {
                 c = c.reason(format!(
@@ -526,9 +493,8 @@ fn kyverno(reports: &[&Value], kind: EvidenceKind) -> Vec<Check> {
         }
     }
     let mut checks = Vec::new();
-    let keys: Vec<Vec<&str>> = rules.keys().map(|(p, r)| vec![p.as_str(), r]).collect();
-    let ids = ids_of("kyverno", &keys);
-    for (((policy, rule), [pass, fail, warn, error, skip]), id) in rules.iter().zip(ids) {
+    for ((policy, rule), [pass, fail, warn, error, skip]) in &rules {
+        let id = format!("policy.kyverno.{}.{}", id_part(policy), id_part(rule));
         let (pass, fail, warn, error, skip) = (*pass, *fail, *warn, *error, *skip);
         let mut c = Check::new(id, format!("Kyverno {policy}/{rule}"), kind)
             .measure("pass", pass as f64)
