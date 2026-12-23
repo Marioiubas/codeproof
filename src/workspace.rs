@@ -14,7 +14,10 @@
 //! Nothing outside the members is verified, so source files outside every
 //! member (with `--affected`: changed source files outside every member,
 //! or a changed root `codeproof.toml`) make a workspace that would pass
-//! INCONCLUSIVE instead.
+//! INCONCLUSIVE instead. Any other changed file outside the members (shared
+//! data, a lock file, the settings of a test runner), or outside the
+//! workspace, may be read by each of them, so then all are verified; only
+//! documentation is not.
 
 use crate::config::WorkspaceConfig;
 use crate::model::Verdict;
@@ -68,6 +71,50 @@ fn owned_by_member(ws: &WorkspaceConfig, path: &str) -> bool {
     ws.members
         .iter()
         .any(|m| path.starts_with(&format!("{}/", m.trim_end_matches('/'))))
+}
+
+/// Whether a change to this file concerns readers alone. Not `*.txt`:
+/// `requirements.txt` is one.
+fn is_documentation(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
+    matches!(extension, "md" | "markdown" | "rst" | "adoc" | "asciidoc")
+        || matches!(
+            stem,
+            "license" | "licence" | "notice" | "authors" | "readme" | "changelog" | "contributing"
+        ) && matches!(extension, "" | "txt")
+}
+
+/// Refuses a root configuration that says how the root itself is verified:
+/// that would apply to nothing, as each member has its own. What is written
+/// there counts, not what is found out (a test command, from the files).
+pub fn check_root_config(path: &Path) -> Result<()> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    let root: toml::Table = toml::from_str(&text)?;
+    let project = root.get("project").and_then(|p| p.as_table());
+    let in_project = [
+        "test_command",
+        "coverage_command",
+        "coverage_path",
+        "results",
+    ]
+    .into_iter()
+    .filter(|k| project.is_some_and(|p| p.contains_key(*k)))
+    .map(|k| format!("`[project] {k}`"));
+    let tables = ["thresholds", "requirements", "contracts", "framework_pack"]
+        .into_iter()
+        .filter(|k| root.contains_key(*k))
+        .map(|k| format!("`{k}`"));
+    let unused: Vec<String> = in_project.chain(tables).collect();
+    if unused.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{} has [workspace], so its own {} would never be used: only the members are verified, each by its own codeproof.toml. Move them there",
+        path.display(),
+        unused.join(", ")
+    )
 }
 
 /// Checks a workspace's members and dependency edges.
@@ -188,7 +235,23 @@ pub fn verify_workspace(
                 })
                 .cloned()
                 .collect();
-            (Some(affected_members(ws, &changed)), changed.len(), unowned)
+            let outside = crate::git_diff::changed_files_outside(root, base)?;
+            let shared = changed
+                .iter()
+                .filter(|f| !owned_by_member(ws, f) && !unowned.contains(f))
+                .chain(&outside)
+                .find(|f| !is_documentation(f));
+            let mut affected = affected_members(ws, &changed);
+            if let Some(f) = shared {
+                for m in &ws.members {
+                    affected
+                        .entry(m.trim_end_matches('/').to_string())
+                        .or_insert_with(|| {
+                            format!("changed outside every member: {}", crate::term::sanitize(f))
+                        });
+                }
+            }
+            (Some(affected), changed.len() + outside.len(), unowned)
         }
         None => {
             let (config, _) =
@@ -251,8 +314,8 @@ pub fn verify_workspace(
     } else if verdicts.contains(&Verdict::Inconclusive) || !unowned.is_empty() {
         Verdict::Inconclusive
     } else {
-        // Every verified member passed; when a change affects no member,
-        // there is nothing whose acceptance could have changed.
+        // Every verified member passed. A change that affects no member is
+        // one of documentation alone.
         Verdict::Pass
     };
     Ok(WorkspaceReport {

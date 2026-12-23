@@ -644,6 +644,12 @@ fn run_baseline_tests(
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
         crate::results_import::import_new(results_root, &config.project.results, started, &there);
+    // A results file knows better than what the console says of the run.
+    if let Some(o) = &imported.observed
+        && !(o.passed.is_empty() && o.failed.is_empty())
+    {
+        summary.zero_tests_detected = false;
+    }
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;

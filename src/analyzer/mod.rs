@@ -1575,7 +1575,7 @@ pub fn findings_caused_elsewhere(
     if findings.is_empty() {
         return Ok(Vec::new());
     }
-    let commit = crate::git::resolve_commit(root, base)?;
+    let commit = crate::git::resolve_base(root, base)?;
     let changed: std::collections::BTreeSet<String> = crate::git_diff::changed_files(root, base)?
         .into_iter()
         .collect();

@@ -1,0 +1,70 @@
+{
+ "result": [
+  {
+   "scriptId": "1",
+   "url": "file://{ROOT}/src/pricing.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 784,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "total",
+     "ranges": [
+      {
+       "startOffset": 165,
+       "endOffset": 206,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "refund",
+     "ranges": [
+      {
+       "startOffset": 214,
+       "endOffset": 319,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    }
+   ]
+  }
+ ],
+ "source-map-cache": {
+  "file://{ROOT}/src/pricing.ts": {
+   "lineLengths": [
+    76,
+    80,
+    26,
+    19,
+    1,
+    27,
+    28,
+    23,
+    5,
+    23,
+    1,
+    0,
+    0,
+    462
+   ],
+   "data": {
+    "version": 3,
+    "sources": [
+     "file://{ROOT}/src/pricing.ts"
+    ],
+    "mappings": "AAAA,4EAA4E;AAC5E,gFAAgF;AAShF,OAAO,SAAS,MAAM,CAAQ;IAC5B,OAAO,EAAE,KAAK;AAChB;AAEA,OAAO,SAAS,OAAO,CAAQ;IAC7B,IAAI,EAAE,IAAI,KAAK,QAAQ;QACrB,OAAO,EAAE,KAAK;IAChB;IACA,OAAO,EAAE,KAAK,GAAG;AACnB"
+   }
+  }
+ }
+}

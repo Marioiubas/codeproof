@@ -448,17 +448,28 @@ pub fn is_dirty(root: &Path) -> Option<bool> {
     }
     // `git status` answered for the whole work tree; the submodules must be
     // those of the whole work tree too, not only the ones below `root`.
-    let top = hardened_git(root)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let mut top = top.stdout;
-    while matches!(top.last(), Some(b'\n' | b'\r')) {
-        top.pop();
-    }
-    let top = PathBuf::from(exact_os_string(&top)?);
+    let (top, _) = top_and_prefix(root)?;
     dirty_submodules(&top).ok().map(|d| !d.is_empty())
+}
+
+/// The top of the work tree that `root` lies in, and the path from there to
+/// `root`: empty, or with a `/` at the end.
+pub fn top_and_prefix(root: &Path) -> Option<(PathBuf, String)> {
+    let ask = |what: &str| -> Option<Vec<u8>> {
+        let answer = hardened_git(root)
+            .args(["rev-parse", what])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let mut answer = answer.stdout;
+        while matches!(answer.last(), Some(b'\n' | b'\r')) {
+            answer.pop();
+        }
+        Some(answer)
+    };
+    let top = PathBuf::from(exact_os_string(&ask("--show-toplevel")?)?);
+    let prefix = String::from_utf8_lossy(&ask("--show-prefix")?).into_owned();
+    Some((top, prefix))
 }
 
 /// Resolves a user- or agent-supplied ref to a full commit id.
@@ -490,6 +501,36 @@ pub fn resolve_commit(root: &Path, reference: &str) -> Result<String> {
         anyhow::bail!("Unexpected output resolving git ref {reference:?}");
     }
     Ok(id)
+}
+
+/// What a change is compared with: the commit that `reference` names, or,
+/// before the first commit, nothing at all for `HEAD` (as a pre-commit hook
+/// asks for it).
+pub fn resolve_base(root: &Path, reference: &str) -> Result<String> {
+    let commit = resolve_commit(root, reference);
+    if commit.is_ok() || reference.trim() != "HEAD" {
+        return commit;
+    }
+    // Only a branch without a commit: any other `HEAD` that does not resolve
+    // is a broken repository.
+    let git = |args: &[&str]| {
+        let out = hardened_git(root)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        Some((
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        ))
+    };
+    let unborn = git(&["symbolic-ref", "--quiet", "HEAD"]).is_some_and(|(found, branch)| {
+        found && git(&["show-ref", "--verify", "--quiet", &branch]).is_some_and(|(there, _)| !there)
+    });
+    match git(&["hash-object", "-t", "tree", "--stdin"]) {
+        Some((true, empty)) if unborn => Ok(empty),
+        _ => commit,
+    }
 }
 
 #[cfg(test)]

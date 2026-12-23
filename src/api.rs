@@ -61,6 +61,7 @@ pub struct ApiConfig {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ScanParams {
     path: PathBuf,
     #[serde(default)]
@@ -68,6 +69,7 @@ struct ScanParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VerifyParams {
     path: PathBuf,
     #[serde(default)]
@@ -81,6 +83,7 @@ struct VerifyParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EvidenceParams {
     report: PathBuf,
 }

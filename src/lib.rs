@@ -48,6 +48,7 @@ pub mod sarif;
 pub mod schemas;
 #[doc(hidden)]
 pub mod signer;
+mod source_map;
 pub mod verifier;
 #[doc(hidden)]
 pub mod workspace;
@@ -124,3 +125,4 @@ pub mod telemetry;
 pub mod term;
 /// Iterative syntax-tree traversal (heap, not call stack).
 pub mod walk;
+mod zero_tests;

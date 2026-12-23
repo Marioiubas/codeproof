@@ -73,7 +73,9 @@ impl ContractAdapter for SqliteContractAdapter {
             .arg(if cfg!(windows) { "NUL" } else { "/dev/null" })
             .arg("-json")
             .arg(&db_path)
-            .arg(query)
+            // Below a line break: one that starts with `-`, as a comment
+            // does, would be taken for an option.
+            .arg(format!("\n{query}"))
             .current_dir(&cfg.root)
             .env_clear()
             .stdout(Stdio::piped())

@@ -41,7 +41,7 @@ impl DiffScope {
 
 /// Computes changed line ranges in `root` relative to `base_ref` using `git diff`.
 pub fn compute_diff_scope(root: &Path, base_ref: &str) -> Result<DiffScope> {
-    let base_commit = crate::git::resolve_commit(root, base_ref)?;
+    let base_commit = crate::git::resolve_base(root, base_ref)?;
     let output = crate::git::hardened_git(root)
         .args([
             "diff",
@@ -266,12 +266,39 @@ fn parse_hunk_new_range(header: &str) -> Option<(usize, usize)> {
 /// working tree: modified, added, deleted, both sides of a rename, and
 /// untracked files that are not ignored.
 pub fn changed_files(root: &Path, base_ref: &str) -> Result<Vec<String>> {
-    let base_commit = crate::git::resolve_commit(root, base_ref)?;
+    let mut files = changed_in(root, base_ref, "--relative")?;
+    files.extend(crate::git::dirty_submodules(root)?);
+    Ok(files.into_iter().collect())
+}
+
+/// Every path that differs, as in [`changed_files`], in the repository that
+/// `root` lies in but not below `root`; relative to the top of it.
+pub fn changed_files_outside(root: &Path, base_ref: &str) -> Result<Vec<String>> {
+    let Some((top, below)) = crate::git::top_and_prefix(root) else {
+        return Ok(Vec::new());
+    };
+    if below.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut files = changed_in(&top, base_ref, "--no-relative")?;
+    files.extend(crate::git::dirty_submodules(&top)?);
+    Ok(files
+        .into_iter()
+        .filter(|f| !f.starts_with(&below))
+        .collect())
+}
+
+fn changed_in(
+    root: &Path,
+    base_ref: &str,
+    relative: &str,
+) -> Result<std::collections::BTreeSet<String>> {
+    let base_commit = crate::git::resolve_base(root, base_ref)?;
     let mut files = std::collections::BTreeSet::new();
     for args in [
         vec![
             "diff",
-            "--relative",
+            relative,
             "--name-only",
             "--no-renames",
             "-z",
@@ -302,6 +329,5 @@ pub fn changed_files(root: &Path, base_ref: &str) -> Result<Vec<String>> {
             }
         }
     }
-    files.extend(crate::git::dirty_submodules(root)?);
-    Ok(files.into_iter().collect())
+    Ok(files)
 }

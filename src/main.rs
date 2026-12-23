@@ -845,12 +845,15 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                 baseline_report: baseline,
             };
             let ws_root = codeproof::verifier::resolve_project_root(&opts.root)?;
-            let (ws_config, _) =
+            let (ws_config, ws_path) =
                 codeproof::config::CodeProofConfig::load(&ws_root, opts.config_path.as_deref())?;
-            if let Some(ws) = ws_config.workspace {
+            if let Some(ws) = &ws_config.workspace {
+                if let Some(path) = &ws_path {
+                    codeproof::workspace::check_root_config(path)?;
+                }
                 let report = codeproof::workspace::verify_workspace(
                     &ws_root,
-                    &ws,
+                    ws,
                     &opts,
                     affected.as_deref(),
                 )?;

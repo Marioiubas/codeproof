@@ -724,67 +724,49 @@ mod tests {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedFile {
     path: PathBuf,
-    content: Saved,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Saved {
-    Bytes(Vec<u8>, std::fs::Permissions, Option<std::time::SystemTime>),
-    Link(PathBuf),
+    /// Its name meanwhile. It stays on disk, so that a run that is killed
+    /// loses nothing.
+    aside: PathBuf,
 }
 
 impl SavedFile {
-    /// Removes the file or link at `path` and returns what it was; `None`
-    /// when there is none.
+    const MARK: &str = ".codeproof-aside";
+
+    /// Renames the file or link at `path`; `None` when there is none.
     pub fn take(path: &Path) -> std::io::Result<Option<Self>> {
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             return Ok(None);
         };
-        let content = if meta.file_type().is_symlink() {
-            Saved::Link(std::fs::read_link(path)?)
-        } else if meta.is_file() {
-            Saved::Bytes(
-                std::fs::read(path)?,
-                meta.permissions(),
-                meta.modified().ok(),
-            )
-        } else {
+        let Some(name) = path.file_name().filter(|_| !meta.is_dir()) else {
             return Ok(None);
         };
-        std::fs::remove_file(path)?;
+        let mut aside = std::ffi::OsString::from(".");
+        aside.push(name);
+        aside.push(Self::MARK);
+        let aside = path.with_file_name(aside);
+        std::fs::rename(path, &aside)?;
         Ok(Some(Self {
             path: path.to_path_buf(),
-            content,
+            aside,
         }))
+    }
+
+    /// The file that `aside` is, when a run that was killed left it there.
+    pub fn left_at(aside: &Path) -> Option<Self> {
+        let name = aside.file_name()?.to_str()?.strip_prefix('.')?;
+        let name = name.strip_suffix(Self::MARK).filter(|n| !n.is_empty())?;
+        Some(Self {
+            path: aside.with_file_name(name),
+            aside: aside.to_path_buf(),
+        })
     }
 
     /// Puts it back as it was, unless something else is there now.
     pub fn restore(&self) {
         if std::fs::symlink_metadata(&self.path).is_ok() {
-            return;
-        }
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match &self.content {
-            Saved::Bytes(bytes, permissions, modified) => {
-                if std::fs::write(&self.path, bytes).is_err() {
-                    return;
-                }
-                if let (Some(at), Ok(f)) = (
-                    modified,
-                    std::fs::OpenOptions::new().write(true).open(&self.path),
-                ) {
-                    let _ = f.set_modified(*at);
-                }
-                let _ = std::fs::set_permissions(&self.path, permissions.clone());
-            }
-            Saved::Link(target) => {
-                #[cfg(unix)]
-                let _ = std::os::unix::fs::symlink(target, &self.path);
-                #[cfg(windows)]
-                let _ = std::os::windows::fs::symlink_file(target, &self.path);
-            }
+            let _ = std::fs::remove_file(&self.aside);
+        } else {
+            let _ = std::fs::rename(&self.aside, &self.path);
         }
     }
 }
