@@ -28,7 +28,7 @@ use crate::accept::evidence::{
 use crate::accept::gate::{Decision, Outcome};
 use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub struct RemediationInput<'a> {
@@ -127,12 +127,12 @@ fn same_name_not_shown(o: &Decision, f: &Decision) -> Option<String> {
         .filter(|s| !seen.insert(s.clone()))
         .collect();
     for subject in shared {
-        // The words of each file's path. An older decision lists no reports.
-        let files = |d: &Decision| -> Vec<Vec<String>> {
+        // An older decision lists no reports.
+        let files = |d: &Decision| -> Vec<String> {
             let of_subject = d.subjects.iter().zip(&d.evidence);
             of_subject
                 .filter(|(s, _)| about(s) == subject)
-                .map(|(_, e)| words(&e.path))
+                .map(|(_, e)| e.path.clone())
                 .collect()
         };
         let (before, after) = (files(o), files(f));
@@ -153,55 +153,68 @@ fn words(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether each of `before` can be given one of `after`, no two the same,
-/// that has a word which sets it apart from the others of `before`. The word
-/// may have a number added: `windows2.json` for `windows.json`.
-fn each_named_again(before: &[Vec<String>], after: &[Vec<String>]) -> bool {
-    let numbered = |new: &str, old: &str| {
-        let rest = new.strip_prefix(old);
-        rest.is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit()))
-    };
-    let fits = |i: usize, file: &[String]| {
-        let others = || before.iter().enumerate().filter(|(j, _)| *j != i);
-        let own = |w: &&String| !others().any(|(_, o)| o.contains(w));
-        let mut mine: Vec<&String> = before[i].iter().filter(own).collect();
-        if mine.is_empty() {
-            mine = before[i].iter().collect();
+/// Whether each of `before` has one of `after` that is named after it. A
+/// report's own words are those no other of `before` has; a fresh file is
+/// named after the only one whose words it has. Such a word may have a number
+/// added (`windows2.json` for `windows.json`), but `shard12` is not a second
+/// `shard1`. A word that every fresh file has, such as the directory they are
+/// in, names none of them (1.0.0-rc.6 review).
+fn each_named_again(before: &[String], after: &[String]) -> bool {
+    let of = |paths: &[String]| paths.iter().map(|p| words(p)).collect::<Vec<_>>();
+    let (paths, before, after) = (before, of(before), of(after));
+    // By word, which report it belongs to; None if to several.
+    let mut owner: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    for (i, file) in before.iter().enumerate() {
+        for w in file {
+            let of = owner.entry(w).or_insert(Some(i));
+            *of = of.filter(|o| *o == i);
         }
-        file.iter().any(|w| mine.iter().any(|m| numbered(w, m)))
-    };
-    // Augmenting paths: `taken[k]` is the original that file `k` stands for.
-    let mut taken: Vec<Option<usize>> = vec![None; after.len()];
-    (0..before.len()).all(|start| {
-        let mut tried = vec![false; after.len()];
-        let mut from = vec![None; after.len()];
-        let mut queue = vec![start];
-        while let Some(i) = queue.pop() {
-            for k in 0..after.len() {
-                if tried[k] || !fits(i, &after[k]) {
-                    continue;
-                }
-                tried[k] = true;
-                from[k] = Some(i);
-                if let Some(owner) = taken[k] {
-                    queue.push(owner);
-                    continue;
-                }
-                // Hand each file on this way to the original before it.
-                let mut free = k;
-                while let Some(i) = from[free] {
-                    let had = taken.iter().position(|t| *t == Some(i));
-                    taken[free] = Some(i);
-                    match had {
-                        Some(f) => free = f,
-                        None => break,
-                    }
-                }
-                return true;
-            }
+    }
+    // How often every fresh file has a word: `prod/prod.json` beside
+    // `prod/staging.json` keeps one `prod`.
+    let count = |file: &[String]| {
+        let mut n: BTreeMap<String, usize> = BTreeMap::new();
+        for w in file {
+            *n.entry(w.clone()).or_default() += 1;
         }
-        false
-    })
+        n
+    };
+    let counts: Vec<_> = after.iter().map(|f| count(f)).collect();
+    let mut shared = counts.first().cloned().unwrap_or_default();
+    for n in &counts {
+        shared.retain(|w, k| {
+            *k = (*k).min(n.get(w).copied().unwrap_or(0));
+            *k > 0
+        });
+    }
+    let owner_of = |word: &str| {
+        owner.get(word).copied().unwrap_or_else(|| {
+            let stem = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            owner.get(stem).copied().flatten()
+        })
+    };
+    let mut again = vec![false; before.len()];
+    let mut unnamed = Vec::new();
+    for n in &counts {
+        let left = n.iter().filter(|(w, k)| shared.get(*w) != Some(*k));
+        let named: BTreeSet<usize> = left.filter_map(|(w, _)| owner_of(w)).collect();
+        match named.len() {
+            0 => unnamed.push(n),
+            1 => named.iter().for_each(|i| again[*i] = true),
+            // It could be either.
+            _ => {}
+        }
+    }
+    // One of `before` may have no word of its own (`report.json` beside
+    // `report-prod.json`): a fresh file with its words and nobody's is it.
+    let own: BTreeSet<usize> = owner.values().flatten().copied().collect();
+    let mut plain = (0..before.len()).filter(|i| !own.contains(i));
+    if let Some(i) = plain.next() {
+        let name = words(paths[i].rsplit(['/', '\\']).next().unwrap_or_default());
+        let is = |n: &&BTreeMap<String, usize>| name.iter().all(|w| n.contains_key(w));
+        again[i] = plain.next().is_none() && unnamed.iter().any(is);
+    }
+    again.iter().all(|a| *a)
 }
 
 fn check(id: &str, title: &str) -> Check {
@@ -568,4 +581,23 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     ];
     report.refresh_verdict();
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This took time in the cube of the number of reports: 800 half a
+    /// minute.
+    // @req(CP-74)
+    #[test]
+    fn the_names_of_many_reports_are_compared_in_time() {
+        let files = |dir: &str, n: usize| -> Vec<String> {
+            let path = |i| format!("{dir}/out/results/a{i}x.json");
+            (0..n).rev().map(path).collect()
+        };
+        let before = files("run1", 20_000);
+        assert!(each_named_again(&before, &files("run2", 20_000)));
+        assert!(!each_named_again(&before, &files("run2", 19_999)));
+    }
 }
