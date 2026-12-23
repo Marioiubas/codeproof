@@ -63,6 +63,28 @@ impl Dir {
     }
 }
 
+/// A Terraform plan that creates one resource, and the verdict of its check.
+fn planned(d: &Dir, rtype: &str, after: &Value, unknown: &Value) -> (String, Value) {
+    let change =
+        json!({"actions": ["create"], "before": null, "after": after, "after_unknown": unknown});
+    let rc = json!({"address": format!("{rtype}.r"), "mode": "managed", "type": rtype, "name": "r", "change": change});
+    let plan = json!({"format_version": "1.2", "terraform_version": "1.9.8", "complete": true, "resource_changes": [rc]});
+    d.write("plan.json", plan.to_string());
+    let r = d.report(&["infra", "manifests", "plan.json"]).1;
+    let id = format!("terraform.ingress.{rtype}.r");
+    let judged = r["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == *id);
+    let verdict = if judged {
+        verdict(&r, &id)
+    } else {
+        "not judged".into()
+    };
+    (verdict, r)
+}
+
 fn verdict(report: &Value, id: &str) -> String {
     let checks = report["checks"].as_array().unwrap();
     let c = checks.iter().find(|c| c["id"] == id);
@@ -1045,5 +1067,306 @@ fn a_question_too_short_to_be_looked_for_is_not_called_clean() {
     ] {
         let (got, r) = check(items, corpus);
         assert_eq!(got, want, "{case}: {r}");
+    }
+}
+
+// ------------------------------------------------------- Terraform plans
+
+/// `with` takes the place of or adds to the fields of `base`; null drops.
+fn with(base: &Value, with: Value) -> Value {
+    let mut out = base.clone();
+    for (k, v) in with.as_object().unwrap() {
+        if v.is_null() {
+            out.as_object_mut().unwrap().remove(k);
+        } else {
+            out[k] = v.clone();
+        }
+    }
+    out
+}
+
+/// A rule passed when the plan did not say yet whether it allows or denies,
+/// or in which direction; and one that denies was undecided when its source
+/// was not known.
+// @req(CP-74)
+#[test]
+fn a_rule_that_may_admit_traffic_is_not_called_closed() {
+    let d = Dir::new();
+    let azure = json!({"name": "r", "priority": 100, "protocol": "Tcp", "destination_port_range": "22",
+        "source_address_prefix": "0.0.0.0/0", "access": "Allow", "direction": "Inbound"});
+    let narrow = json!({"source_address_prefix": "10.0.0.0/8"});
+    let no_source = json!({"source_address_prefix": null});
+    // (what is changed in the rule, what is unknown of it, the verdict)
+    let rules = [
+        (json!({}), json!({}), "fail"),
+        (json!({"access": "Deny"}), json!({}), "pass"),
+        (json!({"direction": "Outbound"}), json!({}), "pass"),
+        (
+            json!({"access": null}),
+            json!({"access": true}),
+            "inconclusive",
+        ),
+        (
+            json!({"direction": null}),
+            json!({"direction": true}),
+            "inconclusive",
+        ),
+        (
+            json!({"direction": null, "access": null}),
+            json!({"direction": true, "access": true}),
+            "inconclusive",
+        ),
+        (
+            json!({"direction": "Outbound", "access": null}),
+            json!({"access": true}),
+            "pass",
+        ),
+        (
+            json!({"direction": null, "access": "Deny"}),
+            json!({"direction": true}),
+            "pass",
+        ),
+        (
+            json!({"source_address_prefix": "10.0.0.0/8", "access": null}),
+            json!({"access": true}),
+            "pass",
+        ),
+        (
+            no_source.clone(),
+            json!({"source_address_prefix": true}),
+            "inconclusive",
+        ),
+        (
+            with(
+                &json!({"access": "Deny"}),
+                json!({"source_address_prefix": "x"}),
+            ),
+            json!({}),
+            "pass",
+        ),
+        (
+            json!({"access": "Deny", "source_address_prefix": null}),
+            json!({"source_address_prefix": true}),
+            "pass",
+        ),
+        (
+            json!({"access": null, "source_address_prefix": null}),
+            json!({"access": true, "source_address_prefix": true}),
+            "inconclusive",
+        ),
+    ];
+    for (change, unknown, want) in &rules {
+        let rule = with(&azure, change.clone());
+        let (got, r) = planned(
+            &d,
+            "azurerm_network_security_rule",
+            &rule,
+            &with(unknown, json!({"id": true})),
+        );
+        assert_eq!(&got, want, "{rule} {unknown}: {r}");
+        // The same as a block of its group, beside a closed one.
+        let shut = with(&azure, narrow.clone());
+        let group = json!({"name": "n", "security_rule": [shut, rule]});
+        let (got, r) = planned(
+            &d,
+            "azurerm_network_security_group",
+            &group,
+            &json!({"security_rule": [{}, unknown]}),
+        );
+        assert_eq!(&got, want, "{group} {unknown}: {r}");
+    }
+    // An open rule is one whatever else is not known.
+    let group =
+        json!({"name": "n", "security_rule": [with(&azure, json!({"access": null})), azure]});
+    let (got, r) = planned(
+        &d,
+        "azurerm_network_security_group",
+        &group,
+        &json!({"security_rule": [{"access": true}, {}]}),
+    );
+    assert_eq!(got, "fail", "{r}");
+
+    let ssh = json!([{"protocol": "tcp", "ports": ["22"]}]);
+    let all = json!([{"protocol": "all", "ports": []}]);
+    let google = json!({"name": "f", "network": "n", "source_ranges": ["0.0.0.0/0"], "allow": ssh, "deny": [], "direction": "INGRESS"});
+    let policy = json!({"firewall_policy": "p", "priority": 1, "action": "allow", "direction": "INGRESS",
+        "match": [{"src_ip_ranges": ["0.0.0.0/0"], "layer4_configs": [{"ip_protocol": "tcp", "ports": ["22"]}]}]});
+    let inside = json!([{"src_ip_ranges": ["10.0.0.0/8"], "layer4_configs": [{"ip_protocol": "tcp", "ports": ["22"]}]}]);
+    let no_ranges = json!([{"layer4_configs": [{"ip_protocol": "tcp", "ports": ["22"]}]}]);
+    let to_come = json!({"match": [{"src_ip_ranges": true}]});
+    let fw = "google_compute_firewall";
+    let rule = "google_compute_network_firewall_policy_rule";
+    for (rtype, base, change, unknown, want) in [
+        (fw, &google, json!({}), json!({}), "fail"),
+        // Google fills the direction in, so it is not known in most plans.
+        (
+            fw,
+            &google,
+            json!({"direction": null}),
+            json!({"direction": true}),
+            "fail",
+        ),
+        (
+            fw,
+            &google,
+            json!({"allow": null}),
+            json!({"allow": true}),
+            "inconclusive",
+        ),
+        (
+            fw,
+            &google,
+            json!({"allow": null, "deny": null}),
+            json!({"allow": true, "deny": true}),
+            "inconclusive",
+        ),
+        (
+            fw,
+            &google,
+            json!({"allow": null, "source_ranges": ["10.0.0.0/8"]}),
+            json!({"allow": true}),
+            "pass",
+        ),
+        (
+            fw,
+            &google,
+            json!({"allow": [], "deny": all}),
+            json!({}),
+            "pass",
+        ),
+        (
+            fw,
+            &google,
+            json!({"allow": [], "deny": all, "source_ranges": null}),
+            json!({"source_ranges": true}),
+            "pass",
+        ),
+        (rule, &policy, json!({}), json!({}), "fail"),
+        (
+            rule,
+            &policy,
+            json!({"action": null}),
+            json!({"action": true}),
+            "inconclusive",
+        ),
+        (
+            rule,
+            &policy,
+            json!({"direction": null}),
+            json!({"direction": true}),
+            "inconclusive",
+        ),
+        (
+            rule,
+            &policy,
+            json!({"direction": "EGRESS", "action": null}),
+            json!({"action": true}),
+            "pass",
+        ),
+        (rule, &policy, json!({"action": "deny"}), json!({}), "pass"),
+        (
+            rule,
+            &policy,
+            json!({"action": null, "match": inside}),
+            json!({"action": true}),
+            "pass",
+        ),
+        (
+            rule,
+            &policy,
+            json!({"action": "deny", "match": no_ranges}),
+            to_come.clone(),
+            "pass",
+        ),
+        (
+            rule,
+            &policy,
+            json!({"match": no_ranges}),
+            to_come.clone(),
+            "inconclusive",
+        ),
+    ] {
+        let after = with(base, change);
+        let (got, r) = planned(&d, rtype, &after, &unknown);
+        assert_eq!(got, want, "{rtype} {after} {unknown}: {r}");
+    }
+}
+
+/// Resources that open a port to everyone, of kinds that are not judged,
+/// were not mentioned; and two ways to write a very wide source passed.
+// @req(CP-74)
+#[test]
+fn what_is_not_judged_in_a_plan_is_named() {
+    let d = Dir::new();
+    let open =
+        json!({"direction": "ingress", "port_range_min": 22, "remote_ip_prefix": "0.0.0.0/0"});
+    let ports = json!({"port_info": [{"from_port": 22, "cidrs": ["0.0.0.0/0"]}]});
+    for (rtype, after, named) in [
+        ("openstack_networking_secgroup_rule_v2", open.clone(), true),
+        ("huaweicloud_networking_secgroup_rule", open, true),
+        ("aws_lightsail_instance_public_ports", ports, true),
+        (
+            "aws_eks_cluster",
+            json!({"vpc_config": [{"public_access_cidrs": ["0.0.0.0/0"]}]}),
+            true,
+        ),
+        (
+            "aws_route",
+            json!({"destination_cidr_block": "0.0.0.0/0"}),
+            false,
+        ),
+        ("aws_vpc", json!({"cidr_block": "10.0.0.0/16"}), false),
+    ] {
+        let (got, r) = planned(&d, rtype, &after, &json!({}));
+        assert_eq!(got, "not judged", "{r}");
+        assert_eq!(
+            r.to_string()
+                .contains(&format!("`{rtype}` resource(s) are not judged")),
+            named,
+            "{r}"
+        );
+    }
+    let azure = |source: &str, port: &str| {
+        json!({"direction": "Inbound", "access": "Allow", "protocol": "Tcp", "priority": 100,
+            "source_address_prefix": source, "destination_port_range": port})
+    };
+    let aws = |v6: &str| json!({"type": "ingress", "from_port": 22, "to_port": 22, "protocol": "tcp", "ipv6_cidr_blocks": [v6]});
+    for (rtype, after, want) in [
+        (
+            "azurerm_network_security_rule",
+            azure("Internet", "22"),
+            "fail",
+        ),
+        (
+            "azurerm_network_security_rule",
+            azure("AzureCloud", "22"),
+            "inconclusive",
+        ),
+        (
+            "azurerm_network_security_rule",
+            azure("AzureCloud.WestEurope", "22"),
+            "inconclusive",
+        ),
+        (
+            "azurerm_network_security_rule",
+            azure("VirtualNetwork", "22"),
+            "pass",
+        ),
+        (
+            "azurerm_network_security_rule",
+            azure("AzureLoadBalancer", "22"),
+            "pass",
+        ),
+        ("aws_security_group_rule", aws("::/0"), "fail"),
+        ("aws_security_group_rule", aws("::ffff:0:0/96"), "fail"),
+        (
+            "aws_security_group_rule",
+            aws("::ffff:10.0.0.0/104"),
+            "pass",
+        ),
+        ("aws_security_group_rule", aws("2001:db8::/32"), "pass"),
+    ] {
+        let (got, r) = planned(&d, rtype, &after, &json!({}));
+        assert_eq!(got, want, "{after}: {r}");
     }
 }

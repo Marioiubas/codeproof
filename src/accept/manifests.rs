@@ -352,9 +352,14 @@ fn parse_net(s: &str) -> Option<(Net, u8)> {
         std::net::IpAddr::V4(a) => (false, 32, u128::from(u32::from(a))),
         std::net::IpAddr::V6(a) => (true, 128, u128::from(a)),
     };
-    let len = len.unwrap_or(width);
+    let mut len = len.unwrap_or(width);
     if len > width {
         return None;
+    }
+    let (mut v6, mut width, mut bits) = (v6, width, bits);
+    // `::ffff:0:0/96` is all of IPv4, written as IPv6.
+    if v6 && len >= 96 && bits >> 32 == 0xffff {
+        (v6, width, bits, len) = (false, 32, bits & u128::from(u32::MAX), len - 96);
     }
     let host = (u128::MAX >> (128 - width)).checked_shr(len.into());
     let host = host.unwrap_or(0);
@@ -394,6 +399,13 @@ fn is_internal(n: &Net) -> bool {
 fn is_anywhere(s: &str) -> bool {
     ANYWHERE.iter().any(|a| s.trim().eq_ignore_ascii_case(a))
         || parse_net(s).is_some_and(|(n, len)| len < if n.v6 { 16 } else { 8 } && !is_internal(&n))
+}
+
+/// Azure's own name for its addresses, or those of a region, which anyone
+/// can rent.
+fn any_tenant(source: &str) -> bool {
+    let tag = source.split('.').next().unwrap_or_default();
+    tag.eq_ignore_ascii_case("AzureCloud")
 }
 
 /// Whether ranges that are each narrower together admit a good part of the
@@ -964,6 +976,95 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
     })
 }
 
+/// What says whether a rule admits incoming traffic at all, for the kinds
+/// that say it, with the values that do: of the resource, and of each of
+/// its blocks (or of the resource, when it has none).
+#[allow(clippy::type_complexity)]
+fn admitting(rtype: &str) -> (&'static [(&'static str, &'static str)], bool) {
+    match rtype {
+        "azurerm_network_security_rule" | "azurerm_network_security_group" => {
+            (&[("direction", "Inbound"), ("access", "Allow")], true)
+        }
+        t if t.ends_with("firewall_policy_rule") => {
+            (&[("direction", "INGRESS"), ("action", "allow")], false)
+        }
+        _ => (&[], false),
+    }
+}
+
+/// `after` with a value that admits traffic in place of each one that is
+/// only known after apply and decides that; None when there is none.
+fn at_worst(rtype: &str, after: &Value, unknown: &Value) -> Option<Value> {
+    let mut worst = after.clone();
+    let mut changed = false;
+    let (keys, of_blocks) = admitting(rtype);
+    let mut fill = |at: &mut Value, unknown: &Value| {
+        for (k, admits) in keys {
+            if unknown.get(*k).is_some_and(any_true)
+                && let Some(o) = at.as_object_mut()
+            {
+                o.insert((*k).into(), Value::from(*admits));
+                changed = true;
+            }
+        }
+    };
+    match block_key(rtype).filter(|_| of_blocks) {
+        Some(k) => {
+            let all = worst.get_mut(k).and_then(Value::as_array_mut);
+            for (at, unknown) in all.into_iter().flatten().zip(items(unknown, k)) {
+                fill(at, unknown);
+            }
+        }
+        None => fill(&mut worst, unknown),
+    }
+    // A rule either allows or denies: one that denies has nothing to allow.
+    let denies = items(after, "deny").next().is_some();
+    if rtype == "google_compute_firewall"
+        && unknown.get("allow") == Some(&Value::Bool(true))
+        && !denies
+    {
+        worst["allow"] = serde_json::json!([{}]);
+        changed = true;
+    }
+    changed.then_some(worst)
+}
+
+/// The parts of `unknown` that belong to rules which admit traffic: where
+/// it is denied, or goes out, no other value matters. `worst` is the
+/// resource as [`at_worst`] has it.
+fn of_admitting(rtype: &str, worst: &Value, unknown: &Value) -> Value {
+    // A rule for outgoing traffic lets nothing in, whatever its addresses.
+    let outgoing = is(worst, "type", "egress") || is(worst, "direction", "EGRESS");
+    let denies = rtype == "google_compute_firewall" && items(worst, "allow").next().is_none();
+    let (keys, of_blocks) = admitting(rtype);
+    let shut = |at: &Value| {
+        keys.iter().any(|(k, admits)| {
+            let v = at.get(*k).and_then(Value::as_str);
+            v.is_some_and(|v| {
+                !v.eq_ignore_ascii_case(admits) && v != "apply_security_profile_group"
+            })
+        })
+    };
+    let mut out = unknown.clone();
+    match block_key(rtype).filter(|_| of_blocks) {
+        Some(k) => {
+            let rules: Vec<&Value> = items(worst, k).collect();
+            if let Some(all) = out.get_mut(k).and_then(Value::as_array_mut)
+                && all.len() == rules.len()
+            {
+                for (at, rule) in all.iter_mut().zip(rules) {
+                    if shut(rule) {
+                        *at = Value::Null;
+                    }
+                }
+            }
+        }
+        None if outgoing || denies || shut(worst) => return Value::Null,
+        None => {}
+    }
+    out
+}
+
 fn is(v: &Value, key: &str, want: &str) -> bool {
     v.get(key)
         .and_then(Value::as_str)
@@ -1062,6 +1163,7 @@ fn firewall_like(rtype: &str) -> bool {
         "firewall",
         "security_list",
         "security_group",
+        "secgroup",
         "security_policy",
     ]
     .iter()
@@ -1070,6 +1172,26 @@ fn firewall_like(rtype: &str) -> bool {
         && !rtype.ends_with("_policy")
         && !rtype.ends_with("_association")
         && !rtype.ends_with("_attachment")
+}
+
+/// Whether a resource of another kind names the whole internet somewhere
+/// that is not about outgoing traffic.
+fn names_everyone(v: &Value) -> bool {
+    match v {
+        Value::String(s) => parse_net(s).is_some() && is_anywhere(s),
+        Value::Array(a) => a.iter().any(names_everyone),
+        Value::Object(m) => {
+            let outgoing = is(v, "direction", "egress") || is(v, "direction", "outbound");
+            !outgoing
+                && m.iter().any(|(k, v)| {
+                    !["dest", "egress", "outbound", "route"]
+                        .iter()
+                        .any(|w| k.contains(w))
+                        && names_everyone(v)
+                })
+        }
+        _ => false,
+    }
 }
 
 /// A plan that says of itself that it is not all that will happen.
@@ -1175,7 +1297,9 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             mut undecided,
         }) = ingress_rules(rtype, after, &lists)
         else {
-            if changed && firewall_like(rtype) {
+            let outgoing = ["egress", "route"].iter().any(|w| rtype.contains(w));
+            let known = NOT_JUDGED.contains(&rtype);
+            if changed && !known && (firewall_like(rtype) || !outgoing && names_everyone(after)) {
                 *unread.entry(rtype).or_default() += 1;
             }
             continue;
@@ -1188,14 +1312,27 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             }
             continue;
         }
-        // A rule for outgoing traffic lets nothing in, whatever its addresses.
-        let outgoing = is(after, "type", "egress")
-            || is(after, "direction", "EGRESS")
-            || is(after, "direction", "Outbound");
-        let to_come = rc
-            .pointer("/change/after_unknown")
-            .filter(|_| !outgoing)
-            .unwrap_or(&Value::Null);
+        let unknown = rc.pointer("/change/after_unknown").unwrap_or(&Value::Null);
+        // Whether a rule admits anything may itself be known only after
+        // apply. That matters if it would be open.
+        let worst = at_worst(rtype, after, unknown);
+        if let Some(of) = worst.as_ref().and_then(|w| ingress_rules(rtype, w, &lists)) {
+            undecided.extend(of.undecided);
+            let (mut open, narrow): (Vec<OpenRule>, Vec<OpenRule>) =
+                of.rules.into_iter().partition(|r| is_anywhere(&r.source));
+            open.extend(joined_rules(&narrow));
+            let more = open.iter().filter(|r| r.blocked(opts)).count();
+            let sure = rules
+                .iter()
+                .filter(|r| is_anywhere(&r.source) && r.blocked(opts))
+                .count();
+            if more > sure {
+                undecided.push(
+                    "whether a rule that is open to the internet admits traffic or denies it, or which way, is only known after apply".into(),
+                );
+            }
+        }
+        let to_come = &of_admitting(rtype, worst.as_ref().unwrap_or(after), unknown);
         if let Some(k) = block_key(rtype).filter(|k| to_come.get(*k) == Some(&Value::Bool(true))) {
             // A new group without rules of its own looks like this, and so
             // does one whose `dynamic` block waits for a value: the plan
@@ -1230,6 +1367,14 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             // A source to come is not a missing one.
             .filter(|r| !(named && r.source == "any"))
             .partition(|r| is_anywhere(&r.source));
+        if narrow
+            .iter()
+            .any(|r| any_tenant(&r.source) && r.blocked(opts))
+        {
+            undecided.push(
+                "`AzureCloud` stands for the addresses of every Azure customer: name the sources, or a narrower service tag".into(),
+            );
+        }
         let joined = joined_rules(&narrow);
         if joined.is_empty()
             && let Some(group) = rule_group(rtype, after)
@@ -1254,7 +1399,8 @@ pub fn check_terraform(plan: &Value, opts: &ManifestOptions) -> Vec<Check> {
             }
         } else if !undecided.is_empty() {
             c = c.verdict(CheckVerdict::Inconclusive);
-            undecided.dedup();
+            let mut said = BTreeSet::new();
+            undecided.retain(|why| said.insert(why.clone()));
             for why in undecided.iter().take(5) {
                 c = c.reason(why.clone());
             }
@@ -1605,8 +1751,8 @@ pub fn check(path: &Path, name: Option<&str>, opts: &ManifestOptions) -> Result<
             check_terraform(v, opts),
             "terraform-plan",
             vec![
-                "Checks the planned state of aws_security_group(_rule), aws_vpc_security_group_ingress_rule, google_compute_firewall and azurerm_network_security_rule only".to_string(),
-                "Values known only after apply cannot be judged".to_string(),
+                "Judges the ingress of AWS security groups and their rules, Google Compute firewalls and firewall policy rules, Azure network security groups and their rules, and DigitalOcean firewalls; other resources that open ports are counted under terraform.changes, not judged".to_string(),
+                "Values known only after apply cannot be judged: a rule that depends on one is inconclusive".to_string(),
             ],
         ),
     };
