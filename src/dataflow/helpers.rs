@@ -1150,24 +1150,6 @@ pub(crate) fn is_go_check_value(callee: &str, checks: &BTreeSet<String>) -> bool
     !checks.is_empty() && checks.contains(callee.rsplit('.').next().unwrap_or(callee).trim())
 }
 
-/// The functions that `n`, a call or an element of a table, names without
-/// calling them: `testA` in `t.Run("a", testA)` and in `{"a", testA}`.
-/// Whatever receives one may run it, as with a function literal there.
-pub(crate) fn go_function_values(n: Node<'_>) -> Vec<Node<'_>> {
-    if !matches!(n.kind(), "argument_list" | "literal_element") {
-        return Vec::new();
-    }
-    let named = |v: &Node<'_>| {
-        v.kind() == "identifier"
-            // A method value: `s.testA`.
-            || (v.kind() == "selector_expression"
-                && v.child_by_field_name("operand")
-                    .is_some_and(|o| o.kind() == "identifier"))
-    };
-    let mut w = n.walk();
-    n.named_children(&mut w).filter(named).collect()
-}
-
 /// The variables of the package that a file may fill: what it assigns to,
 /// and whatever it takes the address of (`json.Unmarshal(b, &cases)`,
 /// `p := &cases`). Not a function's own variable of that name.
@@ -1330,10 +1312,11 @@ pub fn go_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                         // calls an asserting helper asserts too.
                         let mut callees = BTreeSet::new();
                         let mut sites = BTreeSet::new();
+                        let tables = super::go_tables::GoTables::new(body, source);
                         let mut inner = vec![body];
                         while let Some(c) = inner.pop() {
                             // `t.Run("a", checkA)` calls it too.
-                            for f in go_function_values(c) {
+                            for f in tables.values(c, &|n| reach.counts(n)) {
                                 if reach.counts(c) {
                                     callees.insert(base_name(node_text(f, source)).to_string());
                                     sites.insert(as_written(node_text(f, source)));

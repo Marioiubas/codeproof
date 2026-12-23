@@ -507,12 +507,17 @@ fn count_go_assertions(
     let inert = super::inert::Inert::of(body, source, crate::dataflow::assertion::Family::Go, h);
     let unverified = unverified_mocks(body, source);
     let own = own_names(body, source);
+    let tables = crate::dataflow::go_tables::GoTables::new(body, source);
+    let live = |n: Node<'_>| !inert.covers(n);
     preorder(body, |node, _| {
         // In document order.
         if skipped
             .binary_search(&(node.start_byte(), node.end_byte()))
             .is_ok()
         {
+            return Visit::Skip;
+        }
+        if node.kind() == "func_literal" && tables.never_runs(node, &live) {
             return Visit::Skip;
         }
         let here = go_assertions_at(
@@ -525,7 +530,8 @@ fn count_go_assertions(
             &unverified,
             &own,
             out,
-        ) + crate::dataflow::helpers::go_function_values(node)
+        ) + tables
+            .values(node, &live)
             .into_iter()
             .map(|f| node_text(f, source))
             .filter(|f| !own.contains(f) && h.is_asserting_value(f))

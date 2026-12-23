@@ -153,10 +153,12 @@ fn an_emptied_step_of_the_projects_own_chain_checks_nothing() {
 }
 
 // `t.Run("a", testA)` was reported as checking nothing, though `testA` does.
+// And one in a table earned its credit although nothing ran the table: the
+// loop's `t.Run(c.name, c.fn)` had been commented out.
 // @req(CP-74)
 #[test]
 fn a_go_function_handed_on_by_name_is_run() {
-    cases("go_named_functions", 12);
+    cases("go_named_functions", 37);
 }
 
 // `tt.wantErr(t, err)`, as gotests writes it, was not seen as an assertion.

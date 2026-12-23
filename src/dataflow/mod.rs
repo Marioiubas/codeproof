@@ -14,6 +14,7 @@ use tree_sitter::Node;
 pub mod assertion;
 mod csharp;
 mod go;
+pub(crate) mod go_tables;
 pub mod helpers;
 mod java;
 pub mod js_names;

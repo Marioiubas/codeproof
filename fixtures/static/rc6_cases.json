@@ -1096,6 +1096,259 @@
    "findings": [
     "assertionless_test:TestRefund"
    ]
+  },
+  "table_run_commented_out": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // t.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_run_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tt.Log(Refund(5))\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_called_in_a_subtest_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tc.fn(t)\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_field_in_a_variable_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tc := c\n\t\tcheck := c.fn\n\t\tt.Run(c.name, check)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_field_compared": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tif c.fn == nil {\n\t\t\tt.Log(\"none\")\n\t\t}\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_by_index_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor i := range cases {\n\t\tt.Run(cases[i].name, cases[i].fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_never_reached": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tif false {\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "table_handed_on_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\trunAll(t, cases)\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "table_counted": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tt.Log(len(cases))\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "keyed_run_commented_out": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{name: \"a\", fn: testA}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // t.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "keyed_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{name: \"a\", fn: testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tt.Log(Refund(5))\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "keyed_run_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{name: \"a\", fn: testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "type_elsewhere_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {\n\t\t\tt.Log(Refund(5))\n\t\t})\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "type_elsewhere_run_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []row{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\ntype row struct {\n\tname string\n\tfn   func(*testing.T)\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "slice_of_functions_discarded": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\t_ = []func(*testing.T){testA}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "slice_of_functions_called_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tfor _, f := range []func(*testing.T){testA} {\n\t\tf(t)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "slice_of_functions_not_called": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tfor _, f := range []func(*testing.T){testA} {\n\t\t_ = f\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "map_only_the_name_used": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tfor name, f := range map[string]func(*testing.T){\"a\": testA} {\n\t\tt.Log(name)\n\t\t_ = f\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "printed": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tprintln(testA)\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "literals_never_called": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname  string\n\t\tcheck func(*testing.T, int)\n\t}{{\"a\", func(t *testing.T, got int) {\n\t\tif got != -5 {\n\t\t\tt.Fatal(\"x\")\n\t\t}\n\t}}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // c.check(t, Refund(5))\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "literal_of_an_option_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\ts := &server{onPay: func(got int) {\n\t\tif got != -5 {\n\t\t\tt.Fatal(\"x\")\n\t\t}\n\t}}\n\ts.pay(5)\n}\n\ntype server struct{ onPay func(int) }\n\nfunc (s *server) pay(c int) { s.onPay(Refund(c)) }\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "helper_with_a_table_run_commented_out": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tall(t)\n}\n\nfunc all(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Log(c.name) // t.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:TestRefund"
+   ]
+  },
+  "helper_with_a_table_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tall(t)\n}\n\nfunc all(t *testing.T) {\n\tcases := []struct {\n\t\tname string\n\t\tfn   func(*testing.T)\n\t}{{\"a\", testA}}\n\tfor _, c := range cases {\n\t\tt.Run(c.name, c.fn)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n"
+   },
+   "tests": 1,
+   "findings": []
+  },
+  "literals_handed_on_ctl": {
+   "files": {
+    "go.mod": "module pay\n\ngo 1.21\n",
+    "pay.go": "package pay\n\nfunc Refund(c int) int { return -c }\n\nfunc Try(c int) (int, error) { return -c, nil }\n",
+    "pay_test.go": "package pay\n\nimport (\n\t\"testing\"\n)\n\nfunc TestRefund(t *testing.T) {\n\tcases := []struct {\n\t\tname  string\n\t\tcheck func(*testing.T, int)\n\t}{{\"a\", func(t *testing.T, got int) {\n\t\tif got != -5 {\n\t\t\tt.Fatal(\"x\")\n\t\t}\n\t}}}\n\tfor _, c := range cases {\n\t\teach(t, c.check)\n\t}\n}\n\nfunc testA(t *testing.T) {\n\tif Refund(5) != -5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n\nfunc each(t *testing.T, check func(*testing.T, int)) { check(t, Refund(5)) }\n"
+   },
+   "tests": 1,
+   "findings": []
   }
  },
  "go_assertion_values": {
