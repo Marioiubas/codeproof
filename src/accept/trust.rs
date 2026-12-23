@@ -113,6 +113,8 @@ enum Before {
     Content(Vec<u8>),
     /// There was nothing.
     Absent,
+    /// There was one whose name differs in letter case, and what that was.
+    Respelled(String),
     /// There was something whose content cannot be read, and what it was.
     Unknown(String),
 }
@@ -123,6 +125,16 @@ fn entries(log: &[u8]) -> impl Iterator<Item = &[u8]> {
     log.split(|b| *b == b'\n')
         .map(|line| line.trim_ascii())
         .filter(|line| !line.is_empty())
+}
+
+/// Whether two contents are the same but for how their lines end.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let lines = |t: &[u8]| -> Vec<Vec<u8>> {
+        t.split(|b| *b == b'\n')
+            .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())
+            .collect()
+    };
+    a == b || lines(a) == lines(b)
 }
 
 /// Whether `log` begins with everything in `before`.
@@ -162,10 +174,30 @@ impl TrustFiles {
         })
     }
 
+    /// Whether `rel` is not what it was at the base, whatever git says. Git
+    /// does not read a file whose size and time are those it noted, nor one
+    /// that it was told to pass over, so its list of changes can lack a file
+    /// that was replaced (1.0.0-rc.6: a copy keeps the time on Windows).
+    fn differs(&self, repo: &Path, rel: &str) -> Result<bool> {
+        let Some(base) = &self.base else {
+            return Ok(false);
+        };
+        let commit = crate::git::resolve_commit(repo, base)?;
+        Ok(match self.at_commit(repo, &commit, rel)? {
+            Before::Content(before) => {
+                !std::fs::read(repo.join(rel)).is_ok_and(|now| same(&now, &before))
+            }
+            // Git lists what is new, unless it ignores it. A checkout keeps
+            // the case of a directory that is there.
+            Before::Absent | Before::Respelled(_) => false,
+            Before::Unknown(_) => true,
+        })
+    }
+
     /// The file in the repository that `path` names, if the change touches
     /// it. An error when only a link to it was touched.
     fn touched(&self, what: &str, path: &Path) -> Result<Option<(PathBuf, String)>> {
-        if self.changed.is_empty() {
+        if self.changed.is_empty() && self.base.is_none() {
             return Ok(None);
         }
         let own = || {
@@ -184,7 +216,11 @@ impl TrustFiles {
                 path.display()
             );
         }
-        Ok(at.file.filter(|f| self.touches(f)).map(|f| (repo, f)))
+        let Some(file) = at.file else {
+            return Ok(None);
+        };
+        let touched = self.touches(&file) || self.differs(&repo, &file)?;
+        Ok(touched.then_some((repo, file)))
     }
 
     /// What `rel` was in `commit`. Followed into a submodule, at the commit
@@ -211,7 +247,7 @@ impl TrustFiles {
             let Some((meta, _)) = found.iter().find(|(_, n)| *n == name) else {
                 // The same file to some systems.
                 return Ok(match found.first() {
-                    Some((_, n)) => Before::Unknown(format!("{walked} was spelled {n}")),
+                    Some((_, n)) => Before::Respelled(format!("{walked} was spelled {n}")),
                     None => Before::Absent,
                 });
             };
@@ -276,7 +312,7 @@ impl TrustFiles {
                 "{what} {} is brought in by the change under review, which must not choose what it is judged with: {ADVICE}",
                 path.display()
             ),
-            Before::Unknown(why) => bail!(
+            Before::Unknown(why) | Before::Respelled(why) => bail!(
                 "{what} {} is touched by the change under review, and before it {why}: {ADVICE}",
                 path.display()
             ),
@@ -317,7 +353,7 @@ impl TrustFiles {
             Before::Content(before) => before,
             // One that was not there holds nothing that could be missed.
             Before::Absent => return Ok(()),
-            Before::Unknown(why) => bail!(
+            Before::Unknown(why) | Before::Respelled(why) => bail!(
                 "--log {} is touched by the change under review, and before it {why}, so what the log held is not known: {ADVICE}",
                 path.display()
             ),
@@ -345,7 +381,7 @@ impl TrustFiles {
             && match self.at_commit(&repo, &left, &rel)? {
                 Before::Content(then) => holds(&now, &then) && holds(&before, &then),
                 Before::Absent => true,
-                Before::Unknown(_) => false,
+                Before::Unknown(_) | Before::Respelled(_) => false,
             };
         if behind {
             bail!(

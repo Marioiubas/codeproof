@@ -2231,6 +2231,69 @@ fn no_answer_of_a_solver_is_hidden_behind_an_expression() {
 
 // ----------------------------------------------- what the gate rests on
 
+/// Git does not read a file whose size and time are those it noted, or that
+/// it was told to pass over. A key replaced behind its back was used as if
+/// nothing had touched it (1.0.0-rc.6, seen on Windows).
+// @req(CP-74)
+#[test]
+fn a_key_replaced_behind_gits_back_is_read_from_the_base() {
+    let d = Dir::new();
+    std::fs::create_dir_all(d.path("repo")).unwrap();
+    d.git(&["init", "-q"]);
+    let (ci, _) = d.key("ci");
+    let (other, _) = d.key("other");
+    let policy = "[policy]\nname = \"p\"\n[[rules]]\nid = \"r\"\nchecks = \"m.*\"\n";
+    d.write("repo/keys/ci.pem", &ci).write("p.toml", policy);
+    // As after a checkout that turns line ends.
+    d.write("repo/keys/crlf.pem", &ci);
+    d.commit();
+    d.git(&["tag", "base"]);
+    d.write("repo/a.txt", "x\n");
+    d.commit();
+    let digest = codeproof::accept::evidence::sha256_hex(policy.as_bytes());
+    let digest = format!("sha256:{digest}");
+    let gate = |signer: &str, key: &str| {
+        d.sealed("e.json", signer);
+        d.run(&[
+            "gate",
+            "--strict",
+            "--policy-digest",
+            &digest,
+            "--policy",
+            "p.toml",
+            "--report",
+            "e.json",
+            "--repo",
+            "repo",
+            "--diff",
+            "base",
+            "--evidence-key",
+            key,
+        ])
+    };
+    for key in ["ci.pem", "crlf.pem"] {
+        d.git(&["update-index", "--assume-unchanged", &format!("keys/{key}")]);
+    }
+    d.write("repo/keys/crlf.pem", ci.replace('\n', "\r\n"));
+    for (signer, key, replaced, want) in [
+        ("ci", "ci.pem", None, 0),
+        ("other", "ci.pem", None, 1),
+        ("ci", "crlf.pem", None, 0),
+        ("other", "ci.pem", Some(&other), 1),
+        ("ci", "ci.pem", Some(&other), 0),
+    ] {
+        if let Some(new) = replaced {
+            d.write("repo/keys/ci.pem", new);
+        }
+        assert_eq!(d.git(&["diff", "--name-only", "base"]), "a.txt");
+        let (code, out) = gate(signer, &format!("repo/keys/{key}"));
+        let case = format!("{signer}, {key}, {}: {out}", replaced.is_some());
+        assert_eq!(code, want, "{case}");
+        let read_before = out.contains("it was read as of base");
+        assert_eq!(read_before, replaced.is_some(), "{case}");
+    }
+}
+
 /// A key, a list or a log kept in the repository was read as the change
 /// under review left it: with an approver key of its own a change approved
 /// itself, although `[protect]` covered the key, too.
@@ -2343,8 +2406,11 @@ fn a_change_does_not_choose_the_keys_it_is_judged_with() {
     fn signer_of<'a>(args: &[&'a str]) -> &'a str {
         args.iter().find_map(|a| a.strip_prefix("by:")).unwrap()
     }
+    // Written, not copied: a copy keeps the time of its source on Windows,
+    // and git takes a file of the same size and time for unchanged.
     let copy = |d: &Dir, from: &str, to: &str| {
-        std::fs::copy(d.path(from), d.path(to)).unwrap();
+        let content = std::fs::read(d.path(from)).unwrap();
+        std::fs::write(d.path(to), content).unwrap();
     };
     let code: Change = &|d| {
         d.write("repo/a.txt", "x\n");

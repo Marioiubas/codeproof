@@ -155,7 +155,7 @@ The keys, the keyring, the revocation list, and the transparency log and its che
 
 For such a file inside the repository (`--approver-key`, `--evidence-key`, `--layer-key`, `--layer-key-for`, `--keyring` and the keys it names, `--revoked`, `--log-key`, `--log-checkpoint`), since 1.0.0-rc.6:
 
-- one that the change does not touch is used as it is;
+- one that the change does not touch is used as it is. With `--diff` its content is compared with the base, whatever `git diff` lists: git does not read a file whose size and time are those it noted, or that it was told to pass over (`--assume-unchanged`);
 - one that the change touches is read as it was at the `--diff` base, and the decision has a warning that says so. So the old key can approve its replacement, and a new key never approves its own introduction;
 - one that the change brings in, that is reached through a link the change touches (each link of a chain counts), or that is touched while only `--changed-files` was given, is refused (exit 2). An untracked file that git does not ignore counts as brought in;
 - one in a submodule is read at the commit the submodule had at the base. One whose place held a link then, or a submodule that is not checked out, is refused;
@@ -163,7 +163,7 @@ For such a file inside the repository (`--approver-key`, `--evidence-key`, `--la
 
 The API has no base to read from: it refuses a touched `evidence_key` or `approver_key`.
 
-*Limit:* a file that git ignores is not among the changed paths, so a build step that the change ships can still write it unseen. Without `--diff` or `--changed-files` the gate does not know what the change touches.
+*Limit:* a file that git ignores is not among the changed paths, so a build step that the change ships can still write it unseen. The list of other changed files, also of those that `[protect]` covers, is git's: a step that runs before the gate can hide an uncommitted edit from it. Run the gate in a checkout of its own. Without `--diff` or `--changed-files` the gate does not know what the change touches.
 
 ## Remediation
 

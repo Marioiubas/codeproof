@@ -21,7 +21,7 @@ These are stricter than rc.5 and can change a verdict:
 - **A `@req` tag belongs to the test that its comment touches.** A blank line or commented-out code between them ends it, in every language, as it did in Python. **Upgrade note:** a tag that stands apart from its test binds to nothing now; `scan` and `verify` name each such tag.
 - **A test helper is judged by the assertions that can be reached in it**, not by its name: `assertPaid()` with its check commented out asserts nothing.
 - **Assertions whose failure nobody sees earn nothing:** a supertest request that is not awaited, callbacks of `Mono`, `CompletableFuture` and Rx streams that nobody waits for, Rust join handles whose result is dropped. JUnit and pytest methods that their runner does not collect are reported as skipped (CP002).
-- **Trust files that a change touches are read from the base** (`--approver-key`, `--evidence-key`, `--keyring`, `--revoked`, `--log-checkpoint`, …). One that the change adds, or reaches through a link that it moves, is an error, and a `--log` must still begin with what it held at the base. Keep them outside the repository.
+- **Trust files that a change touches are read from the base** (`--approver-key`, `--evidence-key`, `--keyring`, `--revoked`, `--log-checkpoint`, …). One that the change adds, or reaches through a link that it moves, is an error, and a `--log` must still begin with what it held at the base. Their content is compared with the base, whatever git says has changed. Keep them outside the repository.
 - **Strict gates refuse a report made with uncommitted changes** to tracked or source files, unless it is about the very tree that is judged, and leave configuration evidence without a commit unresolved: `infra manifests`, `import opa` and `import kyverno` take `--commit`.
 - **Traces:** a tool call or arguments that cannot be read make the contracts they affect inconclusive. A Terraform rule whose access, direction or source is known only after apply is judged at its worst. An OPA list of what is right (`allow`, `compliant_*`) is inconclusive, also when it is empty.
 
@@ -38,7 +38,7 @@ These are stricter than rc.5 and can change a verdict:
 - Medium and low: assertion APIs of chai, Testing Library, Cypress, Selenide, Kluent, testify's function types, wiremock, mockito, goldie and others are known, and Python names are resolved by import; valid tests with a `thrown` flag, named Go subtests and tables filled in another file are no longer refused; Dafny's JSON diagnostics, `--max-age-days`, `--slice-by`, large numbers, repeated trials and `monitor` with repeated ids are read correctly.
 - Two coverage runs in one directory no longer mix, and a killed one loses no report. HTTP contracts end with the answer, not with the time limit. Credentials in test names are redacted.
 
-Test suite growth: 731 to 1137 tests (+55.5%) in 79 binaries, almost all of it regression tests for the five audits and the reviews of their fixes.
+Test suite growth: 731 to 1138 tests (+55.7%) in 79 binaries, almost all of it regression tests for the five audits and the reviews of their fixes.
 
 ## [1.0.0-rc.5] - 2026-12-22
 

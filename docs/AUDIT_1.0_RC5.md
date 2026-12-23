@@ -192,7 +192,10 @@ reviewer has looked at the corrections.**
   of one.
 
 While the corrections were checked, one more was found: a call that a trace
-names by either of its two ids counted twice. It is fixed.
+names by either of its two ids counted twice. The first CI round found one
+too, on Windows: git did not see that a key in the repository had been replaced
+by a copy of the same size and time, and the gate used it. With `--diff` the
+gate now compares the content of such files itself. Both are fixed.
 
 **Static analysis** (25: 5 high, 16 medium, 4 low; one was found by both
 reviewers)
@@ -294,6 +297,8 @@ as `fn assert_send<T: Send>() {}`.
   an evidence log are noticed only with `--log-checkpoint`.
 - Trust files in the repository: one that git ignores is not seen as changed,
   and without `--diff` nothing is compared. Keep them outside.
+- The list of other changed files is git's. A step that runs before the gate
+  can hide an uncommitted edit of a protected file from it.
 - Uncommitted changes: a strict gate in a clean clone refuses a report made
   beside untracked source that no `exclude` names, such as `coverage/*.js`.
   Above 20 such files the list is compared, not the contents. The default gate
