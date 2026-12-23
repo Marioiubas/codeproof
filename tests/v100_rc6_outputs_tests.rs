@@ -76,6 +76,12 @@ fn cases(text: &str) -> Vec<Case<'_>> {
                     Some(("command", c)) => case.command = c,
                     Some(("exclude", e)) => case.exclude.push(e),
                     Some((word @ ("ran" | "no" | "failed"), test)) => case.tests.push((word, test)),
+                    // Recorded on Unix. On Windows the results could be those
+                    // of a container, so nobody can tell.
+                    Some(("ran-on-unix", test)) => {
+                        let word = if cfg!(unix) { "ran" } else { "no" };
+                        case.tests.push((word, test));
+                    }
                     _ => assert!(line.is_empty(), "{line}"),
                 }
                 continue;

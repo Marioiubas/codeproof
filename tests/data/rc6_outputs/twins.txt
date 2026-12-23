@@ -256,7 +256,7 @@ ok  	ex.com/shop/charge	(cached)
 
 === go: a file for Windows
 no charge/charge_windows_test.go::TestCharge
-ran charge/charge_unix_test.go::TestCharge
+ran-on-unix charge/charge_unix_test.go::TestCharge
 command go test -v ./...
 @@@ file go.mod
 module ex.com/shop

@@ -2244,7 +2244,9 @@ fn a_key_replaced_behind_gits_back_is_read_from_the_base() {
     let (other, _) = d.key("other");
     let policy = "[policy]\nname = \"p\"\n[[rules]]\nid = \"r\"\nchecks = \"m.*\"\n";
     d.write("repo/keys/ci.pem", &ci).write("p.toml", policy);
-    // As after a checkout that turns line ends.
+    // Turned below, as a checkout may do. On Windows a key is written with
+    // these line ends.
+    let ci = ci.replace('\r', "");
     d.write("repo/keys/crlf.pem", &ci);
     d.commit();
     d.git(&["tag", "base"]);
