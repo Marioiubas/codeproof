@@ -1375,6 +1375,7 @@ fn java_checkers(root: Node<'_>, source: &str) -> BTreeSet<String> {
 pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     let mut h = FileHelpers {
         checkers: java_checkers(root, source),
+        lost: crate::analyzer::chains_jvm::lost(root, source),
         ..FileHelpers::default()
     };
     let none = FileHelpers {
@@ -1431,6 +1432,7 @@ pub fn java_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 // (`assertEquals(v, v)`) checks something; a chain is read
                 // at its end.
                 if is_java_assertion_call(c, source, &none)
+                    && !crate::analyzer::decl::encloses(&h.lost, c, false)
                     && !is_chain_receiver(c, source)
                     && checks_something(c, source, super::assertion::Family::Java)
                 {

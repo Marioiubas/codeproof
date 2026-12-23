@@ -1,4 +1,5 @@
 pub(crate) mod chains;
+pub(crate) mod chains_jvm;
 pub mod common;
 pub mod csharp;
 pub mod decl;

@@ -697,7 +697,10 @@ fn production_fun<'t>(
 /// Helpers this file defines: non-test functions whose body asserts, and
 /// what the others call.
 pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
-    let mut h = FileHelpers::default();
+    let mut h = FileHelpers {
+        lost: super::chains_jvm::lost(root, source),
+        ..FileHelpers::default()
+    };
     let memo = ChainMemo::default();
     let funs: Vec<Node<'_>> = common::descendants(root)
         .into_iter()
@@ -718,6 +721,7 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
             // (`assertEquals(v, v)`) checks something; a chain is read at
             // its end.
             if matches!(assertion_in(c, source, &memo), Assertion::Yes)
+                && !super::decl::encloses(&h.lost, c, false)
                 && !crate::dataflow::helpers::is_chain_receiver(c, source)
                 && crate::dataflow::helpers::checks_something(c, source, Family::Kotlin)
             {
