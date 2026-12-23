@@ -114,7 +114,8 @@ pub(crate) fn is_assertion_name(name: &str) -> bool {
     // `expect*`: Strikt (`expectThat`), Kotest, Android Lint
     // (`.expect(…)`, `.expectClean()`).
     name.starts_with("assert")
-        || name.starts_with("should")
+        // Kluent's `should be equal to`, in backticks.
+        || name.trim_start_matches('`').starts_with("should")
         // … but not `expectedTotal()`, a value for the test to compare.
         || (name.starts_with("expect") && !name.starts_with("expected"))
         || matches!(
@@ -147,7 +148,7 @@ pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Asser
     match n.kind() {
         "infix_expression" => {
             let op = n.child(1).map(|o| node_text(o, source)).unwrap_or("");
-            if op.starts_with("should") {
+            if op.trim_start_matches('`').starts_with("should") {
                 return Assertion::Yes;
             }
         }
@@ -159,7 +160,8 @@ pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Asser
             let leaf_asserts = |leaf: Node<'_>, op: Option<Node<'_>>| {
                 leaf.kind() == "identifier"
                     && op.map(|o| node_text(o, source)) == Some("<")
-                    && is_assertion_name(node_text(leaf, source))
+                    && (is_assertion_name(node_text(leaf, source))
+                        || (node_text(leaf, source) == "forAll" && forall_checks(source)))
             };
             let leftmost_asserts = memo.resolve(0, n, |x| match x.child_by_field_name("left") {
                 Some(l) if l.child_by_field_name("left").is_some() => Link::Next(l),
@@ -178,7 +180,7 @@ pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Asser
         }
         "call_expression" => {
             if let Some((name, None)) = call_parts(n, source)
-                && is_stdlib_check(name)
+                && (is_stdlib_check(name) || (name == "forAll" && forall_checks(source)))
             {
                 return Assertion::Yes;
             }
@@ -206,6 +208,14 @@ pub(crate) fn assertion_in(n: Node<'_>, source: &str, memo: &ChainMemo) -> Asser
         _ => {}
     }
     Assertion::No
+}
+
+/// Whether `forAll { a, b -> a + b == b + a }` is Kotest's, which fails when
+/// its function returns `false`: not the inspector `list.forAll { … }`.
+fn forall_checks(source: &str) -> bool {
+    // Imports come before the first class.
+    let end = source.find("class ").unwrap_or(source.len());
+    source[..end].contains("import io.kotest.property.")
 }
 
 /// Fluent checks that fail the test, by their chain: MockMvc

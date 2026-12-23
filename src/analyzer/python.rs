@@ -349,6 +349,24 @@ fn python_assertions_at(
     out: &mut FileAnalysis,
 ) -> (usize, bool) {
     let mut count = 0;
+    let called = node
+        .child_by_field_name("function")
+        .map_or("", |f| node_text(f, source).trim());
+    if let Some((subject, value)) = super::hollow::misplaced(node, called, source, Family::Python) {
+        out.findings.push(make_finding(
+            FindingKind::TautologicalAssertion,
+            Severity::High,
+            file,
+            node,
+            fn_name,
+            format!(
+                "`{}` in `{fn_name}` only checks whether `{subject}` is truthy: `{value}` is its message, not the value to compare with",
+                super::clip_chars(node_text(node, source).trim(), 120)
+            ),
+            source,
+        ));
+        return (0, false);
+    }
 
     match node.kind() {
         "assert_statement" => {
@@ -605,10 +623,25 @@ fn is_placeholder_python_block(block: Node<'_>, source: &str) -> bool {
                 && s.named_child(0).is_some_and(|c| c.kind() == "string"))
         })
         .collect();
-    if meaningful.len() != 1 {
+    // `log.warning("not yet")` before `raise NotImplementedError` does not
+    // make it an implementation.
+    let is_log = |s: &Node<'_>| {
+        s.kind() == "expression_statement"
+            && s.named_child(0)
+                .filter(|c| c.kind() == "call")
+                .and_then(|c| c.child_by_field_name("function"))
+                .is_some_and(|f| {
+                    let f = node_text(f, source);
+                    let from = f.split('.').next().unwrap_or("").trim_start_matches('_');
+                    f == "print" || matches!(from, "log" | "logger" | "logging" | "LOG" | "LOGGER")
+                })
+    };
+    let Some((&only, before)) = meaningful.split_last() else {
+        return false;
+    };
+    if !(before.is_empty() || only.kind() == "raise_statement" && before.iter().all(is_log)) {
         return false;
     }
-    let only = meaningful[0];
     match only.kind() {
         "pass_statement" => true,
         "expression_statement" => node_text(only, source).trim() == "...",

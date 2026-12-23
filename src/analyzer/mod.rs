@@ -5,6 +5,7 @@ pub mod common;
 pub mod csharp;
 pub mod decl;
 pub mod go;
+mod hollow;
 pub(crate) mod idle;
 pub(crate) mod inert;
 pub mod java;
@@ -1789,7 +1790,7 @@ pub fn analyze_source_on_this_thread(
 /// the data-flow helper extraction. For tests of the walkers.
 #[doc(hidden)]
 pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> FileAnalysis {
-    let is_test_file = Language::is_test_file(Path::new(rel_path));
+    let is_test_file = Language::is_test_source(Path::new(rel_path), source);
     let mut out = FileAnalysis {
         path: rel_path.to_string(),
         language,
@@ -1810,15 +1811,9 @@ pub fn analyze_front_end(rel_path: &str, language: Language, source: &str) -> Fi
     let h = crate::dataflow::helpers::FileHelpers::default();
     match language {
         Language::Rust => rust::analyze_with(root, source, rel_path, is_test_file, &h, &mut out),
-        Language::TypeScript | Language::Tsx | Language::JavaScript => js_ts::analyze_with(
-            root,
-            source,
-            rel_path,
-            is_test_file,
-            h,
-            Default::default(),
-            &mut out,
-        ),
+        Language::TypeScript | Language::Tsx | Language::JavaScript => {
+            js_ts::analyze_with(root, source, rel_path, is_test_file, h, &mut out)
+        }
         Language::Python => {
             python::analyze_with(root, source, rel_path, is_test_file, &h, &mut out)
         }
@@ -2051,15 +2046,16 @@ impl PackageIndex {
                         .extend(h.returns_value.iter().chain(&h.moves_receiver).cloned());
                 }
                 if f.language == Language::Python {
-                    for name in &h.coroutines {
+                    for name in h.coroutines.iter().filter(|n| !n.contains('.')) {
                         py_coroutines
                             .entry(name.clone())
                             .or_default()
                             .insert(python_module(&f.rel_path).to_string());
                     }
+                    // An import names no method.
                     py_plain_functions.extend(
                         h.free
-                            .union(&h.methods)
+                            .iter()
                             .filter(|n| !h.coroutines.contains(*n))
                             .cloned(),
                     );
@@ -2321,7 +2317,7 @@ fn analyze_source_with_helpers(
 ) -> Result<FileAnalysis> {
     // A file is test code by its path, or by a `#[cfg(test)] mod x;` that
     // declares it (see [`declared_test_modules`]).
-    let is_test_file = declared_test || Language::is_test_file(Path::new(rel_path));
+    let is_test_file = declared_test || Language::is_test_source(Path::new(rel_path), source);
     // The project's own skip and focus names, for this file's analysis.
     let _markers = crate::packs::ProjectMarkers::enter(
         crate::packs::language_family(language),

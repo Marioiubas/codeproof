@@ -206,6 +206,18 @@ fn walk<'t>(
                             format!("Java method `{method_name}` has an empty body"),
                             source,
                         ));
+                    } else if is_generated_stub(body, source) {
+                        out.findings.push(make_finding(
+                            FindingKind::PlaceholderImpl,
+                            Severity::Critical,
+                            file,
+                            node,
+                            &method_name,
+                            format!(
+                                "Java method `{method_name}` only contains the stub its IDE generated"
+                            ),
+                            source,
+                        ));
                     } else {
                         preorder(body, |n, _| {
                             prod_issues_at(n, source, file, &method_name, is_override, out);
@@ -219,6 +231,24 @@ fn walk<'t>(
         _ => {}
     }
     Some(in_interface)
+}
+
+/// `// TODO Auto-generated method stub` with `return null;`, as Eclipse
+/// writes it. A method that returns nothing may be meant to do nothing.
+fn is_generated_stub(body: Node<'_>, source: &str) -> bool {
+    let mut w = body.walk();
+    let (comments, code): (Vec<_>, Vec<_>) = body
+        .named_children(&mut w)
+        .partition(|c| c.kind().contains("comment"));
+    code.len() == 1
+        && code[0].kind() == "return_statement"
+        && code[0].named_child(0).is_some_and(|v| {
+            matches!(node_text(v, source), "null" | "false" | "true" | "''")
+                || node_text(v, source).parse::<f64>().is_ok()
+        })
+        && comments
+            .iter()
+            .any(|c| node_text(*c, source).contains("Auto-generated method stub"))
 }
 
 /// Reports a placeholder throw or a swallowed exception at one node of a

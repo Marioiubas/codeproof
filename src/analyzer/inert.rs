@@ -1540,6 +1540,9 @@ impl<'s> Inert<'s> {
             if r.reports_failure(n) {
                 f.reports.push(n.start_byte());
             }
+            if super::hollow::is_hollow(n, at.statement, source, family, helpers) {
+                f.inert.push(span(n));
+            }
             if let Some(how) = voice.fails(n, at.bare, None, source) {
                 let func = (how == Fails::Throws).then_some(at.func);
                 f.fails.push(Failing {
@@ -1700,7 +1703,7 @@ impl<'s> Inert<'s> {
                 .take_while(|s| s.0 < body.end_byte())
                 .filter(|s| s.1 <= body.end_byte()),
         );
-        inert.extend(idle.finish(body, source, &leaves, &helpers.tables()));
+        inert.extend(idle.finish(body, source, &leaves, helpers));
         Inert {
             source,
             dead: outermost(inert),

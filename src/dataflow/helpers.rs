@@ -193,6 +193,14 @@ pub struct FileHelpers {
     /// Per file.
     #[serde(default)]
     pub py_names: super::py_names::Names,
+    /// Python: the file makes mocks, and none of its own functions is named
+    /// like a check of theirs. Per file.
+    #[serde(default)]
+    pub uses_mocks: bool,
+    /// JavaScript/TypeScript: what the names of assertion modules stand
+    /// for, and the calls that check something. Per file.
+    #[serde(default)]
+    pub js_names: super::js_names::JsNames,
 }
 
 /// A class a Python file defines.
@@ -521,12 +529,9 @@ pub(crate) fn note_receivers(h: &mut FileHelpers, root: Node<'_>, source: &str) 
 }
 
 impl FileHelpers {
-    /// The tables that nothing fills.
-    pub fn tables(&self) -> BTreeSet<String> {
-        self.empty_tables
-            .difference(&self.go_assigned)
-            .cloned()
-            .collect()
+    /// Whether `name` is a table that nothing fills.
+    pub fn is_empty_table(&self, name: &str) -> bool {
+        self.empty_tables.contains(name) && !self.go_assigned.contains(name)
     }
 
     /// Adds `other`'s helpers to these.
@@ -1924,6 +1929,16 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     };
     let imported = python_testing_imports(root, source);
     h.py_names = super::py_names::imported(root, source);
+    h.uses_mocks = ["Mock", "mock"].iter().any(|m| source.contains(m))
+        && ![
+            "def called",
+            "def not_",
+            "def has_",
+            "def any_",
+            "def awaited",
+        ]
+        .iter()
+        .any(|d| source.contains(d));
     let fam = crate::walk::Links::new(root);
     let mut called_plainly = BTreeSet::new();
     let mut stack = vec![root];
@@ -1933,14 +1948,20 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 (n.child_by_field_name("name"), n.child_by_field_name("body"))
         {
             let name = node_text(name, source).trim().to_string();
+            // `ready()` never calls a class's `ready`: a method is known as
+            // `self.ready`.
+            let called = match python_enclosing_class(n, &fam, source) {
+                Some(_) => format!("self.{name}"),
+                None => name.clone(),
+            };
             if n.child(0).is_some_and(|c| c.kind() == "async")
                 && fam
                     .parent(n)
                     .is_none_or(|p| p.kind() != "decorated_definition")
             {
-                h.coroutines.insert(name.clone());
+                h.coroutines.insert(called);
             } else {
-                called_plainly.insert(name.clone());
+                called_plainly.insert(called);
             }
             if !python_is_test_function(n, &fam, source, "") {
                 let mut asserts = false;
@@ -2246,7 +2267,13 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
         || fn_text == "assert"
         // Jasmine's, and Jest's before 27.
         || fn_text == "fail"
-        || fn_text.starts_with("assert.")
+        // Not `assert.end()`, in tape and QUnit tests that call their `t` so.
+        || fn_text.strip_prefix("assert.").is_some_and(|m| {
+            !matches!(
+                m,
+                "end" | "plan" | "comment" | "expect" | "async" | "timeout" | "step" | "teardown"
+            )
+        })
         // node:test's assertions on the test's context.
         || ["t.assert.", "ctx.assert.", "context.assert.", "tc.assert."]
             .iter()
@@ -2279,6 +2306,38 @@ pub fn js_callee_asserts(fn_text: &str) -> bool {
                     | "ok"
                     | "match"
             )
+                // tape's and tap's other names for them.
+                || matches!(
+                    m,
+                    "deepEquals"
+                        | "deepLooseEqual"
+                        | "doesNotMatch"
+                        | "doesNotThrow"
+                        | "equals"
+                        | "error"
+                        | "fail"
+                        | "has"
+                        | "hasStrict"
+                        | "ifErr"
+                        | "ifError"
+                        | "isEqual"
+                        | "isEquivalent"
+                        | "isNot"
+                        | "isNotEqual"
+                        | "looseEqual"
+                        | "notDeepEquals"
+                        | "notEqual"
+                        | "notEquals"
+                        | "notOk"
+                        | "notSame"
+                        | "notStrictEqual"
+                        | "rejects"
+                        | "resolveMatch"
+                        | "resolves"
+                        | "strictEqual"
+                        | "strictNotSame"
+                        | "strictSame"
+                )
         })
 }
 
@@ -2317,6 +2376,7 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 ahead.contains("expect.assertions(")
             }),
         lost: crate::analyzer::chains::lost(root, source),
+        js_names: super::js_names::read(root, source),
         ..FileHelpers::default()
     };
     // The named functions, in the order they are recorded.
@@ -2374,7 +2434,8 @@ pub fn js_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                 let text = node_text(f, source).trim();
                 // Only an assertion that is not tautological
                 // (`expect(v).toEqual(v)`) checks something.
-                if js_callee_asserts(text)
+                if (js_callee_asserts(&js_dealias(&h.js_names.aliases, text))
+                    || h.js_names.checks(c))
                     && !crate::analyzer::decl::encloses(&h.lost, c, false)
                     && checks_something(c, source, super::assertion::Family::JavaScript)
                 {
@@ -2505,124 +2566,7 @@ fn js_package_bindings(root: Node<'_>, source: &str) -> BTreeSet<String> {
     out
 }
 
-/// Names a JavaScript/TypeScript file binds by destructuring an assertion
-/// module, each with the text it stands for: `const { equal } =
-/// require('node:assert')` binds `equal` to `assert.equal`, `const {
-/// strict: assert } = require('assert')` binds `assert` to `assert`, and
-/// `import { expect as e } from 'chai'` binds `e` to `expect`. Only
-/// top-level bindings are read.
-pub fn js_assertion_aliases(root: Node<'_>, source: &str) -> BTreeMap<String, String> {
-    let unquote = |t: &str| {
-        t.trim()
-            .trim_matches(|c| c == '"' || c == '\'' || c == '`')
-            .to_string()
-    };
-    // What a member of the module stands for, if it asserts.
-    let member = |spec: &str, name: &str| -> Option<String> {
-        match spec {
-            "assert" | "node:assert" | "assert/strict" | "node:assert/strict" => {
-                Some(if matches!(name, "strict" | "default") {
-                    "assert".to_string()
-                } else {
-                    format!("assert.{name}")
-                })
-            }
-            "chai" => matches!(name, "expect" | "assert").then(|| name.to_string()),
-            _ => None,
-        }
-    };
-    let mut out = BTreeMap::new();
-    let mut w = root.walk();
-    for item in root.named_children(&mut w) {
-        match item.kind() {
-            "import_statement" => {
-                let Some(spec) = item.child_by_field_name("source") else {
-                    continue;
-                };
-                let spec = unquote(node_text(spec, source));
-                let mut stack = vec![item];
-                while let Some(n) = stack.pop() {
-                    if n.kind() == "import_specifier" {
-                        let name = n
-                            .child_by_field_name("name")
-                            .map(|x| node_text(x, source).trim().to_string());
-                        let local = n
-                            .child_by_field_name("alias")
-                            .map(|x| node_text(x, source).trim().to_string())
-                            .or_else(|| name.clone());
-                        if let (Some(name), Some(local)) = (name, local)
-                            && let Some(canon) = member(&spec, &name)
-                            && canon != local
-                        {
-                            out.insert(local, canon);
-                        }
-                        continue;
-                    }
-                    let mut w2 = n.walk();
-                    stack.extend(n.named_children(&mut w2));
-                }
-            }
-            "lexical_declaration" | "variable_declaration" => {
-                let mut w2 = item.walk();
-                for d in item.named_children(&mut w2) {
-                    let (Some(pattern), Some(value)) = (
-                        d.child_by_field_name("name"),
-                        d.child_by_field_name("value"),
-                    ) else {
-                        continue;
-                    };
-                    if pattern.kind() != "object_pattern" {
-                        continue;
-                    }
-                    let v: String = node_text(value, source)
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .collect();
-                    let Some(spec) = v
-                        .strip_prefix("require(")
-                        .and_then(|r| r.strip_suffix(')'))
-                        .map(unquote)
-                    else {
-                        continue;
-                    };
-                    let mut w3 = pattern.walk();
-                    for p in pattern.named_children(&mut w3) {
-                        let (name, local) = match p.kind() {
-                            "shorthand_property_identifier_pattern" => {
-                                let n = node_text(p, source).trim().to_string();
-                                (n.clone(), n)
-                            }
-                            "pair_pattern" => {
-                                let (Some(k), Some(v)) =
-                                    (p.child_by_field_name("key"), p.child_by_field_name("value"))
-                                else {
-                                    continue;
-                                };
-                                if v.kind() != "identifier" {
-                                    continue;
-                                }
-                                (
-                                    node_text(k, source).trim().to_string(),
-                                    node_text(v, source).trim().to_string(),
-                                )
-                            }
-                            _ => continue,
-                        };
-                        if let Some(canon) = member(&spec, &name)
-                            && canon != local
-                        {
-                            out.insert(local, canon);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// `text` with a leading name from [`js_assertion_aliases`] replaced by
+/// `text` with a leading name from [`super::js_names::JsNames::aliases`] replaced by
 /// what it stands for (`equal(a, b)` → `assert.equal(a, b)`).
 pub fn js_dealias<'t>(
     aliases: &BTreeMap<String, String>,
@@ -2637,6 +2581,11 @@ pub fn js_dealias<'t>(
         .unwrap_or(trimmed.len());
     let (head, rest) = trimmed.split_at(end);
     match aliases.get(head) {
+        // `chai.expect(…)`.
+        Some(module) if module.is_empty() => match rest.trim_start().strip_prefix('.') {
+            Some(rest) => std::borrow::Cow::Borrowed(rest),
+            None => std::borrow::Cow::Borrowed(text),
+        },
         Some(canon) if rest.is_empty() || rest.trim_start().starts_with(['(', '.']) => {
             std::borrow::Cow::Owned(format!("{canon}{rest}"))
         }

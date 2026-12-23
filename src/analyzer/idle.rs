@@ -54,6 +54,15 @@ const WEB_FIRST: &[&str] = &[
     "toHaveValue",
     "toHaveValues",
     "toBeOK",
+    "toContainClass",
+    "toHaveAccessibleDescription",
+    "toHaveAccessibleErrorMessage",
+    "toHaveAccessibleName",
+    "toHaveJSProperty",
+    "toHaveRole",
+    "toHaveScreenshot",
+    "toMatchAriaSnapshot",
+    "toPass",
 ];
 
 #[derive(Default)]
@@ -107,7 +116,8 @@ impl<'t> Idle<'t> {
         {
             let last = tail(f, source).rsplit('.').next().unwrap_or("");
             let waits = family == Family::Python && node_text(f, source).contains(matcher)
-                || WEB_FIRST.contains(&last);
+                || WEB_FIRST.contains(&last)
+                || node_text(f, source).starts_with("expect.poll(");
             if waits && self.imports(library, source) {
                 self.dead.push(span(n));
             }
@@ -237,7 +247,13 @@ impl<'t> Idle<'t> {
                 .iter()
                 .any(|q| source.contains(&format!(".{name}{q}")))
         };
-        if coroutines.contains(name) && !patched() {
+        // Python's methods are kept apart from its functions.
+        let known = if call.kind() == "call" && name.len() < text.len() {
+            coroutines.contains(&format!("self.{name}"))
+        } else {
+            coroutines.contains(name)
+        };
+        if known && !patched() {
             self.dead.push(span(n));
             self.dropped.insert(f.start_byte());
         }
@@ -486,7 +502,7 @@ impl<'t> Idle<'t> {
         body: Node<'_>,
         source: &str,
         leaves: &HashMap<&'t str, Vec<usize>>,
-        file_tables: &BTreeSet<String>,
+        helpers: &FileHelpers,
     ) -> Vec<Span> {
         let mut dead = self.dead;
         let text = node_text(body, source);
@@ -522,7 +538,7 @@ impl<'t> Idle<'t> {
                 }
             }
         }
-        self.tables.finish(leaves, file_tables, &mut dead);
+        self.tables.finish(leaves, helpers, &mut dead);
         dead
     }
 }
@@ -566,7 +582,7 @@ impl<'t> Tables<'t> {
     fn finish(
         self,
         leaves: &HashMap<&'t str, Vec<usize>>,
-        file_tables: &BTreeSet<String>,
+        helpers: &FileHelpers,
         dead: &mut Vec<Span>,
     ) {
         dead.extend(self.literal);
@@ -581,7 +597,7 @@ impl<'t> Tables<'t> {
             });
             // Its declaration is the one other place that names it.
             if (self.empty.contains(name) && uses == looped[name] + 1)
-                || file_tables.contains(*name)
+                || helpers.is_empty_table(name)
             {
                 dead.push(*runs);
             }

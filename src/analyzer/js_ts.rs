@@ -2,7 +2,7 @@ use super::decl::{JsDeclaration, JsFile, js_declaration};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
-use crate::model::{FileAnalysis, FindingKind, Severity, TestCase, TestKind};
+use crate::model::{FileAnalysis, Finding, FindingKind, Severity, TestCase, TestKind};
 use crate::walk::{Visit, preorder, preorder_with};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
@@ -15,9 +15,6 @@ struct Ctx<'t> {
     /// Declaration roots the file binds itself, at the top level or around
     /// a call: calls to them are not tests.
     js: JsFile,
-    /// Names destructured from an assertion module (`const { equal } =
-    /// require('node:assert')`), with what each stands for.
-    aliases: std::collections::BTreeMap<String, String>,
 }
 
 pub fn analyze(
@@ -29,26 +26,22 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let helpers = crate::dataflow::helpers::js_file_helpers(root, source).with_package(package);
-    let aliases = crate::dataflow::helpers::js_assertion_aliases(root, source);
-    analyze_with(root, source, file, is_test_file, helpers, aliases, out);
+    analyze_with(root, source, file, is_test_file, helpers, out);
 }
 
-/// The syntax rules over `root` with the file's helpers and assertion
-/// aliases already built.
+/// The syntax rules over `root` with the file's helpers already built.
 pub(crate) fn analyze_with(
     root: Node<'_>,
     source: &str,
     file: &str,
     is_test_file: bool,
     helpers: FileHelpers,
-    aliases: std::collections::BTreeMap<String, String>,
     out: &mut FileAnalysis,
 ) {
     let ctx = Ctx {
         helpers,
         links: crate::walk::Links::new(root),
         js: JsFile::new(root, source),
-        aliases,
     };
     let first = out.tests.len();
     let mut state = Focus {
@@ -350,6 +343,8 @@ fn extract_js_test<'t>(
     }
 
     let mut assertions = 0;
+    // Assertions in a promise nobody waits for.
+    let mut lost = Vec::new();
     let findings_before = out.findings.len();
     let body = decl
         .body
@@ -363,7 +358,7 @@ fn extract_js_test<'t>(
         let mut builders = BTreeSet::new();
         collect_request_builders(*callback, source, &mut builders);
         assertions = count_js_assertions(
-            *callback, *callback, source, file, &test_name, ctx, &builders, out,
+            *callback, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
         );
         // The project's own `test(name, f)` may check what `f` returns.
         if assertions == 0
@@ -398,16 +393,30 @@ fn extract_js_test<'t>(
     let only_unawaited = out.findings[findings_before..]
         .iter()
         .any(|f| f.kind == FindingKind::UnawaitedAssertion);
-    if !skipped && assertions == 0 && !only_unawaited {
+    let message = match lost.first() {
+        Some(first) if assertions == 0 => Some(format!(
+            "Test `{test_name}` has no assertion that can fail it: `{}` (line {}) runs in a promise that is neither awaited, returned nor passed on",
+            first.snippet, first.line
+        )),
+        _ if assertions == 0 && !only_unawaited => Some(format!(
+            "Test `{test_name}` has no non-tautological assertions"
+        )),
+        _ => None,
+    };
+    if let Some(message) = message.filter(|_| !skipped) {
         out.findings.push(make_finding(
             FindingKind::AssertionlessTest,
             Severity::High,
             file,
             node,
             &test_name,
-            format!("Test `{test_name}` has no non-tautological assertions"),
+            message,
             source,
         ));
+    }
+    // The test checks something else: these are the checks it lost.
+    if assertions > 0 {
+        out.findings.append(&mut lost);
     }
 
     TestCase {
@@ -533,6 +542,7 @@ fn count_js_assertions<'t>(
     test_name: &str,
     ctx: &Ctx<'t>,
     builders: &BTreeSet<String>,
+    lost: &mut Vec<Finding>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -543,7 +553,7 @@ fn count_js_assertions<'t>(
         let credited = inert.credit(n, here);
         count += credited;
         if here > credited && super::decl::encloses(&ctx.helpers.lost, n, false) {
-            out.findings.push(make_finding(
+            lost.push(make_finding(
                 FindingKind::UnawaitedAssertion,
                 Severity::Medium,
                 file,
@@ -583,9 +593,12 @@ fn js_assertions_at<'t>(
         let raw_fn_text = node_text(func, source).trim();
         // `equal(a, b)` destructured from `node:assert` reads as
         // `assert.equal(a, b)`.
-        let fn_text_owned = crate::dataflow::helpers::js_dealias(&ctx.aliases, raw_fn_text);
-        let full_owned =
-            crate::dataflow::helpers::js_dealias(&ctx.aliases, node_text(node, source));
+        let fn_text_owned =
+            crate::dataflow::helpers::js_dealias(&ctx.helpers.js_names.aliases, raw_fn_text);
+        let full_owned = crate::dataflow::helpers::js_dealias(
+            &ctx.helpers.js_names.aliases,
+            node_text(node, source),
+        );
         // `expect.soft(x).toBe(y)` checks what `expect(x).toBe(y)` does.
         let plain = |t: String| match t.strip_prefix("expect.soft(") {
             Some(rest) => format!("expect({rest}"),
@@ -609,8 +622,29 @@ fn js_assertions_at<'t>(
         // and at run time they do nothing.
         let is_type_check = (file.contains(".test-d.") || file.contains(".spec-d."))
             && (fn_text.starts_with("expectTypeOf(") || fn_text == "assertType");
-        let is_assert_call =
-            js_callee_asserts(fn_text) || is_builder_expect || is_helper_call || is_type_check;
+        let is_assert_call = js_callee_asserts(fn_text)
+            || ctx.helpers.js_names.checks(node)
+            || is_builder_expect
+            || is_helper_call
+            || is_type_check;
+
+        if let Some((subject, value)) =
+            super::hollow::misplaced(node, fn_text, source, Family::JavaScript)
+        {
+            out.findings.push(make_finding(
+                FindingKind::TautologicalAssertion,
+                Severity::High,
+                file,
+                node,
+                test_name,
+                format!(
+                    "`{}` in `{test_name}` only checks whether `{subject}` is truthy: `{value}` is its message, not the value to compare with",
+                    super::clip_chars(node_text(node, source).trim(), 120)
+                ),
+                source,
+            ));
+            return (count, false);
+        }
 
         // fast-check fails a property whose function returns `false`.
         if raw_fn_text == "fc.assert" && returns_a_check(node, source) {
