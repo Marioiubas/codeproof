@@ -303,6 +303,79 @@ fn a_plain_output_that_shows_a_skip_is_believed() {
     check(include_str!("data/rc7_outputs/skips.txt"), 24);
 }
 
+// A subtest whose checks are in a local function, in a function value or in
+// a table row was refused as if it checked nothing.
+// @req(CP-75)
+#[test]
+fn a_check_in_a_local_function_counts() {
+    check(include_str!("data/rc7_outputs/checks.txt"), 8);
+}
+
+// Any `x.Run(…)` or `x.test(…)` above which a tag stood was taken for a
+// subtest, and the tag was refused as no such subtest was reported.
+// @req(CP-75)
+#[test]
+fn only_a_subtest_is_taken_for_one() {
+    check(include_str!("data/rc7_outputs/handles.txt"), 5);
+}
+
+// Which string of a table row names the subtest was a guess, so that a row
+// that was skipped had the result of another one.
+// @req(CP-75)
+#[test]
+fn a_table_row_is_known_by_the_field_that_names_it() {
+    check(include_str!("data/rc7_outputs/rows.txt"), 14);
+}
+
+// In node's JUnit report a `describe` was taken for a test with subtests of
+// the same name, which had not run.
+// @req(CP-75)
+#[test]
+fn a_describe_is_not_a_test_of_its_name() {
+    check(include_str!("data/rc7_outputs/suites.txt"), 4);
+}
+
+// One skip can stand for all tests of a class or a module, and only as many
+// tests as skips were doubted.
+// @req(CP-75)
+#[test]
+fn a_skip_of_a_class_or_module_covers_its_tests() {
+    check(include_str!("data/rc7_outputs/groups.txt"), 11);
+}
+
+// A title from a function, from `join` or by `test` under another name was
+// not seen, and any data file of the project was held against a test.
+// @req(CP-75)
+#[test]
+fn a_title_is_followed_to_where_it_is_made() {
+    check(include_str!("data/rc7_outputs/made_titles.txt"), 9);
+}
+
+// A test of an abstract base that is skipped there and runs in a class that
+// inherits it was refused, and one that a mixin overrides was credited.
+// @req(CP-75)
+#[test]
+fn an_inherited_test_is_the_one_that_python_runs() {
+    check(include_str!("data/rc7_outputs/bases.txt"), 7);
+}
+
+// A build tag that is set where the command does not show it (a sourced
+// file, `GOENV`) made a test that the runner reported count as not built.
+// @req(CP-75)
+#[test]
+fn a_result_shows_that_a_go_file_was_built() {
+    check(include_str!("data/rc7_outputs/flags.txt"), 5);
+}
+
+// Surefire writes the name that a class is displayed by and NUnit its
+// arguments: neither was found. The cases of a `@ParameterizedClass` were
+// counted as those of several tests.
+// @req(CP-75)
+#[test]
+fn a_class_is_found_by_the_name_that_its_report_has() {
+    check(include_str!("data/rc7_outputs/classes.txt"), 8);
+}
+
 fn run(dir: &Path, args: &[&str]) -> (bool, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
         .args(["--color", "never"])
@@ -558,5 +631,119 @@ fn many_subtests_titles_and_skips_are_read_in_linear_time() {
         let many = took(2400, case);
         // Eight times as much; sixty-four times when it is squared.
         assert!(many < 24.0 * few.max(0.25), "{few} {many}");
+    }
+}
+
+// A title that is made of titles that are made of titles grew until there
+// was no memory left; which tests can skip was read again for each test; and
+// every tag had its own copy of all subtests of its test.
+// @req(CP-75)
+#[test]
+fn what_is_computed_from_the_source_stays_small() {
+    let doubled = |n: usize| {
+        let mut source = "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { two } from \"./a.js\";\n\n".to_string();
+        source += &format!("const a0 = \"{}\";\n", "x".repeat(n));
+        for i in 1..5 {
+            let parts = vec![format!("a{}", i - 1); 99].join(" + ");
+            source += &format!("const a{i} = {parts};\n");
+        }
+        source += "test(\"adds\", () => { assert.equal(two(), 2); });\n";
+        source += "for (const b of [a4]) test(b, () => { assert.equal(two(), 2); });\n";
+        source += "test(a4, () => { assert.equal(two(), 2); });\n";
+        Case {
+            name: "titles of titles",
+            tests: vec![("ran", "a.test.js::adds")],
+            files: vec![
+                ("a.js", "export const two = () => 2;\n".to_string()),
+                ("a.test.js", source),
+            ],
+            console: "TAP version 13\nok 1 - adds\n1..1\n".to_string(),
+            ..Case::default()
+        }
+    };
+    let skips = |n: usize| {
+        let mut source = "import os\n\nimport pytest\n\nfrom a import two\n".to_string();
+        for i in 0..n {
+            source += &format!(
+                "\n\n# @req(X-{i})\ndef test_{i}():\n    if not os.environ.get(\"DB\"):\n        pytest.skip(\"no\")\n    assert two() == 2\n"
+            );
+        }
+        Case {
+            name: "tests that can skip",
+            tests: vec![("traced", "@X-0"), ("traced", "test_a.py::test_1")],
+            files: vec![
+                ("a.py", "def two():\n    return 2\n".to_string()),
+                ("test_a.py", source),
+            ],
+            console: format!("{} passed, 1 skipped in 0.10s\n", n - 1),
+            ..Case::default()
+        }
+    };
+    let many_of_one = |n: usize| {
+        let mut console = "=== RUN   TestA\n--- PASS: TestA (0.00s)\n".to_string();
+        for i in 0..n {
+            console += &format!("    --- PASS: TestA/case_{i} (0.00s)\n");
+        }
+        Case {
+            name: "one tag, many subtests",
+            tests: vec![("ran", "@X-1")],
+            files: vec![
+                ("go.mod", "module m\n\ngo 1.24\n".to_string()),
+                (
+                    "a_test.go",
+                    format!(
+                        "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {{\n\tfor i := range {n} {{\n\t\t// @req(X-1)\n\t\tt.Run(name(i), func(t *testing.T) {{\n\t\t\tif Two() != 2 {{\n\t\t\t\tt.Fatal(\"no\")\n\t\t\t}}\n\t\t}})\n\t}}\n}}\n"
+                    ),
+                ),
+            ],
+            console: console + "PASS\nok  \tm\t0.002s\n",
+            ..Case::default()
+        }
+    };
+    let groups = |n: usize| {
+        let mut source = "import os\nimport unittest\n\nfrom a import two\n".to_string();
+        for i in 0..n {
+            source += &format!(
+                "\n\nclass TestN{i}(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        if os.environ.get(\"NO\"):\n            raise unittest.SkipTest(\"no\")\n\n    # @req(X-{i})\n    def test_n(self):\n        self.assertEqual(two(), 2)\n"
+            );
+        }
+        Case {
+            name: "groups that can skip",
+            tests: vec![("traced", "@X-0")],
+            files: vec![
+                ("a.py", "def two():\n    return 2\n".to_string()),
+                ("test_a.py", source),
+            ],
+            console: format!("Ran {n} tests in 0.1s\n\nOK (skipped=1)\n"),
+            ..Case::default()
+        }
+    };
+    let heirs = |n: usize| {
+        let mut source = "from a import two\n".to_string();
+        let mut console = String::new();
+        for i in 0..n {
+            source += &format!(
+                "\n\nclass TestBase{i}:\n    __test__ = False\n\n    # @req(X-{i})\n    def test_n(self):\n        assert two() == 2\n\n\nclass TestN{i}(TestBase{i}):\n    __test__ = True\n"
+            );
+            console += &format!("test_a.py::TestN{i}::test_n PASSED\n");
+        }
+        Case {
+            name: "classes that inherit",
+            tests: vec![("ran", "@X-0"), ("ran", "@X-1")],
+            files: vec![
+                ("a.py", "def two():\n    return 2\n".to_string()),
+                ("test_a.py", source),
+            ],
+            console: console + &format!("===== {n} passed in 0.10s =====\n"),
+            ..Case::default()
+        }
+    };
+    let all: [&dyn Fn(usize) -> Case<'static>; 5] =
+        [&doubled, &skips, &many_of_one, &groups, &heirs];
+    for case in all {
+        let few = took(300, case);
+        let many = took(2400, case);
+        let name = case(1).name;
+        assert!(many < 24.0 * few.max(0.25), "{name}: {few} {many}");
     }
 }

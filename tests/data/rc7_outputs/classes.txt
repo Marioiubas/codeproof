@@ -1,0 +1,314 @@
+=== java: Surefire 3.5.4 names classes as they are displayed
+ran @D-1
+ran @D-2
+ran @D-3
+ran @D-4
+ran @D-5
+@@@ file src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int twice(int a) { return 2 * a; } }
+@@@ file src/test/java/shop/OrderTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@DisplayName("Orders v1.2")
+class OrderTest {
+  // @req(D-4)
+  @Test void orders() { assertEquals(4, Pay.twice(2)); }
+  // @req(D-5)
+  @ParameterizedTest @ValueSource(ints = {1, 2}) void many(int n) { assertEquals(n + n, Pay.twice(n)); }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@DisplayName("Payments")
+class PayTest {
+  // @req(D-1)
+  @Test void charges() { assertEquals(4, Pay.twice(2)); }
+  @Nested @DisplayName("when refunded") class Refunded {
+    // @req(D-2)
+    @Test void halves() { assertEquals(6, Pay.twice(3)); }
+    // @req(D-3)
+    @Test @DisplayName("is shown") void shows() { assertEquals(6, Pay.twice(3)); }
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.OrderTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.OrderTest" time="0" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="orders" classname="Orders v1.2" time="0"/>
+  <testcase name="many(int)[1]" classname="Orders v1.2" time="0"/>
+  <testcase name="many(int)[2]" classname="Orders v1.2" time="0"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.PayTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="charges" classname="Payments" time="0"/>
+  <testcase name="halves" classname="when refunded" time="0"/>
+  <testcase name="shows" classname="when refunded" time="0"/>
+</testsuite>
+=== java: control: Surefire 3.2.5
+ran @D-1
+ran @D-2
+ran @D-3
+ran @D-4
+ran @D-5
+@@@ file src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int twice(int a) { return 2 * a; } }
+@@@ file src/test/java/shop/OrderTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@DisplayName("Orders v1.2")
+class OrderTest {
+  // @req(D-4)
+  @Test void orders() { assertEquals(4, Pay.twice(2)); }
+  // @req(D-5)
+  @ParameterizedTest @ValueSource(ints = {1, 2}) void many(int n) { assertEquals(n + n, Pay.twice(n)); }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@DisplayName("Payments")
+class PayTest {
+  // @req(D-1)
+  @Test void charges() { assertEquals(4, Pay.twice(2)); }
+  @Nested @DisplayName("when refunded") class Refunded {
+    // @req(D-2)
+    @Test void halves() { assertEquals(6, Pay.twice(3)); }
+    // @req(D-3)
+    @Test @DisplayName("is shown") void shows() { assertEquals(6, Pay.twice(3)); }
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.OrderTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0" name="shop.OrderTest" time="0" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="orders" classname="shop.OrderTest" time="0"/>
+  <testcase name="many(int)[1]" classname="shop.OrderTest" time="0"/>
+  <testcase name="many(int)[2]" classname="shop.OrderTest" time="0"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-shop.PayTest$Refunded.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0" name="shop.PayTest$Refunded" time="0" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="charges" classname="shop.PayTest" time="0"/>
+  <testcase name="halves" classname="shop.PayTest$Refunded" time="0"/>
+  <testcase name="shows" classname="shop.PayTest$Refunded" time="0"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-shop.PayTest-Refunded.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0" name="shop.PayTest$Refunded" time="0" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="charges" classname="shop.PayTest" time="0"/>
+  <testcase name="halves" classname="shop.PayTest$Refunded" time="0"/>
+  <testcase name="shows" classname="shop.PayTest$Refunded" time="0"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0" name="shop.PayTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  </testsuite>
+=== java: a class that is displayed by another name
+no @D-1
+no @D-4
+no @D-5
+ran @D-2
+ran @D-3
+@@@ file src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int twice(int a) { return 2 * a; } }
+@@@ file src/test/java/shop/OrderTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@DisplayName("Orders v1.3")
+class OrderTest {
+  // @req(D-4)
+  @Test void orders() { assertEquals(4, Pay.twice(2)); }
+  // @req(D-5)
+  @ParameterizedTest @ValueSource(ints = {1, 2}) void many(int n) { assertEquals(n + n, Pay.twice(n)); }
+}
+@@@ file src/test/java/shop/PayTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@DisplayName("Shop v1.0")
+class PayTest {
+  // @req(D-1)
+  @Test void charges() { assertEquals(4, Pay.twice(2)); }
+  @Nested @DisplayName("when refunded") class Refunded {
+    // @req(D-2)
+    @Test void halves() { assertEquals(6, Pay.twice(3)); }
+    // @req(D-3)
+    @Test @DisplayName("is shown") void shows() { assertEquals(6, Pay.twice(3)); }
+  }
+}
+@@@ report target/surefire-reports/TEST-shop.OrderTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.OrderTest" time="0" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="orders" classname="Orders v1.2" time="0"/>
+  <testcase name="many(int)[1]" classname="Orders v1.2" time="0"/>
+  <testcase name="many(int)[2]" classname="Orders v1.2" time="0"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-shop.PayTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite version="3.0.2" name="shop.PayTest" time="0" tests="0" errors="0" skipped="0" failures="0">
+  <testcase name="charges" classname="shop.Payments" time="0"/>
+  <testcase name="halves" classname="when refunded" time="0"/>
+  <testcase name="shows" classname="when refunded" time="0"/>
+</testsuite>
+=== java: a class that runs again for each argument
+no @P-1
+no @P-2
+@@@ file a/src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int twice(int a) { return 2 * a; } }
+@@@ file a/src/test/java/shop/ClsTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@ParameterizedClass @ValueSource(ints = {1, 2})
+class ClsTest {
+  @Parameter int k;
+  // @req(P-1)
+  @ParameterizedTest @ValueSource(ints = {1, 2}) void adds(int n) { assertEquals(n + n, Pay.twice(n)); }
+  // @req(P-2)
+  @Tag("slow") @ParameterizedTest @ValueSource(ints = {1, 2}) void slow(int n) { assertEquals(n + n, Pay.twice(n)); }
+}
+@@@ report a/build/test-results/test/TEST-shop.ClsTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.ClsTest" tests="4" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 1" classname="shop.ClsTest" time="0"/>
+  <testcase name="[2] 2" classname="shop.ClsTest" time="0"/>
+  <testcase name="[1] 1" classname="shop.ClsTest" time="0"/>
+  <testcase name="[2] 2" classname="shop.ClsTest" time="0"/>
+  </testsuite>
+=== java: control: one that has a single test with cases
+ran @P-1
+@@@ file a/src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int twice(int a) { return 2 * a; } }
+@@@ file a/src/test/java/shop/ClsTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+@ParameterizedClass @ValueSource(ints = {1, 2})
+class ClsTest {
+  @Parameter int k;
+  // @req(P-1)
+  @ParameterizedTest @ValueSource(ints = {1, 2}) void adds(int n) { assertEquals(n + n, Pay.twice(n)); }
+}
+@@@ report a/build/test-results/test/TEST-shop.ClsTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.ClsTest" tests="4" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 1" classname="shop.ClsTest" time="0"/>
+  <testcase name="[2] 2" classname="shop.ClsTest" time="0"/>
+  <testcase name="[1] 1" classname="shop.ClsTest" time="0"/>
+  <testcase name="[2] 2" classname="shop.ClsTest" time="0"/>
+  </testsuite>
+=== java: a test beside one that the report names as skipped
+ran @E-1
+no @E-2
+@@@ file a/src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int twice(int a) { return 2 * a; } }
+@@@ file a/src/test/java/shop/EnvTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+class EnvTest {
+  // @req(E-1)
+  @ParameterizedTest @ValueSource(ints = {1, 2}) void adds(int n) { assertEquals(n + n, Pay.twice(n)); }
+  // @req(E-2)
+  @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="DBX", matches=".+") @ParameterizedTest @ValueSource(ints = {1, 2}) void db(int n) { assertEquals(n + n, Pay.twice(n)); }
+}
+@@@ report a/build/test-results/test/TEST-shop.EnvTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.EnvTest" tests="3" skipped="1" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 1" classname="shop.EnvTest" time="0"/>
+  <testcase name="[2] 2" classname="shop.EnvTest" time="0"/>
+  <testcase name="db(int)" classname="shop.EnvTest" time="0">
+    <skipped/>
+  </testcase>
+  </testsuite>
+=== java: control: a test beside one that was left out
+no @N-1
+no @N-2
+@@@ file a/src/main/java/shop/Pay.java
+package shop;
+public class Pay { public static int twice(int a) { return 2 * a; } }
+@@@ file a/src/test/java/shop/PlainTest.java
+package shop;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+import java.util.stream.*;
+import static org.junit.jupiter.api.Assertions.*;
+class PlainTest {
+  // @req(N-1)
+  @ParameterizedTest @ValueSource(ints = {1, 2}) void adds(int n) { assertEquals(n + n, Pay.twice(n)); }
+  // @req(N-2)
+  @Tag("slow") @ParameterizedTest @ValueSource(ints = {1, 2}) void slow(int n) { assertEquals(n + n, Pay.twice(n)); }
+}
+@@@ report a/build/test-results/test/TEST-shop.PlainTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="shop.PlainTest" tests="2" skipped="0" failures="0" errors="0" time="0">
+  <properties/>
+  <testcase name="[1] 1" classname="shop.PlainTest" time="0"/>
+  <testcase name="[2] 2" classname="shop.PlainTest" time="0"/>
+  </testsuite>
+=== c#: NUnit: a class that runs with arguments (by hand)
+ran @N-1
+no @N-2
+@@@ file StoreTests.cs
+using NUnit.Framework;
+namespace Shop {
+  [TestFixture("redis")]
+  [TestFixture("a.b(c)")]
+  public class StoreTests {
+    public StoreTests(string kind) {}
+    // @req(N-1)
+    [Test] public void Saves() { Assert.AreEqual(4, Pay.Twice(2)); }
+    // @req(N-2)
+    [Test] public void Loads() { Assert.AreEqual(6, Pay.Twice(3)); }
+  }
+}
+@@@ file Pay.cs
+namespace Shop { public static class Pay { public static int Twice(int a) => 2 * a; } }
+@@@ report TestResults/r.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="Shop.Tests.dll" tests="4" skipped="2" failures="0" errors="0">
+<testcase classname="Shop.StoreTests(&quot;redis&quot;)" name="Saves" time="0"/>
+<testcase classname="Shop.StoreTests(&quot;a.b(c)&quot;)" name="Saves" time="0"/>
+<testcase classname="Shop.StoreTests(&quot;redis&quot;)" name="Loads" time="0"><skipped/></testcase>
+<testcase classname="Shop.StoreTests(&quot;a.b(c)&quot;)" name="Loads" time="0"><skipped/></testcase>
+</testsuite></testsuites>
