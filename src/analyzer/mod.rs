@@ -1564,19 +1564,30 @@ pub fn analyze_repo_with(
     Ok((files, analyses, stats))
 }
 
+/// What [`findings_caused_elsewhere`] found.
+#[derive(Debug, Default)]
+pub struct CausedElsewhere {
+    /// The findings that were not there before the change.
+    pub findings: Vec<Finding>,
+    /// Changed submodules whose earlier files git could not give. With any,
+    /// `findings` holds every finding: none is known to be old.
+    pub unreadable: Vec<String>,
+}
+
 /// The findings of `analyses` in files the change since `base` leaves alone
 /// that were not there before it: what the change does to code elsewhere,
 /// such as a test whose shared helper no longer asserts anything. Those files
-/// are analysed again beside the base's version of each changed file.
+/// are analysed again beside the base's version of each changed file, those of
+/// a changed submodule included.
 pub fn findings_caused_elsewhere(
     root: &Path,
     config: &CodeProofConfig,
     files: &[ScannedFile],
     findings: &[Finding],
     base: &str,
-) -> Result<Vec<Finding>> {
+) -> Result<CausedElsewhere> {
     if findings.is_empty() {
-        return Ok(Vec::new());
+        return Ok(CausedElsewhere::default());
     }
     let commit = crate::git::resolve_commit(root, base)?;
     let changed: std::collections::BTreeSet<String> = crate::git_diff::changed_files(root, base)?
@@ -1585,17 +1596,41 @@ pub fn findings_caused_elsewhere(
     let excludes = build_exclude_globset(&config.project.exclude)?;
     let built_in = config.project.exclude == crate::config::default_excludes();
     let options = default_analysis_options();
-    let of_base: Vec<(&String, Language)> = changed
-        .iter()
-        // A tracked file is left out only by an exclude the project wrote.
-        .filter(|p| built_in || !excludes.is_match(p))
-        .filter_map(|p| Some((p, Language::from_path(Path::new(p))?)))
-        .collect();
+    // A tracked file is left out only by an exclude the project wrote.
+    let read = |p: &str| {
+        (built_in || !excludes.is_match(p))
+            .then(|| Language::from_path(Path::new(p)))
+            .flatten()
+    };
+    let of_base: Vec<(&String, Language)> =
+        changed.iter().filter_map(|p| Some((p, read(p)?))).collect();
+    // git names a changed submodule, not the files in it.
+    let is_changed = |path: &str| {
+        std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(dir, _)| dir))
+            .any(|p| changed.contains(p))
+    };
     let mut before: Vec<ScannedFile> = files
         .iter()
-        .filter(|f| !changed.contains(&f.rel_path))
+        .filter(|f| !is_changed(&f.rel_path))
         .cloned()
         .collect();
+    let submodules =
+        crate::git_diff::changed_submodules(root, &commit, &changed, |p| read(p).is_some())?;
+    if !submodules.unreadable.is_empty() {
+        // What they held cannot be compared: nothing is said to be old.
+        return Ok(CausedElsewhere {
+            findings: findings.to_vec(),
+            unreadable: submodules.unreadable,
+        });
+    }
+    before.extend(submodules.files.into_iter().filter_map(|(path, bytes)| {
+        Some(ScannedFile {
+            abs_path: root.join(&path),
+            language: read(&path)?,
+            rel_path: path,
+            source: source_lossy(bytes),
+        })
+    }));
     before.extend(
         par_map(&of_base, options.jobs, |(path, language)| {
             let out = crate::git::hardened_git(root)
@@ -1620,11 +1655,14 @@ pub fn findings_caused_elsewhere(
         .iter()
         .flat_map(|a| a.findings.iter().map(key))
         .collect();
-    Ok(findings
-        .iter()
-        .filter(|f| !old.contains(&key(f)))
-        .cloned()
-        .collect())
+    Ok(CausedElsewhere {
+        findings: findings
+            .iter()
+            .filter(|f| !old.contains(&key(f)))
+            .cloned()
+            .collect(),
+        unreadable: Vec::new(),
+    })
 }
 
 fn analyze_files(

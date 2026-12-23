@@ -924,6 +924,12 @@ fn run_command(command: Commands) -> Result<ExitCode> {
                     &elsewhere,
                     base,
                 )?;
+                for path in &caused.unreadable {
+                    note!(
+                        "note: what the submodule {path} held before this change could not be read, so every finding is shown; fetch its history to compare"
+                    );
+                }
+                let caused = caused.findings;
                 let old = elsewhere.len() - caused.len();
                 if old > 0 {
                     note!(
