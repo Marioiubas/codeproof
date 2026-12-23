@@ -31,7 +31,7 @@
 //! `inconclusive`: it was filed in the wrong place.
 
 use crate::accept::evidence::{
-    AcceptanceReport, CheckVerdict, Integrity, Subject, load_report_checked,
+    AcceptanceReport, CheckVerdict, Integrity, Subject, SubjectKind, load_report_checked,
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -352,30 +352,87 @@ fn several_subjects(history: &[Point]) -> Vec<String> {
 }
 
 /// For each repository, the one of the list whose report its latest result
-/// seems to be: the directory has reports of the same kind about something
-/// else, and that other repository has only such about this subject. A
-/// report copied there stood for the wrong repository, and nothing said so
-/// (1.0.0-rc.6 audit). A name in the list need not be the one in the
-/// reports, so the two are not compared.
+/// seems to be. A report that was written or copied there stood for the
+/// wrong repository, and nothing said so (1.0.0-rc.6 audit). It is one when
+///
+/// - the very same report is also in the other directory, unless all the
+///   rest here is about its subject too, or only the other has reports about
+///   something else;
+/// - all reports before it are about one other thing, and those of the other
+///   directory about this one;
+/// - the two are named after each other's subjects.
+///
+/// Several models or datasets in a directory are no sign of anything: a
+/// registry has them. Neither is a third service in the directory of a
+/// monorepo. A name in the list need not be the one in the reports.
 fn misfiled(repositories: &[RepoSummary]) -> Vec<Option<String>> {
-    // Whose reports are all about one subject of a kind.
-    let mut owner: HashMap<Named, &str> = HashMap::new();
-    for r in repositories {
-        for s in r.history.iter().filter_map(named).collect::<BTreeSet<_>>() {
-            if !r.other_subjects.contains(&format!("{} {}", s.0, s.1)) {
-                owner.insert(s, &r.name);
+    let judged = |p: &&Point| {
+        let kind = p.subject.as_ref().map(|s| s.kind);
+        !matches!(kind, None | Some(SubjectKind::Model | SubjectKind::Dataset))
+    };
+    let mixed =
+        |r: &RepoSummary, (kind, name): Named| r.other_subjects.contains(&format!("{kind} {name}"));
+    // The one subject of a kind that came before the latest report.
+    let home = |r: &'_ RepoSummary, kind: &str| -> Option<String> {
+        let before = match r.history.len() {
+            1 => &r.history[..],
+            n => &r.history[..n.saturating_sub(1)],
+        };
+        let mut names = before.iter().filter_map(named).filter(|n| n.0 == kind);
+        let (_, first) = names.next()?;
+        names.all(|(_, n)| n == first).then(|| first.to_string())
+    };
+    let mut homes: HashMap<Named, usize> = HashMap::new();
+    let mut by_name: HashMap<&str, &RepoSummary> = HashMap::new();
+    // Directories about one subject first.
+    let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
+    for several in [false, true] {
+        for (i, r) in repositories.iter().enumerate() {
+            let mut seen = BTreeSet::new();
+            for p in r.history.iter().filter(judged) {
+                let Some(of) = named(p) else { continue };
+                if mixed(r, of) == several && !p.digest.is_empty() && seen.insert(&p.digest) {
+                    holders.entry(&p.digest).or_default().push(i);
+                }
             }
         }
     }
-    let of = |r: &RepoSummary| {
-        let latest = named(r.latest.as_ref()?)?;
-        let mixed = r
-            .other_subjects
-            .contains(&format!("{} {}", latest.0, latest.1));
-        let owner = owner.get(&latest).filter(|_| mixed)?;
-        Some(owner.to_string())
+    for (i, r) in repositories.iter().enumerate() {
+        by_name.insert(&r.name, r);
+        let kinds: BTreeSet<Named> = r.history.iter().filter_map(named).collect();
+        for of in kinds {
+            if home(r, of.0).as_deref() == Some(of.1) {
+                homes.insert(of, i);
+            }
+        }
+    }
+    let of = |i: usize, r: &RepoSummary| -> Option<String> {
+        let latest = r.latest.as_ref().filter(judged)?;
+        let subject = named(latest)?;
+        // One about a single subject comes first, if there is any.
+        let held = holders.get(latest.digest.as_str());
+        let other = held.and_then(|h| h.iter().copied().find(|h| *h != i));
+        if let Some(other) = other.map(|h| &repositories[h]) {
+            let rest = |p: &Point| p.digest != latest.digest && named(p) == Some(subject);
+            let own = r.history.iter().any(rest);
+            if mixed(r, subject) || (!own && !mixed(other, subject)) {
+                return Some(other.name.clone());
+            }
+        }
+        if home(r, subject.0).is_some_and(|h| h != subject.1)
+            && let Some(other) = homes.get(&subject).filter(|o| **o != i)
+        {
+            return Some(repositories[*other].name.clone());
+        }
+        let other = by_name.get(subject.1).filter(|o| o.name != r.name)?;
+        let crossed = named(other.latest.as_ref()?)? == (subject.0, r.name.as_str());
+        crossed.then(|| other.name.clone())
     };
-    repositories.iter().map(of).collect()
+    repositories
+        .iter()
+        .enumerate()
+        .map(|(i, r)| of(i, r))
+        .collect()
 }
 
 /// Whether `file` is a whole gate decision or approval, and so not a report
@@ -488,19 +545,31 @@ pub fn render_markdown(f: &FleetReport) -> String {
             }
         }
     }
+    let misfiled = misfiled(&f.repositories);
     if f.repositories.iter().any(|r| !r.other_subjects.is_empty()) {
         s.push_str("\nReports about more than one subject of a kind, so the trend may mix them (fine for a renamed project or several models):\n\n");
-        for (r, misfiled) in f.repositories.iter().zip(misfiled(&f.repositories)) {
-            if r.other_subjects.is_empty() {
-                continue;
-            }
-            let whose = misfiled.map_or(String::new(), |other| {
-                format!("; the latest seems to be a report of {other}, and a pass of it counts as inconclusive")
-            });
+        for r in f
+            .repositories
+            .iter()
+            .filter(|r| !r.other_subjects.is_empty())
+        {
             s.push_str(&format!(
                 "- {}: {}\n",
                 crate::term::md_text(&r.name),
-                crate::term::md_text(&format!("{}{whose}", r.other_subjects.join(", ")))
+                crate::term::md_text(&r.other_subjects.join(", "))
+            ));
+        }
+    }
+    if misfiled.iter().any(Option::is_some) {
+        s.push_str(
+            "\nPerhaps in the wrong directory (counted as inconclusive, never as a pass):\n\n",
+        );
+        for (r, other) in f.repositories.iter().zip(misfiled) {
+            let Some(other) = other else { continue };
+            s.push_str(&format!(
+                "- {}: the latest seems to be a report of {}\n",
+                crate::term::md_text(&r.name),
+                crate::term::md_text(&other)
             ));
         }
     }

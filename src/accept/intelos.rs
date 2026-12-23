@@ -16,7 +16,9 @@
 //! `detail.binds` names the git commit and the files the verdict depended on,
 //! so Intelligence OS marks the record stale when any of them changes.
 
-use crate::accept::evidence::{AcceptanceReport, Check, CheckVerdict, Subject, SubjectKind};
+use crate::accept::evidence::{
+    AcceptanceReport, Check, CheckVerdict, SourceRef, Subject, SubjectKind,
+};
 use crate::accept::gate::{Decision, Outcome};
 use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result, bail};
@@ -334,6 +336,7 @@ impl Binds {
 /// What a report or a decision says of the code it is about.
 struct About<'a> {
     subjects: &'a [Subject],
+    sources: &'a [SourceRef],
     /// It was made with changes that no commit holds.
     uncommitted: bool,
 }
@@ -342,6 +345,7 @@ impl<'a> About<'a> {
     fn report(r: &'a AcceptanceReport) -> Self {
         Self {
             subjects: std::slice::from_ref(&r.subject),
+            sources: &r.sources,
             uncommitted: r.has_uncommitted(),
         }
     }
@@ -360,10 +364,15 @@ impl<'a> About<'a> {
             .collect()
     }
 
-    /// Software that does not say which commit.
+    /// Software and infrastructure code that does not say which commit. A
+    /// cluster that was looked at is none of any commit.
     fn without_commit(&self) -> impl Iterator<Item = &Subject> {
-        self.subjects.iter().filter(|s| {
-            s.kind == SubjectKind::Software
+        // The file it was read from is a source as well.
+        let mut read = self.sources.iter().filter(|s| s.kind != "report");
+        let live = |s: &SourceRef| s.kind == crate::accept::manifests::LIVE;
+        let running = read.next().is_some_and(live) && read.all(live);
+        self.subjects.iter().filter(move |s| {
+            (s.kind == SubjectKind::Software || (s.kind == SubjectKind::Infrastructure && !running))
                 && !s
                     .version
                     .as_deref()
@@ -1096,6 +1105,7 @@ fn decision_base(
     );
     let about = About {
         subjects: &decision.subjects,
+        sources: &decision.sources,
         uncommitted: decision.evidence.iter().any(|e| e.uncommitted),
     };
     let binds = build_binds(opts, &recorded, &about)?;

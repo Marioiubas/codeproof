@@ -509,6 +509,10 @@ enum Traffic {
     /// Read as a range, `8` to `0` was one without a single port, and so
     /// open "on allowed ports" (1.0.0-rc.6 audit).
     Icmp { kind: Option<i64> },
+    /// None either, such as IPsec (ESP). A range beside it narrows nothing:
+    /// port 443 of protocol 50 was open "on allowed ports" (1.0.0-rc.7
+    /// review).
+    Portless,
 }
 
 impl Traffic {
@@ -521,7 +525,24 @@ impl Traffic {
         match name.as_str() {
             "-1" | "all" | "*" => Traffic::All,
             "icmp" | "icmpv6" | "icmp6" | "1" | "58" => Traffic::Icmp { kind: None },
+            "esp" | "50" | "ah" | "51" | "gre" | "47" | "ipip" | "4" => Traffic::Portless,
             _ => Traffic::Ports,
+        }
+    }
+
+    /// AWS reads a range for TCP and UDP only, and lets in all of any other
+    /// protocol.
+    fn of_aws(protocol: Option<&Value>) -> Self {
+        let named = match protocol {
+            Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Traffic::Ports,
+        };
+        match Self::of(protocol) {
+            Traffic::Ports if !["", "tcp", "6", "udp", "17"].contains(&&*named) => {
+                Traffic::Portless
+            }
+            other => other,
         }
     }
 }
@@ -559,6 +580,12 @@ impl OpenRule {
             let kind = kind.map(|k| format!(" type {k}")).unwrap_or_default();
             return format!(
                 "ICMP{kind} is open to {} (--allow-open-icmp accepts that, as `ping` needs it)",
+                self.source
+            );
+        }
+        if self.traffic == Traffic::Portless {
+            return format!(
+                "a protocol that has no ports is open to {}, whatever ports stand beside it",
                 self.source
             );
         }
@@ -926,7 +953,7 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
     };
     let ranges = |ports: Vec<String>, protocol: Option<&Value>| -> Vec<(Traffic, Ports)> {
         let traffic = Traffic::of(protocol);
-        if ports.is_empty() || matches!(traffic, Traffic::Icmp { .. }) {
+        if ports.is_empty() || matches!(traffic, Traffic::Icmp { .. } | Traffic::Portless) {
             return vec![(traffic, None)];
         }
         let ports = ports.iter();
@@ -940,7 +967,8 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
         | "aws_vpc_security_group_ingress_rule" => {
             for r in blocks(rtype, after) {
                 let protocol = r.get("protocol").or_else(|| r.get("ip_protocol"));
-                let port = match Traffic::of(protocol) {
+                let port = match Traffic::of_aws(protocol) {
+                    Traffic::Portless => (Traffic::Portless, None),
                     Traffic::Icmp { .. } => {
                         let kind = r.get("from_port").and_then(Value::as_i64);
                         let kind = kind.filter(|k| *k >= 0);

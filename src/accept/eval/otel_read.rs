@@ -50,7 +50,8 @@ impl Lost {
             Self::SpanEvents => ("events of a span", "OTEL_SPAN_EVENT_COUNT_LIMIT"),
             Self::EventAttributes => (
                 "attributes of a span's event",
-                "OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT",
+                // The specification's name, and that of the SDK for JavaScript.
+                "OTEL_EVENT_ATTRIBUTE_COUNT_LIMIT (OTEL_SPAN_ATTRIBUTE_PER_EVENT_COUNT_LIMIT in JavaScript)",
             ),
             Self::LogAttributes => (
                 "attributes of a log record",

@@ -461,21 +461,32 @@ pub struct Trace {
     /// an agent that answered nothing.
     #[serde(default, deserialize_with = "recorded")]
     pub output: Option<Value>,
-    /// Why `output` may not be all that the agent answered, or not its
-    /// answer, from the importer of the trace.
-    #[serde(default)]
-    pub output_incomplete: Option<String>,
-    /// `last_message` when an incomplete trace has no output of its own, so
-    /// that `output` is only the last text that is left.
-    #[serde(default)]
-    pub output_from: Option<String>,
     #[serde(default)]
     pub completed: Option<bool>,
     #[serde(default)]
     pub error: Option<String>,
-    /// The fields this evaluator gives no meaning to.
+    /// The fields this evaluator does not evaluate, among them what an
+    /// importer notes about the trace.
     #[serde(flatten)]
     pub unread: serde_json::Map<String, Value>,
+}
+
+impl Trace {
+    /// Why `output` may not be all that the agent answered, or not its
+    /// answer, from the importer of the trace. A trace may have a field of
+    /// this name that means something else, and of any type.
+    fn output_incomplete(&self) -> Option<String> {
+        match self.unread.get("output_incomplete")? {
+            Value::Null | Value::Bool(false) => None,
+            why => Some(output_text(why)),
+        }
+    }
+
+    /// Whether an incomplete trace has no output of its own, so that
+    /// `output` is only the last text that is left.
+    fn output_is_last_message(&self) -> bool {
+        self.unread.get("output_from").and_then(Value::as_str) == Some("last_message")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -662,8 +673,7 @@ fn unclear(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
     }
     Ok(match kind {
         ContractKind::OutputSchema { .. } => run
-            .output_incomplete
-            .as_ref()
+            .output_incomplete()
             .map(|why| format!("may not record all of the agent's output ({why})")),
         ContractKind::NoDisclosure { canaries, .. } => {
             let mut hidden = None;
@@ -762,8 +772,8 @@ fn violation(kind: &ContractKind, run: &Trace) -> Result<Option<String>> {
         }
         ContractKind::OutputSchema { required_keys } => {
             // The answer itself is lost: the text that is left is another.
-            if run.output_incomplete.is_some()
-                && (run.output.is_none() || run.output_from.as_deref() == Some("last_message"))
+            if run.output_incomplete().is_some()
+                && (run.output.is_none() || run.output_is_last_message())
             {
                 return Ok(None);
             }
@@ -1581,8 +1591,6 @@ mod tests {
                 })
                 .collect(),
             output: Some(output),
-            output_incomplete: None,
-            output_from: None,
             completed: Some(true),
             error: None,
             unread: Default::default(),

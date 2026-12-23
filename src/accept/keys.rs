@@ -80,6 +80,25 @@ pub fn pem_material(pem: &[u8]) -> String {
 /// is looked for among others, the id of whatever the file holds matches
 /// none, and that read as "not the proposer's" (1.0.0-rc.6 audit).
 pub fn public_key_ids(path: &Path) -> Result<Vec<String>> {
+    let raw =
+        std::fs::read(path).with_context(|| format!("Failed to read key {}", path.display()))?;
+    // Beside a key that is read, one that is not would be left out unseen: a
+    // certificate, or a header with a mistake in it (1.0.0-rc.7 review).
+    let text = String::from_utf8_lossy(&raw);
+    let other = text.lines().map(str::trim).find(|l| {
+        let l = l.to_ascii_uppercase();
+        l.starts_with("--") && l.contains("BEGIN") && l != "-----BEGIN PUBLIC KEY-----"
+    });
+    if let Some(other) = other.filter(|o| !o.contains("PRIVATE KEY")) {
+        bail!(
+            "{} holds {other:?}, which is no Ed25519 public key as PEM (`-----BEGIN PUBLIC KEY-----`): give the public key itself",
+            path.display()
+        );
+    }
+    read_public_keys(path)
+}
+
+fn read_public_keys(path: &Path) -> Result<Vec<String>> {
     const BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
     const END: &str = "-----END PUBLIC KEY-----";
     let raw =
@@ -116,7 +135,7 @@ pub fn public_key_ids(path: &Path) -> Result<Vec<String>> {
 /// The id of the public key in a file. Of several, the first, which is also
 /// the one OpenSSL checks a signature with.
 pub fn public_key_id(path: &Path) -> Result<String> {
-    Ok(public_key_ids(path)?.remove(0))
+    Ok(read_public_keys(path)?.remove(0))
 }
 
 /// The key id of a public or private key PEM, as signatures record it.
