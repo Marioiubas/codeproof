@@ -284,7 +284,7 @@ pub fn collect_runtime_coverage(
         };
         let old = reports_already_there(root, &places);
         let _set_aside = if in_place {
-            SetAside::take(&old)?
+            SetAside::take(root, &old)?
         } else {
             SetAside::default()
         };
@@ -422,20 +422,9 @@ fn only_one_at_a_time(root: &Path) -> Result<Option<fs::File>> {
 
 /// Puts back the reports that a run which was killed had set aside.
 fn put_back_what_was_left(root: &Path, places: &[&str]) {
-    let mut dirs: BTreeSet<std::path::PathBuf> = BTreeSet::new();
     for place in places {
-        let path = root.join(place);
-        dirs.extend(path.parent().map(Path::to_path_buf));
-        dirs.insert(path);
-    }
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if let Some(left) = crate::paths::SavedFile::left_at(&entry.path()) {
-                left.restore();
-            }
+        for left in crate::paths::SavedFile::left(root, Path::new(place)) {
+            left.restore();
         }
     }
 }
@@ -445,10 +434,10 @@ fn put_back_what_was_left(root: &Path, places: &[&str]) {
 struct SetAside(Vec<(crate::paths::SavedFile, crate::interrupt::Registration)>);
 
 impl SetAside {
-    fn take(paths: &[std::path::PathBuf]) -> Result<Self> {
+    fn take(root: &Path, paths: &[std::path::PathBuf]) -> Result<Self> {
         let mut out = Self::default();
         for p in paths {
-            let saved = crate::paths::SavedFile::take(p).with_context(|| {
+            let saved = crate::paths::SavedFile::take(root, p).with_context(|| {
                 format!(
                     "Cannot set aside the coverage report {} that was there before the coverage command",
                     p.display()
@@ -881,11 +870,17 @@ pub fn parse_v8_coverage_json(
             // A loader such as tsx gives V8 another text than the file's: the
             // offsets are of that one, and only its source map leads back.
             let kept = doc.source_maps.get(&script.url);
-            let segments = match kept.filter(|k| !k.is_of(&units)) {
+            let mapped = match kept.filter(|k| !k.is_of(&units)) {
                 None => None,
                 Some(k) => {
                     let name = rel.rsplit('/').next().unwrap_or(&rel);
-                    let Some(s) = k.segments(name) else {
+                    // An empty map is of a text with nothing in it: not of
+                    // one with functions that were not called.
+                    let unrun = || {
+                        let ranges = script.functions.iter().flat_map(|f| &f.ranges);
+                        ranges.clone().any(|r| r.count == 0)
+                    };
+                    let Some(s) = k.mapped(name).filter(|m| !m.is_empty() || !unrun()) else {
                         anyhow::bail!(
                             "{} measures {} as a loader rewrote it, without a usable source map, so its lines cannot be told: use a report in the lcov or Istanbul format (`c8 --reporter=lcov`)",
                             report_path.display(),
@@ -895,16 +890,10 @@ pub fn parse_v8_coverage_json(
                     Some(s)
                 }
             };
-            let ran = match &segments {
-                None => units.len(),
-                Some(s) => s.last().map_or(0, |s| s.offset + 1),
-            };
-            let line_at = |offset: usize| match &segments {
+            let ran = mapped.as_ref().map_or(units.len(), |m| m.len());
+            let line_at = |offset: usize| match &mapped {
                 None => offset_to_line(&line_starts, offset),
-                Some(s) => {
-                    let i = s.partition_point(|s| s.offset <= offset);
-                    s[i.saturating_sub(1)].line
-                }
+                Some(m) => m.line_at(offset),
             };
             let mut unit_cov: Vec<Option<bool>> = vec![None; ran];
             let entry = per_file.entry(rel).or_default();
@@ -931,6 +920,11 @@ pub fn parse_v8_coverage_json(
 
             // Paint outer spans before inner spans so uncovered inner blocks (`count == 0`) override parent ranges.
             all_ranges.sort_by_key(|(s, e, _)| std::cmp::Reverse(e.saturating_sub(*s)));
+            let unrun: Vec<(usize, usize)> = all_ranges
+                .iter()
+                .filter(|(_, _, count)| *count == 0)
+                .map(|(s, e, _)| (*s, *e))
+                .collect();
             for (s, e, count) in all_ranges {
                 let start = s.min(unit_cov.len());
                 let end = e.min(unit_cov.len());
@@ -940,13 +934,8 @@ pub fn parse_v8_coverage_json(
                 }
             }
 
-            if let Some(segments) = &segments {
-                let mut by_line: BTreeMap<usize, bool> = BTreeMap::new();
-                for s in segments {
-                    if let Some(run) = unit_cov.get(s.offset).copied().flatten() {
-                        *by_line.entry(s.line).or_default() |= run;
-                    }
-                }
+            if let Some(mapped) = &mapped {
+                let by_line = mapped.lines(&unit_cov, unrun, line_starts.len());
                 for (line_no, run) in by_line {
                     if run {
                         entry.executed_lines.insert(line_no);

@@ -73,16 +73,22 @@ fn owned_by_member(ws: &WorkspaceConfig, path: &str) -> bool {
         .any(|m| path.starts_with(&format!("{}/", m.trim_end_matches('/'))))
 }
 
-/// Whether a change to this file concerns readers alone. Not `*.txt`:
-/// `requirements.txt` is one.
+/// Whether a change to this file concerns readers alone. By its name and its
+/// place: elsewhere a text can be data, such as a prompt that tests read, and
+/// `requirements.txt` is one everywhere.
 fn is_documentation(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
-    matches!(extension, "md" | "markdown" | "rst" | "adoc" | "asciidoc")
-        || matches!(
-            stem,
-            "license" | "licence" | "notice" | "authors" | "readme" | "changelog" | "contributing"
-        ) && matches!(extension, "" | "txt")
+    let path = path.to_ascii_lowercase();
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let text = matches!(extension, "md" | "markdown" | "rst" | "adoc" | "asciidoc");
+    let known = matches!(
+        stem,
+        "license" | "licence" | "notice" | "authors" | "readme" | "changelog" | "contributing"
+    );
+    let for_readers = dir
+        .split('/')
+        .any(|d| matches!(d, "" | "doc" | "docs" | "documentation" | ".github"));
+    text && (known || for_readers) || known && matches!(extension, "" | "txt")
 }
 
 /// Refuses a root configuration that says how the root itself is verified:
@@ -102,10 +108,16 @@ pub fn check_root_config(path: &Path) -> Result<()> {
     .into_iter()
     .filter(|k| project.is_some_and(|p| p.contains_key(*k)))
     .map(|k| format!("`[project] {k}`"));
-    let tables = ["thresholds", "requirements", "contracts", "framework_pack"]
-        .into_iter()
-        .filter(|k| root.contains_key(*k))
-        .map(|k| format!("`{k}`"));
+    let tables = [
+        "thresholds",
+        "requirements",
+        "contracts",
+        "contract_config",
+        "framework_pack",
+    ]
+    .into_iter()
+    .filter(|k| root.contains_key(*k))
+    .map(|k| format!("`{k}`"));
     let unused: Vec<String> = in_project.chain(tables).collect();
     if unused.is_empty() {
         return Ok(());

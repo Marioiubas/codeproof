@@ -1,0 +1,171 @@
+{
+ "result": [
+  {
+   "scriptId": "1",
+   "url": "file://{ROOT}/src/index.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 403,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    }
+   ]
+  },
+  {
+   "scriptId": "2",
+   "url": "file://{ROOT}/src/money.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 167,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    }
+   ]
+  },
+  {
+   "scriptId": "3",
+   "url": "file://{ROOT}/src/pay.tsx",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 2095,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "__name",
+     "ranges": [
+      {
+       "startOffset": 47,
+       "endOffset": 113,
+       "count": 4
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 129,
+       "endOffset": 168,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    },
+    {
+     "functionName": "fee",
+     "ranges": [
+      {
+       "startOffset": 174,
+       "endOffset": 201,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    },
+    {
+     "functionName": "charge",
+     "ranges": [
+      {
+       "startOffset": 219,
+       "endOffset": 313,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "refund",
+     "ranges": [
+      {
+       "startOffset": 337,
+       "endOffset": 509,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    }
+   ]
+  }
+ ],
+ "source-map-cache": {
+  "file://{ROOT}/src/index.ts": {
+   "lineLengths": [
+    47,
+    0,
+    354
+   ],
+   "data": {
+    "version": 3,
+    "mappings": "AAAA,WAAc,aACd,WAAc",
+    "names": [],
+    "ignoreList": [],
+    "sources": [
+     "file://{ROOT}/src/index.ts"
+    ],
+    "sourceRoot": ""
+   },
+   "url": null
+  },
+  "file://{ROOT}/src/money.ts": {
+   "lineLengths": [
+    0,
+    166
+   ],
+   "data": {
+    "version": 3,
+    "mappings": "",
+    "names": [],
+    "ignoreList": [],
+    "sources": [],
+    "sourceRoot": ""
+   },
+   "url": null
+  },
+  "file://{ROOT}/src/pay.tsx": {
+   "lineLengths": [
+    245,
+    18,
+    26,
+    16,
+    58,
+    18,
+    16,
+    16,
+    134,
+    0,
+    1538
+   ],
+   "data": {
+    "version": 3,
+    "mappings": "kHACA,MAAM,EAAI,QAAC,IAAa,SAAyB,QAAqB,CAAE,IAAK,MAAO,IAAK,GAA/E,KAEV,SAAS,IAAI,EAAW,CAAE,OAAO,EAAI,CAAG,CAA/B,kBAEF,SAAS,OAAO,EAAkB,CACvC,MAAO;AAAA;AAAA,iBAEQ,EAAE,MAAM;AAAA;AAAA,GAGzB,CANgB,wBAQT,SAAS,OAAO,EAAmB,CACxC,MAAM,IAAM;AAAA;AAAA;AAAA;AAAA,IAMZ,MAAM,MAAQ,IAAI,EAAE,MAAM,EAC1B,OACE,EAAC,SAAE,yBAEU,IAAI,IAAE,KACnB,CAEJ,CAdgB",
+    "names": [],
+    "ignoreList": [],
+    "sources": [
+     "file://{ROOT}/src/pay.tsx"
+    ],
+    "sourceRoot": ""
+   },
+   "url": null
+  }
+ }
+}

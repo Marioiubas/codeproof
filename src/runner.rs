@@ -364,7 +364,11 @@ pub(crate) fn run_command_leaving_out(
         );
     }
     let duration_ms = spawned_at.elapsed().as_millis() as u64;
-    let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
+    // Of an output that was cut short, the part with the count may be missing.
+    let zero_tests_detected = !timed_out
+        && exit_code == 0
+        && !(out_trunc || err_trunc)
+        && detect_zero_tests(&stdout, &stderr);
 
     Ok((
         CommandExecution {

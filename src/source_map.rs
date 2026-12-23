@@ -6,6 +6,7 @@
 //! (`source-map-cache`).
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// What Node's coverage keeps for a script that has a source map.
 #[derive(Debug, Deserialize)]
@@ -25,12 +26,101 @@ struct Map {
     mappings: String,
 }
 
-/// A place in the text that ran, and the line of the source it is from.
+/// A place in the text that ran, and the one in the source it is from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Segment {
-    pub offset: usize,
+struct Segment {
+    offset: usize,
+    row: usize,
     /// From 1.
-    pub line: usize,
+    line: usize,
+    column: usize,
+}
+
+/// The text that ran, by the places of the source.
+#[derive(Debug)]
+pub(crate) struct Mapped {
+    /// In the order of the text that ran.
+    segments: Vec<Segment>,
+    /// Where each of its lines starts, and how long it is.
+    rows: Vec<(usize, usize)>,
+}
+
+impl Mapped {
+    /// Nothing of the source was left to run, as in a file of types.
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    /// The length of the text that ran.
+    pub fn len(&self) -> usize {
+        self.rows.last().map_or(0, |(start, len)| start + len)
+    }
+
+    /// The line of the source that the text at `offset` is from.
+    pub fn line_at(&self, offset: usize) -> usize {
+        let i = self.segments.partition_point(|s| s.offset <= offset);
+        self.segments.get(i.saturating_sub(1)).map_or(1, |s| s.line)
+    }
+
+    /// Which of the source's first `count` lines ran, given what is known of
+    /// each unit of the text that ran, and the parts of it that did not run.
+    pub fn lines(
+        &self,
+        ran: &[Option<bool>],
+        mut unrun: Vec<(usize, usize)>,
+        count: usize,
+    ) -> BTreeMap<usize, bool> {
+        // A loader adds code of its own that names what it is about, such as
+        // `__name(fee, "fee")` below a function: that this ran says nothing
+        // of the function, which stands at the same place.
+        let mut places: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+        for s in &self.segments {
+            if let Some(run) = ran.get(s.offset).copied().flatten() {
+                *places.entry((s.line, s.column)).or_insert(true) &= run;
+            }
+        }
+        let mut own: BTreeMap<usize, bool> = BTreeMap::new();
+        for ((line, _), run) in places {
+            *own.entry(line).or_default() |= run;
+        }
+        // A map says nothing of the lines within one token: a template
+        // string keeps its line breaks, and text in JSX does not.
+        let mut within: BTreeMap<usize, bool> = BTreeMap::new();
+        for (i, s) in self.segments.iter().enumerate() {
+            let next = self.segments.get(i + 1);
+            let last_row = next.map_or(self.rows.len(), |n| n.row);
+            for row in s.row + 1..last_row {
+                let line = s.line + (row - s.row);
+                if line > count || next.is_some_and(|n| line >= n.line) {
+                    break;
+                }
+                let Some((start, 1..)) = self.rows.get(row).copied() else {
+                    continue;
+                };
+                match ran.get(start).copied().flatten() {
+                    Some(false) => within.insert(line, false),
+                    Some(true) if next.is_some() => within.insert(line, true),
+                    _ => None,
+                };
+            }
+        }
+        unrun.sort_unstable_by_key(|(start, end)| (*start, std::cmp::Reverse(*end)));
+        let mut done = 0;
+        for (start, end) in unrun {
+            if end <= done {
+                continue;
+            }
+            done = end;
+            let from = self.segments.partition_point(|s| s.offset < start);
+            let to = self.segments.partition_point(|s| s.offset < end);
+            let lines = || self.segments[from..to.max(from)].iter().map(|s| s.line);
+            if let (Some(first), Some(last)) = (lines().min(), lines().max()) {
+                within.extend((first..=last.min(count)).map(|l| (l, false)));
+            }
+        }
+        within.extend(own);
+        within
+    }
 }
 
 /// The lengths of the lines of a text, as Node counts them.
@@ -54,32 +144,45 @@ impl Kept {
         ran.starts_with(&own)
     }
 
-    /// The parts of the text that ran that are from the file `name`, in
-    /// order; `None` when the map does not tell.
-    pub fn segments(&self, name: &str) -> Option<Vec<Segment>> {
+    /// The text that ran by the places of the file `name`; `None` when the
+    /// map does not tell.
+    pub fn mapped(&self, name: &str) -> Option<Mapped> {
         let (lengths, map) = (self.line_lengths.as_ref()?, self.data.as_ref()?);
-        let mut starts = Vec::with_capacity(lengths.len());
+        let mut rows = Vec::with_capacity(lengths.len());
         let mut at = 0usize;
         for l in lengths {
-            starts.push(at);
+            rows.push((at, *l));
             at = at.checked_add(*l)?.checked_add(1)?;
+        }
+        // Longer than any program, so not one that ran.
+        if at > 1 << 27 {
+            return None;
         }
         let of = |i: usize| -> bool {
             let source = map.sources.get(i).and_then(|s| s.as_deref());
             source.is_some_and(|s| s.rsplit(['/', '\\']).next() == Some(name))
         };
-        let mut out: Vec<Segment> = decode(&map.mappings)?
+        let mappings = decode(&map.mappings)?;
+        let nothing_left = mappings.is_empty();
+        let mut segments: Vec<Segment> = mappings
             .into_iter()
             .filter(|s| of(s.source))
             .filter_map(|s| {
                 Some(Segment {
-                    offset: starts.get(s.row)?.checked_add(s.column)?,
+                    offset: rows.get(s.row)?.0.checked_add(s.column)?,
+                    row: s.row,
                     line: s.line.checked_add(1)?,
+                    column: s.source_column,
                 })
             })
             .collect();
-        out.sort_by_key(|s| s.offset);
-        (!out.is_empty()).then_some(out)
+        segments.sort_by_key(|s| s.offset);
+        // esbuild says again at the start of a line where the one before
+        // was, which is not where the text on it is from.
+        segments.dedup_by(|s, before| {
+            s.row > before.row && (s.line, s.column) == (before.line, before.column)
+        });
+        (nothing_left || !segments.is_empty()).then_some(Mapped { segments, rows })
     }
 }
 
@@ -89,27 +192,30 @@ struct Mapping {
     column: usize,
     source: usize,
     line: usize,
+    source_column: usize,
 }
 
 /// The `mappings` of a source map (version 3): for each line of the output,
 /// segments of numbers relative to the ones before, in base 64.
 fn decode(mappings: &str) -> Option<Vec<Mapping>> {
     let mut out = Vec::new();
-    let (mut source, mut line) = (0i64, 0i64);
+    let (mut source, mut line, mut source_column) = (0i64, 0i64, 0i64);
     for (row, text) in mappings.split(';').enumerate() {
         let mut column = 0i64;
         for segment in text.split(',').filter(|s| !s.is_empty()) {
             let numbers = numbers(segment)?;
             column = column.checked_add(*numbers.first()?)?;
             // One of a single number is from no source.
-            if let [_, s, l, ..] = numbers[..] {
+            if let [_, s, l, c, ..] = numbers[..] {
                 source = source.checked_add(s)?;
                 line = line.checked_add(l)?;
+                source_column = source_column.checked_add(c)?;
                 out.push(Mapping {
                     row,
                     column: usize::try_from(column).ok()?,
                     source: usize::try_from(source).ok()?,
                     line: usize::try_from(line).ok()?,
+                    source_column: usize::try_from(source_column).ok()?,
                 });
             }
         }
@@ -157,6 +263,7 @@ mod tests {
             column,
             source: 0,
             line,
+            source_column: 0,
         };
         assert_eq!(
             decode("AAAA,CACA;;EADA,E"),

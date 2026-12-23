@@ -190,8 +190,12 @@ export function refund(o: Order): number {
 /// The executed and the missed lines of `src/pricing.ts` by the document
 /// that Node wrote for it under a loader.
 fn lines_by(document: &str) -> Result<(Vec<usize>, Vec<usize>), String> {
+    lines_of(document, "src/pricing.ts", PRICING)
+}
+
+fn lines_of(document: &str, file: &str, text: &str) -> Result<(Vec<usize>, Vec<usize>), String> {
     let r = Repo::new();
-    r.write("src/pricing.ts", PRICING);
+    r.write(file, text);
     let root = r.path("").canonicalize().unwrap();
     let root = root.display().to_string().replace('\\', "/");
     let root = root.trim_start_matches("//?/").trim_end_matches('/');
@@ -202,11 +206,7 @@ fn lines_by(document: &str) -> Result<(Vec<usize>, Vec<usize>), String> {
     let of = |path: &str| {
         let got = load_runtime_coverage(&r.path(""), Path::new(path));
         let got = got.map_err(|e| format!("{e:#}"))?;
-        let file = got
-            .summary
-            .files
-            .iter()
-            .find(|f| f.file == "src/pricing.ts");
+        let file = got.summary.files.iter().find(|f| f.file == file);
         let file = file.expect("the file");
         Ok((file.executed_lines.clone(), file.missed_lines.clone()))
     };
@@ -260,6 +260,56 @@ fn v8_coverage_of_a_transformed_file_is_mapped_back() {
     assert_eq!(lines_by(&document.to_string()).unwrap(), plain);
 }
 
+// Review of E1: a map says nothing of the lines within one token, and a name
+// that the loader added below a function made its line one that ran.
+// @req(CP-74)
+#[test]
+fn no_line_of_a_function_that_was_not_called_is_left_out() {
+    for (loader, document, file, text) in [
+        (
+            "tsx",
+            include_str!("data/rc6_coverage/tokens_tsx.json"),
+            "src/pay.tsx",
+            include_str!("data/rc6_coverage/pay.tsx.txt"),
+        ),
+        (
+            "--experimental-transform-types",
+            include_str!("data/rc6_coverage/tokens_transform.json"),
+            "src/pay.ts",
+            include_str!("data/rc6_coverage/pay.ts.txt"),
+        ),
+    ] {
+        let (executed, missed) = lines_of(document, file, text).unwrap();
+        // The one-line `fee`, and `refund`: a template string, a comment and
+        // a text of two lines are in it.
+        for line in std::iter::once(4).chain(15..=26) {
+            assert!(missed.contains(&line), "{loader}: {line} of {missed:?}");
+            assert!(!executed.contains(&line), "{loader}: {line}");
+        }
+        for line in 7..=10 {
+            assert!(executed.contains(&line), "{loader}: {line} of {executed:?}");
+        }
+        // Types are neither, also below a function that was not called.
+        for line in [30, 31, 32] {
+            assert!(!missed.contains(&line), "{loader}: {line} of {missed:?}");
+        }
+        // Nothing is left of a file of types, and its map is empty.
+        let types = "export interface Money {\n  amount: number;\n}\n";
+        assert_eq!(
+            lines_of(document, "src/money.ts", types).unwrap(),
+            (Vec::new(), Vec::new()),
+            "{loader}"
+        );
+        // An empty map of a file with functions hides them.
+        let mut hidden: Value = serde_json::from_str(document).unwrap();
+        for (_, kept) in hidden["source-map-cache"].as_object_mut().unwrap() {
+            kept["data"]["mappings"] = json!("");
+        }
+        let why = lines_of(&hidden.to_string(), file, text).unwrap_err();
+        assert!(why.contains("source map"), "{why}");
+    }
+}
+
 // E9: an HTML report made "0 of 0 lines" of a run that measured well.
 // @req(CP-74)
 #[test]
@@ -289,16 +339,11 @@ fn coverage_repo(command: &str) -> Repo {
 fn the_old_report_survives_a_killed_run() {
     let r = coverage_repo("touch started; sleep 20");
     let c = r.command(&["verify", ".", "--collect-coverage", "--no-artifact"]);
-    let mut left = Vec::new();
     interrupt(c, &r.path("started"), "-KILL", || {
         assert!(!r.path("lcov.info").exists());
     });
-    for e in std::fs::read_dir(r.path("")).unwrap().flatten() {
-        if std::fs::read_to_string(e.path()).is_ok_and(|t| t == lcov(10)) {
-            left.push(e.file_name());
-        }
-    }
-    assert_eq!(left.len(), 1, "it is there under another name");
+    let left = r.path(".codeproof/aside/lcov.info");
+    assert_eq!(std::fs::read_to_string(&left).unwrap(), lcov(10));
     // The next run puts it back, and still does not take it for its own.
     r.write(
         "codeproof.toml",
@@ -308,7 +353,52 @@ fn the_old_report_survives_a_killed_run() {
     assert!(code == 2 && out.contains("it is not used"), "{code} {out}");
     let back = std::fs::read_to_string(r.path("lcov.info")).unwrap();
     assert_eq!(back, lcov(10));
-    assert!(!r.path("").join(&left[0]).exists());
+    assert!(!r.path(".codeproof").exists());
+}
+
+// Review of E8: next to the report, what was set aside was still read by a
+// tool that takes a whole directory, and any file with such a name was moved.
+// @req(CP-74)
+#[cfg(unix)]
+#[test]
+fn a_report_set_aside_is_out_of_the_directory() {
+    let r = coverage_repo("ls -A coverage > seen; rm -rf coverage; exit 1");
+    r.write(
+        "codeproof.toml",
+        &format!(
+            "{}coverage_path = \"coverage\"\n",
+            std::fs::read_to_string(r.path("codeproof.toml")).unwrap()
+        ),
+    );
+    let v8 = "{\"result\":[{\"scriptId\":\"1\",\"url\":\"file:///x.js\",\"functions\":[]}]}";
+    r.write("coverage/coverage-1-1-0.json", v8);
+    r.write("coverage/keep.txt", "mine\n");
+    r.write(".conftest.py.codeproof-aside", "mine\n");
+    r.write("coverage/.keep.txt.codeproof-aside", "mine\n");
+    r.write(".codeproof/aside/src/calc.py", "planted\n");
+    let calc = std::fs::read_to_string(r.path("src/calc.py")).unwrap();
+    std::fs::remove_file(r.path("src/calc.py")).unwrap();
+    let run = || r.run(&["verify", ".", "--collect-coverage", "--no-artifact"]);
+    run();
+    let seen = std::fs::read_to_string(r.path("seen")).unwrap();
+    assert!(
+        seen.contains("keep.txt") && !seen.contains("coverage-"),
+        "{seen}"
+    );
+    // The command removed the directory, and still loses no report.
+    let back = std::fs::read_to_string(r.path("coverage/coverage-1-1-0.json"));
+    assert_eq!(back.unwrap(), v8);
+    assert!(!r.path("conftest.py").exists() && r.path(".conftest.py.codeproof-aside").exists());
+    // Only a coverage report is ever put back.
+    assert!(!r.path("src/calc.py").exists());
+    r.write("src/calc.py", &calc);
+    // Nothing is written through a link.
+    std::fs::remove_dir_all(r.path(".codeproof")).unwrap();
+    r.write("elsewhere/x", "");
+    std::os::unix::fs::symlink("elsewhere", r.path(".codeproof")).unwrap();
+    let (code, out) = run();
+    assert!(code == 2 && out.contains("symbolic link"), "{code} {out}");
+    assert!(!r.path("elsewhere/aside").exists());
 }
 
 // E7: of two runs at once, one took the report that the other put back.
@@ -486,8 +576,56 @@ fn a_runner_that_says_it_ran_nothing_is_believed() {
         ),
         (
             "unittest: all skipped",
-            "ss\n----\nRan 2 tests in 0.000s\n\nOK (skipped=2)\n",
+            "ss\n----\nRan 0 tests in 0.000s\n\nNO TESTS RAN (skipped=2)\n",
             true,
+        ),
+        (
+            // A class that was skipped, and a test that ran beside it.
+            "unittest: a skipped class",
+            "s.\n----\nRan 1 test in 0.000s\n\nOK (skipped=1)\n",
+            false,
+        ),
+        (
+            "tape",
+            "TAP version 13\n\n1..0\n# tests 0\n# pass  0\n\n# ok\n",
+            true,
+        ),
+        ("tape", "1..2\n# tests 2\n# pass  2\n\n# ok\n", false),
+        ("turbo", "api:test: # tests 0\napi:test: # pass 0\n", true),
+        (
+            "turbo: jest in one of two",
+            "types:test: No tests found, exiting with code 0\napi:test: Tests:       1 passed, 1 total\n",
+            false,
+        ),
+        (
+            "turbo: a package that ran before",
+            "types:test: No tests found, exiting with code 0\napi:test: cache hit, suppressing logs 0a1b\n",
+            false,
+        ),
+        (
+            "pnpm -r",
+            "packages/types test: No tests found, exiting with code 0\npackages/api test: Tests:       1 passed, 1 total\n",
+            false,
+        ),
+        (
+            "yarn workspaces foreach",
+            "[types]: No tests found, exiting with code 0\n[api]: 3 passing (4ms)\n",
+            false,
+        ),
+        (
+            "go test -json",
+            "{\"Action\":\"output\",\"Package\":\"x/a\",\"Output\":\"?   \\tx/a\\t[no test files]\\n\"}\n{\"Action\":\"output\",\"Package\":\"x/b\",\"Output\":\"ok  \\tx/b\\t0.002s\\n\"}\n",
+            false,
+        ),
+        (
+            "go test -json",
+            "{\"Action\":\"output\",\"Package\":\"x/a\",\"Output\":\"?   \\tx/a\\t[no test files]\\n\"}\n",
+            true,
+        ),
+        (
+            "gradle: another task",
+            "> Task :test NO-SOURCE\n> Task :integrationTests\n\nBUILD SUCCESSFUL in 1s\n",
+            false,
         ),
         (
             "rspec",
@@ -593,6 +731,13 @@ fn a_run_without_tests_is_inconclusive() {
     assert_eq!(code, 3, "{out}");
     let (code, out) = verify("echo '# tests 1'; echo '# pass 1'", "");
     assert_eq!(code, 0, "{out}");
+    // What is missing from a long output may be the count.
+    r.write(
+        "long.sh",
+        "echo '# pass 0'; head -c 1200000 /dev/zero | tr '\\0' 'x'; echo; echo '# pass 1'\n",
+    );
+    let (code, out) = verify("sh long.sh", "");
+    assert_eq!(code, 0, "{out}");
     // The results say more than the console.
     let (code, out) = verify("echo '# pass 0'; cp junit.txt out.xml", "\"out.xml\"");
     assert_eq!(code, 0, "{out}");
@@ -667,6 +812,9 @@ fn a_change_outside_the_members_reaches_all_of_them() {
         ("ws/docs/guide.md", "hello\n", 0, 0),
         ("README.md", "hello you\n", 0, 0),
         ("ws/LICENSE", "MIT\n", 0, 0),
+        ("ws/shared/README.md", "hello\n", 0, 0),
+        // A text that tests may read.
+        ("ws/shared/prompt.md", "Say 9.\n", 2, 0),
         // Of one member alone.
         ("ws/web/data.json", "{}\n", 1, 0),
     ] {
@@ -715,6 +863,10 @@ fn a_workspace_root_has_no_rules_of_its_own() {
         (
             "[[contracts]]\nname = \"c\"\nrequirement_id = \"R-1\"\nkind = \"cli\"\ncommand = \"false\"",
             "`contracts`",
+        ),
+        (
+            "[contract_config]\nbase_url = \"http://127.0.0.1:1\"",
+            "`contract_config`",
         ),
     ] {
         let (code, out) = with(more);
@@ -1010,6 +1162,24 @@ fn a_query_is_never_an_option() {
         let asked = std::fs::read_to_string(r.path("asked")).unwrap_or_else(|_| panic!("{out}"));
         assert_eq!(asked.trim_start_matches('\n'), query);
         assert!(!asked.starts_with('-'), "{asked:?}");
+        std::fs::remove_file(r.path("asked")).unwrap();
+        // One that asks nothing has no rows, so nothing about them is wrong.
+        for nothing in [
+            "--help",
+            "-- the only row",
+            "/* a */ ;\n--b\n",
+            "/*/ SELECT 1",
+        ] {
+            r.write("codeproof.toml", &format!("[project]\nname = \"x\"\ntest_command = \"echo 1 passed\"\n\n[[contracts]]\nname = \"q\"\nrequirement_id = \"R-1\"\nkind = \"sqlite\"\ndb_path = \"a.db\"\nquery = {}\n", json!(nothing)));
+            let mut c = r.command(&["verify", ".", "--run-contracts", "--no-artifact"]);
+            c.env("PATH", &path);
+            let (code, out) = finish(c);
+            assert!(
+                code != 0 && out.contains("only a comment"),
+                "{nothing}: {out}"
+            );
+            assert!(!r.path("asked").exists(), "{nothing}");
+        }
     }
 }
 
@@ -1031,6 +1201,35 @@ fn before_the_first_commit_everything_is_new() {
     assert_eq!(code, 0, "{out}");
     // A name that is not there is still an error.
     assert_eq!(r.run(&["scan", ".", "--diff", "HAED"]).0, 2);
+}
+
+// The API and the MCP server verified the empty root of a workspace, and said
+// that it passed.
+// @req(CP-74)
+#[test]
+fn a_workspace_root_is_not_verified_as_a_project() {
+    let r = workspace();
+    r.write("ws/shared/rates.json", "{\"rate\": 0}\n");
+    let mut o = codeproof::verifier::VerifyOptions::for_path(r.path("ws"));
+    o.write_artifact = false;
+    let why = codeproof::verifier::verify_project(&o).unwrap_err();
+    assert!(format!("{why:#}").contains("(api, web)"), "{why:#}");
+    let line = "{\"id\":1,\"method\":\"verify\",\"params\":{\"path\":\"ws\"}}\n";
+    let mut child = r
+        .command(&["api", "--allow-exec"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(line.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.contains("\"ok\":false") && out.contains("is a workspace"),
+        "{out}"
+    );
 }
 
 // S3: a misspelt parameter was ignored.

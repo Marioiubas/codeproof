@@ -131,6 +131,13 @@ pub fn resolve_project_root(path: &Path) -> Result<PathBuf> {
 pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let root = resolve_project_root(&opts.root)?;
     let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
+    if let Some(ws) = &config.workspace {
+        anyhow::bail!(
+            "{} is a workspace: what is verified are its members, each by its own codeproof.toml ({}). Verify one of them, or run `codeproof verify` here",
+            root.display(),
+            crate::term::sanitize(&ws.members.join(", "))
+        );
+    }
     let (scanned_files, analyses) = {
         let mut span = crate::telemetry::span("verify.analyze");
         let r = analyze_repo(&root, &config)?;

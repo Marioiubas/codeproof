@@ -23,30 +23,43 @@ fn some(ran: bool) -> Option<Says> {
 /// Whether the output says that no test ran, and nothing in it that some did.
 pub(crate) fn no_test_ran(stdout: &str, stderr: &str) -> bool {
     let mut none = false;
-    // unittest says how many it skipped on a later line.
-    let mut unittest = 0usize;
     let (mut surefire, mut surefire_counts) = (false, false);
     for text in [stdout, stderr] {
         let text = crate::term::strip_ansi(text);
         for line in text.lines() {
             let line = line.trim();
-            if let Some(n) = first_number(&UNITTEST, line) {
-                unittest += n;
-                none = true;
-            } else if let Some(n) = first_number(&UNITTEST_SKIPPED, line) {
-                unittest = unittest.saturating_sub(n);
+            let from_go = go_json(line);
+            let line = from_go.as_deref().unwrap_or(line).trim();
+            // The logs of a task that ran before are not shown again.
+            if line.contains("cache hit, suppressing logs") {
+                return false;
             }
             surefire |= SUREFIRE_GOAL.is_match(line);
             surefire_counts |= line.contains("Tests run:");
-            match says(line) {
-                Some(Says::Ran) => return false,
-                Some(Says::NoneRan) => none = true,
-                None => {}
+            // With several packages, the name of one may stand before it.
+            let without_name = [&*PACKAGE, &*PACKAGE_TASK]
+                .into_iter()
+                .filter_map(|p| p.find(line).map(|m| &line[m.end()..]));
+            for line in std::iter::once(line).chain(without_name) {
+                match says(line) {
+                    Some(Says::Ran) => return false,
+                    Some(Says::NoneRan) => none = true,
+                    None => {}
+                }
             }
         }
     }
     // Maven names the goal, and Surefire that finds no test says no more.
-    (none || (surefire && !surefire_counts)) && unittest == 0
+    none || (surefire && !surefire_counts)
+}
+
+/// What Go would have printed without `-json`.
+fn go_json(line: &str) -> Option<String> {
+    if !(line.starts_with('{') && line.contains("\"Output\"")) {
+        return None;
+    }
+    let event: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(event.get("Output")?.as_str()?.to_string())
 }
 
 macro_rules! pattern {
@@ -55,8 +68,13 @@ macro_rules! pattern {
     };
 }
 
+// `api:test: ` of Turborepo, `[api]: ` of Yarn, `api-1  | ` of Docker Compose,
+// and `packages/api test: ` of pnpm.
+pattern!(PACKAGE, r"^(?:\[[^\]]+\]:?|\S+:|\S+ +\|) +");
+pattern!(PACKAGE_TASK, r"^\S+ \S+: +");
+// unittest. How many it skipped, which it says below, does not tell whether
+// others ran: a class or a subtest that is skipped is not counted here.
 pattern!(UNITTEST, r"^Ran (\d+) tests? in ");
-pattern!(UNITTEST_SKIPPED, r"^OK \(.*\bskipped=(\d+)");
 pattern!(
     SUREFIRE_GOAL,
     r"^(\[INFO\] )?--- (maven-)?(surefire|failsafe)(-plugin)?:\S+:(test|integration-test)\b"
@@ -68,7 +86,7 @@ pattern!(NEXTEST, r"^Summary \[.*\] +(\d+)(?:/\d+)? tests? run:");
 pattern!(GO_PACKAGE, r"^ok\s*\t\S+\t");
 pattern!(GO_TEST, r"^--- (PASS|FAIL): \S");
 // Node's own runner: in TAP `# pass 1`, in its spec reporter `ℹ pass 1`.
-pattern!(NODE, r"^(?:#|ℹ) (pass|fail) (\d+)$");
+pattern!(NODE, r"^(?:#|ℹ) (pass|fail) +(\d+)$");
 // Mocha: `1 passing (5ms)`.
 pattern!(MOCHA, r"^(\d+) (passing|failing)\b");
 // Jest: `Tests: 1 skipped, 2 passed, 3 total`; Vitest: `Tests  1 passed (1)`.
@@ -102,7 +120,7 @@ pattern!(
     SUREFIRE,
     r"Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)"
 );
-pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Test)\b *(\S*)$");
+pattern!(GRADLE, r"^> Task :(?:\S+:)?(?:test|\w+Tests?)\b *(\S*)$");
 pattern!(DOTNET, r"\bPassed: +(\d+)\b");
 pattern!(DENO, r"^(?:ok|FAILED) \| (\d+) passed.* \| (\d+) failed\b");
 pattern!(BUN, r"^Ran (\d+) tests? across ");
@@ -119,6 +137,7 @@ pattern!(
 const NONE: &[&str] = &[
     "collected 0 items",
     "no tests ran",
+    "NO TESTS RAN",
     "[no test files]",
     "[no tests to run]",
     "No tests found, exiting with code 0",
@@ -132,10 +151,6 @@ const NONE: &[&str] = &[
     "No test is available in ",
     "No test matches the given testcase filter",
 ];
-
-fn first_number(pattern: &Regex, line: &str) -> Option<usize> {
-    pattern.captures(line)?.get(1)?.as_str().parse().ok()
-}
 
 /// Whether one of the numbers of `passed` and `failed` in `counts` is not 0.
 fn any(counts: &str) -> bool {
@@ -153,6 +168,7 @@ fn says(line: &str) -> Option<Says> {
     };
     // The first number is of the tests that ran.
     for p in [
+        &*UNITTEST,
         &*NEXTEST,
         &*MOCHA,
         &*PLAYWRIGHT,

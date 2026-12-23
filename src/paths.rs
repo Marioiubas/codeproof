@@ -724,41 +724,74 @@ mod tests {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedFile {
     path: PathBuf,
-    /// Its name meanwhile. It stays on disk, so that a run that is killed
+    /// Where it is meanwhile. It stays on disk, so that a run that is killed
     /// loses nothing.
     aside: PathBuf,
 }
 
 impl SavedFile {
-    const MARK: &str = ".codeproof-aside";
+    /// Below the root. Not next to the file: a tool that reads a whole
+    /// directory would still find it there.
+    const DIR: [&str; 2] = [".codeproof", "aside"];
 
-    /// Renames the file or link at `path`; `None` when there is none.
-    pub fn take(path: &Path) -> std::io::Result<Option<Self>> {
+    fn new(root: &Path, path: &Path) -> Option<Self> {
+        let below = path.strip_prefix(root).ok()?;
+        let plain = |c| matches!(c, std::path::Component::Normal(_));
+        if !below.components().all(plain) || below.as_os_str().is_empty() {
+            return None;
+        }
+        Some(Self {
+            path: path.to_path_buf(),
+            aside: root.join(Self::DIR[0]).join(Self::DIR[1]).join(below),
+        })
+    }
+
+    /// Moves the file or link at `path`, below `root`; `None` when there is
+    /// none.
+    pub fn take(root: &Path, path: &Path) -> std::io::Result<Option<Self>> {
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             return Ok(None);
         };
-        let Some(name) = path.file_name().filter(|_| !meta.is_dir()) else {
+        if meta.is_dir() {
             return Ok(None);
-        };
-        let mut aside = std::ffi::OsString::from(".");
-        aside.push(name);
-        aside.push(Self::MARK);
-        let aside = path.with_file_name(aside);
-        std::fs::rename(path, &aside)?;
-        Ok(Some(Self {
-            path: path.to_path_buf(),
-            aside,
-        }))
+        }
+        let saved = Self::new(root, path)
+            .ok_or_else(|| std::io::Error::other("it is not below the project"))?;
+        crate::output::refuse_planted_links(&saved.aside).map_err(std::io::Error::other)?;
+        if let Some(dir) = saved.aside.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if std::fs::rename(path, &saved.aside).is_err() {
+            // In a directory mounted on its own.
+            std::fs::copy(path, &saved.aside)?;
+            std::fs::remove_file(path)?;
+        }
+        Ok(Some(saved))
     }
 
-    /// The file that `aside` is, when a run that was killed left it there.
-    pub fn left_at(aside: &Path) -> Option<Self> {
-        let name = aside.file_name()?.to_str()?.strip_prefix('.')?;
-        let name = name.strip_suffix(Self::MARK).filter(|n| !n.is_empty())?;
-        Some(Self {
-            path: aside.with_file_name(name),
-            aside: aside.to_path_buf(),
-        })
+    /// The files at `place` below `root`, or in it, that a run which was
+    /// killed left aside.
+    pub fn left(root: &Path, place: &Path) -> Vec<Self> {
+        let Some(at) = Self::new(root, &root.join(place)) else {
+            return Vec::new();
+        };
+        if crate::output::refuse_planted_links(&at.aside.join("x")).is_err() {
+            return Vec::new();
+        }
+        match std::fs::symlink_metadata(&at.aside) {
+            Ok(m) if m.is_dir() => std::fs::read_dir(&at.aside)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+                .map(|e| Self {
+                    path: at.path.join(e.file_name()),
+                    aside: e.path(),
+                })
+                .collect(),
+            Ok(_) => vec![at],
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Puts it back as it was, unless something else is there now.
@@ -766,7 +799,21 @@ impl SavedFile {
         if std::fs::symlink_metadata(&self.path).is_ok() {
             let _ = std::fs::remove_file(&self.aside);
         } else {
-            let _ = std::fs::rename(&self.aside, &self.path);
+            if let Some(dir) = self.path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if std::fs::rename(&self.aside, &self.path).is_err()
+                && std::fs::copy(&self.aside, &self.path).is_ok()
+            {
+                let _ = std::fs::remove_file(&self.aside);
+            }
+        }
+        // The directories made for it, where nothing else is in them.
+        let ours = self.aside.ancestors().skip(1);
+        for dir in ours.take_while(|d| d.components().any(|c| c.as_os_str() == Self::DIR[0])) {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
         }
     }
 }

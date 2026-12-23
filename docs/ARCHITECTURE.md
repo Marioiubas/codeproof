@@ -109,10 +109,13 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   passing workspace INCONCLUSIVE. Any other changed file outside the
   members, such as shared data, a lock file or a runner's settings, also
   one elsewhere in the repository, may be read by each of them: then all
-  are verified (1.0.0-rc.6). Documentation (`*.md`, `*.rst`, `*.adoc`,
-  `LICENSE` and the like) is left out of that. A test command, thresholds,
+  are verified (1.0.0-rc.6). Documentation is left out of that: a `*.md`,
+  `*.rst` or `*.adoc` file at the top, below `docs/` or `.github/`, and
+  `README`, `LICENSE`, `CHANGELOG` and the like anywhere. Another `*.md`
+  file may be data, such as a prompt, and reaches all. A test command, thresholds,
   requirements, contracts or framework packs beside `[workspace]` would
-  apply to nothing and are an error.
+  apply to nothing and are an error. The API and the MCP server verify one
+  project at a time and refuse the root of a workspace.
 
 ## Symbol index (`index`)
 

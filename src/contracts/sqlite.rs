@@ -50,6 +50,15 @@ impl ContractAdapter for SqliteContractAdapter {
             );
         }
 
+        if is_only_comments(query) {
+            return error_result(
+                spec,
+                raw_db,
+                start,
+                "the query is only a comment, so it asks nothing",
+            );
+        }
+
         let db_path = match resolve_confined_db(&cfg.root, raw_db) {
             Ok(p) => p,
             Err(msg) => return error_result(spec, raw_db, start, &msg),
@@ -256,5 +265,21 @@ fn error_result(spec: &ContractSpec, target: &str, start: Instant, msg: &str) ->
         status_code: None,
         duration_ms: start.elapsed().as_millis() as u64,
         message: redact_secrets(msg),
+    }
+}
+
+/// Whether no statement is left when the comments are taken away.
+fn is_only_comments(query: &str) -> bool {
+    let mut rest = query;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
+        let end = if rest.starts_with("--") {
+            rest.find('\n')
+        } else if rest.starts_with("/*") {
+            rest[2..].find("*/").map(|i| i + 3)
+        } else {
+            return rest.is_empty();
+        };
+        rest = end.map_or("", |i| &rest[i + 1..]);
     }
 }
