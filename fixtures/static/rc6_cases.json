@@ -3227,6 +3227,26 @@
    },
    "tests": 1,
    "findings": []
+  },
+  "ruby_own_included_for_all": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\nrequire_relative 'pay_checks'\n\nclass PayTest < Minitest::Test\n  def test_paid\n    assert_paid(pay(5))\n  end\nend\n",
+    "test/pay_checks.rb": "module PayChecks\n  def assert_paid(got)\n  end\nend\n\nMinitest::Test.include(PayChecks)\n"
+   },
+   "tests": 1,
+   "findings": [
+    "assertionless_test:test_paid"
+   ]
+  },
+  "ruby_fakes_module_not_included": {
+   "files": {
+    "pay.rb": "def pay(c) = c\n",
+    "test/pay_test.rb": "require 'minitest/autorun'\nrequire 'pay'\nrequire_relative 'fake_signer'\n\nclass PayTest < Minitest::Test\n  def test_paid\n    assert_equal 5, pay(5)\n  end\nend\n",
+    "test/fake_signer.rb": "module FakeSigner\n  def assert_equal(a, b)\n  end\nend\n\nclass FakePay\n  include FakeSigner\nend\n"
+   },
+   "tests": 1,
+   "findings": []
   }
  },
  "ways_to_fail": {

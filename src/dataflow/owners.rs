@@ -14,8 +14,6 @@ use crate::walk::preorder_with;
 /// Declared outside any type, or an extension function: called by its bare
 /// name anywhere.
 const NO_TYPE: &str = "";
-/// Declared in a Ruby module, which any test class may include.
-const MIXIN: &str = "+";
 /// Declared in a class without a name, `new Signer() { … }`.
 const UNNAMED: &str = "?";
 /// The longest receiver that is read for its type: a chain is asked about at
@@ -150,7 +148,9 @@ impl Owners {
                     return Some(Some(types.len() - 1));
                 }
                 "module" if n.id() != root.id() && name.is_some() => {
-                    types.push((MIXIN.to_string(), *at));
+                    let name = type_name(name.unwrap_or("")).to_string();
+                    o.bases.entry(name.clone()).or_default();
+                    types.push((name, *at));
                     return Some(Some(types.len() - 1));
                 }
                 // `new Signer() { … }`, `object : Signer { … }`: nothing
@@ -180,13 +180,19 @@ impl Owners {
                         .insert(owner.to_string());
                     within.insert(n.id(), owner.to_string());
                 }
-                // `include Checks`
-                "call" if at.is_some() => {
-                    let call = text(n);
-                    if let Some(of) = call.strip_prefix("include ") {
-                        let i = at.map_or(0, |i| i);
-                        let bases = o.bases.entry(types[i].0.clone()).or_default();
-                        bases.extend(supertypes(of));
+                // `include Checks` in a class, a `describe` or the file;
+                // `Minitest::Test.include Checks`, `config.include Checks`.
+                "call" => {
+                    let call = field(n, "method").map(text);
+                    let args = field(n, "arguments");
+                    if let (Some("include" | "prepend"), Some(of)) = (call, args) {
+                        let into = match field(n, "receiver").map(|r| type_name(text(r))) {
+                            Some(r) if is_type(r) => r.to_string(),
+                            Some(_) => NO_TYPE.to_string(),
+                            None => at.map_or(NO_TYPE.to_string(), |i| types[i].0.clone()),
+                        };
+                        let of = text(of).trim_start_matches('(');
+                        o.bases.entry(into).or_default().extend(supertypes(of));
                     }
                 }
                 _ => o.read_variable(n, source),
@@ -452,9 +458,9 @@ impl Owners {
             .collect();
     }
 
-    /// `types` and all they extend.
+    /// `types` and all they extend, and what is included everywhere.
     fn above<'a>(&'a self, types: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
-        let mut open: Vec<&str> = types.into_iter().collect();
+        let mut open: Vec<&str> = types.into_iter().chain([NO_TYPE]).collect();
         let mut seen = BTreeSet::new();
         while let Some(t) = open.pop() {
             if seen.insert(t) {
@@ -482,24 +488,21 @@ impl Owners {
         let callee = callee.trim();
         let Some((receiver, name)) = callee.rsplit_once('.') else {
             let name = callee.trim_matches('`');
-            return (self.has(name, NO_TYPE) || self.has(name, MIXIN) || self.declares(name, here))
-                .then_some(name);
+            return (self.has(name, NO_TYPE) || self.declares(name, here)).then_some(name);
         };
         let name = name.trim_matches('`');
         if !self.of.contains_key(name) || receiver == "super" {
             return None;
         }
         if matches!(receiver, "this" | "self") {
-            return (self.has(name, MIXIN) || self.declares(name, here)).then_some(name);
+            return self.declares(name, here).then_some(name);
         }
         let own = match self.type_of(receiver, here) {
             Some(t) => self.declares_in(name, t),
             None => false,
         };
-        // An extension function, or `Checks.assert_paid` of a module.
-        (own || self.has(name, NO_TYPE)
-            || self.has(name, MIXIN) && receiver.starts_with(char::is_uppercase))
-        .then_some(name)
+        // Or an extension function.
+        (own || self.has(name, NO_TYPE)).then_some(name)
     }
 
     /// The type of what a call is made on, where the file shows it:

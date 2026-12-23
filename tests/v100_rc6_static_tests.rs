@@ -133,7 +133,7 @@ fn a_projects_own_helper_is_judged_by_what_it_does() {
 // @req(CP-74)
 #[test]
 fn a_librarys_assertion_is_not_a_fakes_method_of_the_same_name() {
-    cases("visible_names", 29);
+    cases("visible_names", 31);
 }
 
 // A helper that fails by `unreachable!()`, or an override of `assert_equal`
