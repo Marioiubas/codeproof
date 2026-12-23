@@ -191,7 +191,7 @@ fn walk(
                     scope: Vec::new(),
                     titles: Vec::new(),
                     reported_as: suite_type
-                        .map(|t| super::scope::within_bounds(h.go_suite_test_names(t, &fn_name)))
+                        .map(|t| go_names.suite_test_names(t, &fn_name, h))
                         .unwrap_or_default(),
                     requirement_ids: extract_requirement_ids(&fn_name),
                     name: fn_name,

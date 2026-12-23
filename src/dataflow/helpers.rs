@@ -877,10 +877,10 @@ impl FileHelpers {
             && !self.production_indexed
     }
 
-    /// Go: the names `go test` reports the method `method` of the suite
-    /// `suite` under: `TestStore/TestGet`. One for no test at all when none
-    /// is known to run it.
-    pub fn go_suite_test_names(&self, suite: &str, method: &str) -> Vec<String> {
+    /// Go: the names of the tests that run the suite `suite`, `most` of them:
+    /// `go test` reports its methods below these (`TestStore/TestGet`). One
+    /// that is no test when none is known to run it.
+    pub fn go_suite_runners(&self, suite: &str, most: usize) -> Vec<String> {
         let mut tests: BTreeSet<&String> = BTreeSet::new();
         let (mut types, mut seen) = (vec![suite.to_string()], BTreeSet::new());
         while let Some(t) = types.pop() {
@@ -893,9 +893,9 @@ impl FileHelpers {
             tests.extend(self.go_suite_entries.get("*").into_iter().flatten());
         }
         if tests.is_empty() {
-            return vec![format!("({suite})/{method}")];
+            return vec![format!("({suite})")];
         }
-        tests.iter().map(|t| format!("{t}/{method}")).collect()
+        tests.into_iter().take(most).cloned().collect()
     }
 
     /// Go: the methods the package's test files declare on testify suite

@@ -15,7 +15,7 @@ use tree_sitter::Node;
 /// How many of the names around a test are kept. Each test has a list of its
 /// own, so without a bound a small file of modules in modules took memory
 /// and time by the square of its depth (1.0.0-rc.6: 900 KB took 8.5 GB).
-const MAX_AROUND: usize = 100;
+pub(super) const MAX_AROUND: usize = 100;
 
 /// How many bytes those names have together. A name as long as the file
 /// around as many tests as fit in it is the same product.

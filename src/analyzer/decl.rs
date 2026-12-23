@@ -1419,6 +1419,7 @@ pub struct GoFileNames {
     carriers: std::cell::OnceCell<std::collections::BTreeSet<String>>,
     parking: std::cell::OnceCell<std::collections::BTreeSet<String>>,
     untested: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>>,
+    runners: std::cell::RefCell<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 /// The struct types that embed a `*testing.T`, or a type that does: calling
@@ -1458,7 +1459,24 @@ impl GoFileNames {
             carriers: std::cell::OnceCell::new(),
             parking: std::cell::OnceCell::new(),
             untested: std::cell::OnceCell::new(),
+            runners: Default::default(),
         }
+    }
+
+    /// The names `go test` reports the method `method` of `suite` under, as
+    /// many as are kept. Which tests run the suite is asked once, not for
+    /// each of its methods.
+    pub fn suite_test_names(
+        &self,
+        suite: &str,
+        method: &str,
+        h: &crate::dataflow::helpers::FileHelpers,
+    ) -> Vec<String> {
+        let mut known = self.runners.borrow_mut();
+        let runners = known
+            .entry(suite.to_string())
+            .or_insert_with(|| h.go_suite_runners(suite, super::scope::MAX_AROUND + 1));
+        super::scope::within_bounds(runners.iter().map(|t| format!("{t}/{method}")).collect())
     }
 
     /// The suites without a test of their own: `suite.Run` passes having run
