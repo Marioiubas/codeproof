@@ -1,0 +1,368 @@
+//! 1.0.0-rc.7: a call is judged by the function it names, and what the
+//! static part of the 1.0.0-rc.6 audit found besides (CP-75).
+//!
+//! The cases are in `fixtures/static/rc7_cases.json`, by subject: small
+//! repositories, each scanned on its own, with every finding expected as
+//! `kind:symbol`. Each defect is beside controls that keep their credit.
+
+use serde_json::Value;
+use std::fmt::Write as _;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+struct Repo(tempfile::TempDir);
+
+impl Repo {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let p = self.0.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn scan(&self) -> Value {
+        let o = Command::new(env!("CARGO_BIN_EXE_codeproof"))
+            .args(["scan", ".", "--format", "json", "--no-cache"])
+            .current_dir(self.0.path())
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        let err = String::from_utf8_lossy(&o.stderr);
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}\n{err}"))
+    }
+}
+
+/// The findings of a report, as `kind:symbol`.
+fn found(report: &Value) -> Vec<String> {
+    let mut all: Vec<String> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let text = |key: &str| f[key].as_str().unwrap_or("");
+            format!("{}:{}", text("kind"), text("symbol"))
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// Scans every case of a subject and reports all that differ.
+fn cases(subject: &str, at_least: usize) {
+    let text = include_str!("../fixtures/static/rc7_cases.json");
+    let all: Value = serde_json::from_str(text).unwrap();
+    let cases = all[subject].as_object().unwrap();
+    assert!(cases.len() >= at_least, "{subject}: {} cases", cases.len());
+    let mut wrong = Vec::new();
+    for (name, case) in cases {
+        let repo = Repo::new();
+        for (path, text) in case["files"].as_object().unwrap() {
+            repo.write(path, text.as_str().unwrap());
+        }
+        let report = repo.scan();
+        let mut expected: Vec<&str> = case["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap())
+            .collect();
+        expected.sort_unstable();
+        let (tests, got) = (report["test_cases_found"].as_u64(), found(&report));
+        if tests != case["tests"].as_u64() || got != expected {
+            wrong.push(format!(
+                "{name}: got {got:?} in {tests:?} tests, expected {expected:?} in {}",
+                case["tests"]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{subject}:\n{}", wrong.join("\n"));
+}
+
+// Helpers of one package were one table by name: an emptied `check` was
+// credited as soon as another file, class or function had a real one. A call
+// is now judged by the definition it names, in all eight languages.
+// @req(CP-75)
+#[test]
+fn a_call_is_judged_by_the_nearest_definition() {
+    cases("the_nearest_definition", 130);
+}
+
+// What an RxJS subscriber throws is reported to the window under Jest's
+// jsdom, and the test passes. The same test fails on Node.
+// @req(CP-75)
+#[test]
+fn an_expectation_in_a_subscriber_is_lost_under_jsdom() {
+    cases("lost_in_an_observable", 35);
+}
+
+// pytest skips an `async def` test that nothing awaits, and never collects
+// `tests/price_tests.py`, unless its configuration says otherwise.
+// @req(CP-75)
+#[test]
+fn pytest_does_not_run_what_it_does_not_collect() {
+    cases("not_run_by_pytest", 20);
+}
+
+// Surefire runs a `@Nested` class only when it is an inner one: in Kotlin
+// that needs the word.
+// @req(CP-75)
+#[test]
+fn a_nested_class_that_is_not_inner_is_not_run() {
+    cases("not_run_by_surefire", 6);
+}
+
+// `assert send_mail.called` was refused as an echo of the mock, though only
+// the code under test can have made the call.
+// @req(CP-75)
+#[test]
+fn what_a_mock_was_called_with_is_evidence() {
+    cases("what_a_mock_was_called_with", 15);
+}
+
+// The methods of a page object outside a test directory were refused: the
+// file was not known to be test code by its `@playwright/test` import.
+// @req(CP-75)
+#[test]
+fn page_objects_are_judged_by_what_their_methods_reach() {
+    cases("page_objects", 14);
+}
+
+// Spring's `server.verify()` was no assertion, though it fails the test for
+// a request that was expected and not made.
+// @req(CP-75)
+#[test]
+fn a_spring_mock_server_checks_when_it_is_verified() {
+    cases("spring_mock_server", 7);
+}
+
+// A JavaScript helper that throws when two values differ was refused.
+// @req(CP-75)
+#[test]
+fn a_helper_that_throws_when_values_differ_is_a_check() {
+    cases("helpers_that_throw", 24);
+}
+
+// A helper that is a module's default export was judged by the name the test
+// gives it.
+// @req(CP-75)
+#[test]
+fn a_default_export_is_judged_by_its_body() {
+    cases("default_exports", 20);
+}
+
+// Checks made through `orElseThrow`, `functools.partial`, a lambda, a context
+// manager's exit or a robot of another package were refused.
+// @req(CP-75)
+#[test]
+fn a_check_made_another_way_is_a_check() {
+    cases("checks_by_another_way", 15);
+}
+
+// `assertThat(total()).as("total")` says what to print and checks nothing;
+// nor does a step of a Kotlin flow that is never collected.
+// @req(CP-75)
+#[test]
+fn an_assertion_that_only_describes_checks_nothing() {
+    cases("assertions_that_only_describe", 40);
+}
+
+// A generator that is only called runs none of its body, a context manager
+// without `with` neither, and the second of two functions replaces the first.
+// @req(CP-75)
+#[test]
+fn a_python_helper_that_does_not_run_checks_nothing() {
+    cases("python_helpers_that_run_nothing", 10);
+}
+
+// `len(r) > -1`, `r in [r]`, `r == ANY` and the like hold whatever `r` is.
+// @req(CP-75)
+#[test]
+fn a_check_that_always_holds_is_reported() {
+    cases("checks_that_always_hold", 38);
+}
+
+// Any import of TestNG switched the rule for private Jupiter tests off.
+// @req(CP-75)
+#[test]
+fn a_private_jupiter_test_is_not_run_whatever_else_is_imported() {
+    cases("private_jupiter_tests", 7);
+}
+
+// JavaScript ends a line, and so a `//` comment, at U+2028, U+2029 and a lone
+// CR too: a secret after one of them was taken for part of the comment.
+// @req(CP-75)
+#[test]
+fn a_secret_after_any_line_end_is_seen() {
+    let key = ["AKIA", "QRSTUVWXYZ", "234567"].concat();
+    for (end, seen) in [
+        ("\n", true),
+        ("\u{2028}", true),
+        ("\u{2029}", true),
+        ("\r", true),
+        ("\r\n", true),
+        (" ", false),
+        ("\u{a0}", false),
+    ] {
+        let repo = Repo::new();
+        repo.write(
+            "src/a.js",
+            &format!("// note{end}const key = \"{key}\";\nmodule.exports = key;\n"),
+        );
+        let found = found(&repo.scan());
+        let is = found.iter().any(|f| f.starts_with("hardcoded_secret:"));
+        assert_eq!(is, seen, "{end:?}: {found:?}");
+    }
+}
+
+/// Scans what `make` writes for `n` and for `4n`, and checks that the larger
+/// scan takes less than twelve times as long: a linear one takes about four
+/// times, a quadratic one sixteen.
+fn scales(what: &str, n: usize, make: impl Fn(&Repo, usize)) {
+    static TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _alone = TIMING.lock().unwrap_or_else(|e| e.into_inner());
+    let best = |size: usize| {
+        let repo = Repo::new();
+        make(&repo, size);
+        let run = || {
+            let t = Instant::now();
+            let report = repo.scan();
+            assert_eq!(report["test_cases_found"], size, "{what}");
+            t.elapsed()
+        };
+        run().min(run())
+    };
+    let small = best(n);
+    let large = best(4 * n);
+    eprintln!("{what}: n={n} {small:?}, 4n={} {large:?}", 4 * n);
+    assert!(
+        large < small.max(Duration::from_millis(100)) * 12,
+        "{what}: {small:?} at n={n} but {large:?} at 4n: super-linear growth"
+    );
+}
+
+// Every file of a package was judged against a copy of all the others: 2,000
+// test classes in one directory took half a minute.
+// @req(CP-75)
+#[test]
+fn many_test_files_in_one_directory_are_linear() {
+    scales("java", 400, |repo, n| {
+        for i in 0..n {
+            repo.write(
+                &format!("src/test/java/p/C{i}Test.java"),
+                &format!(
+                    "package p;\nimport org.junit.jupiter.api.*;\nclass C{i}Test {{\n  static void check(int a) {{ Assertions.assertEquals(1, a); }}\n  @Test void t{i}() {{ check(Math.abs(-1)); }}\n}}\n"
+                ),
+            );
+        }
+    });
+    scales("kotlin", 400, |repo, n| {
+        for i in 0..n {
+            repo.write(
+                &format!("src/test/kotlin/p/C{i}Test.kt"),
+                &format!(
+                    "package p\nimport org.junit.jupiter.api.*\nprivate fun check(a: Int) {{ Assertions.assertEquals(1, a) }}\nclass C{i}Test {{ @Test fun t{i}() {{ check(Math.abs(-1)) }} }}\n"
+                ),
+            );
+        }
+    });
+    // Each class extends the one of the file before.
+    scales("java, a chain", 200, |repo, n| {
+        for i in 0..n {
+            let base = i.checked_sub(1).map(|b| format!("extends C{b}Test "));
+            let base = base.unwrap_or_default();
+            repo.write(
+                &format!("src/test/java/p/C{i}Test.java"),
+                &format!(
+                    "package p;\nimport org.junit.jupiter.api.*;\nclass C{i}Test {base}{{ @Test void t{i}() {{ Assertions.assertEquals(1, Math.abs(-1)); }} }}\n"
+                ),
+            );
+        }
+    });
+}
+
+// What `this` is in a lambda was worked out anew from each one within it,
+// and the type of a call from each one chained to it.
+// @req(CP-75)
+#[test]
+fn nested_lambdas_and_chained_calls_are_linear() {
+    let kotlin = |repo: &Repo, n: usize, before: &str, body: String| {
+        let mut text = format!("{before}\nclass T0Test {{\n");
+        let _ = writeln!(text, "  @Test fun deep() {{ {body} }}");
+        for i in 1..n {
+            let _ = writeln!(text, "  @Test fun t{i}() {{ assertEquals({i}, f({i})) }}");
+        }
+        text.push_str("}\n");
+        repo.write("src/test/kotlin/T0Test.kt", &text);
+    };
+    scales("kotlin, run", 500, |repo, n| {
+        let body = format!("{}check(1, f()){}", "run { ".repeat(n), " }".repeat(n));
+        let check = "fun check(a: Int, b: Int) { assertEquals(a, b) }";
+        kotlin(repo, n, check, body);
+    });
+    scales("kotlin, chains", 25, |repo, n| {
+        let links = |name: &str| format!("{name}(){}", format!(".{name}()").repeat(n));
+        let mut before = String::from("class Page {\n  fun check() { assertEquals(1, f()) }\n");
+        for (a, b) in [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("e", "g")] {
+            let _ = writeln!(before, "  fun {a}() = {}", links(b));
+        }
+        before.push_str("  fun g(): Page = this\n}\n");
+        kotlin(
+            repo,
+            n,
+            &before,
+            format!("Page(){}.check()", ".a()".repeat(n)),
+        );
+    });
+}
+
+// A Python class with many bases took time in the number of its bases times
+// that of its methods.
+// @req(CP-75)
+#[test]
+fn a_python_class_with_many_bases_is_linear() {
+    // Whether each base has a method of its own, or all of them the same.
+    for own in [true, false] {
+        scales("python, bases", 500, |repo, n| {
+            let method = |i: usize| if own { format!("m{i}") } else { "m".into() };
+            let mut text = String::new();
+            for i in 0..n {
+                let m = method(i);
+                let _ = write!(
+                    text,
+                    "class B{i}:\n    def {m}(self):\n        assert self.x\n\n\n"
+                );
+            }
+            let bases: Vec<String> = (0..n).map(|i| format!("B{i}")).collect();
+            let _ = writeln!(text, "class TestT({}):", bases.join(", "));
+            for i in 0..n {
+                let m = method(i);
+                let _ = write!(text, "    def test_{i}(self):\n        self.{m}()\n\n");
+            }
+            repo.write("tests/test_a.py", &text);
+        });
+    }
+}
+
+// The new readers of JavaScript's `throw` ask about each once.
+// @req(CP-75)
+#[test]
+fn many_throws_in_one_helper_are_linear() {
+    scales("javascript, throws", 1000, |repo, n| {
+        let mut text = String::from("function same(a, b) {\n");
+        for i in 0..n {
+            let _ = writeln!(text, "  if (a[{i}] !== b[{i}]) throw new Error('{i}');");
+        }
+        text.push_str("  if (a !== b) {\n");
+        for _ in 0..n {
+            text.push_str("    throw new Error('no');\n");
+        }
+        text.push_str("  }\n}\n");
+        for i in 0..n {
+            let _ = writeln!(text, "test('t{i}', () => {{ same(f({i}), {i}); }});");
+        }
+        repo.write("test/a.test.js", &text);
+    });
+}
