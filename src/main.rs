@@ -576,7 +576,7 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         jobs: usize,
     },
-    /// Convert a verification report into a unified acceptance report (schema 1.0)
+    /// Convert a verification report into a unified acceptance report (schema 1.1)
     Evidence(accept_cli::EvidenceArgs),
     /// Evaluate evidence against a release policy: accept (0), block (1) or escalate (3)
     Gate(accept_cli::GateArgs),
@@ -1301,7 +1301,13 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             // A report edited after it was written must not be diffed as if
             // it were evidence: `check-proof` refuses it, so does `compare`
             // (1.0.0-rc.1 audit).
-            for (rep, path) in [(&base_rep, &baseline), (&curr_rep, &current)] {
+            for (rep, raw, path) in [
+                (&base_rep, &base_raw, &baseline),
+                (&curr_rep, &curr_raw, &current),
+            ] {
+                if let Some(why) = codeproof::schemas::unsigned_part("verification-report", raw)? {
+                    anyhow::bail!("{}: {why}", path.display());
+                }
                 let actual = codeproof::artifact::compute_canonical_proof_hash(rep)?;
                 if actual != rep.proof_hash {
                     anyhow::bail!(
@@ -1457,6 +1463,9 @@ fn run_command(command: Commands) -> Result<ExitCode> {
             }
             let report: VerificationReport = serde_json::from_str(&raw)
                 .with_context(|| format!("{} is not a CodeProof report", from.display()))?;
+            if let Some(why) = codeproof::schemas::unsigned_part("verification-report", &raw)? {
+                anyhow::bail!("{}: {why}", from.display());
+            }
             if codeproof::artifact::compute_canonical_proof_hash(&report)? != report.proof_hash {
                 anyhow::bail!(
                     "{} does not match its own digest: it was edited after it was written, or CodeProof {} wrote it in another form (this is {}); verify again rather than show it",
