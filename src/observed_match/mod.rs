@@ -82,6 +82,7 @@ pub fn match_results_in(root: Option<&Path>, obs: &ObservedTests, tests: &[TestC
 const SUBTESTS_SKIPPED: &str = "every subtest was skipped";
 const SUBTESTS_UNKNOWN: &str = "subtests were skipped, and the output does not say whether any ran";
 const OTHER_SUITE: &str = "its result names another suite";
+const OTHER_FILE: &str = "its result names no file, and a test of another file can have its title";
 
 /// [`match_results_in`] for results of `command`, which says how Go files
 /// with build constraints were built.
@@ -114,12 +115,12 @@ pub fn match_results_of(
     }
     let rooted = rooted(&seen, tests, &tree);
     // Which tests each result fits best.
-    let fits: Vec<(BTreeSet<usize>, bool)> = seen
+    let fits: Vec<(BTreeSet<usize>, Option<&str>)> = seen
         .iter()
         .map(|r| {
             let mut candidates: BTreeSet<usize> = BTreeSet::new();
             if is_subtest(r) && r.line.is_some() {
-                return (candidates, false);
+                return (candidates, None);
             }
             for key in keys(r.name) {
                 candidates.extend(by_name.get(&key).into_iter().flatten());
@@ -152,12 +153,15 @@ pub fn match_results_of(
         }
         match fit[..] {
             [] => {}
-            [t] if weak => own[t].weak.push(r),
+            [t] if weak.is_some() => {
+                own[t].weak.push(r);
+                own[t].against = weak;
+            }
             [t] => own[t].sure.push(r),
             _ => shared.entry(fit).or_default().push(r),
         }
     }
-    skipped_subtests(&seen, tests, &langs, rooted, &tree, &mut own);
+    skipped_subtests(root, &seen, tests, &langs, rooted, &tree, &mut own);
     let hollow = hollow_passes(&seen);
     let mut why = BTreeMap::new();
     let mut by_test = Vec::with_capacity(tests.len());
@@ -255,8 +259,9 @@ fn pytest_id(name: &str) -> Option<(&str, &str)> {
 #[derive(Default, Clone)]
 struct Own {
     sure: Vec<usize>,
-    /// Those that say something against it (see [`WEAK`]).
+    /// Those that something speaks against (see [`weak`]), and what.
     weak: Vec<usize>,
+    against: Option<&'static str>,
     /// Skipped subtests of it, in an output that does not list those that
     /// ran.
     subtests: Vec<usize>,
@@ -302,7 +307,7 @@ impl Own {
         if any(&self.weak, Outcome::Failed) {
             (Observation::Failed, None)
         } else if any(&self.weak, Outcome::Passed) {
-            (Observation::Ambiguous, Some(OTHER_SUITE))
+            (Observation::Ambiguous, self.against)
         } else if any(&self.weak, Outcome::Ignored) {
             (Observation::Ignored, None)
         } else {
@@ -322,7 +327,9 @@ fn is_unknown_subtest(r: &Seen<'_>) -> bool {
 }
 
 /// pytest's summary gives a skipped subtest by its line, without the test.
+/// One that a helper skipped can be of any test with subtests.
 fn skipped_subtests(
+    root: Option<&Path>,
     seen: &[Seen<'_>],
     tests: &[TestCase],
     langs: &[Option<Language>],
@@ -334,12 +341,21 @@ fn skipped_subtests(
         let line = seen[r].line.filter(|_| is_subtest(&seen[r]))?;
         Some((r, line))
     }) {
+        let mut placed = false;
         for (i, t) in tests.iter().enumerate() {
             if langs[i] == Some(Language::Python)
                 && (t.line..=t.end_line).contains(&line)
                 && file_fit(seen[r].file, &t.file, rooted, tree) > 0
             {
                 own[i].subtests.push(r);
+                placed = true;
+            }
+        }
+        if !placed {
+            for (i, t) in tests.iter().enumerate() {
+                if langs[i] == Some(Language::Python) && places::has_subtests(root, t) {
+                    own[i].subtests.push(r);
+                }
             }
         }
     }
@@ -582,7 +598,7 @@ fn fits_pattern(name: &str, parts: &[String]) -> bool {
     starts && name.ends_with(last.as_str())
 }
 
-/// The candidates that `r` fits best, and whether that fit is [`WEAK`].
+/// The candidates that `r` fits best, and what speaks against that fit.
 fn best(
     r: &Seen<'_>,
     candidates: &BTreeSet<usize>,
@@ -590,11 +606,19 @@ fn best(
     langs: &[Option<Language>],
     rooted: Rooted,
     tree: &Tree<'_>,
-) -> (BTreeSet<usize>, bool) {
+) -> (BTreeSet<usize>, Option<&'static str>) {
+    let js = std::cell::OnceCell::new();
     let mut top = 0;
     let mut out = BTreeSet::new();
     for &i in candidates {
-        let s = fit(r, &tests[i], langs[i], rooted, tree);
+        let s = match langs[i] {
+            Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => {
+                let r = js.get_or_init(|| JsResult::new(r));
+                fit_js(r, &tests[i], &tree.scripts[i], rooted, tree)
+            }
+            Some(Language::Rust) => fit_rust(r, &tests[i], &tree.crates[i], tree),
+            lang => fit(r, &tests[i], lang, rooted, tree),
+        };
         if s == 0 || s < top || (s == INHERITED && !tree.inherits(r, &tests[i])) {
             continue;
         }
@@ -607,12 +631,33 @@ fn best(
     if out.len() > 1 && out.iter().all(|&i| langs[i] == Some(Language::Go)) {
         tree.leave_out_unbuilt(&mut out, tests);
     }
-    (out, top % 100 == WEAK)
+    let mut against = weak(top);
+    if against == Some(OTHER_SUITE) && top >= 100 {
+        // The result names the file: only another test there can have it.
+        let file = out.first().map(|&i| &tests[i].file);
+        let there = candidates
+            .iter()
+            .filter(|&&i| Some(&tests[i].file) == file)
+            .count();
+        against = against.filter(|_| there > 1);
+    }
+    (out, against)
 }
 
-/// The name fits, and the result says something against it: the suites
-/// that it is in are not the test's.
+/// The name fits, and the suites that the result is in are not the test's.
 const WEAK: u32 = 2;
+
+/// The name fits, and a test of another file may have the same one.
+const WEAK_TITLE: u32 = 3;
+
+/// What speaks against a fit of this score.
+fn weak(score: u32) -> Option<&'static str> {
+    match score % 100 {
+        WEAK => Some(OTHER_SUITE),
+        WEAK_TITLE => Some(OTHER_FILE),
+        _ => None,
+    }
+}
 
 /// A method that a class in another place may have inherited.
 const INHERITED: u32 = 1;
@@ -639,9 +684,12 @@ struct Tree<'a> {
     go: places::GoRun,
     cargo: places::Cargo,
     classes: std::cell::OnceCell<Classes>,
-    /// Titles of JavaScript tests in files that have none in the list.
-    titles: std::cell::OnceCell<BTreeSet<String>>,
+    /// Titles that tests of JavaScript files can have.
+    titles: std::cell::OnceCell<places::Titles>,
     own: BTreeSet<&'a str>,
+    /// What the results are compared with, for each test in the list.
+    scripts: Vec<Script>,
+    crates: Vec<places::Crate>,
     /// Every result says exactly which suites it is in.
     exact_suites: bool,
 }
@@ -685,6 +733,36 @@ impl<'a> Tree<'a> {
         }
         let go = langs.contains(&Some(Language::Go));
         let rust = langs.contains(&Some(Language::Rust));
+        let cargo = root
+            .filter(|_| rust)
+            .map(places::Cargo::new)
+            .unwrap_or_default();
+        let mut files: HashMap<&str, std::rc::Rc<places::ScriptFile>> = HashMap::new();
+        let mut crates: HashMap<&str, places::Crate> = HashMap::new();
+        let scripts = tests
+            .iter()
+            .zip(langs)
+            .map(|(t, lang)| match lang {
+                Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => {
+                    let file = files
+                        .entry(&t.file)
+                        .or_insert_with(|| places::ScriptFile::new(root, &t.file).into());
+                    Script::new(t, file.clone())
+                }
+                _ => Script::default(),
+            })
+            .collect();
+        let crates = tests
+            .iter()
+            .zip(langs)
+            .map(|(t, lang)| match lang {
+                Some(Language::Rust) => crates
+                    .entry(&t.file)
+                    .or_insert_with(|| cargo.places(&t.file, rust_paths(&t.file)))
+                    .clone(),
+                _ => places::Crate::default(),
+            })
+            .collect();
         Self {
             root,
             elsewhere,
@@ -694,13 +772,12 @@ impl<'a> Tree<'a> {
                 Vec::new()
             },
             go: places::GoRun::new(command),
-            cargo: root
-                .filter(|_| rust)
-                .map(places::Cargo::new)
-                .unwrap_or_default(),
+            cargo,
             classes: std::cell::OnceCell::new(),
             titles: std::cell::OnceCell::new(),
             own,
+            scripts,
+            crates,
             exact_suites: obs.formats == ["tap"],
         }
     }
@@ -764,12 +841,13 @@ impl<'a> Tree<'a> {
     }
 
     /// Whether a JavaScript file without a test in the list has a test with
-    /// this title.
-    fn has_title_elsewhere(&self, title: &str) -> bool {
+    /// this title in these suites, or one other than `file` can have made it
+    /// up.
+    fn has_title_elsewhere(&self, title: &str, suites: &[&str], file: &str) -> bool {
         self.root.is_some_and(|root| {
             self.titles
-                .get_or_init(|| places::titles_elsewhere(root, &self.own))
-                .contains(title)
+                .get_or_init(|| places::Titles::new(root, &self.own))
+                .may_be_elsewhere(root, title, suites, file)
         })
     }
 
@@ -930,13 +1008,21 @@ fn classes_of(root: &Path) -> Classes {
             }
             continue;
         }
-        for c in CLASS.captures_iter(&text) {
-            let bases = c[2]
+        let heads: Vec<(&str, &str)> = if lang == Some(Language::Kotlin) {
+            places::kotlin_classes(&text)
+        } else {
+            let all = CLASS.captures_iter(&text);
+            all.map(|c| c.extract::<2>().1)
+                .map(|[name, head]| (name, head))
+                .collect()
+        };
+        for (name, head) in heads {
+            let bases = head
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .filter(|w| !w.is_empty() && !matches!(*w, "extends" | "implements"))
                 .map(str::to_string)
                 .collect();
-            add(&c[1], bases);
+            add(name, bases);
         }
         if lang == Some(Language::Python) {
             for c in renamed.captures_iter(&text) {
@@ -1074,14 +1160,10 @@ fn class_fit(class: &[&str], scope: &[String], file: &str) -> u32 {
 fn fit(r: &Seen<'_>, t: &TestCase, lang: Option<Language>, rooted: Rooted, tree: &Tree<'_>) -> u32 {
     match lang {
         Some(Language::Python) => fit_python(r, t, rooted, tree),
-        Some(Language::Rust) => fit_rust(r, t, tree),
         Some(Language::Go) => fit_go(r, t, tree),
         Some(Language::Java | Language::Kotlin | Language::CSharp) => fit_class(r, t, rooted, tree),
         Some(Language::Ruby) => fit_ruby(r, t, rooted, tree),
-        Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => {
-            fit_js(r, t, rooted, tree)
-        }
-        None => u32::from(squeeze(r.name) == squeeze(&t.name)),
+        _ => u32::from(squeeze(r.name) == squeeze(&t.name)),
     }
 }
 
@@ -1214,7 +1296,7 @@ fn rust_paths(file: &str) -> Vec<(String, String, Vec<String>)> {
     out
 }
 
-fn fit_rust(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
+fn fit_rust(r: &Seen<'_>, t: &TestCase, places: &places::Crate, tree: &Tree<'_>) -> u32 {
     let said: Vec<&str> = r
         .name
         .split("::")
@@ -1241,7 +1323,7 @@ fn fit_rust(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
     // Cargo's `Running` line names a crate; a results file may name a module
     // in its place.
     let sure = !r.file.is_empty() || krate.as_deref().is_some_and(|k| tree.cargo.has(k));
-    let of_crate = |own: &str, root: &str| match (&krate, tree.cargo.crates(&t.file, root)) {
+    let of_crate = |own: &str, root: &str, names: Option<&BTreeSet<String>>| match (&krate, names) {
         (None, _) => Some(false),
         (Some(k), Some(names)) => {
             let same = names.contains(k.as_str()) || places::crate_of_root(root) == *k;
@@ -1251,12 +1333,14 @@ fn fit_rust(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
         }
         (Some(k), None) => Some(!own.is_empty() && k == own),
     };
-    let own_paths = tree.cargo.under_own_paths(&t.file);
-    let moved = own_paths
-        .iter()
-        .map(|(root, modules)| (String::new(), root.clone(), modules.clone()));
     let mut top = 0;
-    for (own, root, modules) in rust_paths(&t.file).into_iter().chain(moved) {
+    for places::RootFile {
+        krate: own,
+        root,
+        modules,
+        names,
+    } in &places.roots
+    {
         let mut full: Vec<&str> = modules.iter().map(String::as_str).collect();
         full.extend(&tail);
         if !is(&full) {
@@ -1272,9 +1356,9 @@ fn fit_rust(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
                 None if apart && root == "src/lib.rs" => 25,
                 _ => 20,
             }
-        } else if r.file == root
+        } else if r.file == *root
             || (root.ends_with('/')
-                && r.file.starts_with(&root)
+                && r.file.starts_with(root)
                 && !(root == "src/" && r.file.starts_with("src/bin/")))
         {
             30
@@ -1282,7 +1366,7 @@ fn fit_rust(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
             continue;
         };
         // Two packages may each have the test; their names tell.
-        let Some(same) = of_crate(&own, &root) else {
+        let Some(same) = of_crate(own, root, names.as_ref()) else {
             continue;
         };
         top = top.max(place + if same { 5 } else { 0 });
@@ -1290,7 +1374,9 @@ fn fit_rust(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
     if top > 0 {
         return top;
     }
-    if of_crate("", if r.file.is_empty() { "src/" } else { r.file }).is_none() {
+    let root = if r.file.is_empty() { "src/" } else { r.file };
+    let names = tree.cargo.crates(places.package, root);
+    if of_crate("", root, names.as_ref()).is_none() {
         return 0;
     }
     // A root file or module under a `path` of its own.
@@ -1302,9 +1388,7 @@ fn fit_rust(r: &Seen<'_>, t: &TestCase, tree: &Tree<'_>) -> u32 {
     // A file in `tests/` that is its own crate has no module of that name.
     let own_crate = !r.file.is_empty()
         && !r.file.starts_with("src/")
-        && rust_paths(&t.file)
-            .iter()
-            .all(|(_, _, m)| said.len() <= m.len() + n);
+        && (places.roots.iter().take(places.usual)).all(|p| said.len() <= p.modules.len() + n);
     // Only `#[path]` and `include!` give a file another place than its own.
     let moved = tree.root.is_none_or(|root| {
         tree.cargo
@@ -1464,65 +1548,134 @@ pub(crate) fn is_js_file(s: &str) -> bool {
         )
 }
 
-fn fit_js(r: &Seen<'_>, t: &TestCase, rooted: Rooted, tree: &Tree<'_>) -> u32 {
-    // Vitest puts the file in the class or suite name.
-    let file = if r.file.is_empty() {
-        r.within
+/// A result as it is compared with tests in JavaScript.
+struct JsResult<'a> {
+    file: &'a str,
+    name: String,
+    suites: bool,
+    /// The suites it is in, without those that stand for the whole run.
+    said: String,
+}
+
+/// Between the names of suites.
+const BETWEEN: &str = "\u{1f}";
+
+impl<'a> JsResult<'a> {
+    fn new(r: &'a Seen<'_>) -> Self {
+        /// Names that reporters give the whole run.
+        const WHOLE: &[&str] = &[
+            "jest tests",
+            "mocha tests",
+            "vitest tests",
+            "root suite",
+            "tests",
+            "test",
+        ];
+        // Vitest puts the file in the class or suite name.
+        let around = || r.within.iter().chain(r.suites).map(String::as_str);
+        let file = if r.file.is_empty() {
+            around().find(|w| is_js_file(w)).unwrap_or_default()
+        } else {
+            r.file
+        };
+        let suites: Vec<String> = around().filter(|w| !is_js_file(w)).map(squeeze).collect();
+        let said: Vec<&str> = suites
             .iter()
-            .chain(r.suites)
             .map(String::as_str)
-            .find(|w| is_js_file(w))
-            .unwrap_or_default()
-    } else {
-        r.file
-    };
-    let suites: Vec<String> = r
-        .within
-        .iter()
-        .chain(r.suites)
-        .filter(|w| !is_js_file(w))
-        .map(|w| squeeze(w))
-        .collect();
-    let name = squeeze(r.name);
-    let own = squeeze(&t.name);
-    let scope: Vec<String> = t.scope.iter().map(|s| squeeze(s)).collect();
+            .filter(|s| !WHOLE.contains(&s.to_ascii_lowercase().as_str()))
+            .collect();
+        Self {
+            file,
+            name: squeeze(r.name),
+            suites: !suites.is_empty(),
+            said: said.join(BETWEEN),
+        }
+    }
+}
+
+/// A test in JavaScript as results are compared with it.
+#[derive(Default)]
+struct Script {
+    title: String,
+    /// The suites around it, and whether the title of each is computed.
+    scope: Vec<(String, bool)>,
+    file: std::rc::Rc<places::ScriptFile>,
+}
+
+impl Script {
+    fn new(t: &TestCase, file: std::rc::Rc<places::ScriptFile>) -> Self {
+        // `${a}`, `%s`, `Button.name` and `NAME` are written out in the
+        // report.
+        let computed = |s: &str| {
+            s.contains(['$', '%', '`'])
+                || (s.contains('.') && !s.contains(' '))
+                || file.names_a_suite(s)
+        };
+        Self {
+            title: squeeze(&t.name),
+            scope: t
+                .scope
+                .iter()
+                .map(|s| squeeze(s))
+                .map(|s| {
+                    let c = computed(&s);
+                    (s, c)
+                })
+                .collect(),
+            file,
+        }
+    }
+}
+
+fn fit_js(r: &JsResult<'_>, t: &TestCase, own: &Script, rooted: Rooted, tree: &Tree<'_>) -> u32 {
+    let (name, title) = (&r.name, &own.title);
     let joined = |from: usize, sep: &str| {
-        let mut p: Vec<&str> = scope[from..].iter().map(String::as_str).collect();
-        p.push(&own);
+        let mut p: Vec<&str> = own.scope[from..].iter().map(|(s, _)| s.as_str()).collect();
+        p.push(title);
         p.join(sep)
     };
     let seps = [" ", " > ", " › ", " - ", ": ", " / "];
-    let by_name = if !scope.is_empty() && seps.iter().any(|s| name == joined(0, s)) {
-        30
-    } else if name == own {
+    let by_name = if name == title {
         // The suites it reports, when it does, tell whose it is.
-        let elsewhere = || file.is_empty() && tree.has_title_elsewhere(&own);
-        if (suites.is_empty() || scope.is_empty()) && elsewhere() {
-            WEAK
-        } else if suites.is_empty() {
+        if !r.suites {
             10
         } else {
-            suite_fit(&suites, &scope, &own, tree.exact_suites)
+            suite_fit(r, own, title, tree.exact_suites)
         }
-    } else if (1..scope.len()).any(|i| seps.iter().any(|s| name == joined(i, s))) {
-        if suites.is_empty() {
+    } else if !own.scope.is_empty() && seps.iter().any(|s| *name == joined(0, s)) {
+        30
+    } else if (1..own.scope.len()).any(|i| seps.iter().any(|s| *name == joined(i, s))) {
+        if !r.suites {
             15
         } else {
-            suite_fit(&suites, &scope, &name, tree.exact_suites).min(15)
+            suite_fit(r, own, name, tree.exact_suites).min(15)
         }
-    } else if title_pattern(t).is_some_and(|p| fits_pattern(&name, &p))
+    } else if title_pattern(t).is_some_and(|p| fits_pattern(name, &p))
         || seps
             .iter()
-            .any(|s| pattern_of(&joined(0, s)).is_some_and(|p| fits_pattern(&name, &p)))
+            .any(|s| pattern_of(&joined(0, s)).is_some_and(|p| fits_pattern(name, &p)))
     {
         8
     } else {
         0
     };
-    if file.is_empty() {
-        return by_name;
+    if by_name == 0 {
+        return 0;
     }
-    match file_fit(file, &t.file, rooted, tree) {
+    if r.file.is_empty() {
+        // Those of its suites that the result can be compared with.
+        let suites: Vec<&str> = if name == title && !r.suites {
+            Vec::new()
+        } else {
+            own.scope.iter().map(|(s, _)| s.as_str()).collect()
+        };
+        return if by_name > WEAK_TITLE && tree.has_title_elsewhere(title, &suites, &t.file) {
+            WEAK_TITLE
+        } else {
+            by_name
+        };
+    }
+    match file_fit(r.file, &t.file, rooted, tree) {
         0 => 0,
         f => with_file(f, by_name),
     }
@@ -1530,51 +1683,37 @@ fn fit_js(r: &Seen<'_>, t: &TestCase, rooted: Rooted, tree: &Tree<'_>) -> u32 {
 
 /// How well the suites that a result is listed under are those around a
 /// test: [`WEAK`] when they are others.
-fn suite_fit(suites: &[String], scope: &[String], title: &str, exact: bool) -> u32 {
-    /// Names that reporters give the whole run.
-    const WHOLE: &[&str] = &[
-        "jest tests",
-        "mocha tests",
-        "vitest tests",
-        "root suite",
-        "tests",
-        "test",
-    ];
-    let said: Vec<&str> = suites
-        .iter()
-        .map(String::as_str)
-        .filter(|s| !WHOLE.contains(&s.to_ascii_lowercase().as_str()))
-        .collect();
+fn suite_fit(r: &JsResult<'_>, own: &Script, title: &str, exact: bool) -> u32 {
     // The parts are found in order, whatever stands between them.
-    let mut rest = said.join("\u{1f}");
+    let mut rest = r.said.as_str();
     let mut other = String::new();
     let mut found = 0u32;
     let mut missing = false;
     let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-    for s in scope {
-        // `${a}`, `%s` and `Button.name` are written out in the report.
-        let computed = s.contains(['$', '%', '`']) || (s.contains('.') && !s.contains(' '));
+    for (s, computed) in &own.scope {
         let at = rest.match_indices(s.as_str()).map(|(i, _)| i).find(|&i| {
             edge(rest[..i].chars().next_back()) && edge(rest[i + s.len()..].chars().next())
         });
         match at {
             Some(i) if !s.is_empty() => {
                 other.push_str(&rest[..i]);
-                rest = rest[i + s.len()..].to_string();
+                rest = &rest[i + s.len()..];
                 found += 1;
             }
-            _ if computed => {
+            _ if *computed => {
                 other.clear();
-                rest.clear();
+                rest = "";
             }
             _ => missing = true,
         }
     }
-    other.push_str(rest.strip_suffix(title).unwrap_or(&rest));
-    let other = other.chars().any(char::is_alphanumeric);
-    match (missing, other) {
-        (false, true) if exact => WEAK,
-        (false, _) => 20 + 2 * found.min(10) - u32::from(other),
+    other.push_str(rest.strip_suffix(title).unwrap_or(rest));
+    let is_other = other.chars().any(char::is_alphanumeric);
+    match (missing, is_other) {
+        // A suite that `describe` has another name for is written in the
+        // file, if nowhere else.
+        (false, true) if exact && !own.file.has_all(other.split(BETWEEN)) => WEAK,
+        (false, _) => 20 + 2 * found.min(10) - u32::from(is_other),
         // A reporter that gives only the innermost one.
         (true, false) => 12,
         (true, true) => WEAK,

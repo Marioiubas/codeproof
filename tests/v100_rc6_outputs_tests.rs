@@ -234,6 +234,62 @@ fn suites_are_compared_whatever_joins_them() {
     check(include_str!("data/rc6_outputs/suites.txt"), 9);
 }
 
+// Forms of the above that the review of the fixes found, and valid work that
+// the fixes refused.
+// @req(CP-74)
+#[test]
+fn the_forms_that_the_review_found_are_told_apart() {
+    check(include_str!("data/rc6_outputs/review.txt"), 22);
+}
+
+// Matching compared every result with every package for each test: 400
+// crates took more than a minute.
+// @req(CP-74)
+#[test]
+fn many_crates_with_tests_of_one_name_are_matched_quickly() {
+    let mut files = vec![(
+        "Cargo.toml".to_string(),
+        "[workspace]\nmembers = [\"c/*\"]\n".to_string(),
+    )];
+    let mut console = String::new();
+    for i in 0..400 {
+        files.push((
+            format!("c/k{i}/Cargo.toml"),
+            format!("[package]\nname = \"k{i}\"\nversion = \"0.1.0\"\n"),
+        ));
+        files.push((
+            format!("c/k{i}/src/lib.rs"),
+            "#[test]\nfn works() {\n    assert_eq!(1 + 1, 2);\n}\n".to_string(),
+        ));
+        if i != 7 {
+            console += &format!(
+                "     Running unittests src/lib.rs (target/debug/deps/k{i}-{i:016x})\n\nrunning 1 test\ntest works ... ok\n\n"
+            );
+        }
+    }
+    let case = Case {
+        name: "cargo: many crates",
+        files: files.iter().map(|(p, t)| (p.as_str(), t.clone())).collect(),
+        console,
+        tests: vec![
+            ("ran", "c/k3/src/lib.rs::works"),
+            ("no", "c/k7/src/lib.rs::works"),
+        ],
+        ..Case::default()
+    };
+    let start = std::time::Instant::now();
+    let report = report(&case);
+    let took = start.elapsed();
+    let said: Vec<&str> = report["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(word)
+        .collect();
+    assert_eq!(said, ["ran", "no"]);
+    assert!(took.as_secs() < 60, "{took:?}");
+}
+
 // The person has to know what to change.
 // @req(CP-74)
 #[test]

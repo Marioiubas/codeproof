@@ -71,6 +71,26 @@ struct Package {
     targets: Vec<(String, String)>,
 }
 
+/// Where a test in a Rust file can be.
+#[derive(Default, Clone)]
+pub(super) struct Crate {
+    pub package: Option<usize>,
+    /// How many of `roots` are where Cargo looks by itself.
+    pub usual: usize,
+    pub roots: Vec<RootFile>,
+}
+
+/// A root file that has the test's file, or the start of its path.
+#[derive(Clone)]
+pub(super) struct RootFile {
+    /// The directory of the package.
+    pub krate: String,
+    pub root: String,
+    pub modules: Vec<String>,
+    /// See [`Cargo::crates`].
+    pub names: Option<BTreeSet<String>>,
+}
+
 /// The packages below the root, and the files that a `#[path]` attribute or
 /// an `include!` puts somewhere else.
 #[derive(Default)]
@@ -129,23 +149,49 @@ impl Cargo {
         }
     }
 
-    fn package(&self, file: &str) -> Option<&Package> {
+    /// The package that `file` is in, by its place in the list.
+    fn package(&self, file: &str) -> Option<usize> {
         let p = parts(file);
         self.packages
             .iter()
-            .filter(|k| p.starts_with(&parts(&k.dir)))
-            .max_by_key(|k| parts(&k.dir).len())
+            .enumerate()
+            .filter(|(_, k)| p.starts_with(&parts(&k.dir)))
+            .max_by_key(|(_, k)| parts(&k.dir).len())
+            .map(|(i, _)| i)
     }
 
-    /// The names that a crate built from `root_file` of `file`'s package has
-    /// in results; `None` when no manifest tells.
-    pub fn crates(&self, file: &str, root_file: &str) -> Option<BTreeSet<&str>> {
-        let package = self.package(file)?;
-        let mut out = BTreeSet::from([package.name.as_str()]);
+    /// Where a test in `file` can be, `usual` being Cargo's own places.
+    pub fn places(&self, file: &str, usual: Vec<(String, String, Vec<String>)>) -> Crate {
+        let package = self.package(file);
+        let own = package.map(|k| self.under_own_paths(&self.packages[k], file));
+        let count = usual.len();
+        let own = own.into_iter().flatten();
+        let roots = usual
+            .into_iter()
+            .chain(own.map(|(root, modules)| (String::new(), root, modules)))
+            .map(|(krate, root, modules)| RootFile {
+                names: self.crates(package, &root),
+                krate,
+                root,
+                modules,
+            })
+            .collect();
+        Crate {
+            package,
+            usual: count,
+            roots,
+        }
+    }
+
+    /// The names that a crate built from `root_file` of a package has in
+    /// results; `None` when no manifest tells.
+    pub fn crates(&self, package: Option<usize>, root_file: &str) -> Option<BTreeSet<String>> {
+        let package = self.packages.get(package?)?;
+        let mut out = BTreeSet::from([package.name.clone()]);
         let by_path = package.targets.iter().filter(|(p, _)| p == root_file);
-        out.extend(by_path.map(|(_, n)| n.as_str()));
+        out.extend(by_path.map(|(_, n)| n.clone()));
         if root_file.starts_with("src/") || out.len() > 1 {
-            out.extend(package.of_src.iter().map(String::as_str));
+            out.extend(package.of_src.iter().cloned());
         }
         Some(out)
     }
@@ -157,10 +203,7 @@ impl Cargo {
 
     /// Where the targets with a `path` of their own have `file`: the root
     /// file and the modules below it.
-    pub fn under_own_paths(&self, file: &str) -> Vec<(String, Vec<String>)> {
-        let Some(package) = self.package(file) else {
-            return Vec::new();
-        };
+    fn under_own_paths(&self, package: &Package, file: &str) -> Vec<(String, Vec<String>)> {
         let p = parts(file);
         let within = p[parts(&package.dir).len()..].join("/");
         let mut out = Vec::new();
@@ -305,22 +348,39 @@ pub(super) struct GoRun {
 }
 
 impl GoRun {
+    /// Reads the flags of the one `go test` in `command`: those of a
+    /// `go vet` before it are not its own.
     pub fn new(command: Option<&str>) -> Self {
         static TAGS: LazyLock<Regex> =
             LazyLock::new(|| regex(r#"(?:^|\s)--?tags[= ]\s*(?:"([^"]*)"|'([^']*)'|(\S+))"#));
         let Some(command) = command else {
             return Self::default();
         };
-        let runs = command.matches("go test").count() + command.matches("gotestsum").count();
+        let runs = |c: &str| c.matches("go test").count() + c.matches("gotestsum").count();
+        let commands = simple_commands(command);
+        let mut tested = commands.iter().filter(|c| runs(c) > 0);
+        let (Some(run), None) = (tested.next(), tested.next()) else {
+            return Self::default();
+        };
+        // What comes after `-args` is for the tests.
+        let end = ["-args", "--args"]
+            .iter()
+            .filter_map(|a| run.find(&format!(" {a} ")))
+            .min();
+        let run = &run[..end.unwrap_or(run.len())];
+        // `$(go list ./...)` gives packages; another variable may be a flag.
+        static PACKAGES: LazyLock<Regex> =
+            LazyLock::new(|| regex(r"\$\(\s*go list\b[^()]*\)|`\s*go list\b[^`]*`"));
+        let run = PACKAGES.replace_all(run, " ");
         let set = std::env::var("GOFLAGS").unwrap_or_default();
         let other = ["GOOS", "GOARCH", "GOFLAGS"]
             .iter()
             .any(|v| command.contains(v));
-        if runs != 1 || other || set.contains("tags") {
+        if runs(&run) != 1 || other || run.contains(['$', '`']) || set.contains("tags") {
             return Self::default();
         }
         let tags = TAGS
-            .captures_iter(command)
+            .captures_iter(&run)
             .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)))
             .flat_map(|m| m.as_str().split([',', ' ']))
             .filter(|t| !t.is_empty())
@@ -446,6 +506,36 @@ impl GoRun {
     }
 }
 
+/// The commands of a shell line, apart at `&&`, `||`, `;`, `|`, `&` and line
+/// ends outside quotes.
+fn simple_commands(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut quote = None;
+    let mut escaped = false;
+    for c in line.chars() {
+        if escaped {
+            escaped = false;
+            if c == '\n' {
+                // A command goes on in the next line.
+                out.last_mut().expect("never empty").pop();
+                out.last_mut().expect("never empty").push(' ');
+                continue;
+            }
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '"' | '\'') {
+            quote = Some(c);
+        } else if quote.is_none() && matches!(c, '&' | '|' | ';' | '\n') {
+            out.push(String::new());
+            continue;
+        }
+        out.last_mut().expect("never empty").push(c);
+    }
+    out
+}
+
 fn and(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     match (a, b) {
         (Some(false), _) | (_, Some(false)) => Some(false),
@@ -460,33 +550,183 @@ fn or(a: Option<bool>, b: Option<bool>) -> Option<bool> {
 
 // ----------------------------------------------------------- JavaScript
 
-/// The titles of tests in JavaScript files that are not among `own`: left
-/// out by the configuration, or without a test that is recognised.
-pub(super) fn titles_elsewhere(root: &Path, own: &BTreeSet<&str>) -> BTreeSet<String> {
-    static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r#"\b(?:it|test|specify)(?:\.\w+)*\s*\(\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)"#,
-        )
-    });
-    let mut out = BTreeSet::new();
-    let wanted = |p: &Path| {
-        matches!(
-            Language::from_path(p),
-            Some(Language::JavaScript | Language::TypeScript | Language::Tsx)
-        )
-    };
-    for rel in files(root, wanted) {
-        if own.contains(rel.as_str()) {
-            continue;
-        }
-        let Some(text) = read(root, &rel) else {
-            continue;
+fn is_script(p: &Path) -> bool {
+    matches!(
+        Language::from_path(p),
+        Some(Language::JavaScript | Language::TypeScript | Language::Tsx)
+    )
+}
+
+/// The titles that tests in JavaScript files can have.
+#[derive(Default)]
+pub(super) struct Titles {
+    /// Those in files without a test in the list: left out by the
+    /// configuration, or without one that is recognised.
+    unlisted: BTreeMap<String, Vec<String>>,
+    /// Files with a test whose title is computed: `test(name, …)` in a loop.
+    computed: BTreeSet<String>,
+    /// Other strings, which such a title may be, and the file of each;
+    /// `None` when several have it. Only read when some title is computed.
+    strings: BTreeMap<String, Option<String>>,
+    /// Files that were asked about their suites.
+    asked: std::cell::RefCell<BTreeMap<String, ScriptFile>>,
+}
+
+impl Titles {
+    /// Reads the files of `root`, of which `own` have a test in the list.
+    pub fn new(root: &Path, own: &BTreeSet<&str>) -> Self {
+        static TITLE: LazyLock<Regex> = LazyLock::new(|| {
+            regex(
+                r#"\b(?:it|test|specify)(?:\.\w+)*\s*\(\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)"#,
+            )
+        });
+        static COMPUTED: LazyLock<Regex> = LazyLock::new(|| {
+            regex(
+                r#"\b(?:it|test|specify)(?:\.\w+)*\s*\(\s*[A-Za-z_$][\w$.]*(?:\[[^\]\n]*\]|\([^()\n]*\))*\s*[,+]|\.each\b[^;]{0,4000}?\)\s*\(\s*["'`]\s*[%$]"#,
+            )
+        });
+        static STRING: LazyLock<Regex> = LazyLock::new(|| {
+            regex(r#""((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`"#)
+        });
+        let text = |c: &regex::Captures<'_>| {
+            let m = c.get(1).or(c.get(2)).or(c.get(3));
+            super::squeeze(&m.map_or("", |m| m.as_str()).replace('\\', ""))
         };
-        for c in TITLE.captures_iter(&text) {
-            if let Some(m) = c.get(1).or(c.get(2)).or(c.get(3)) {
-                out.insert(super::squeeze(&m.as_str().replace('\\', "")));
+        let mut out = Self::default();
+        let mut listed = Vec::new();
+        for rel in files(root, is_script) {
+            let Some(source) = read(root, &rel) else {
+                continue;
+            };
+            if COMPUTED.is_match(&source) {
+                out.computed.insert(rel.clone());
+            }
+            if !own.contains(rel.as_str()) {
+                for title in TITLE.captures_iter(&source).map(|c| text(&c)) {
+                    let files = out.unlisted.entry(title).or_default();
+                    if files.last() != Some(&rel) {
+                        files.push(rel.clone());
+                    }
+                }
+            }
+            listed.push(rel);
+        }
+        if out.computed.is_empty() {
+            return out;
+        }
+        for rel in listed {
+            let Some(source) = read(root, &rel) else {
+                continue;
+            };
+            // A title is no other test's.
+            let rest = TITLE.replace_all(&source, " ");
+            for s in STRING.captures_iter(&rest).map(|c| text(&c)) {
+                out.strings
+                    .entry(s)
+                    .and_modify(|f| *f = f.take().filter(|f| *f == rel))
+                    .or_insert_with(|| Some(rel.clone()));
             }
         }
+        out
+    }
+
+    /// Whether a test that is not in the list, or one of a file other than
+    /// `file` that computes its title, can have this title in these suites.
+    pub fn may_be_elsewhere(&self, root: &Path, title: &str, suites: &[&str], file: &str) -> bool {
+        let has_suites = |f: &String| {
+            suites.is_empty()
+                || self
+                    .asked
+                    .borrow_mut()
+                    .entry(f.clone())
+                    .or_insert_with(|| ScriptFile::new(Some(root), f))
+                    .has_all(suites.iter().copied())
+        };
+        self.unlisted
+            .get(title)
+            .is_some_and(|files| files.iter().any(has_suites))
+            || (self
+                .strings
+                .get(title)
+                .is_some_and(|f| f.as_deref() != Some(file))
+                && self.computed.iter().any(|f| f != file && has_suites(f)))
+    }
+}
+
+/// What a JavaScript file with tests says about its suites.
+#[derive(Default)]
+pub(super) struct ScriptFile {
+    text: String,
+    /// Names that are given as a title: `describe(NAME, () => …)`.
+    names: BTreeSet<String>,
+}
+
+impl ScriptFile {
+    pub fn new(root: Option<&Path>, file: &str) -> Self {
+        static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+            regex(
+                r"\(\s*([A-Za-z_$][\w$]*)\s*,\s*(?:\{[^{}]*\}\s*,\s*)?(?:async\b\s*)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|\w+\s*=>)",
+            )
+        });
+        let text = root.and_then(|r| read(r, file)).unwrap_or_default();
+        let names = NAMED.captures_iter(&text).map(|c| c[1].to_string());
+        Self {
+            names: names.collect(),
+            text: super::squeeze(&text),
+        }
+    }
+
+    /// Whether `name` is a variable that holds the title of a suite.
+    pub fn names_a_suite(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    /// Whether each of these titles is written in the file.
+    pub fn has_all<'t>(&self, titles: impl Iterator<Item = &'t str>) -> bool {
+        titles
+            .map(str::trim)
+            .filter(|t| t.contains(char::is_alphanumeric))
+            .all(|t| {
+                ['"', '\'', '`']
+                    .iter()
+                    .any(|q| self.text.contains(&format!("{q}{t}{q}")))
+            })
+    }
+}
+
+// -------------------------------------------------------------- Kotlin
+
+/// The classes that Kotlin source declares, each with what comes between
+/// its name and its body: `class A(b: B) : C(b)` needs no body.
+pub(super) fn kotlin_classes(text: &str) -> Vec<(&str, &str)> {
+    static CLASS: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\b(?:class|interface|object)[ \t]+(\w+)"));
+    static NEXT: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r"^\s*(?:$|@|//|/\*|\}|(?:class|interface|object|fun|val|var|abstract|open|final|sealed|data|enum|annotation|value|inline|internal|private|public|protected|typealias|import)\b)",
+        )
+    });
+    let mut out = Vec::new();
+    for c in CLASS.captures_iter(text) {
+        let name = c.get(1).expect("the group always matches");
+        let rest = &text[name.end()..];
+        let mut depth = 0usize;
+        let end = rest.char_indices().find(|&(i, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            match c {
+                '{' | '}' | ';' => true,
+                '\n' if depth == 0 => {
+                    let line = rest[i + 1..].lines().next().unwrap_or_default();
+                    NEXT.is_match(line)
+                }
+                _ => false,
+            }
+        });
+        out.push((name.as_str(), &rest[..end.map_or(rest.len(), |(i, _)| i)]));
     }
     out
 }
@@ -503,7 +743,7 @@ pub(super) fn asserts_itself(root: Option<&Path>, t: &TestCase, lang: Option<Lan
     });
     static GO: LazyLock<Regex> = LazyLock::new(|| {
         regex(
-            r"\b\w+\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|\b(?:assert|require)\.\w+\s*\(",
+            r"\b\w+\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|\b(?:assert|require)\.\w+\s*\(|\b(?i:assert|require|check|expect|verify|compare|want|equal|ensure)\w*\s*\(\s*t\s*,",
         )
     });
     static JS: LazyLock<Regex> = LazyLock::new(|| {
@@ -525,15 +765,156 @@ pub(super) fn asserts_itself(root: Option<&Path>, t: &TestCase, lang: Option<Lan
     match lang {
         Some(Language::Go) => {
             let own = without_calls(&body.join("\n"), &[".Run"], false);
-            GO.is_match(&GUARD.replace_all(&own, " "))
+            GO.is_match(&GUARD.replace_all(&without_functions(&own, false), " "))
         }
         Some(Language::JavaScript | Language::TypeScript | Language::Tsx) => {
             let own = without_calls(&body.join("\n"), &["test", "it", "describe"], true);
-            JS.is_match(&own)
+            JS.is_match(&without_functions(&own, true))
         }
         Some(Language::Python) => PY.is_match(&without_subtests(body)),
         _ => false,
     }
+}
+
+/// Whether the body of `t` opens a subtest of pytest or unittest.
+pub(super) fn has_subtests(root: Option<&Path>, t: &TestCase) -> bool {
+    let Some(text) = root.and_then(|r| read(r, &t.file)) else {
+        return false;
+    };
+    let from = t.line.saturating_sub(1);
+    text.lines()
+        .skip(from)
+        .take(t.end_line.saturating_sub(from))
+        .any(|l| OPENS_SUBTEST.is_match(l))
+}
+
+/// `text`, from [`without_calls`], without the functions that are only
+/// declared in it: a check that every subtest would have called asserts
+/// nothing when they are skipped. One that is called outside them stays, and
+/// what a loop or a cleanup is given. The first function `script` has is the
+/// test itself.
+fn without_functions(text: &str, script: bool) -> String {
+    static GO: LazyLock<Regex> = LazyLock::new(|| regex(r"\bfunc\s*\("));
+    static JS: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"=>\s*|\bfunction\b\s*\*?\s*\w*\s*\([^()]*\)[^{\n]*"));
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r"(\w+)\s*(?::=|[:=])\s*(?:async\b\s*)?(?:\([^()]*\)|\w+)?\s*$|\bfunction\b\s*\*?\s*(\w+)",
+        )
+    });
+    static RUNS: LazyLock<Regex> = LazyLock::new(|| {
+        regex(r"\b(?:forEach|map|each|times|then|Do|Go|Cleanup|Test)\s*\([^()]*(?:\([^()]*\)\s*)?$")
+    });
+    let pattern: &Regex = if script { &JS } else { &GO };
+    let mut out = String::with_capacity(text.len());
+    let mut bodies: Vec<(Option<String>, &str)> = Vec::new();
+    let mut at = 0;
+    let mut first = script;
+    while let Some(m) = pattern.find_at(text, at) {
+        // Go's `func (s *Suite) TestA(` is the test.
+        if std::mem::take(&mut first) || (!script && text[..m.start()].trim().is_empty()) {
+            out.push_str(&text[at..m.end()]);
+            at = m.end();
+            continue;
+        }
+        let Some(body) = body_after(text, if script { m.end() } else { m.end() - 1 }, script)
+        else {
+            out.push_str(&text[at..m.end()]);
+            at = m.end();
+            continue;
+        };
+        let head = &text[..if m.as_str().starts_with("function") {
+            m.end()
+        } else {
+            m.start()
+        }];
+        let line = head.rfind('\n').map_or(0, |i| i + 1);
+        let called_here = text[body.end..]
+            .trim_start_matches([')', ' '])
+            .starts_with('(');
+        if called_here || RUNS.is_match(&head[line..]) {
+            out.push_str(&text[at..body.start]);
+            at = body.start;
+            continue;
+        }
+        let name = NAME.captures(&head[line..]);
+        let name = name.and_then(|c| c.get(1).or(c.get(2)).map(|n| n.as_str().to_string()));
+        bodies.push((name, &text[body.clone()]));
+        out.push_str(&text[at..head.len().max(at)]);
+        out.push(' ');
+        at = body.end;
+    }
+    out.push_str(&text[at..]);
+    // A function that is called may call the next one.
+    while let Some(i) = bodies.iter().position(|(name, _)| {
+        name.as_ref().is_some_and(|n| {
+            out.match_indices(n.as_str()).any(|(i, _)| {
+                let before = out[..i].chars().next_back();
+                let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                !before.is_some_and(word)
+                    && !out[..i].trim_end().ends_with("function")
+                    && out[i + n.len()..].trim_start().starts_with('(')
+            })
+        })
+    }) {
+        let (_, body) = bodies.swap_remove(i);
+        out.push('\n');
+        out.push_str(&without_functions(body, false));
+    }
+    out
+}
+
+/// The body of the function whose parameters, or in a script whose body,
+/// start at `from`.
+fn body_after(text: &str, from: usize, script: bool) -> Option<std::ops::Range<usize>> {
+    let closed = |open: usize| -> usize {
+        let mut depth = 0usize;
+        for (i, c) in text[open..].char_indices() {
+            match c {
+                '(' | '{' | '[' => depth += 1,
+                ')' | '}' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return open + i + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        text.len()
+    };
+    if script {
+        if text[from..].starts_with('{') {
+            return Some(from..closed(from));
+        }
+        // `(got) => assert.equal(got, 4)`.
+        let mut at = from;
+        while let Some(c) = text[at..].chars().next() {
+            match c {
+                '(' | '{' | '[' => at = closed(at),
+                ')' | '}' | ']' | ',' | ';' | '\n' => break,
+                _ => at += c.len_utf8(),
+            }
+        }
+        return Some(from..at);
+    }
+    let mut at = closed(from);
+    while let Some(c) = text[at..].chars().next() {
+        match c {
+            '{' if ["interface", "struct"]
+                .iter()
+                .any(|w| text[..at].trim_end().ends_with(w)) =>
+            {
+                at = closed(at);
+            }
+            '{' => return Some(at..closed(at)),
+            '(' | '[' => at = closed(at),
+            // Only a type.
+            ')' | '}' | ']' | ',' | ';' | '\n' | '=' => return None,
+            _ => at += c.len_utf8(),
+        }
+    }
+    None
 }
 
 /// `text` without strings, comments and the calls of `names`; when `itself`,
@@ -600,25 +981,67 @@ fn ends_in_call(before: &str, names: &[&str]) -> bool {
     })
 }
 
-/// Python lines without comments and the blocks of `subTest` and `subtests`.
+static OPENS_SUBTEST: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^\s*(?:async\s+)?with\b.*\b(?:subTest|subtests\.test)\s*\("));
+
+/// Python lines without comments, the blocks of `subTest` and `subtests`,
+/// and the functions that only those call.
 fn without_subtests(lines: &[&str]) -> String {
-    static OPENS: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"^\s*(?:async\s+)?with\b.*\b(?:subTest|subtests\.test)\s*\("));
+    static NESTED: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:async\s+)?def\s+(\w+)"));
+    static LAMBDA: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"(?:(\w+)\s*(?::[^=]*)?=\s*)?\blambda\b.*$"));
+    enum In {
+        Subtest(usize),
+        Function(usize),
+    }
     let mut out = String::new();
-    let mut inside: Option<usize> = None;
+    let mut bodies: Vec<(String, String)> = Vec::new();
+    let mut inside: Option<In> = None;
+    let mut test = false;
     for line in lines {
         let indent = line.len() - line.trim_start().len();
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
-        if inside.is_some_and(|i| indent > i) {
-            continue;
+        match inside {
+            Some(In::Subtest(i)) if indent > i => continue,
+            Some(In::Function(i)) if indent > i => {
+                let body = &mut bodies.last_mut().expect("it was opened").1;
+                body.push_str(line);
+                body.push('\n');
+                continue;
+            }
+            _ => inside = None,
         }
-        inside = OPENS.is_match(line).then_some(indent);
-        if inside.is_none() {
+        if OPENS_SUBTEST.is_match(line) {
+            inside = Some(In::Subtest(indent));
+        } else if let Some(c) = NESTED
+            .captures(line)
+            .filter(|_| std::mem::replace(&mut test, true))
+        {
+            inside = Some(In::Function(indent));
+            bodies.push((c[1].to_string(), String::new()));
+        } else if let Some(c) = LAMBDA.captures(line) {
+            let whole = c.get(0).expect("the whole match");
+            let name = c.get(1).map_or("", |m| m.as_str()).to_string();
+            bodies.push((name, whole.as_str().to_string()));
+            out.push_str(&line[..whole.start()]);
+            out.push('\n');
+        } else {
             out.push_str(line);
             out.push('\n');
         }
+    }
+    let called = |out: &str, name: &str| {
+        !name.is_empty()
+            && out.match_indices(name).any(|(i, _)| {
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                !out[..i].chars().next_back().is_some_and(word)
+                    && out[i + name.len()..].starts_with('(')
+            })
+    };
+    while let Some(i) = bodies.iter().position(|(name, _)| called(&out, name)) {
+        out.push_str(&bodies.swap_remove(i).1);
     }
     out
 }
@@ -653,6 +1076,24 @@ mod tests {
         );
         assert_eq!(run("make test").holds("integration"), None);
         assert_eq!(run("go test . && go test -tags x .").holds("x"), None);
+        // Only the flags of `go test` itself count.
+        for (command, expected) in [
+            ("go vet -tags=x ./... && go test ./...", Some(false)),
+            (
+                "go vet ./... ; go test -run 'A|B' -tags x ./...",
+                Some(true),
+            ),
+            ("go test \\\n  -tags x \\\n  ./...", Some(true)),
+            ("go test ./... | tee -tags x", Some(false)),
+            ("go test ./... -args -tags x", Some(false)),
+            ("gotestsum --junitfile r.xml -- -tags=x ./...", Some(true)),
+            ("go test $(go list ./... | grep -v /gen/)", None),
+            ("go test $(go list ./...)", Some(false)),
+            ("go test $FLAGS ./...", None),
+            ("go test -tags \"$TAGS\" ./...", None),
+        ] {
+            assert_eq!(run(command).holds("x"), expected, "{command}");
+        }
         assert_eq!(GoRun::new(None).holds("integration"), None);
     }
 
@@ -675,5 +1116,85 @@ mod tests {
             "    x = 3",
         ];
         assert!(!without_subtests(&py).contains("assert"));
+    }
+
+    #[test]
+    fn a_check_that_nothing_calls_is_left_out() {
+        let go = |body: &str| {
+            let text = format!("func TestA(t *testing.T) {{\n{body}\n}}");
+            without_functions(&without_calls(&text, &[".Run"], false), false).contains("Fatal")
+        };
+        let check = "check := func(t *testing.T, n int) interface{} { t.Fatal(n) }\n";
+        for (body, expected) in [
+            ("t.Fatal(1)", true),
+            (check, false),
+            (
+                &format!("{check}t.Run(\"a\", func(t *testing.T) {{ check(t, 1) }})"),
+                false,
+            ),
+            (&format!("{check}check(t, 1)"), true),
+            (
+                "rows := []row{{\"a\", func(n int) { t.Fatal(n) }}, {\"b\", nil}}",
+                false,
+            ),
+            ("func() { t.Fatal(1) }()", true),
+            ("t.Cleanup(func() { t.Fatal(1) })", true),
+            ("type row struct { check func(n int) }\nt.Fatal(1)", true),
+        ] {
+            assert_eq!(go(body), expected, "{body}");
+        }
+        let js = |body: &str| {
+            let text = format!("test('a', async (t) => {{\n{body}\n}})");
+            without_functions(&without_calls(&text, &["test"], true), true).contains("assert")
+        };
+        for (body, expected) in [
+            ("assert(1);", true),
+            ("const check = (n) => assert(n);\nfoo();", false),
+            ("const check = (n) => { assert(n); };", false),
+            ("function check(n) { assert(n); }", false),
+            ("function check(n) { assert(n); }\ncheck(1);", true),
+            ("const check = (n) => assert(n);\ncheck(1);", true),
+            ("const rows = [{ check: (n) => assert(n) }];", false),
+            ("rows.forEach((n) => { assert(n); });", true),
+            ("const rows = [1].map((n) => n);\nassert(rows);", true),
+        ] {
+            assert_eq!(js(body), expected, "{body}");
+        }
+        let py = |body: &str| {
+            let text = format!("def test_a(self):\n{body}");
+            without_subtests(&text.lines().collect::<Vec<_>>()).contains("assert")
+        };
+        for (body, expected) in [
+            ("    assert 1", true),
+            ("    def check(n):\n        assert n", false),
+            ("    def check(n):\n        assert n\n    check(1)", true),
+            ("    check = lambda n: self.assertTrue(n)", false),
+            (
+                "    check = lambda n: self.assertTrue(n)\n    check(1)",
+                true,
+            ),
+            (
+                "    rows = [(1, lambda n: self.assertTrue(n))]\n    x = 2",
+                false,
+            ),
+        ] {
+            assert_eq!(py(body), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_kotlin_class_needs_no_body() {
+        let text = "class A : B(C())\nclass D(\n    private val e: E,\n) : F(e)\n\n@Tag(\"x\")\nclass G :\n    H() {\n    fun i() {}\n}\nobject J : K()";
+        let bases: Vec<(&str, String)> = kotlin_classes(text)
+            .into_iter()
+            .map(|(n, h)| (n, h.split_whitespace().collect()))
+            .collect();
+        let expected = [
+            ("A", ":B(C())"),
+            ("D", "(privatevale:E,):F(e)"),
+            ("G", ":H()"),
+            ("J", ":K()"),
+        ];
+        assert_eq!(bases, expected.map(|(n, h)| (n, h.to_string())));
     }
 }

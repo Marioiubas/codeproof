@@ -223,7 +223,9 @@ impl Found {
                 self.pytest_subtest(&prefix, &sub);
             } else if let Some((name, outcome)) = parse_pytest(line) {
                 let name = format!("{prefix}{name}");
-                if outcome == Outcome::Ignored && !line.starts_with("SKIPPED") {
+                // pytest does not count an expected failure as a skip.
+                let expected = line.split_whitespace().any(|w| w == "XFAIL");
+                if outcome == Outcome::Ignored && !line.starts_with("SKIPPED") && !expected {
                     self.pytest.listed += 1;
                 }
                 if self.pytest.open.take().is_some_and(|id| id == name) {
@@ -232,6 +234,8 @@ impl Found {
                 self.add("pytest", &name, outcome, &nowhere);
             } else if let Some(id) = bare_pytest_id(line) {
                 self.pytest.open = Some(format!("{prefix}{id}"));
+            } else if let Some(n) = pytest_skipped_modules(line) {
+                self.pytest.listed += n;
             } else if let Some(n) = pytest_skips(line) {
                 self.pytest.counted += n;
             } else if tap {
@@ -622,6 +626,18 @@ fn pytest_skips(line: &str) -> Option<usize> {
         return None;
     }
     counts.split(", ").find_map(|part| {
+        let (n, word) = part.split_once(' ')?;
+        (word == "skipped").then(|| n.parse().ok())?
+    })
+}
+
+/// How many files pytest skipped whole when it read them, which it counts
+/// and does not list: `collecting ... collected 1 item / 1 skipped`.
+fn pytest_skipped_modules(line: &str) -> Option<usize> {
+    let line = line.trim();
+    let line = line.strip_prefix("collecting ... ").unwrap_or(line);
+    let rest = line.strip_prefix("collected ")?;
+    rest.split(" / ").skip(1).find_map(|part| {
         let (n, word) = part.split_once(' ')?;
         (word == "skipped").then(|| n.parse().ok())?
     })
