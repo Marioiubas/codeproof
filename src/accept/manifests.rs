@@ -866,6 +866,7 @@ fn ingress_rules(rtype: &str, after: &Value, lists: &PrefixLists) -> Option<Ingr
         ports.iter().map(|p| range_from_str(p)).collect()
     };
     match rtype {
+        _ if is_disabled(rtype, after) => {}
         "aws_security_group"
         | "aws_default_security_group"
         | "aws_security_group_rule"
@@ -1057,7 +1058,9 @@ fn at_worst(rtype: &str, after: &Value, unknown: &Value) -> Option<Value> {
 /// resource as [`at_worst`] has it.
 fn of_admitting(rtype: &str, worst: &Value, unknown: &Value) -> Value {
     // A rule for outgoing traffic lets nothing in, whatever its addresses.
-    let outgoing = is(worst, "type", "egress") || is(worst, "direction", "EGRESS");
+    let outgoing = is(worst, "type", "egress")
+        || is(worst, "direction", "EGRESS")
+        || is_disabled(rtype, worst);
     let denies = rtype == "google_compute_firewall" && items(worst, "allow").next().is_none();
     let (keys, of_blocks) = admitting(rtype);
     let shut = |at: &Value| {
@@ -1086,6 +1089,13 @@ fn of_admitting(rtype: &str, worst: &Value, unknown: &Value) -> Value {
         None => {}
     }
     out
+}
+
+/// Whether a rule of Google's is there without being in force.
+fn is_disabled(rtype: &str, v: &Value) -> bool {
+    let google = rtype == "google_compute_firewall"
+        || (rtype.starts_with("google_compute_") && rtype.ends_with("firewall_policy_rule"));
+    google && v.get("disabled") == Some(&Value::Bool(true))
 }
 
 fn is(v: &Value, key: &str, want: &str) -> bool {
