@@ -471,6 +471,31 @@ fn the_integrations_name_the_branch_in_full() {
     r.git(&["update-ref", "refs/changes/7", &base]);
     compares(SET, "refs/changes/7", &base);
     refuses(SET, "refs/changes/8", "commit id");
+    // What only a clone calls so is not asked for: the server can have it
+    // from anyone.
+    const UP: &str = "refs/remotes/upstream/main";
+    for name in [UP, "refs/prefetch/remotes/up/main", "refs/ci/base"] {
+        git_in(&co, &["update-ref", name, &base]);
+        compares(SET, name, &base);
+        r.git(&["update-ref", name, &head]);
+        compares(SET, name, &base);
+        git_in(&co, &["update-ref", "-d", name]);
+    }
+    refuses(SET, UP, "the server is not asked");
+    refuses(
+        SET,
+        "refs/prefetch/remotes/up/main",
+        "the server is not asked",
+    );
+    // Nor is `HEAD` the branch of that name.
+    r.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    r.git(&["update-ref", "refs/heads/HEAD", &head]);
+    r.git(&["update-ref", "refs/tags/HEAD", &head]);
+    compares(SET, "HEAD", &base);
+    compares(SET, "refs/remotes/origin/HEAD", &base);
+    r.git(&["update-ref", "-d", "refs/heads/HEAD"]);
+    r.git(&["update-ref", "-d", "refs/tags/HEAD"]);
+    r.git(&["symbolic-ref", "HEAD", "refs/heads/pr"]);
     // The branch as it is now, not as the clone knew it.
     r.git(&["branch", "later", &base]);
     git_in(&co, &["update-ref", "refs/remotes/origin/later", &head]);
@@ -880,6 +905,37 @@ fn a_run_that_passed_is_not_called_empty() {
             "\n> x@1.0.0 test\n> mocha\n\n\n  ✔ adds\n\n  1 passing (1ms)\n",
             false,
         ),
+        // Another script's words are not those of one that says nothing.
+        (
+            "npm test",
+            "\n> x@1.0.0 pretest\n> node --check calc.js\n\n\n> x@1.0.0 test\n> npm run unit > log.txt\n\n",
+            false,
+        ),
+        (
+            "npm run check && npm run unit",
+            "\n> x@1.0.0 precheck\n> node --check a.js\n\n\n> x@1.0.0 check\n> node --check b.js\n\n",
+            false,
+        ),
+        (
+            "npm run check && npm run unit",
+            "\n> check\n> node --check a.js\n\n\n> unit\n> jest --listTests\n\n",
+            true,
+        ),
+        (
+            "pnpm test",
+            "\n> x@1.0.0 test /r/x\n> jest --listTests\n\n/r/x/a.test.js\n",
+            true,
+        ),
+        (
+            "yarn check1 && yarn unit > log",
+            "$ node --check a.js\n$ node --check b.js\n",
+            false,
+        ),
+        (
+            "yarn check1 && yarn unit | tail -1",
+            "$ node --check a.js\n$ node --check b.js\n",
+            false,
+        ),
         // One that does not say what it runs can be anything.
         ("yarn test", "", false),
         (
@@ -934,6 +990,21 @@ fn a_run_that_passed_is_not_called_empty() {
             false,
         ),
         ("gradle -x test build", "BUILD SUCCESSFUL in 1s\n", true),
+        (
+            "gradle build -x test",
+            "> Task :compileJava\n> Task :smoke\n\nBUILD SUCCESSFUL in 1s\n",
+            false,
+        ),
+        (
+            "gradle build -x test",
+            "> Task :compileJava UP-TO-DATE\n> Task :app:e2e UP-TO-DATE\n",
+            false,
+        ),
+        (
+            "gradle build -x test",
+            "> Task :compileJava UP-TO-DATE\n> Task :processResources NO-SOURCE\n> Task :classes\n> Task :bootJar\n> Task :assemble\n> Task :compileTestJava\n> Task :testClasses\n> Task :smoke SKIPPED\n> Task :check\n> Task :build\n",
+            true,
+        ),
         ("mvn -DskipTests verify && ./it.sh", "", false),
         // Beside something that is not known, a list says nothing.
         ("node --check a.js; ./run-tests", "", false),
@@ -1070,6 +1141,12 @@ fn a_file_is_not_a_test_that_ran() {
     let file = format!("✔ test/calc.test.js (94.648514ms)\n{SUM}");
     let ran = format!("✔ adds (0.6ms)\n{SUM}");
     let config = "test_command = \"cat out.txt\"";
+    let own = |name: &str| {
+        format!(
+            "const path = require('node:path');\nconst test = require('node:test');\n{PLAIN}test({name}, () => assert.equal(add(1, 2), 3));\n"
+        )
+    };
+    let talk = |line: &str| format!("{line}\n{PLAIN}");
     for (source, output, none) in [
         (TESTS, file.as_str(), true),
         (TESTS, TAP, true),
@@ -1084,6 +1161,48 @@ fn a_file_is_not_a_test_that_ran() {
         (WHOLE, TAP, true),
         (HELPED, &file, true),
         (OTHERS, &file, false),
+        (&own("path.basename(__filename)"), &file, false),
+        (&own("path.basename(__filename)"), TAP, false),
+        (&own("path.basename(process.argv[1])"), &file, false),
+        (&own("path.basename(import.meta.filename)"), &file, false),
+        (&own("import.meta.url.split('/').pop()"), &file, false),
+        (&own("path.basename('calc')"), &file, true),
+        (&talk("// older Node has no 'node:test'"), &file, false),
+        (
+            &talk("/* const { test } = require('node:test'); */"),
+            &file,
+            false,
+        ),
+        (
+            &talk("const text = \"import test from 'node:test'\";"),
+            &file,
+            false,
+        ),
+        (
+            &talk("const text = `require('node:test')('x')`;"),
+            &file,
+            false,
+        ),
+        (
+            &talk("const { mock } = require('node:test');"),
+            &file,
+            false,
+        ),
+        (
+            &talk("const mock = require('node:test').mock;"),
+            &file,
+            false,
+        ),
+        (
+            &talk("const { test } = require('node:test'); // 'x'"),
+            &file,
+            true,
+        ),
+        (
+            &talk("const url = 'http://x'; const t = require('node:test');"),
+            &file,
+            true,
+        ),
         (NAMESAKE, TAP, false),
         (NAMESAKE, &file, false),
     ] {
@@ -1147,6 +1266,87 @@ fn a_long_output_hides_no_zero() {
     }
     let (code, out) = run("echo '# pass 1'");
     assert!(code == 0 && !out.contains("not kept"), "{code} {out}");
+}
+
+// What stands in the part of a long output that is not kept was read by rules
+// of its own, and these did not know all that the others did.
+// @req(CP-75)
+#[cfg(unix)]
+#[test]
+fn a_long_output_says_what_a_short_one_does() {
+    let r = Repo::new();
+    source(&r, "");
+    r.write(
+        "noise.sh",
+        "i=0\nwhile [ $i -lt 12000 ]; do echo \"a line of some hundred characters that says nothing at all of any test that ran or of one that did not\"; i=$((i+1)); done\n",
+    );
+    r.write(
+        "t.sh",
+        "cat start.txt\n$1\ncat middle.txt\n$1\ncat end.txt\n",
+    );
+    r.commit();
+    const NONE: &str = "ui:test: No tests found, exiting with code 0\n";
+    const GOAL: &str = "[INFO] --- surefire:3.2.5:test (default-test) @ z ---\n";
+    for (start, middle, end, none) in [
+        (
+            "",
+            "web:test: cache hit, suppressing logs 1f0c\n",
+            NONE,
+            false,
+        ),
+        ("", "web:build: all good\n", NONE, true),
+        (
+            "",
+            "web:test: Tests:       3 passed, 3 total\n",
+            NONE,
+            false,
+        ),
+        (
+            "",
+            "{\"Action\":\"output\",\"Package\":\"x\",\"Output\":\"ok  \\tx\\t0.004s\\n\"}\n",
+            "{\"Action\":\"output\",\"Package\":\"y\",\"Output\":\"testing: warning: no tests to run\\n\"}\n",
+            false,
+        ),
+        (
+            "# pass 0\n",
+            "    \"tests\": 2,\n    \"passes\": 2,\n",
+            "",
+            false,
+        ),
+        (
+            "# pass 0\n",
+            "    \"tests\": 0,\n    \"passes\": 0,\n",
+            "",
+            true,
+        ),
+        (GOAL, "Tests run: many\n", "", false),
+        (GOAL, "", "[INFO] BUILD SUCCESS\n", true),
+        ("", GOAL, "[INFO] BUILD SUCCESS\n", true),
+        ("", "\u{1b}[32m# pass 3\u{1b}[0m\n", "# pass 0\n", false),
+        (
+            "",
+            "Running 2 tests using 1 worker\n\n  2 skipped\n",
+            "",
+            true,
+        ),
+    ] {
+        r.write("start.txt", start);
+        r.write("middle.txt", middle);
+        r.write("end.txt", end);
+        for noise in [":", "sh noise.sh"] {
+            r.write(
+                "codeproof.toml",
+                &format!("[project]\nname = \"p\"\ntest_command = \"sh t.sh '{noise}'\"\n"),
+            );
+            let (code, out) = r.run(&["verify", ".", "--no-artifact"]);
+            assert_eq!(
+                code,
+                if none { 3 } else { 0 },
+                "{noise}: {start}{middle}{end}{out}"
+            );
+            assert_eq!(out.contains("ZERO TESTS"), none, "{noise}: {out}");
+        }
+    }
 }
 
 // Suspected, and so: results files in which nothing ran passed, if no
