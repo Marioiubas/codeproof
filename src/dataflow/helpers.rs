@@ -186,6 +186,13 @@ pub struct FileHelpers {
     /// a promise nobody waits for. Per file.
     #[serde(default)]
     pub lost: Vec<(usize, usize)>,
+    /// Python: which classes pytest may not collect. Per file.
+    #[serde(default)]
+    pub collection: crate::analyzer::collected::Collection,
+    /// Python: what the names imported from testing libraries stand for.
+    /// Per file.
+    #[serde(default)]
+    pub py_names: super::py_names::Names,
 }
 
 /// A class a Python file defines.
@@ -199,6 +206,9 @@ pub struct PyClass {
     /// Decorated, given a metaclass, or derived from an expression: what it
     /// does with its methods is unknown.
     pub opaque: bool,
+    /// The names in a base that is an expression (`mixin(Base)`).
+    #[serde(default)]
+    pub mentions: Vec<String>,
 }
 
 /// The standard library's `TestCase`, in [`PyClass::bases`].
@@ -632,6 +642,7 @@ impl FileHelpers {
             && self.overridden.is_empty()
             && self.plain_cases.is_empty()
             && self.coroutines.is_empty()
+            && self.collection.bare.is_empty()
             && self.imported_asserting.is_empty()
             && self.shadowed.is_empty()
             && self.go_suites.is_empty()
@@ -1742,6 +1753,7 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
         {
             let mut bases = Vec::new();
             let mut opaque = decorated;
+            let mut mentions = Vec::new();
             if let Some(sup) = n.child_by_field_name("superclasses") {
                 let mut w = sup.walk();
                 for b in sup.named_children(&mut w) {
@@ -1754,6 +1766,11 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                         });
                     } else if b.kind() != "comment" {
                         opaque = true;
+                        mentions.extend(
+                            node_text(b, source)
+                                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                .map(str::to_string),
+                        );
                     }
                 }
             }
@@ -1778,6 +1795,7 @@ pub fn python_classes(root: Node<'_>, source: &str) -> Vec<PyClass> {
                 bases,
                 methods,
                 opaque,
+                mentions,
             });
         }
         let decorated = n.kind() == "decorated_definition";
@@ -1848,7 +1866,7 @@ pub fn python_enclosing_class<'t>(
 /// methods (`m.assert_called_once_with(..)`), the `numpy`/`pandas` testing
 /// modules and snapshot matchers. A helper merely named `assert_*` is not
 /// credited by its name: it counts only once resolved and seen to assert.
-pub fn python_call_asserts(call_text: &str) -> bool {
+pub fn python_call_asserts(call: Node<'_>, source: &str, names: &super::py_names::Names) -> bool {
     const MOCK_ASSERTS: [&str; 14] = [
         "assert_called",
         "assert_called_once",
@@ -1865,59 +1883,35 @@ pub fn python_call_asserts(call_text: &str) -> bool {
         "assert_awaited_once_with",
         "assert_not_awaited",
     ];
-    const LIBRARY_PREFIXES: [&str; 7] = [
-        "npt.assert_",
-        "np.testing.assert",
-        "numpy.testing.assert",
-        "pd.testing.assert",
-        "pandas.testing.assert",
-        "snapshot.assert_match",
-        "snapshot.assert_",
-    ];
-    let callee = call_text.split('(').next().unwrap_or("").trim();
-    let method = callee.rsplit('.').next().unwrap_or("");
+    let call_text = node_text(call, source);
+    let written = call_text.split('(').next().unwrap_or("").trim();
+    let callee = super::py_names::canonical(names, written);
+    let callee: &str = &callee;
+    // `m.sent("x").assert_called_once()`: what is called, whatever its
+    // receiver looks like.
+    let method = call
+        .child_by_field_name("function")
+        .filter(|f| f.kind() == "attribute")
+        .and_then(|f| f.child_by_field_name("attribute"))
+        .map_or("", |m| node_text(m, source));
     call_text.starts_with("self.assert")
-        || call_text.starts_with("self.fail(")
-        || call_text.starts_with("pytest.raises")
-        || call_text.starts_with("pytest.RaisesGroup(")
-        || call_text.starts_with("RaisesGroup(")
-        || call_text.starts_with("pytest.warns(")
-        || call_text.starts_with("pytest.deprecated_call(")
-        || call_text.starts_with("pytest.fail(")
-        || (callee.contains('.') && MOCK_ASSERTS.contains(&method))
+        || callee == "self.fail"
+        || callee == "RaisesGroup"
+        || MOCK_ASSERTS.contains(&method)
         // `torch.testing.assert_close`, `xarray.testing.assert_equal`.
         || callee.contains(".testing.assert_")
-        || playwright_expect(call_text)
-        || LIBRARY_PREFIXES.iter().any(|p| callee.starts_with(p))
-}
-
-/// Playwright's `expect(page).to_have_title("x")`: `expect(page)` alone
-/// checks nothing.
-fn playwright_expect(call_text: &str) -> bool {
-    let Some(rest) = call_text.strip_prefix("expect(") else {
-        return false;
-    };
-    let (mut depth, mut quote, mut escaped) = (1, None, false);
-    for (i, c) in rest.char_indices() {
-        if let Some(q) = quote {
-            if !escaped && c == q {
-                quote = None;
-            }
-            escaped = c == '\\' && !escaped;
-            continue;
-        }
-        match c {
-            '"' | '\'' => quote = Some(c),
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            let then = rest[i + 1..].trim_start();
-            return then.starts_with(".to_") || then.starts_with(".not_to_");
-        }
-    }
-    false
+        // As usually imported, where the import is not seen.
+        || callee.starts_with("npt.assert_")
+        || callee.starts_with("np.testing.assert")
+        || callee.starts_with("pd.testing.assert")
+        || callee.starts_with("snapshot.assert_")
+        // Playwright's `expect(page).to_have_title("x")`: `expect(page)`
+        // alone checks nothing.
+        || (matches!(callee, "expect" | "playwright.sync_api.expect" | "playwright.async_api.expect")
+            && [".to_", ".not_to_"]
+                .iter()
+                .any(|m| super::py_names::then(call_text).starts_with(m)))
+        || super::py_names::is_assertion(callee, method, call_text)
 }
 
 /// Collects Python helpers: functions not named `test_*` whose body asserts
@@ -1929,6 +1923,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
         ..FileHelpers::default()
     };
     let imported = python_testing_imports(root, source);
+    h.py_names = super::py_names::imported(root, source);
     let fam = crate::walk::Links::new(root);
     let mut called_plainly = BTreeSet::new();
     let mut stack = vec![root];
@@ -1965,7 +1960,7 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                             asserts = true
                         }
                         "call" => {
-                            if python_call_asserts(node_text(c, source))
+                            if python_call_asserts(c, source, &h.py_names)
                                 && !is_chain_receiver(c, source)
                                 && checks_something(c, source, super::assertion::Family::Python)
                             {
@@ -1983,6 +1978,12 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
                     }
                     let mut w = c.walk();
                     inner.extend(c.children(&mut w));
+                }
+                // A fixture that gives the test a function: calling the one is
+                // calling the other.
+                if let Some(given) = python_given_function(n, body, &fam, source) {
+                    callees.insert(given.to_string());
+                    sites.insert(given.to_string());
                 }
                 // What it returns: nothing, its receiver, or a value.
                 match python_returns(body, source) {
@@ -2018,6 +2019,47 @@ pub fn python_file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     h.coroutines.retain(|c| !called_plainly.contains(c));
     note_receivers(&mut h, root, source);
     h
+}
+
+/// The function defined in a pytest fixture that the fixture returns or
+/// yields: `def check(n): …` with `return check`.
+fn python_given_function<'t>(
+    fixture: Node<'t>,
+    body: Node<'t>,
+    fam: &crate::walk::Links<'t>,
+    source: &'t str,
+) -> Option<&'t str> {
+    let decorated = fam
+        .parent(fixture)
+        .filter(|p| p.kind() == "decorated_definition")?;
+    let mut w = decorated.walk();
+    decorated
+        .named_children(&mut w)
+        .filter(|d| d.kind() == "decorator")
+        .any(|d| node_text(d, source).contains("fixture"))
+        .then_some(())?;
+    let mut w = body.walk();
+    let statements: Vec<Node<'_>> = body.named_children(&mut w).collect();
+    let given = statements.iter().rev().find_map(|s| {
+        let s = if s.kind() == "expression_statement" {
+            s.named_child(0)?
+        } else {
+            *s
+        };
+        matches!(s.kind(), "return_statement" | "yield")
+            .then(|| s.named_child(0))
+            .flatten()
+            .filter(|v| v.kind() == "identifier")
+            .map(|v| node_text(v, source))
+    })?;
+    statements
+        .iter()
+        .any(|s| {
+            s.kind() == "function_definition"
+                && s.child_by_field_name("name")
+                    .is_some_and(|n| node_text(n, source) == given)
+        })
+        .then_some(given)
 }
 
 /// What a Python function gives back.

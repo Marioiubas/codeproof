@@ -17,6 +17,7 @@ mod go;
 pub mod helpers;
 mod java;
 mod kotlin;
+pub mod py_names;
 mod python;
 mod ruby;
 mod rust;

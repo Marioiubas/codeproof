@@ -1,5 +1,6 @@
 pub(crate) mod chains;
 pub(crate) mod chains_jvm;
+pub(crate) mod collected;
 pub mod common;
 pub mod csharp;
 pub mod decl;
@@ -1857,6 +1858,10 @@ pub struct PackageIndex {
     typed_value: std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>,
     py_overridden: std::collections::BTreeSet<String>,
     py_plain_cases: std::collections::BTreeSet<String>,
+    /// See [`collected::bare_classes`].
+    py_bare: std::collections::BTreeSet<String>,
+    /// Directories whose pytest configuration names test classes.
+    py_renamed: std::collections::BTreeSet<std::path::PathBuf>,
     /// Python functions that every definition makes `async`, with the
     /// modules that define them.
     py_coroutines: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -2091,6 +2096,7 @@ impl PackageIndex {
             }
         }
         let py_overridden = helpers::python_overridden(&py_classes);
+        let py_renamed = renaming_directories(files);
         py_coroutines.retain(|n, _| !py_plain_functions.contains(n));
         Self {
             scopes,
@@ -2099,6 +2105,8 @@ impl PackageIndex {
             py_overridden,
             py_coroutines,
             py_plain_cases: helpers::python_plain_cases(&py_classes),
+            py_bare: collected::bare_classes(&py_classes),
+            py_renamed,
             symbols,
             index_timing,
             packs: Default::default(),
@@ -2173,6 +2181,21 @@ impl PackageIndex {
                 );
             }
         }
+        if file.language == Language::Python && !self.py_bare.is_empty() {
+            let idents = identifier_tokens(&file.source);
+            out.collection = collected::Collection {
+                bare: self
+                    .py_bare
+                    .iter()
+                    .filter(|c| idents.contains(c.as_str()))
+                    .cloned()
+                    .collect(),
+                renamed: file
+                    .abs_path
+                    .ancestors()
+                    .any(|d| self.py_renamed.contains(d)),
+            };
+        }
         if file.language == Language::Python && !self.py_coroutines.is_empty() {
             out.coroutines.extend(
                 crate::dataflow::helpers::python_from_imports(&file.source)
@@ -2221,6 +2244,32 @@ impl PackageIndex {
         }
         (!out.is_empty()).then_some(out)
     }
+}
+
+/// The directories above the Python files, up to the scanned root, whose
+/// pytest configuration says how test classes are named, or whose
+/// `conftest.py` collects them itself.
+fn renaming_directories(files: &[ScannedFile]) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let mut asked = std::collections::BTreeSet::new();
+    let mut out = std::collections::BTreeSet::new();
+    for f in files.iter().filter(|f| f.language == Language::Python) {
+        let depth = f.rel_path.split('/').count();
+        for dir in f.abs_path.ancestors().skip(1).take(depth) {
+            if !asked.insert(dir.to_path_buf()) {
+                break;
+            }
+            if collected::renames_tests(dir) {
+                out.insert(dir.to_path_buf());
+            }
+        }
+        if f.rel_path.ends_with("conftest.py")
+            && f.source.contains("pytest_pycollect")
+            && let Some(dir) = f.abs_path.parent()
+        {
+            out.insert(dir.to_path_buf());
+        }
+    }
+    out
 }
 
 /// The last segment of the name a Python file is imported by.
@@ -2394,6 +2443,23 @@ fn analyze_source_with_helpers(
     if matches!(language, Language::Python | Language::Ruby) {
         mark_redefined_tests(root, source, rel_path, &mut analysis);
     }
+    // A file read on its own knows only its own classes.
+    let own;
+    let collection = match package {
+        Some(p) => &p.collection,
+        None => {
+            own = collected::Collection {
+                bare: if ts_helpers.is_none() && language == Language::Python {
+                    collected::bare_classes(&crate::dataflow::helpers::python_classes(root, source))
+                } else {
+                    Default::default()
+                },
+                renamed: false,
+            };
+            &own
+        }
+    };
+    collected::mark(language, root, source, rel_path, collection, &mut analysis);
 
     let comments = CommentSpans::new(root, source);
     if !is_test_file {

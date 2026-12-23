@@ -383,7 +383,7 @@ fn python_assertions_at(
             let helper = node
                 .child_by_field_name("function")
                 .is_some_and(|f| h.is_asserting_call(node_text(f, source).trim()));
-            if crate::dataflow::helpers::python_call_asserts(text) || helper {
+            if crate::dataflow::helpers::python_call_asserts(node, source, &h.py_names) || helper {
                 if !helper && assertion::is_tautological(Family::Python, text) {
                     out.findings.push(make_finding(
                         FindingKind::TautologicalAssertion,

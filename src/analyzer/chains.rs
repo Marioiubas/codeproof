@@ -21,10 +21,37 @@ use tree_sitter::Node;
 
 /// The methods of a superagent request that give the request back.
 const BUILDS: &[&str] = &[
-    "accept", "agent", "attach", "auth", "buffer", "ca", "cert", "cookies", "disableTLSCerts",
-    "expect", "field", "http2", "key", "ok", "on", "parse", "pfx", "query", "redirects",
-    "responseType", "retry", "send", "serialize", "set", "sortQuery", "timeout", "trustLocalhost",
-    "type", "unset", "use", "withCredentials",
+    "accept",
+    "agent",
+    "attach",
+    "auth",
+    "buffer",
+    "ca",
+    "cert",
+    "cookies",
+    "disableTLSCerts",
+    "expect",
+    "field",
+    "http2",
+    "key",
+    "ok",
+    "on",
+    "parse",
+    "pfx",
+    "query",
+    "redirects",
+    "responseType",
+    "retry",
+    "send",
+    "serialize",
+    "set",
+    "sortQuery",
+    "timeout",
+    "trustLocalhost",
+    "type",
+    "unset",
+    "use",
+    "withCredentials",
 ];
 
 const VERBS: &[&str] = &[
@@ -180,7 +207,8 @@ impl<'t, 's> Chains<'t, 's> {
                         functions.push((node_text(p, source), n));
                     }
                 }
-                "assignment_expression" | "augmented_assignment_expression"
+                "assignment_expression"
+                | "augmented_assignment_expression"
                 | "update_expression" => {
                     let target = n
                         .child_by_field_name("left")
@@ -353,9 +381,15 @@ impl<'t, 's> Chains<'t, 's> {
     /// variable for one.
     fn is_factory(&self, n: Node<'t>) -> bool {
         let t = self.text(n);
-        if ["request(", "supertest(", "request.agent(", "supertest.agent(", "chai.request("]
-            .iter()
-            .any(|p| t.starts_with(p))
+        if [
+            "request(",
+            "supertest(",
+            "request.agent(",
+            "supertest.agent(",
+            "chai.request(",
+        ]
+        .iter()
+        .any(|p| t.starts_with(p))
         {
             return true;
         }
@@ -372,21 +406,26 @@ impl<'t, 's> Chains<'t, 's> {
 
     /// Whether a variable of this name is declared as a request to be sent.
     fn holds_request(&self, name: &str) -> bool {
-        self.names.get(name).into_iter().flatten().take(64).any(|u| {
-            self.links
-                .parent(*u)
-                .filter(|p| {
-                    p.kind() == "variable_declarator"
-                        && p.child_by_field_name("name").is_some_and(|n| n == *u)
-                })
-                .and_then(|p| p.child_by_field_name("value"))
-                .is_some_and(|v| {
-                    let t = self.text(v);
-                    ["request(", "supertest(", "request.agent(", "chai.request("]
-                        .iter()
-                        .any(|p| t.starts_with(p))
-                })
-        })
+        self.names
+            .get(name)
+            .into_iter()
+            .flatten()
+            .take(64)
+            .any(|u| {
+                self.links
+                    .parent(*u)
+                    .filter(|p| {
+                        p.kind() == "variable_declarator"
+                            && p.child_by_field_name("name").is_some_and(|n| n == *u)
+                    })
+                    .and_then(|p| p.child_by_field_name("value"))
+                    .is_some_and(|v| {
+                        let t = self.text(v);
+                        ["request(", "supertest(", "request.agent(", "chai.request("]
+                            .iter()
+                            .any(|p| t.starts_with(p))
+                    })
+            })
     }
 
     /// The variable whose request `call` adds an expectation to.
@@ -514,9 +553,9 @@ impl<'t, 's> Chains<'t, 's> {
             _ if list => Some(Value::Consumed),
             "then" | "catch" | "finally" => {
                 // `.then(done, done)`: what they do is unknown.
-                let unknown = args.iter().any(|a| {
-                    function(*a).is_none() && !matches!(a.kind(), "null" | "undefined")
-                });
+                let unknown = args
+                    .iter()
+                    .any(|a| function(*a).is_none() && !matches!(a.kind(), "null" | "undefined"));
                 let told = args
                     .iter()
                     .filter_map(|a| function(*a))
@@ -563,11 +602,14 @@ impl<'t, 's> Chains<'t, 's> {
         }
         let name = self.text(n);
         n.kind() == "identifier"
-            && (matches!(name, "done" | "cb" | "callback" | "next" | "end" | "resolve")
-                || self
-                    .around(n)
+            && (matches!(
+                name,
+                "done" | "cb" | "callback" | "next" | "end" | "resolve"
+            ) || self.around(n).iter().any(|f| {
+                parameters(*f)
                     .iter()
-                    .any(|f| parameters(*f).iter().any(|p| bound(*p, self.source).contains(&name))))
+                    .any(|p| bound(*p, self.source).contains(&name))
+            }))
     }
 
     /// A request ended by a callback: it has to look at the failure, or the

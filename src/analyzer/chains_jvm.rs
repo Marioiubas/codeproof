@@ -23,19 +23,64 @@ use tree_sitter::Node;
 /// Operators of futures, publishers and streams that no eager type shares.
 const LAZY: &[&str] = &[
     // CompletionStage
-    "acceptEither", "acceptEitherAsync", "applyToEither", "applyToEitherAsync", "exceptionally",
-    "exceptionallyAsync", "exceptionallyCompose", "runAfterBoth", "runAfterBothAsync",
-    "runAfterEither", "runAfterEitherAsync", "thenAccept", "thenAcceptAsync", "thenAcceptBoth",
-    "thenAcceptBothAsync", "thenApply", "thenApplyAsync", "thenCombine", "thenCombineAsync",
-    "thenCompose", "thenComposeAsync", "thenRun", "thenRunAsync", "whenComplete",
+    "acceptEither",
+    "acceptEitherAsync",
+    "applyToEither",
+    "applyToEitherAsync",
+    "exceptionally",
+    "exceptionallyAsync",
+    "exceptionallyCompose",
+    "runAfterBoth",
+    "runAfterBothAsync",
+    "runAfterEither",
+    "runAfterEitherAsync",
+    "thenAccept",
+    "thenAcceptAsync",
+    "thenAcceptBoth",
+    "thenAcceptBothAsync",
+    "thenApply",
+    "thenApplyAsync",
+    "thenCombine",
+    "thenCombineAsync",
+    "thenCompose",
+    "thenComposeAsync",
+    "thenRun",
+    "thenRunAsync",
+    "whenComplete",
     "whenCompleteAsync",
     // Reactor, RxJava, Mutiny
-    "concatMap", "concatMapEager", "concatMapSingle", "doAfterNext", "doAfterSuccess",
-    "doAfterTerminate", "doFinally", "doFirst", "doOnCancel", "doOnComplete", "doOnDispose",
-    "doOnEach", "doOnError", "doOnEvent", "doOnNext", "doOnRequest", "doOnSubscribe",
-    "doOnSuccess", "doOnTerminate", "flatMapCompletable", "flatMapMany", "flatMapMaybe",
-    "flatMapPublisher", "flatMapSequential", "flatMapSingle", "flatMapObservable", "onErrorMap",
-    "onErrorResume", "onErrorResumeNext", "onErrorReturn", "switchMap", "zipWhen",
+    "concatMap",
+    "concatMapEager",
+    "concatMapSingle",
+    "doAfterNext",
+    "doAfterSuccess",
+    "doAfterTerminate",
+    "doFinally",
+    "doFirst",
+    "doOnCancel",
+    "doOnComplete",
+    "doOnDispose",
+    "doOnEach",
+    "doOnError",
+    "doOnEvent",
+    "doOnNext",
+    "doOnRequest",
+    "doOnSubscribe",
+    "doOnSuccess",
+    "doOnTerminate",
+    "flatMapCompletable",
+    "flatMapMany",
+    "flatMapMaybe",
+    "flatMapPublisher",
+    "flatMapSequential",
+    "flatMapSingle",
+    "flatMapObservable",
+    "onErrorMap",
+    "onErrorResume",
+    "onErrorResumeNext",
+    "onErrorReturn",
+    "switchMap",
+    "zipWhen",
     // Streams
     "peek",
 ];
@@ -43,22 +88,87 @@ const LAZY: &[&str] = &[
 /// Operators whose name an eager type may have too (`Optional.map`): these
 /// need to be known to belong to a pipeline.
 const SHARED: &[&str] = &[
-    "call", "filter", "flatMap", "flatMapIterable", "handle", "handleAsync", "invoke", "map",
-    "mapNotNull", "mapToInt", "mapToLong", "mapToDouble", "mapToObj", "onCompletion", "onEach",
-    "onStart", "transform", "zipWith", "takeWhile", "dropWhile", "takeUntil", "scan",
+    "call",
+    "filter",
+    "flatMap",
+    "flatMapIterable",
+    "handle",
+    "handleAsync",
+    "invoke",
+    "map",
+    "mapNotNull",
+    "mapToInt",
+    "mapToLong",
+    "mapToDouble",
+    "mapToObj",
+    "onCompletion",
+    "onEach",
+    "onStart",
+    "transform",
+    "zipWith",
+    "takeWhile",
+    "dropWhile",
+    "takeUntil",
+    "scan",
 ];
 
 /// Operators that take no assertion, but give the pipeline back.
 const PASSES: &[&str] = &[
-    "boxed", "cache", "cast", "checkpoint", "collectList", "collectMap", "completeOnTimeout",
-    "concatWith", "contextWrite", "defaultIfEmpty", "delayElement", "delayElements",
-    "delaySubscription", "distinct", "distinctUntilChanged", "flowOn", "limit", "limitRate",
-    "log", "mergeWith", "name", "observeOn", "ofType", "onBackpressureBuffer",
-    "onBackpressureDrop", "onBackpressureLatest", "onErrorComplete", "onErrorContinue",
-    "onErrorStop", "onItem", "onFailure", "orTimeout", "parallel", "publishOn", "repeat", "retry",
-    "retryWhen", "sequential", "skip", "sorted", "startWith", "subscribeOn", "switchIfEmpty",
-    "tag", "take", "then", "thenEmpty", "thenMany", "thenReturn", "timeout", "toFlowable", "toFlux",
-    "toMono", "toObservable", "unordered",
+    "boxed",
+    "cache",
+    "cast",
+    "checkpoint",
+    "collectList",
+    "collectMap",
+    "completeOnTimeout",
+    "concatWith",
+    "contextWrite",
+    "defaultIfEmpty",
+    "delayElement",
+    "delayElements",
+    "delaySubscription",
+    "distinct",
+    "distinctUntilChanged",
+    "flowOn",
+    "limit",
+    "limitRate",
+    "log",
+    "mergeWith",
+    "name",
+    "observeOn",
+    "ofType",
+    "onBackpressureBuffer",
+    "onBackpressureDrop",
+    "onBackpressureLatest",
+    "onErrorComplete",
+    "onErrorContinue",
+    "onErrorStop",
+    "onItem",
+    "onFailure",
+    "orTimeout",
+    "parallel",
+    "publishOn",
+    "repeat",
+    "retry",
+    "retryWhen",
+    "sequential",
+    "skip",
+    "sorted",
+    "startWith",
+    "subscribeOn",
+    "switchIfEmpty",
+    "tag",
+    "take",
+    "then",
+    "thenEmpty",
+    "thenMany",
+    "thenReturn",
+    "timeout",
+    "toFlowable",
+    "toFlux",
+    "toMono",
+    "toObservable",
+    "unordered",
 ];
 
 /// Where a pipeline is started and its result given to a hook.
@@ -66,39 +176,107 @@ const ENDS: &[&str] = &["subscribe", "blockingSubscribe", "addCallback"];
 
 /// Types a pipeline starts from.
 const TYPES: &[&str] = &[
-    "Completable", "CompletableFuture", "CompletionStage", "DoubleStream", "Flow", "Flowable",
-    "Flux", "IntStream", "LongStream", "Maybe", "Mono", "Multi", "Observable", "ParallelFlux",
-    "Publisher", "Sequence", "SharedFlow", "Single", "StateFlow", "Stream", "Uni",
+    "Completable",
+    "CompletableFuture",
+    "CompletionStage",
+    "DoubleStream",
+    "Flow",
+    "Flowable",
+    "Flux",
+    "IntStream",
+    "LongStream",
+    "Maybe",
+    "Mono",
+    "Multi",
+    "Observable",
+    "ParallelFlux",
+    "Publisher",
+    "Sequence",
+    "SharedFlow",
+    "Single",
+    "StateFlow",
+    "Stream",
+    "Uni",
 ];
 
 /// Calls that start one from something else.
 const STARTS: &[&str] = &[
-    "asFlow", "asSequence", "flow", "flowOf", "generateSequence", "parallelStream", "sequenceOf",
+    "asFlow",
+    "asSequence",
+    "flow",
+    "flowOf",
+    "generateSequence",
+    "parallelStream",
+    "sequenceOf",
     "stream",
 ];
 
 /// Functions given to these run when the pipeline does, or on a pool.
 const MAKES: &[&str] = &[
-    "defer", "fromAction", "fromCallable", "fromRunnable", "fromSupplier", "runAsync",
+    "defer",
+    "fromAction",
+    "fromCallable",
+    "fromRunnable",
+    "fromSupplier",
+    "runAsync",
     "supplyAsync",
 ];
 
 const SCHEDULES: &[&str] = &[
-    "schedule", "scheduleAtFixedRate", "scheduleWithFixedDelay", "submit",
+    "schedule",
+    "scheduleAtFixedRate",
+    "scheduleWithFixedDelay",
+    "submit",
 ];
 
 /// Operators that run after a failure as well.
 const ALWAYS: &[&str] = &[
-    "doAfterTerminate", "doFinally", "doFirst", "doOnRequest", "doOnSubscribe", "doOnTerminate",
+    "doAfterTerminate",
+    "doFinally",
+    "doFirst",
+    "doOnRequest",
+    "doOnSubscribe",
+    "doOnTerminate",
 ];
 
 /// Methods through which a callback tells the test something.
 const TELLS: &[&str] = &[
-    "accept", "add", "addAll", "append", "arrive", "arriveAndDeregister", "cancel", "compareAndSet",
-    "complete", "completeExceptionally", "completeNow", "countDown", "failNow", "flag",
-    "getAndIncrement", "getAndSet", "incrementAndGet", "increment", "interrupt", "notify",
-    "notifyAll", "offer", "onComplete", "onNext", "plusAssign", "put", "push", "release", "resume",
-    "send", "set", "signal", "signalAll", "tryEmitValue", "trySend", "tryEmitNext",
+    "accept",
+    "add",
+    "addAll",
+    "append",
+    "arrive",
+    "arriveAndDeregister",
+    "cancel",
+    "compareAndSet",
+    "complete",
+    "completeExceptionally",
+    "completeNow",
+    "countDown",
+    "failNow",
+    "flag",
+    "getAndIncrement",
+    "getAndSet",
+    "incrementAndGet",
+    "increment",
+    "interrupt",
+    "notify",
+    "notifyAll",
+    "offer",
+    "onComplete",
+    "onNext",
+    "plusAssign",
+    "put",
+    "push",
+    "release",
+    "resume",
+    "send",
+    "set",
+    "signal",
+    "signalAll",
+    "tryEmitValue",
+    "trySend",
+    "tryEmitNext",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -157,8 +335,17 @@ pub(crate) fn lost(root: Node<'_>, source: &str) -> Vec<Span> {
         tells: Vec::new(),
         known: HashMap::new(),
         depth: 0,
-        reactive: used(&["reactor.", "io.reactivex", "io.smallrye.mutiny", "coroutines.flow"]),
-        futures: used(&["java.util.concurrent", "CompletableFuture", "CompletionStage"]),
+        reactive: used(&[
+            "reactor.",
+            "io.reactivex",
+            "io.smallrye.mutiny",
+            "coroutines.flow",
+        ]),
+        futures: used(&[
+            "java.util.concurrent",
+            "CompletableFuture",
+            "CompletionStage",
+        ]),
     };
     let mut lost = Vec::new();
     for call in c.index(root) {
@@ -218,11 +405,7 @@ impl<'t, 's> Chains<'t, 's> {
         let mut calls = Vec::new();
         preorder(root, |n, _| {
             match n.kind() {
-                "identifier" => self
-                    .names
-                    .entry(node_text(n, source))
-                    .or_default()
-                    .push(n),
+                "identifier" => self.names.entry(node_text(n, source)).or_default().push(n),
                 // Java. `var m = Mono.just(1)` tells its type by its value.
                 "variable_declarator" | "formal_parameter" => {
                     if let Some(name) = n.child_by_field_name("name") {
@@ -249,9 +432,7 @@ impl<'t, 's> Chains<'t, 's> {
                     }
                 }
                 "assignment_expression" | "assignment" | "update_expression" => {
-                    let target = n
-                        .child_by_field_name("left")
-                        .or_else(|| n.named_child(0));
+                    let target = n.child_by_field_name("left").or_else(|| n.named_child(0));
                     if let Some(name) = target.and_then(|t| self.root(t)) {
                         self.tells.push(Tell { node: n, name });
                     }
@@ -301,7 +482,9 @@ impl<'t, 's> Chains<'t, 's> {
                     }
                     first
                 }
-                "array_access" | "index_expression" | "parenthesized_expression"
+                "array_access"
+                | "index_expression"
+                | "parenthesized_expression"
                 | "directly_assignable_expression" => n.named_child(0)?,
                 "method_invocation" => n.child_by_field_name("object")?,
                 "call_expression" => n.named_child(0)?,
@@ -335,7 +518,8 @@ impl<'t, 's> Chains<'t, 's> {
             }
         };
         // `f(a) { … }` is `f(a)` called with the lambda.
-        if f.kind() == "call_expression" && kids.get(1).is_some_and(|k| k.kind() == "annotated_lambda")
+        if f.kind() == "call_expression"
+            && kids.get(1).is_some_and(|k| k.kind() == "annotated_lambda")
         {
             let inner = named(f);
             given(&inner[1..]);
@@ -364,12 +548,18 @@ impl<'t, 's> Chains<'t, 's> {
         if self.links.parent(node).is_some_and(|p| {
             p.kind() == "call_expression"
                 && p.named_child(0) == Some(node)
-                && p.named_child(1).is_some_and(|k| k.kind() == "annotated_lambda")
+                && p.named_child(1)
+                    .is_some_and(|k| k.kind() == "annotated_lambda")
         }) {
             return;
         }
         let Some(call) = self.call(node) else { return };
-        let lambdas: Vec<Node<'t>> = call.args.iter().copied().filter(|a| is_lambda(*a)).collect();
+        let lambdas: Vec<Node<'t>> = call
+            .args
+            .iter()
+            .copied()
+            .filter(|a| is_lambda(*a))
+            .collect();
         if lambdas.is_empty() {
             return;
         }
@@ -391,8 +581,7 @@ impl<'t, 's> Chains<'t, 's> {
         }
         for l in &lambdas {
             // `.subscribe(p -> …, err::set)`
-            let others: Vec<Node<'t>> =
-                call.args.iter().copied().filter(|a| a != l).collect();
+            let others: Vec<Node<'t>> = call.args.iter().copied().filter(|a| a != l).collect();
             let kept = ends && self.told(call.name, &others);
             if !kept && (ends || self.value(node) == Value::Dropped) {
                 let from = self.last_tell(*l).unwrap_or(l.start_byte());
@@ -432,7 +621,10 @@ impl<'t, 's> Chains<'t, 's> {
                 {
                     return true;
                 }
-                if matches!(c.name, "listOf" | "setOf" | "mapOf" | "arrayOf" | "toList" | "toSet") {
+                if matches!(
+                    c.name,
+                    "listOf" | "setOf" | "mapOf" | "arrayOf" | "toList" | "toSet"
+                ) {
                     return false;
                 }
                 through_call = true;
@@ -492,7 +684,9 @@ impl<'t, 's> Chains<'t, 's> {
                 return false;
             };
             match p.kind() {
-                "expression_statement" | "local_variable_declaration" | "variable_declarator"
+                "expression_statement"
+                | "local_variable_declaration"
+                | "variable_declarator"
                 | "property_declaration" => s = p,
                 "block" => {
                     return named(p).last().is_some_and(|l| *l == s)
@@ -547,13 +741,13 @@ impl<'t, 's> Chains<'t, 's> {
             let next = match p.kind() {
                 "parenthesized_expression" => Ok(p),
                 "expression_statement" => Err(Value::Dropped),
-                "method_invocation" if p.child_by_field_name("object") == Some(n) => {
-                    self.step(p)
-                }
+                "method_invocation" if p.child_by_field_name("object") == Some(n) => self.step(p),
                 "navigation_expression" if p.named_child(0) == Some(n) => {
-                    match self.links.parent(p).filter(|c| {
-                        c.kind() == "call_expression" && c.named_child(0) == Some(p)
-                    }) {
+                    match self
+                        .links
+                        .parent(p)
+                        .filter(|c| c.kind() == "call_expression" && c.named_child(0) == Some(p))
+                    {
                         // `x.subscribe(a) { … }`
                         Some(c) => {
                             let outer = self.links.parent(c).filter(|o| {
@@ -647,9 +841,8 @@ impl<'t, 's> Chains<'t, 's> {
                 None => Value::Dropped,
             });
         }
-        let known = LAZY.contains(&call.name)
-            || SHARED.contains(&call.name)
-            || PASSES.contains(&call.name);
+        let known =
+            LAZY.contains(&call.name) || SHARED.contains(&call.name) || PASSES.contains(&call.name);
         let ends = ENDS.contains(&call.name);
         if (!known && !ends) || self.told(call.name, &call.args) {
             return Err(Value::Consumed);
