@@ -19,7 +19,7 @@
   "cobra": {
     "files": 36,
     "findings": {
-      "assertionless_test": 2,
+      "assertionless_test": 1,
       "disconnected_assertion": 1
     },
     "tests": 279
@@ -36,7 +36,8 @@
     "findings": {
       "assertionless_test": 2,
       "ignored_production_return": 1,
-      "swallowed_error": 1
+      "swallowed_error": 1,
+      "tautological_assertion": 1
     },
     "tests": 391
   },

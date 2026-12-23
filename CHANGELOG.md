@@ -38,7 +38,7 @@ These are stricter than rc.5 and can change a verdict:
 - Medium and low: assertion APIs of chai, Testing Library, Cypress, Selenide, Kluent, testify's function types, wiremock, mockito, goldie and others are known, and Python names are resolved by import; valid tests with a `thrown` flag, named Go subtests and tables filled in another file are no longer refused; Dafny's JSON diagnostics, `--max-age-days`, `--slice-by`, large numbers, repeated trials and `monitor` with repeated ids are read correctly.
 - Two coverage runs in one directory no longer mix, and a killed one loses no report. HTTP contracts end with the answer, not with the time limit. Credentials in test names are redacted.
 
-Test suite growth: being counted.
+Test suite growth: 731 to 1137 tests (+55.5%) in 79 binaries, almost all of it regression tests for the five audits and the reviews of their fixes.
 
 ## [1.0.0-rc.5] - 2026-12-22
 
