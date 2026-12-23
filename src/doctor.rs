@@ -68,6 +68,25 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
         CodeProofConfig::load(root, None).ok().map(|(c, _)| c)
     };
 
+    if let Some(cfg) = &config_opt {
+        let unusable: Vec<&str> = cfg
+            .requirements
+            .iter()
+            .filter(|r| !crate::analyzer::is_req_id(&r.id) && r.tests.iter().all(|t| *t == r.id))
+            .map(|r| r.id.as_str())
+            .collect();
+        if !unusable.is_empty() {
+            checks.push(DoctorCheck {
+                name: "requirement ids".to_string(),
+                ok: false,
+                detail: format!(
+                    "No test can be tagged with {}: use letters, digits and - _ . / # : + inside an id, or name the tests in `tests`",
+                    unusable.join(", ")
+                ),
+            });
+        }
+    }
+
     // 2. Git check
     checks.push(check_binary("git", &["--version"]));
     let in_repo = crate::git::hardened_git(root)

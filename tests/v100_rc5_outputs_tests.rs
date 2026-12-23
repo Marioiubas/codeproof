@@ -378,11 +378,12 @@ fn a_test_that_did_not_run_is_not_credited_with_its_namesake_on_the_console() {
             "no no",
         ),
         (
+            // One of them may as well have run twice (see CP-74).
             "tap: a pass for each",
             &js,
             Console("TAP version 13\nok 1 - works\nok 2 - works\n1..2\n"),
             &js_ids,
-            "ran ran",
+            "no no",
         ),
         (
             "vitest tap-flat: the file comes first",
@@ -655,7 +656,13 @@ fn a_test_is_found_from_a_subdirectory_by_its_parameters_and_in_an_heir() {
         ),
         (
             "junit: a method that a class inherits",
-            &[("src/test/java/com/shop/Contract.java", java)],
+            &[
+                ("src/test/java/com/shop/Contract.java", java),
+                (
+                    "src/test/java/com/shop/ChargeTest.java",
+                    "package com.shop;\n\nclass ChargeTest extends Contract {}\n",
+                ),
+            ],
             File("r.xml", &heir),
             &["src/test/java/com/shop/Contract.java::works"],
             "ran",
@@ -1965,7 +1972,7 @@ fn a_package_an_heir_and_a_repeat_are_told_from_their_namesakes() {
             &[("a.test.js", WORKS_JS), ("b.test.js", WORKS_JS)],
             Console(twice),
             &js_ids,
-            "ran ran",
+            "no no",
         ),
     ]);
     let none =

@@ -962,6 +962,7 @@ impl<'a> Cs<'a> {
 
     fn is_assertion(&self, n: Node<'_>) -> bool {
         matches!(assertion_in(n, self.source, &self.chains), Assertion::Yes)
+            && !crate::analyzer::csharp::is_hollow(n, self.source, self.h)
     }
 
     fn expr_stmt<'t>(&self, e: Node<'t>, at: Node<'t>, st: &mut St<'t>)

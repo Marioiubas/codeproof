@@ -274,10 +274,17 @@ pub fn collect_runtime_coverage(
         // way during the run, and back afterwards unless the command wrote
         // another. Removing it also makes a build tool that skips up-to-date
         // work write it again.
-        let old = reports_already_there(root, &places);
         let in_place = matches!(policy.mode, crate::model::ExecutionMode::TrustedLocal);
+        let _only_one = if in_place {
+            let lock = only_one_at_a_time(root)?;
+            put_back_what_was_left(root, &places);
+            lock
+        } else {
+            None
+        };
+        let old = reports_already_there(root, &places);
         let _set_aside = if in_place {
-            SetAside::take(&old)?
+            SetAside::take(root, &old)?
         } else {
             SetAside::default()
         };
@@ -386,15 +393,51 @@ fn reports_already_there(root: &Path, places: &[&str]) -> Vec<std::path::PathBuf
     out
 }
 
+/// Two runs at once in one directory would each take the report that the
+/// other puts back, or writes, for its own. Held until dropped, or the
+/// process is gone. `None` where files cannot be locked.
+fn only_one_at_a_time(root: &Path) -> Result<Option<fs::File>> {
+    // Where a directory can be locked, nothing is written.
+    let file = if cfg!(unix) {
+        fs::File::open(root).ok()
+    } else {
+        let dir = root.join(".codeproof");
+        let path = dir.join("coverage.lock");
+        if crate::output::refuse_planted_links(&path).is_ok() {
+            let _ = fs::create_dir_all(&dir);
+        }
+        crate::output::open_append(&path).ok()
+    };
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "Another CodeProof run is measuring coverage in this directory: start this one again when it is done, or use another checkout"
+        ),
+        Err(fs::TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+/// Puts back the reports that a run which was killed had set aside.
+fn put_back_what_was_left(root: &Path, places: &[&str]) {
+    for place in places {
+        for left in crate::paths::SavedFile::left(root, Path::new(place)) {
+            left.restore();
+        }
+    }
+}
+
 /// Files out of the way until this is dropped.
 #[derive(Default)]
 struct SetAside(Vec<(crate::paths::SavedFile, crate::interrupt::Registration)>);
 
 impl SetAside {
-    fn take(paths: &[std::path::PathBuf]) -> Result<Self> {
+    fn take(root: &Path, paths: &[std::path::PathBuf]) -> Result<Self> {
         let mut out = Self::default();
         for p in paths {
-            let saved = crate::paths::SavedFile::take(p).with_context(|| {
+            let saved = crate::paths::SavedFile::take(root, p).with_context(|| {
                 format!(
                     "Cannot set aside the coverage report {} that was there before the coverage command",
                     p.display()
@@ -696,6 +739,16 @@ fn read_coverage_from(
             }
         }
         let doc_refs: Vec<&str> = json_docs.iter().map(|s| s.as_str()).collect();
+        // The HTML pages of a report, say: nothing was measured there.
+        let measured = |raw: &&str| {
+            serde_json::from_str::<V8CoverageDocument>(raw).is_ok_and(|d| !d.result.is_empty())
+        };
+        if !doc_refs.iter().any(measured) {
+            anyhow::bail!(
+                "{} is a directory without a coverage document of Node (NODE_V8_COVERAGE): name the report itself, such as `coverage/lcov.info`, in `[project] coverage_path` or `--coverage`",
+                resolved.display()
+            );
+        }
         let summary = parse_v8_coverage_json(root, &resolved, &doc_refs)?;
         return Ok(LoadedRuntimeCoverage {
             summary,
@@ -760,6 +813,9 @@ struct V8ScriptCoverage {
 struct V8CoverageDocument {
     #[serde(default)]
     result: Vec<V8ScriptCoverage>,
+    /// For each script with a source map, the map and the text that ran.
+    #[serde(rename = "source-map-cache", default)]
+    source_maps: BTreeMap<String, crate::source_map::Kept>,
 }
 
 /// Parses one or more Node.js `NODE_V8_COVERAGE` JSON documents into `RuntimeEvidenceSummary`.
@@ -811,7 +867,35 @@ pub fn parse_v8_coverage_json(
                 .encode_utf16()
                 .collect();
             let line_starts = compute_line_starts(&units);
-            let mut unit_cov: Vec<Option<bool>> = vec![None; units.len()];
+            // A loader such as tsx gives V8 another text than the file's: the
+            // offsets are of that one, and only its source map leads back.
+            let kept = doc.source_maps.get(&script.url);
+            let mapped = match kept.filter(|k| !k.is_of(&units)) {
+                None => None,
+                Some(k) => {
+                    let name = rel.rsplit('/').next().unwrap_or(&rel);
+                    // An empty map is of a text with nothing in it: not of
+                    // one with functions that were not called.
+                    let unrun = || {
+                        let ranges = script.functions.iter().flat_map(|f| &f.ranges);
+                        ranges.clone().any(|r| r.count == 0)
+                    };
+                    let Some(s) = k.mapped(name).filter(|m| !m.is_empty() || !unrun()) else {
+                        anyhow::bail!(
+                            "{} measures {} as a loader rewrote it, without a usable source map, so its lines cannot be told: use a report in the lcov or Istanbul format (`c8 --reporter=lcov`)",
+                            report_path.display(),
+                            crate::term::sanitize(&rel)
+                        );
+                    };
+                    Some(s)
+                }
+            };
+            let ran = mapped.as_ref().map_or(units.len(), |m| m.len());
+            let line_at = |offset: usize| match &mapped {
+                None => offset_to_line(&line_starts, offset),
+                Some(m) => m.line_at(offset),
+            };
+            let mut unit_cov: Vec<Option<bool>> = vec![None; ran];
             let entry = per_file.entry(rel).or_default();
 
             let mut all_ranges: Vec<(usize, usize, u64)> = Vec::new();
@@ -822,7 +906,7 @@ pub fn parse_v8_coverage_json(
                 let fn_executed = func.ranges[0].count > 0;
                 for (r_idx, range) in func.ranges.iter().enumerate() {
                     if fn_executed && (func.ranges.len() > 1 || r_idx > 0) {
-                        let start_ln = offset_to_line(&line_starts, range.start_offset);
+                        let start_ln = line_at(range.start_offset);
                         entry.branches_instrumented += 1;
                         if range.count > 0 {
                             entry.branches_executed += 1;
@@ -836,6 +920,11 @@ pub fn parse_v8_coverage_json(
 
             // Paint outer spans before inner spans so uncovered inner blocks (`count == 0`) override parent ranges.
             all_ranges.sort_by_key(|(s, e, _)| std::cmp::Reverse(e.saturating_sub(*s)));
+            let unrun: Vec<(usize, usize)> = all_ranges
+                .iter()
+                .filter(|(_, _, count)| *count == 0)
+                .map(|(s, e, _)| (*s, *e))
+                .collect();
             for (s, e, count) in all_ranges {
                 let start = s.min(unit_cov.len());
                 let end = e.min(unit_cov.len());
@@ -843,6 +932,19 @@ pub fn parse_v8_coverage_json(
                 for slot in &mut unit_cov[start..end] {
                     *slot = Some(is_exec);
                 }
+            }
+
+            if let Some(mapped) = &mapped {
+                let by_line = mapped.lines(&unit_cov, unrun, line_starts.len());
+                for (line_no, run) in by_line {
+                    if run {
+                        entry.executed_lines.insert(line_no);
+                        entry.missed_lines.remove(&line_no);
+                    } else if !entry.executed_lines.contains(&line_no) {
+                        entry.missed_lines.insert(line_no);
+                    }
+                }
+                continue;
             }
 
             let is_space = |u: &u16| u8::try_from(*u).is_ok_and(|b| b.is_ascii_whitespace());

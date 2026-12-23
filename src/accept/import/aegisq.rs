@@ -334,7 +334,15 @@ fn staleness(generated: Option<&str>, max_age_days: Option<u64>) -> Option<Strin
             "age unknown: its date {g:?} is not an RFC 3339 timestamp or a date"
         ));
     };
-    let age_days = Timestamp::now().duration_since(ts).as_secs() / 86_400;
+    let age = Timestamp::now().duration_since(ts).as_secs();
+    // A day of leeway: clocks differ, and a plain date may already be the
+    // next one where the document was made.
+    if age < -86_400 {
+        return Some(format!(
+            "age unknown: its date {g:?} is in the future, so it cannot be shown to be at most {max} day(s) old"
+        ));
+    }
+    let age_days = age / 86_400;
     (age_days > max as i64).then(|| format!("generated {age_days} day(s) ago, older than {max}"))
 }
 
@@ -361,6 +369,23 @@ pub fn import(path: &Path, opts: &ImportOptions) -> Result<AcceptanceReport> {
     };
     let gaps: Vec<String> = behind.iter().flat_map(|at| coverage_gaps(&v, at)).collect();
     withhold_for_gaps(&mut report, &gaps);
+    // These two carry no check of their age elsewhere.
+    let dated: &[&str] = match kind {
+        DocKind::Diff => &["/after/generated", "/generated"],
+        DocKind::BenchKat | DocKind::BenchSizes => &["/generated", "/timestamp"],
+        _ => &[],
+    };
+    if !dated.is_empty()
+        && let Some(why) = staleness(dated.iter().find_map(|at| s(&v, at)), opts.max_age_days)
+    {
+        for c in &mut report.checks {
+            if matches!(c.verdict, CheckVerdict::Pass | CheckVerdict::Info) {
+                c.verdict = CheckVerdict::Inconclusive;
+                c.reasons.push(why.clone());
+            }
+        }
+        report.refresh_verdict();
+    }
     let label = match kind {
         DocKind::Scan => "scan",
         DocKind::Probe => "probe",
@@ -805,7 +830,12 @@ fn policy_check(v: &Value, opts: &ImportOptions) -> AcceptanceReport {
         overall = overall.attr("policy_unreviewed", "true");
     }
 
-    let stale = staleness(s(v, "/as_of"), opts.max_age_days);
+    // The day the policy was applied, and the scan it was applied to: a
+    // fresh check of an old scan says nothing about today's code.
+    let stale = staleness(s(v, "/as_of"), opts.max_age_days).or_else(|| {
+        staleness(s(v, "/report/generated"), opts.max_age_days)
+            .map(|why| format!("the scan it judges: {why}"))
+    });
     match (passed, &stale) {
         (_, Some(why)) => {
             overall = overall

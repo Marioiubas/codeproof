@@ -1,0 +1,178 @@
+{
+ "result": [
+  {
+   "scriptId": "1",
+   "url": "file://{ROOT}/src/index.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 306,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    }
+   ]
+  },
+  {
+   "scriptId": "2",
+   "url": "file://{ROOT}/src/money.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 120,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    }
+   ]
+  },
+  {
+   "scriptId": "3",
+   "url": "file://{ROOT}/src/pay.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 1153,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "h",
+     "ranges": [
+      {
+       "startOffset": 10,
+       "endOffset": 83,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    },
+    {
+     "functionName": "fee",
+     "ranges": [
+      {
+       "startOffset": 85,
+       "endOffset": 122,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    },
+    {
+     "functionName": "charge",
+     "ranges": [
+      {
+       "startOffset": 130,
+       "endOffset": 233,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "refund",
+     "ranges": [
+      {
+       "startOffset": 241,
+       "endOffset": 468,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    }
+   ]
+  }
+ ],
+ "source-map-cache": {
+  "file://{ROOT}/src/index.ts": {
+   "lineLengths": [
+    27,
+    25,
+    0,
+    0,
+    250
+   ],
+   "data": {
+    "version": 3,
+    "sources": [
+     "file://{ROOT}/src/index.ts"
+    ],
+    "names": [],
+    "mappings": "AAAA,cAAc,aAAa;AAC3B,cAAc,WAAW",
+    "sourceRoot": ""
+   },
+   "url": null
+  },
+  "file://{ROOT}/src/money.ts": {
+   "lineLengths": [
+    0,
+    0,
+    118
+   ],
+   "data": {
+    "version": 3,
+    "sources": [],
+    "names": [],
+    "mappings": "",
+    "sourceRoot": ""
+   },
+   "url": null
+  },
+  "file://{ROOT}/src/pay.ts": {
+   "lineLengths": [
+    35,
+    12,
+    14,
+    12,
+    7,
+    17,
+    17,
+    1,
+    27,
+    12,
+    18,
+    26,
+    16,
+    4,
+    1,
+    27,
+    17,
+    18,
+    16,
+    16,
+    4,
+    28,
+    32,
+    36,
+    29,
+    1,
+    0,
+    0,
+    682
+   ],
+   "data": {
+    "version": 3,
+    "sources": [
+     "file://{ROOT}/src/pay.ts"
+    ],
+    "names": [],
+    "mappings": "AACA,MAAM,IAAI,CAAC,KAAa,OAAsB,GAAG,OAAoB,CAAC;QAAE;QAAK;QAAO;IAAK,CAAC;AAE1F,SAAS,IAAI,CAAS;IAAI,OAAO,IAAI;AAAG;AAExC,OAAO,SAAS,OAAO,CAAQ;IAC7B,OAAO,CAAC;;eAEK,EAAE,EAAE,MAAM,CAAC;;EAExB,CAAC;AACH;AAEA,OAAO,SAAS,OAAO,CAAQ;IAC7B,MAAM,MAAM,CAAC;;;;EAIb,CAAC;IACD,wBAAwB;IACxB,MAAM,QAAQ,IAAI,EAAE,MAAM;IAC1B,OAAO,EACL,KACA,MACA,CAAC;cACS,CAAC,EAAE,KAAK;AAEtB",
+    "sourceRoot": ""
+   },
+   "url": null
+  }
+ }
+}

@@ -1,0 +1,44 @@
+{
+ "result": [
+  {
+   "scriptId": "1",
+   "url": "file://{ROOT}/src/pricing.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 553,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "total",
+     "ranges": [
+      {
+       "startOffset": 298,
+       "endOffset": 352,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "refund",
+     "ranges": [
+      {
+       "startOffset": 361,
+       "endOffset": 471,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    }
+   ]
+  }
+ ],
+ "source-map-cache": {}
+}

@@ -135,17 +135,18 @@ fn evaluate_http_inner(
     })?;
     let _ = stream.flush();
 
-    let (raw_bytes, ended) = read_bounded_response(&mut stream, timeout).map_err(|e| {
-        (
-            parsed.display_url.clone(),
-            format!("Response read failed: {e}"),
-        )
-    })?;
+    let (raw_bytes, ended) = read_bounded_response(&mut stream, timeout, method == "HEAD")
+        .map_err(|e| {
+            (
+                parsed.display_url.clone(),
+                format!("Response read failed: {e}"),
+            )
+        })?;
     let resp = parse_http_response(&raw_bytes).map_err(|e| (parsed.display_url.clone(), e))?;
     let status = resp.status;
     let headers_lower = resp.headers;
     let body_bytes = resp.body;
-    let bodiless = method == "HEAD" || status == 204 || status == 304 || status < 200;
+    let bodiless = method == "HEAD" || no_body_follows(status);
     if !bodiless && let Err(why) = whole_body(&headers_lower, &body_bytes, ended, timeout) {
         return Err((parsed.display_url.clone(), why));
     }
@@ -316,10 +317,12 @@ enum Ended {
 fn read_bounded_response(
     stream: &mut TcpStream,
     timeout: std::time::Duration,
+    head: bool,
 ) -> std::io::Result<(Vec<u8>, Ended)> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
     let until = std::time::Instant::now() + timeout;
+    let mut ends = None;
     loop {
         let left = until.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -341,6 +344,20 @@ fn read_bounded_response(
                 if take < n {
                     return Ok((out, Ended::Full));
                 }
+                // A server that keeps the connection open is not waited for.
+                if ends.is_none() {
+                    ends = end_of(&out, head);
+                }
+                let complete = match ends {
+                    Some(Ends::At(n)) => out.len() >= n,
+                    Some(Ends::Chunks(start)) => {
+                        out.ends_with(b"\r\n\r\n") && last_chunk_is_there(&out[start..])
+                    }
+                    Some(Ends::WithTheConnection) | None => false,
+                };
+                if complete {
+                    return Ok((out, Ended::Closed));
+                }
             }
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
@@ -354,6 +371,44 @@ fn read_bounded_response(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Whether an answer with this status has headers alone.
+fn no_body_follows(status: u16) -> bool {
+    status == 204 || status == 304 || status < 200
+}
+
+/// Where an answer ends, by what its headers say.
+enum Ends {
+    /// After this many bytes in all.
+    At(usize),
+    /// With the last of the chunks that start here.
+    Chunks(usize),
+    WithTheConnection,
+}
+
+/// `None` while the headers are not all there.
+fn end_of(raw: &[u8], head: bool) -> Option<Ends> {
+    let answer = parse_http_response(raw).ok()?;
+    let start = raw.len() - answer.body.len();
+    let value = |name: &str| {
+        let found = answer.headers.iter().find(|(k, _)| k == name);
+        found.map(|(_, v)| v.as_str())
+    };
+    Some(if head || no_body_follows(answer.status) {
+        Ends::At(start)
+    } else if let Some(coding) = value("transfer-encoding") {
+        if coding.to_ascii_lowercase().contains("chunked") {
+            Ends::Chunks(start)
+        } else {
+            Ends::WithTheConnection
+        }
+    } else {
+        match value("content-length").and_then(|v| v.parse::<usize>().ok()) {
+            Some(n) => Ends::At(start.saturating_add(n)),
+            None => Ends::WithTheConnection,
+        }
+    })
 }
 
 /// Whether the body is all there: what a cut-off answer holds says nothing
@@ -414,7 +469,30 @@ struct ParsedHttpResponse {
     body: Vec<u8>,
 }
 
+/// The answer, without the interim ones before it (`100 Continue`,
+/// `103 Early Hints`).
 fn parse_http_response(raw: &[u8]) -> Result<ParsedHttpResponse, String> {
+    let mut rest = raw;
+    loop {
+        let (answer, body) = parse_one_response(rest)?;
+        if !(100..200).contains(&answer.status) || answer.status == 101 {
+            return Ok(ParsedHttpResponse {
+                body: body.to_vec(),
+                ..answer
+            });
+        }
+        if body.is_empty() {
+            return Err(format!(
+                "The server sent an interim response ({}) and no other",
+                answer.status
+            ));
+        }
+        rest = body;
+    }
+}
+
+/// The first answer in `raw`, and what is below its headers.
+fn parse_one_response(raw: &[u8]) -> Result<(ParsedHttpResponse, &[u8]), String> {
     let sep = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -427,7 +505,7 @@ fn parse_http_response(raw: &[u8]) -> Result<ParsedHttpResponse, String> {
         .ok_or_else(|| "Malformed HTTP response: missing header terminator".to_string())?;
 
     let header_bytes = &raw[..sep.0];
-    let body_bytes = raw[sep.0 + sep.1..].to_vec();
+    let body_bytes = &raw[sep.0 + sep.1..];
     let header_str = String::from_utf8_lossy(header_bytes);
     let mut lines = header_str.lines();
     let status_line = lines
@@ -446,11 +524,12 @@ fn parse_http_response(raw: &[u8]) -> Result<ParsedHttpResponse, String> {
         }
     }
 
-    Ok(ParsedHttpResponse {
+    let answer = ParsedHttpResponse {
         status,
         headers,
-        body: body_bytes,
-    })
+        body: Vec::new(),
+    };
+    Ok((answer, body_bytes))
 }
 
 fn decode_chunked(raw: &[u8]) -> Vec<u8> {

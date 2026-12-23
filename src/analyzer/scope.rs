@@ -4,10 +4,26 @@
 //! (see [`crate::observed`]).
 
 use super::node_text;
+use super::tags::Tags;
 use crate::language::Language;
 use crate::model::TestCase;
 use crate::walk::{Visit, preorder};
+use std::collections::HashSet;
 use tree_sitter::Node;
+
+/// How many of the names around a test are kept. Each test has a list of its
+/// own, so without a bound a small file of modules in modules took memory
+/// and time by the square of its depth (1.0.0-rc.6: 900 KB took 8.5 GB).
+const MAX_AROUND: usize = 100;
+
+/// How many requirements a test takes over from the comments above the
+/// suites around it: those of the innermost. One that no test took is
+/// reported as a tag without a test.
+const MAX_TAKEN_OVER: usize = 200;
+
+/// Stands for the outer names that were left out. No runner reports it, so
+/// the test never passes for one whose whole path is known.
+const LEFT_OUT: &str = "\u{2026}";
 
 /// Lines `start..=end` (from 1) inside `names`, outermost first.
 #[derive(Debug)]
@@ -20,34 +36,15 @@ pub(crate) struct Span {
     pub tags: Vec<String>,
 }
 
-/// The requirement ids in the comment directly above line `row` (from 0),
-/// past the decorators, annotations and attributes between the two.
-pub(super) fn tags_above(lines: &[&str], row: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in lines[..row.min(lines.len())].iter().rev() {
-        let line = line.trim_start();
-        if is_comment_line(line) {
-            for id in super::extract_requirement_ids(line) {
-                if !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-        } else if !line.starts_with(['@', '[']) && !line.starts_with("#[") {
-            break;
-        }
-    }
-    out
-}
-
-fn is_comment_line(line: &str) -> bool {
-    ["//", "/*", "*"].iter().any(|m| line.starts_with(m))
-        || (line.starts_with('#') && !line.starts_with("#["))
-}
-
 /// Adds `ids` to what the test is about.
 pub(super) fn tag(test: &mut TestCase, ids: impl IntoIterator<Item = String>) {
+    let mut ids = ids.into_iter().peekable();
+    if ids.peek().is_none() {
+        return;
+    }
+    let mut seen: HashSet<String> = test.requirement_ids.iter().cloned().collect();
     for id in ids {
-        if !test.requirement_ids.contains(&id) {
+        if seen.insert(id.clone()) {
             test.requirement_ids.push(id);
         }
     }
@@ -55,15 +52,54 @@ pub(super) fn tag(test: &mut TestCase, ids: impl IntoIterator<Item = String>) {
 
 /// Fills in [`TestCase::scope`] and [`TestCase::titles`]. JavaScript suites
 /// are recorded by its own walker, which knows a project's `describe`s.
-pub(super) fn attach(language: Language, root: Node<'_>, source: &str, tests: &mut [TestCase]) {
+pub(super) fn attach(
+    language: Language,
+    root: Node<'_>,
+    source: &str,
+    tags: &Tags<'_>,
+    tests: &mut [TestCase],
+) {
     if tests.is_empty() || matches!(language, Language::Go) {
         return;
     }
-    let lines: Vec<&str> = source.lines().collect();
+    attach_spans(spans(language, root, source, tags), tests);
+    if matches!(
+        language,
+        Language::Java | Language::Kotlin | Language::CSharp
+    ) {
+        let lines: Vec<&str> = source.lines().collect();
+        for t in tests {
+            t.titles = display_names(&lines, t);
+        }
+    }
+}
+
+/// The rows (from 0) of the outermost modules and classes that hold a test.
+pub(super) fn rows_around_tests(
+    language: Language,
+    root: Node<'_>,
+    source: &str,
+    tests: &[&TestCase],
+) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for s in spans(language, root, source, &Tags::default()) {
+        let inside = out.last().is_some_and(|o| s.end <= o.1 + 1);
+        if !inside && tests.iter().any(|t| (s.start..=s.end).contains(&t.line)) {
+            out.push((s.start - 1, s.end - 1));
+        }
+    }
+    out
+}
+
+fn spans(language: Language, root: Node<'_>, source: &str, tags: &Tags<'_>) -> Vec<Span> {
     let mut spans = Vec::new();
     preorder(root, |n, _| {
         let names = names_of(language, n, source);
-        if !names.is_empty() {
+        // A macro of tests (`proptest! { … }`) has no name of its own.
+        let nameless = language == Language::Rust
+            && n.kind() == "macro_invocation"
+            && !super::decl::rust_macro_tests(n, source).is_empty();
+        if !names.is_empty() || nameless {
             let whole = matches!(
                 n.kind(),
                 "package_declaration" | "package_header" | "file_scoped_namespace_declaration"
@@ -76,34 +112,18 @@ pub(super) fn attach(language: Language, root: Node<'_>, source: &str, tests: &m
                 tags: if whole {
                     Vec::new()
                 } else {
-                    tags_above(&lines, n.start_position().row)
+                    tags.above(n.start_position().row)
                 },
             });
         }
         Visit::Descend
     });
-    attach_spans(spans, tests);
-    if matches!(
-        language,
-        Language::Java | Language::Kotlin | Language::CSharp
-    ) {
-        for t in tests {
-            t.titles = display_names(&lines, t);
-            // A comment between the annotations and the method.
-            let from = t.line.saturating_sub(1).min(lines.len());
-            let to = t.end_line.clamp(from, lines.len());
-            let ids: Vec<String> = lines[from..to]
-                .iter()
-                .filter(|l| is_comment_line(l.trim_start()))
-                .flat_map(|l| super::extract_requirement_ids(l))
-                .collect();
-            tag(t, ids);
-        }
-    }
+    spans
 }
 
-/// Gives each test the names of the spans around it. `spans` are in
-/// document order, so an outer one comes before those inside it.
+/// Gives each test the names of the spans around it, and what those are
+/// tagged with: the innermost [`MAX_AROUND`] and [`MAX_TAKEN_OVER`]. `spans`
+/// are in document order, so an outer one comes before those inside it.
 pub(super) fn attach_spans(spans: Vec<Span>, tests: &mut [TestCase]) {
     let mut order: Vec<usize> = (0..tests.len()).collect();
     order.sort_by_key(|&i| tests[i].line);
@@ -116,9 +136,15 @@ pub(super) fn attach_spans(spans: Vec<Span>, tests: &mut [TestCase]) {
             next += 1;
         }
         open.retain(|s| s.end >= line);
-        tests[i].scope = open.iter().flat_map(|s| s.names.iter().cloned()).collect();
-        let tags: Vec<String> = open.iter().flat_map(|s| s.tags.iter().cloned()).collect();
-        tag(&mut tests[i], tags);
+        let left_out = open.len().saturating_sub(MAX_AROUND);
+        let near = &open[left_out..];
+        let marker = (left_out > 0).then(|| LEFT_OUT.to_string());
+        let names = near.iter().flat_map(|s| s.names.iter().cloned());
+        tests[i].scope = marker.into_iter().chain(names).collect();
+        let count: usize = near.iter().map(|s| s.tags.len()).sum();
+        let tags = near.iter().flat_map(|s| &s.tags);
+        let kept = tags.skip(count.saturating_sub(MAX_TAKEN_OVER));
+        tag(&mut tests[i], kept.cloned());
     }
 }
 

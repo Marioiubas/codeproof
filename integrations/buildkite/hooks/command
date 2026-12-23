@@ -59,10 +59,15 @@ if [ -n "$base" ]; then
   if git fetch --quiet --end-of-options origin "$base"; then
     tip="$(git rev-parse --verify FETCH_HEAD)"
   fi
-  if ! from="$(git merge-base "$tip" HEAD)"; then
+  if ! from="$(git merge-base --all "$tip" HEAD)"; then
     echo "CodeProof: this build has no commit in common with $base, so the change cannot be told from it (is the clone shallow?)" >&2
     exit 2
   fi
+  # Branches that merged each other can have several, and each of them hides
+  # what the others would show: then the base as it is now is right.
+  case "$from" in
+    *[!0-9a-f]*) from="$tip" ;;
+  esac
   diff=(--diff "$from")
 fi
 case "$mode" in

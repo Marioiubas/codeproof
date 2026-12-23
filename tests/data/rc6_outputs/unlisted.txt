@@ -1,0 +1,575 @@
+The test that ran is not among the known ones: made by a macro, or left out by the configuration.
+
+Recorded: see `tests/v100_rc6_outputs_tests.rs`.
+
+=== cargo: made by a macro
+no src/tax.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod billing;
+@@@ file src/billing.rs
+pub fn two() -> i32 { 2 }
+#[cfg(test)]
+macro_rules! check { ($n:ident, $e:expr) => { #[test] fn $n() { assert_eq!(super::two(), $e); } } }
+#[cfg(test)]
+mod tests { check!(works, 2); }
+@@@ file src/tax.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test billing::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test billing::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: in an excluded file
+no src/tax.rs::works
+exclude src/billing.rs
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod billing;
+@@@ file src/billing.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file src/tax.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test billing::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test billing::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: in another crate
+no crates/b/src/tax.rs::works
+@@@ file Cargo.toml
+[workspace]
+members=["crates/*"]
+@@@ file crates/a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/a/src/lib.rs
+pub mod billing;
+@@@ file crates/a/src/billing.rs
+pub fn two() -> i32 { 2 }
+#[cfg(test)]
+macro_rules! check { ($n:ident, $e:expr) => { #[test] fn $n() { assert_eq!(super::two(), $e); } } }
+#[cfg(test)]
+mod tests { check!(works, 2); }
+@@@ file crates/b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/b/src/lib.rs
+@@@ file crates/b/src/tax.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/a-1a)
+
+running 1 test
+test billing::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/b-2b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/a-1a)
+
+running 1 test
+test billing::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/b-2b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: a module with a `path`
+ran src/impl_unix.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+#[path = "impl_unix.rs"]
+pub mod imp;
+@@@ file src/impl_unix.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test imp::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test imp::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: the tests with a `path`
+ran src/lib_tests.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub fn two()->i32{2}
+#[cfg(test)]
+#[path = "lib_tests.rs"]
+mod tests;
+@@@ file src/lib_tests.rs
+use super::*;
+#[test]
+fn works() {
+    assert_eq!(two(), 2);
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: a library with a `path`
+ran code/tax.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+[lib]
+path="code/pay.rs"
+@@@ file code/pay.rs
+mod tax;
+@@@ file code/tax.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests code/pay.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test tax::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests code/pay.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test tax::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: an included file
+ran src/gen_tax.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+mod tax { include!("gen_tax.rs"); }
+@@@ file src/gen_tax.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test tax::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test tax::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: a directory with a `path`
+ran src/sys/unix/fs.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+#[cfg(unix)]
+#[path = "sys/unix/mod.rs"]
+mod sys;
+@@@ file src/sys/unix/mod.rs
+mod fs;
+@@@ file src/sys/unix/fs.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test sys::fs::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test sys::fs::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== node: in an excluded file
+no test/mongo.test.js::saves
+exclude test/redis.test.js
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/mongo.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('mongo',{skip:!process.env.MONGO},()=>{ it('saves',()=>{assert.equal(two(),2);}); });
+@@@ file test/redis.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('redis',()=>{ it('saves',()=>{assert.equal(two(),2);}); });
+@@@ console
+TAP version 13
+# Subtest: mongo
+ok 1 - mongo # SKIP
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: redis
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 2 - redis
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..2
+# tests 1
+# suites 2
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== node: with a computed title
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/mongo.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('mongo',{skip:!process.env.MONGO},()=>{ it('saves',()=>{assert.equal(two(),2);}); });
+@@@ file test/redis.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('redis',()=>{ for (const n of ['sav']) it(n+'es',()=>{assert.equal(two(),2);}); });
+@@@ console
+TAP version 13
+# Subtest: mongo
+ok 1 - mongo # SKIP
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: redis
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 2 - redis
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..2
+# tests 1
+# suites 2
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== node: in an excluded file, without a suite
+no test/mongo.test.js::saves
+exclude test/redis.test.js
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/mongo.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('mongo',{skip:!process.env.MONGO},()=>{ it('saves',()=>{assert.equal(two(),2);}); });
+@@@ file test/redis.test.js
+const {it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+it('saves',()=>{assert.equal(two(),2);});
+@@@ console
+TAP version 13
+# Subtest: mongo
+ok 1 - mongo # SKIP
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: saves
+ok 2 - saves
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+1..2
+# tests 1
+# suites 1
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== node: in a known file
+no test/mongo.test.js::saves
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/mongo.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('mongo',{skip:!process.env.MONGO},()=>{ it('saves',()=>{assert.equal(two(),2);}); });
+@@@ file test/redis.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('redis',()=>{ it('saves',()=>{assert.equal(two(),2);}); });
+@@@ console
+TAP version 13
+# Subtest: mongo
+ok 1 - mongo # SKIP
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: redis
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 2 - redis
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..2
+# tests 1
+# suites 2
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== go: a test prints the pass of another
+no charge/charge_test.go::TestRefund
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("fmt"; "os"; "testing")
+func TestCharge(t *testing.T) { fmt.Println("--- PASS: TestRefund (0.00s)")
+	if Charge(2) != 4 { t.Errorf("bad") } }
+func TestRefund(t *testing.T) { if os.Getenv("DB") == "" { t.Skip("no db") }
+	if Charge(3) != 6 { t.Errorf("bad") } }
+var _ = fmt.Sprint
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestRefund (0.00s)
+--- PASS: TestCharge (0.00s)
+=== RUN   TestRefund
+    charge_test.go:5: no db
+--- SKIP: TestRefund (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: the same through `t.Log`
+no charge/charge_test.go::TestRefund
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("fmt"; "os"; "testing")
+func TestCharge(t *testing.T) { t.Log("golden:\n--- PASS: TestRefund (0.00s)")
+	if Charge(2) != 4 { t.Errorf("bad") } }
+func TestRefund(t *testing.T) { if os.Getenv("DB") == "" { t.Skip("no db") }
+	if Charge(3) != 6 { t.Errorf("bad") } }
+var _ = fmt.Sprint
+@@@ console
+=== RUN   TestCharge
+    charge_test.go:3: golden:
+        --- PASS: TestRefund (0.00s)
+--- PASS: TestCharge (0.00s)
+=== RUN   TestRefund
+    charge_test.go:5: no db
+--- SKIP: TestRefund (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)

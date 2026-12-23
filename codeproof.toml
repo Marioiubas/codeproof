@@ -598,6 +598,14 @@ min_assertions = 100
 id = "CP-73"
 title = "Fourth audit closure (1.0.0-rc.5): a test counts only by a result of its own, from its own file, package and class; only coverage this run wrote, of files in the project, counts; a mutant that does not compile is no kill, and each starts from the same tree; a check that cannot fail earns no credit, whether nobody waits for it, its table is empty or the test catches it itself; a change answers for the findings it causes elsewhere; a formal log, plan, trace, corpus or query that leaves something open passes nothing; and no edited level, missing commit or repeated report strengthens evidence"
 criticality = "critical"
-files = ["src/observed.rs", "src/observed_match.rs", "src/results_import.rs", "src/runtime.rs", "src/mutation/mod.rs", "src/analyzer/idle.rs", "src/analyzer/inert.rs", "src/accept/manifests.rs", "src/accept/eval/otel.rs", "src/accept/import/formal.rs", "src/accept/import/policy_engine.rs"]
+files = ["src/observed.rs", "src/observed_match/mod.rs", "src/results_import.rs", "src/runtime.rs", "src/mutation/mod.rs", "src/analyzer/idle.rs", "src/analyzer/inert.rs", "src/accept/manifests.rs", "src/accept/eval/otel.rs", "src/accept/import/formal.rs", "src/accept/import/policy_engine.rs"]
 tests = ["CP-73"]
+min_assertions = 100
+
+[[requirements]]
+id = "CP-74"
+title = "Fifth audit closure (1.0.0-rc.6): a result counts for the test it names and is never counted against tests of that name; a run in which no test ran, or none that checks anything, is no pass; coverage is read in the text that was executed; a change outside every workspace member reaches all of them; a tag covers only the test it stands at; an assertion that nobody waits for, or in a helper that was emptied, earns no credit; and a trace, a log, a plan or a corpus of which a part is not understood passes nothing"
+criticality = "critical"
+files = ["src/observed_match/mod.rs", "src/observed_match/places.rs", "src/zero_tests.rs", "src/source_map.rs", "src/runtime.rs", "src/workspace.rs", "src/analyzer/idle.rs", "src/analyzer/inert.rs", "src/accept/manifests.rs", "src/accept/eval/otel.rs", "src/accept/eval/dataset.rs", "src/accept/import/formal.rs"]
+tests = ["CP-74"]
 min_assertions = 100

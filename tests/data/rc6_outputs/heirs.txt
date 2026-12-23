@@ -1,0 +1,566 @@
+A class with the same simple name in another package, which inherits the test.
+
+Recorded: see `tests/v100_rc6_outputs_tests.rs`.
+
+=== java: mysql.StoreTest inherits it, and mongo.StoreTest skips its own
+no src/test/java/com/shop/mongo/StoreTest.java::saves
+ran src/test/java/com/shop/StoreContract.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreContract.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+public abstract class StoreContract {
+  protected abstract Store store();
+  @Test
+  protected void saves() { assertEquals(2, store().save(2)); }
+}
+@@@ file src/test/java/com/shop/mysql/StoreTest.java
+package com.shop.mysql;
+import com.shop.*;
+class StoreTest extends StoreContract {
+  protected Store store() { return new Store(); }
+}
+@@@ file src/test/java/com/shop/mongo/StoreTest.java
+package com.shop.mongo;
+import com.shop.*;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void saves() {
+    Assumptions.assumeTrue(System.getenv("MONGO_URL") != null);
+    assertEquals(3, new Store().save(3));
+  }
+}
+@@@ report target/surefire-reports/TEST-com.shop.mongo.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.mongo.StoreTest" time="0.1" tests="1" errors="0" skipped="1" failures="0">
+  <testcase name="saves" classname="com.shop.mongo.StoreTest" time="0.1">
+    <skipped type="org.opentest4j.TestAbortedException"><![CDATA[org.opentest4j.TestAbortedException: Assumption failed: assumption is not true
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:316)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:115)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:66)
+	at com.shop.mongo.StoreTest.saves(StoreTest.java:8)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+]]></skipped>
+  </testcase>
+</testsuite>
+@@@ report target/surefire-reports/TEST-com.shop.mysql.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.mysql.StoreTest" time="0.1" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="com.shop.mysql.StoreTest" time="0.1"/>
+</testsuite>
+
+=== java: both inherit it
+ran src/test/java/com/shop/StoreContract.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreContract.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+public abstract class StoreContract {
+  protected abstract Store store();
+  @Test
+  protected void saves() { assertEquals(2, store().save(2)); }
+}
+@@@ file src/test/java/com/shop/mysql/StoreTest.java
+package com.shop.mysql;
+import com.shop.*;
+class StoreTest extends StoreContract {
+  protected Store store() { return new Store(); }
+}
+@@@ file src/test/java/com/shop/mongo/StoreTest.java
+package com.shop.mongo;
+import com.shop.*;
+class StoreTest extends StoreContract {
+  protected Store store() { return new Store(); }
+}
+@@@ report target/surefire-reports/TEST-com.shop.mongo.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.mongo.StoreTest" time="0.1" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="com.shop.mongo.StoreTest" time="0.1"/>
+</testsuite>
+@@@ report target/surefire-reports/TEST-com.shop.mysql.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.mysql.StoreTest" time="0.1" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="saves" classname="com.shop.mysql.StoreTest" time="0.1"/>
+</testsuite>
+
+=== java: a class of that name that no file declares
+no src/test/java/com/shop/mongo/StoreTest.java::saves
+no src/test/java/com/shop/StoreContract.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreContract.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+public abstract class StoreContract {
+  protected abstract Store store();
+  @Test
+  protected void saves() { assertEquals(2, store().save(2)); }
+}
+@@@ file src/test/java/com/shop/mongo/StoreTest.java
+package com.shop.mongo;
+import com.shop.*;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void saves() {
+    Assumptions.assumeTrue(System.getenv("MONGO_URL") != null);
+    assertEquals(3, new Store().save(3));
+  }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="com.shop.mysql.StoreTest" name="saves"></testcase><testcase classname="com.shop.mongo.StoreTest" name="saves"><skipped/></testcase></testsuite></testsuites>
+
+=== java: another class that no file declares
+no src/test/java/com/shop/mongo/StoreTest.java::saves
+no src/test/java/com/shop/StoreContract.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreContract.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+public abstract class StoreContract {
+  protected abstract Store store();
+  @Test
+  protected void saves() { assertEquals(2, store().save(2)); }
+}
+@@@ file src/test/java/com/shop/mongo/StoreTest.java
+package com.shop.mongo;
+import com.shop.*;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void saves() {
+    Assumptions.assumeTrue(System.getenv("MONGO_URL") != null);
+    assertEquals(3, new Store().save(3));
+  }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="com.shop.LedgerSpec" name="saves"></testcase><testcase classname="com.shop.mongo.StoreTest" name="saves"><skipped/></testcase></testsuite></testsuites>
+
+=== c#: the same in a TRX file
+no tests/Mongo/StoreTests.cs::Saves
+ran tests/StoreContract.cs::Saves
+@@@ file src/Store.cs
+namespace Shop;
+public class Store { public int Save(int x) => x; }
+@@@ file tests/StoreContract.cs
+using Xunit;
+namespace Shop;
+public abstract class StoreContract {
+    [Fact]
+    public void Saves() { Assert.Equal(2, new Store().Save(2)); }
+}
+@@@ file tests/Mysql/StoreTests.cs
+using Xunit;
+namespace Shop.Mysql;
+public class StoreTests : StoreContract { }
+@@@ file tests/Mongo/StoreTests.cs
+using Xunit;
+namespace Shop.Mongo;
+public class StoreTests {
+    [Fact]
+    public void Saves() { Assert.Equal(3, new Store().Save(3)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun><Results><UnitTestResult testId="0" testName="Shop.Mysql.StoreTests.Saves" outcome="Passed"/><UnitTestResult testId="1" testName="Shop.Mongo.StoreTests.Saves" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest id="0" name="Shop.Mysql.StoreTests.Saves"><TestMethod className="Shop.Mysql.StoreTests" name="Saves"/></UnitTest><UnitTest id="1" name="Shop.Mongo.StoreTests.Saves"><TestMethod className="Shop.Mongo.StoreTests" name="Saves"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" failed="0"/></ResultSummary></TestRun>
+
+=== c#: with another name
+no tests/Mongo/StoreTests.cs::Saves
+ran tests/StoreContract.cs::Saves
+@@@ file src/Store.cs
+namespace Shop;
+public class Store { public int Save(int x) => x; }
+@@@ file tests/StoreContract.cs
+using Xunit;
+namespace Shop;
+public abstract class StoreContract {
+    [Fact]
+    public void Saves() { Assert.Equal(2, new Store().Save(2)); }
+}
+@@@ file tests/Mysql/StoreTests.cs
+using Xunit;
+namespace Shop.Mysql;
+public class MysqlTests : StoreContract { }
+@@@ file tests/Mongo/StoreTests.cs
+using Xunit;
+namespace Shop.Mongo;
+public class StoreTests {
+    [Fact]
+    public void Saves() { Assert.Equal(3, new Store().Save(3)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun><Results><UnitTestResult testId="0" testName="Shop.Mysql.MysqlTests.Saves" outcome="Passed"/><UnitTestResult testId="1" testName="Shop.Mongo.StoreTests.Saves" outcome="NotExecuted"/></Results><TestDefinitions><UnitTest id="0" name="Shop.Mysql.MysqlTests.Saves"><TestMethod className="Shop.Mysql.MysqlTests" name="Saves"/></UnitTest><UnitTest id="1" name="Shop.Mongo.StoreTests.Saves"><TestMethod className="Shop.Mongo.StoreTests" name="Saves"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="2" failed="0"/></ResultSummary></TestRun>
+
+=== pytest: the same in a JUnit report
+no tests/test_mongo.py::test_saves
+no tests/contract.py::test_saves
+@@@ file pay.py
+class Store:
+    def save(self,n):
+        return n
+@@@ file tests/__init__.py
+@@@ file tests/contract.py
+from pay import Store
+class StoreContract:
+    def test_saves(self):
+        assert Store().save(2) == 2
+@@@ file tests/test_mysql.py
+from pay import Store
+from tests.contract import StoreContract
+class TestStore(StoreContract):
+    def test_extra(self):
+        assert Store().save(9) == 9
+@@@ file tests/test_mongo.py
+import os, pytest
+from pay import Store
+class TestStore:
+    def test_saves(self):
+        if not os.environ.get("MONGO_URL"):
+            pytest.skip("no mongo")
+        assert Store().save(3) == 3
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="3" time="0.1" timestamp="2026-01-01T00:00:00" hostname="h"><testcase classname="tests.test_mongo.TestStore" name="test_saves" time="0.1"><skipped type="pytest.skip" message="no mongo">/ci/work/tests/test_mongo.py:6: no mongo</skipped></testcase><testcase classname="tests.test_mysql.TestStore" name="test_saves" time="0.1" /><testcase classname="tests.test_mysql.TestStore" name="test_extra" time="0.1" /></testsuite></testsuites>
+
+=== ruby: a class that includes it
+no test/mongo_test.rb::test_saves
+@@@ file lib/store.rb
+class Store; def save(n) = n; end
+@@@ file test/store_contract.rb
+module StoreContract
+  def test_saves
+    assert_equal 2, Store.new.save(2)
+  end
+end
+@@@ file test/mysql_test.rb
+require "minitest/autorun"
+require_relative "store_contract"
+class MysqlTest < Minitest::Test
+  include StoreContract
+end
+@@@ file test/mongo_test.rb
+require "minitest/autorun"
+  class MongoTest < Minitest::Test
+    def test_saves
+      skip("no mongo") unless ENV["MONGO_URL"]
+      assert_equal 3, Store.new.save(3)
+    end
+end
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="MysqlTest" name="test_saves"></testcase><testcase classname="MongoTest" name="test_saves"><skipped/></testcase></testsuite></testsuites>
+
+=== kotlin: two classes of one name, one skipped
+no src/test/kotlin/mongo/StoreTest.kt::saves
+ran src/test/kotlin/mysql/StoreTest.kt::saves
+@@@ file src/main/kotlin/Store.kt
+package com.shop
+class Store { fun save(x: Int) = x }
+@@@ file src/test/kotlin/mongo/StoreTest.kt
+package com.shop.mongo
+import org.junit.jupiter.api.*
+class StoreTest {
+  @Test
+  fun saves() { Assertions.assertEquals(2, Store().save(2)) }
+}
+@@@ file src/test/kotlin/mysql/StoreTest.kt
+package com.shop.mysql
+import org.junit.jupiter.api.*
+class StoreTest {
+  @Test
+  fun saves() { Assertions.assertEquals(2, Store().save(2)) }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="com.shop.mongo.StoreTest" name="saves()"><skipped/></testcase><testcase classname="com.shop.mysql.StoreTest" name="saves()"></testcase></testsuite></testsuites>
+
+=== kotlin: both ran
+ran src/test/kotlin/mongo/StoreTest.kt::saves
+ran src/test/kotlin/mysql/StoreTest.kt::saves
+@@@ file src/main/kotlin/Store.kt
+package com.shop
+class Store { fun save(x: Int) = x }
+@@@ file src/test/kotlin/mongo/StoreTest.kt
+package com.shop.mongo
+import org.junit.jupiter.api.*
+class StoreTest {
+  @Test
+  fun saves() { Assertions.assertEquals(2, Store().save(2)) }
+}
+@@@ file src/test/kotlin/mysql/StoreTest.kt
+package com.shop.mysql
+import org.junit.jupiter.api.*
+class StoreTest {
+  @Test
+  fun saves() { Assertions.assertEquals(2, Store().save(2)) }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="com.shop.mongo.StoreTest" name="saves()"></testcase><testcase classname="com.shop.mysql.StoreTest" name="saves()"></testcase></testsuite></testsuites>
+
+=== kotlin: the package is not in the path
+ran src/test/kotlin/StoreTest.kt::saves
+@@@ file src/main/kotlin/Store.kt
+package com.shop
+class Store { fun save(x: Int) = x }
+@@@ file src/test/kotlin/StoreTest.kt
+package com.shop.mongo
+import org.junit.jupiter.api.*
+class StoreTest {
+  @Test
+  fun saves() { Assertions.assertEquals(2, Store().save(2)) }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="com.shop.mongo.StoreTest" name="saves()"></testcase></testsuite></testsuites>
+
+=== c#: the namespace is not in the path
+ran test/unit/StoreTests.cs::Saves
+@@@ file src/Store.cs
+namespace Shop;
+public class Store { public int Save(int x) => x; }
+@@@ file test/unit/StoreTests.cs
+using Xunit;
+namespace Acme.Shop.Tests.Unit;
+public class StoreTests {
+    [Fact]
+    public void Saves() { Assert.Equal(3, new Store().Save(3)); }
+}
+@@@ report r.trx
+<?xml version="1.0"?><TestRun><Results><UnitTestResult testId="0" testName="Acme.Shop.Tests.Unit.StoreTests.Saves" outcome="Passed"/></Results><TestDefinitions><UnitTest id="0" name="Acme.Shop.Tests.Unit.StoreTests.Saves"><TestMethod className="Acme.Shop.Tests.Unit.StoreTests" name="Saves"/></UnitTest></TestDefinitions><ResultSummary outcome="Completed"><Counters total="1" failed="0"/></ResultSummary></TestRun>
+
+=== java: `Outer$Inner`
+ran src/test/java/com/shop/StoreTest.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Nested class WhenEmpty {
+    @Test void saves() { assertEquals(2, new Store().save(2)); }
+  }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="com.shop.StoreTest$WhenEmpty" name="saves"></testcase></testsuite></testsuites>
+
+=== java: the inner class alone
+ran src/test/java/com/shop/StoreTest.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Nested class WhenEmpty {
+    @Test void saves() { assertEquals(2, new Store().save(2)); }
+  }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="WhenEmpty" name="saves"></testcase></testsuite></testsuites>
+
+=== java: the outer class alone
+ran src/test/java/com/shop/StoreTest.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Nested class WhenEmpty {
+    @Test void saves() { assertEquals(2, new Store().save(2)); }
+  }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="com.shop.StoreTest" name="saves"></testcase></testsuite></testsuites>
+
+=== java: the class without its package
+ran src/test/java/com/shop/StoreTest.java::saves
+@@@ file src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+    @Test void saves() { assertEquals(2, new Store().save(2)); }
+}
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="StoreTest" name="saves"></testcase></testsuite></testsuites>
+
+=== ruby: the class with its module
+ran test/mongo_test.rb::test_saves
+@@@ file lib/store.rb
+class Store; def save(n) = n; end
+@@@ file test/mongo_test.rb
+require "minitest/autorun"
+module Shop
+  class MongoTest < Minitest::Test
+    def test_saves
+      assert_equal 3, Store.new.save(3)
+    end
+  end
+end
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="Shop::MongoTest" name="test_saves"></testcase></testsuite></testsuites>
+
+=== ruby: the class alone
+ran test/mongo_test.rb::test_saves
+@@@ file lib/store.rb
+class Store; def save(n) = n; end
+@@@ file test/mongo_test.rb
+require "minitest/autorun"
+module Shop
+  class MongoTest < Minitest::Test
+    def test_saves
+      assert_equal 3, Store.new.save(3)
+    end
+  end
+end
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="MongoTest" name="test_saves"></testcase></testsuite></testsuites>
+
+=== ruby: the class by its file
+ran test/mongo_test.rb::test_saves
+@@@ file lib/store.rb
+class Store; def save(n) = n; end
+@@@ file test/mongo_test.rb
+require "minitest/autorun"
+module Shop
+  class MongoTest < Minitest::Test
+    def test_saves
+      assert_equal 3, Store.new.save(3)
+    end
+  end
+end
+@@@ report r.xml
+<testsuites><testsuite name="s"><testcase classname="test.mongo_test" name="test_saves"></testcase></testsuite></testsuites>
+
+=== pytest: `--junit-prefix`
+ran api/tests/test_m.py::test_x
+@@@ file pay.py
+def two():
+    return 2
+@@@ file api/tests/test_m.py
+from pay import two
+class TestA:
+    def test_x(self):
+        assert two() == 2
+@@@ file api/tests/test_n.py
+from pay import two
+class TestB:
+    def test_x(self):
+        assert two() == 2
+@@@ report j.xml
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2" time="0.1" timestamp="2026-01-01T00:00:00" hostname="h"><testcase classname="ci.api.tests.test_m.TestA" name="test_x" file="api/tests/test_m.py" line="2" time="0.1" /><testcase classname="ci.api.tests.test_n.TestB" name="test_x" file="api/tests/test_n.py" line="2" time="0.1" /></testsuite></testsuites>
+
+=== maven: two modules with a class of one name
+ran a/src/test/java/com/shop/StoreTest.java::many
+ran a/src/test/java/com/shop/StoreTest.java::one
+ran b/src/test/java/com/shop/StoreTest.java::many
+ran b/src/test/java/com/shop/StoreTest.java::one
+@@@ file a/src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file a/src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+class StoreTest {
+  @ParameterizedTest @ValueSource(ints={1,2})
+  void many(int n) { assertEquals(n, new Store().save(n)); }
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ file b/src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file b/src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+class StoreTest {
+  @ParameterizedTest @ValueSource(ints={1,2})
+  void many(int n) { assertEquals(n, new Store().save(n)); }
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ report a/target/surefire-reports/TEST-com.shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.StoreTest" time="0.1" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="one" classname="com.shop.StoreTest" time="0.1"/>
+  <testcase name="many(int)[1]" classname="com.shop.StoreTest" time="0.1"/>
+  <testcase name="many(int)[2]" classname="com.shop.StoreTest" time="0.1"/>
+</testsuite>
+@@@ report b/target/surefire-reports/TEST-com.shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.StoreTest" time="0.1" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="one" classname="com.shop.StoreTest" time="0.1"/>
+  <testcase name="many(int)[1]" classname="com.shop.StoreTest" time="0.1"/>
+  <testcase name="many(int)[2]" classname="com.shop.StoreTest" time="0.1"/>
+</testsuite>
+
+=== maven: only one of them run
+ran a/src/test/java/com/shop/StoreTest.java::many
+ran a/src/test/java/com/shop/StoreTest.java::one
+no b/src/test/java/com/shop/StoreTest.java::many
+no b/src/test/java/com/shop/StoreTest.java::one
+@@@ file a/src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file a/src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+class StoreTest {
+  @ParameterizedTest @ValueSource(ints={1,2})
+  void many(int n) { assertEquals(n, new Store().save(n)); }
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ file b/src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file b/src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.params.*;
+import org.junit.jupiter.params.provider.*;
+class StoreTest {
+  @ParameterizedTest @ValueSource(ints={1,2})
+  void many(int n) { assertEquals(n, new Store().save(n)); }
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ report a/target/surefire-reports/TEST-com.shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.StoreTest" time="0.1" tests="3" errors="0" skipped="0" failures="0">
+  <testcase name="one" classname="com.shop.StoreTest" time="0.1"/>
+  <testcase name="many(int)[1]" classname="com.shop.StoreTest" time="0.1"/>
+  <testcase name="many(int)[2]" classname="com.shop.StoreTest" time="0.1"/>
+</testsuite>

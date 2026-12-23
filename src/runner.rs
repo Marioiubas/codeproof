@@ -364,7 +364,11 @@ pub(crate) fn run_command_leaving_out(
         );
     }
     let duration_ms = spawned_at.elapsed().as_millis() as u64;
-    let zero_tests_detected = !timed_out && exit_code == 0 && detect_zero_tests(&stdout, &stderr);
+    // Of an output that was cut short, the part with the count may be missing.
+    let zero_tests_detected = !timed_out
+        && exit_code == 0
+        && !(out_trunc || err_trunc)
+        && no_test_ran(command, &stdout, &stderr);
 
     Ok((
         CommandExecution {
@@ -681,45 +685,13 @@ pub(crate) fn read_bounded<R: Read>(pipe: Option<R>, max_bytes: usize) -> (Strin
 
 /// Detects test runner outputs where zero tests actually executed despite exit code 0.
 pub fn detect_zero_tests(stdout: &str, stderr: &str) -> bool {
-    let combined = format!("{stdout}\n{stderr}");
+    crate::zero_tests::no_test_ran(stdout, stderr)
+}
 
-    // Cargo test: check all `test result:` summary lines; if at least one exists and all report 0 passed/failed
-    let mut saw_cargo_summary = false;
-    let mut cargo_executed_any = false;
-    for line in combined.lines() {
-        let trimmed = line.trim();
-        if let Some(after) = trimmed.strip_prefix("test result:")
-            && let Some((_, rest)) = after.split_once('.')
-        {
-            saw_cargo_summary = true;
-            for part in rest.split(';') {
-                let words: Vec<&str> = part.split_whitespace().collect();
-                if words.len() >= 2
-                    && matches!(words[1], "passed" | "failed")
-                    && words[0].parse::<usize>().is_ok_and(|n| n > 0)
-                {
-                    cargo_executed_any = true;
-                }
-            }
-        }
-    }
-    if saw_cargo_summary && !cargo_executed_any {
-        return true;
-    }
-
-    // Go says so of each package without tests; the others may have some.
-    let go_ran = combined.lines().any(|l| {
-        l.split_once('\t').is_some_and(|(word, rest)| {
-            word.trim_end() == "ok" && !rest.contains("[no tests to run]")
-        }) || l.trim_start().starts_with("--- PASS: ")
-    });
-    combined.contains("collected 0 items")
-        || combined.contains("no tests ran")
-        || (!go_ran
-            && !cargo_executed_any
-            && ["[no test files]", "[no tests to run]"]
-                .iter()
-                .any(|s| combined.contains(s)))
+/// [`detect_zero_tests`], also by what `command` would have printed of tests.
+pub fn no_test_ran(command: &str, stdout: &str, stderr: &str) -> bool {
+    detect_zero_tests(stdout, stderr)
+        || crate::zero_tests::go_named_no_test(command, stdout, stderr)
 }
 
 fn tail_lines(text: &str, max_lines: usize) -> String {

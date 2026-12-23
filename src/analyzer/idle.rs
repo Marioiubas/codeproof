@@ -10,7 +10,8 @@
 use super::inert::{Span, callee, is_block, is_closure, named, short, span, tail};
 use super::node_text;
 use crate::dataflow::assertion::Family;
-use crate::dataflow::helpers::FileHelpers;
+use crate::dataflow::helpers::{FileHelpers, js_dealias};
+use crate::dataflow::py_names::canonical;
 use crate::walk::{Visit, preorder};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tree_sitter::Node;
@@ -54,6 +55,15 @@ const WEB_FIRST: &[&str] = &[
     "toHaveValue",
     "toHaveValues",
     "toBeOK",
+    "toContainClass",
+    "toHaveAccessibleDescription",
+    "toHaveAccessibleErrorMessage",
+    "toHaveAccessibleName",
+    "toHaveJSProperty",
+    "toHaveRole",
+    "toHaveScreenshot",
+    "toMatchAriaSnapshot",
+    "toPass",
 ];
 
 #[derive(Default)]
@@ -77,6 +87,13 @@ pub(super) struct Idle<'t> {
     dropped: HashSet<usize>,
     /// AssertJ's `SoftAssertions`, by variable.
     soft: Vec<&'t str>,
+    /// What a variable that is never looked at would have said, by the
+    /// variable: C#'s `var ex = Record.Exception(…)`, `var t = Task.Run(…)`.
+    unread: Vec<(&'t str, Span)>,
+    /// Rust: the handles of threads and tasks, and what each runs.
+    handles: Vec<(&'t str, Span)>,
+    /// How often a handle is waited for and its result dropped.
+    ignored: HashMap<&'t str, usize>,
     /// Statements, by the variable they start with.
     statements: Vec<(&'t str, Span)>,
 }
@@ -103,13 +120,26 @@ impl<'t> Idle<'t> {
         };
         if let Some((library, matcher)) = playwright
             && let Some(f) = callee(n)
-            && node_text(f, source).starts_with("expect")
         {
-            let last = tail(f, source).rsplit('.').next().unwrap_or("");
-            let waits = family == Family::Python && node_text(f, source).contains(matcher)
-                || WEB_FIRST.contains(&last);
-            if waits && self.imports(library, source) {
-                self.dead.push(span(n));
+            // By the library's own name, whatever the file calls it.
+            let text = node_text(f, source);
+            let (named, known) = if family == Family::Python {
+                let named = canonical(&helpers.py_names, text, f.start_byte());
+                match named.strip_prefix("playwright.async_api.") {
+                    Some(rest) => (rest.to_string().into(), true),
+                    None => (named, false),
+                }
+            } else {
+                (js_dealias(&helpers.js_names.aliases, text), false)
+            };
+            if named.starts_with("expect") {
+                let last = tail(f, source).rsplit('.').next().unwrap_or("");
+                let waits = family == Family::Python && named.contains(matcher)
+                    || WEB_FIRST.contains(&last)
+                    || named.starts_with("expect.poll(");
+                if waits && (known || self.imports(library, source)) {
+                    self.dead.push(span(n));
+                }
             }
         }
         // `_ = act.Should().ThrowAsync<E>();`, `void waitFor(…);`.
@@ -186,7 +216,114 @@ impl<'t> Idle<'t> {
                 }
             }
         }
+        match family {
+            Family::Rust => self.ignored_result(n, statement, source),
+            Family::CSharp => self.unread_result(n, statement || discarded.is_some(), source),
+            _ => {}
+        }
         self.threads(n, statement, source, family);
+    }
+
+    /// `let _ = handle.join();`, `handle.await.ok();`: the panic of a failed
+    /// assertion is in the result nobody looks at.
+    fn ignored_result(&mut self, n: Node<'t>, statement: bool, source: &'t str) {
+        let spawns = |v: Node<'_>| {
+            v.kind() == "call_expression"
+                && callee(v).is_some_and(|f| {
+                    matches!(
+                        short(f, source),
+                        "thread::spawn"
+                            | "std::thread::spawn"
+                            | "tokio::spawn"
+                            | "tokio::task::spawn"
+                            | "task::spawn"
+                            | "spawn"
+                            | "tokio::task::spawn_blocking"
+                            | "task::spawn_blocking"
+                    )
+                })
+        };
+        let dropped = match n.kind() {
+            "let_declaration" => {
+                if let Some((name, value)) = binding(n, source)
+                    && spawns(value)
+                {
+                    self.handles.push((name, span(value)));
+                }
+                drops_value(n, source)
+                    .then(|| n.child_by_field_name("value"))
+                    .flatten()
+            }
+            "assignment_expression" => n
+                .child_by_field_name("left")
+                .filter(|l| node_text(*l, source) == "_")
+                .and_then(|_| n.child_by_field_name("right")),
+            _ => statement.then_some(n),
+        };
+        let Some(mut value) = dropped else { return };
+        // Down to the handle, through what only turns the result over.
+        let mut waited = false;
+        for _ in 0..8 {
+            value = match value.kind() {
+                "await_expression" => {
+                    waited = true;
+                    match value.named_child(0) {
+                        Some(v) => v,
+                        None => return,
+                    }
+                }
+                "call_expression" if !spawns(value) => {
+                    let Some(f) = callee(value).filter(|f| f.kind() == "field_expression") else {
+                        return;
+                    };
+                    let (Some(on), Some(method)) = (
+                        f.child_by_field_name("value"),
+                        f.child_by_field_name("field"),
+                    ) else {
+                        return;
+                    };
+                    match node_text(method, source) {
+                        "join" => waited = true,
+                        "ok" | "err" | "is_ok" | "is_err" | "unwrap_or" | "unwrap_or_default" => {}
+                        _ => return,
+                    }
+                    on
+                }
+                _ => break,
+            };
+        }
+        if waited && spawns(value) {
+            self.dead.push(span(value));
+        } else if waited && value.kind() == "identifier" {
+            *self.ignored.entry(node_text(value, source)).or_default() += 1;
+        }
+    }
+
+    /// C#: an exception recorded, or a task started, that the test never
+    /// looks at again.
+    fn unread_result(&mut self, n: Node<'t>, dropped: bool, source: &'t str) {
+        let of = |v: Node<'_>| callee(v).map_or("", |f| short(f, source));
+        let records = |v| matches!(of(v), "Record.Exception" | "Record.ExceptionAsync");
+        if dropped {
+            let call = match n.kind() {
+                "assignment_expression" => n.child_by_field_name("right"),
+                _ => Some(n),
+            };
+            let call = call.map(|c| match c.kind() {
+                "await_expression" => c.named_child(0).unwrap_or(c),
+                _ => c,
+            });
+            self.dead.extend(call.filter(|c| records(*c)).map(span));
+        }
+        if let Some((name, value)) = binding(n, source) {
+            let value = match value.kind() {
+                "await_expression" => value.named_child(0).unwrap_or(value),
+                _ => value,
+            };
+            if records(value) || matches!(of(value), "Task.Run" | "Task.Factory.StartNew") {
+                self.unread.push((name, span(value)));
+            }
+        }
     }
 
     fn imports(&mut self, library: &'static str, source: &str) -> bool {
@@ -237,7 +374,13 @@ impl<'t> Idle<'t> {
                 .iter()
                 .any(|q| source.contains(&format!(".{name}{q}")))
         };
-        if coroutines.contains(name) && !patched() {
+        // Python's methods are kept apart from its functions.
+        let known = if call.kind() == "call" && name.len() < text.len() {
+            coroutines.contains(&format!("self.{name}"))
+        } else {
+            coroutines.contains(name)
+        };
+        if known && !patched() {
             self.dead.push(span(n));
             self.dropped.insert(f.start_byte());
         }
@@ -486,9 +629,27 @@ impl<'t> Idle<'t> {
         body: Node<'_>,
         source: &str,
         leaves: &HashMap<&'t str, Vec<usize>>,
-        file_tables: &BTreeSet<String>,
+        helpers: &FileHelpers,
     ) -> Vec<Span> {
         let mut dead = self.dead;
+        let uses = |name: &str| leaves.get(name).map_or(0, Vec::len);
+        // Named where it is bound, and nowhere else.
+        dead.extend(
+            self.unread
+                .iter()
+                .filter(|(name, _)| uses(name) == 1)
+                .map(|(_, s)| *s),
+        );
+        dead.extend(
+            self.handles
+                .iter()
+                .filter(|(name, _)| {
+                    self.ignored
+                        .get(name)
+                        .is_some_and(|waits| uses(name) == waits + 1)
+                })
+                .map(|(_, s)| *s),
+        );
         let text = node_text(body, source);
         // Asked once for each kind of thread, not for each thread.
         let mut seen: HashMap<*const &'static str, bool> = HashMap::new();
@@ -522,7 +683,7 @@ impl<'t> Idle<'t> {
                 }
             }
         }
-        self.tables.finish(leaves, file_tables, &mut dead);
+        self.tables.finish(leaves, helpers, &mut dead);
         dead
     }
 }
@@ -566,7 +727,7 @@ impl<'t> Tables<'t> {
     fn finish(
         self,
         leaves: &HashMap<&'t str, Vec<usize>>,
-        file_tables: &BTreeSet<String>,
+        helpers: &FileHelpers,
         dead: &mut Vec<Span>,
     ) {
         dead.extend(self.literal);
@@ -581,7 +742,7 @@ impl<'t> Tables<'t> {
             });
             // Its declaration is the one other place that names it.
             if (self.empty.contains(name) && uses == looped[name] + 1)
-                || file_tables.contains(*name)
+                || helpers.is_empty_table(name)
             {
                 dead.push(*runs);
             }

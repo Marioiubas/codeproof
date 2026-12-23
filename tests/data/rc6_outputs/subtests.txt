@@ -1,0 +1,330 @@
+A test whose subtests were all skipped passes, and checked nothing.
+
+Recorded: see `tests/v100_rc6_outputs_tests.rs`.
+
+=== go: each subtest skipped
+no charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("os"; "testing")
+func TestCharge(t *testing.T) {
+	for _, db := range []string{"mysql", "mongo"} {
+		t.Run(db, func(t *testing.T) {
+			if os.Getenv(db) == "" { t.Skip("no db") }
+			if Charge(2) != 4 { t.Errorf("bad") }
+		})
+	}
+}
+func TestOther(t *testing.T) { if Charge(1) != 2 { t.Errorf("bad") } }
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/mysql
+    charge_test.go:6: no db
+=== RUN   TestCharge/mongo
+    charge_test.go:6: no db
+--- PASS: TestCharge (0.00s)
+    --- SKIP: TestCharge/mysql (0.00s)
+    --- SKIP: TestCharge/mongo (0.00s)
+=== RUN   TestOther
+--- PASS: TestOther (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: one of two subtests ran
+ran charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("os"; "testing")
+func TestCharge(t *testing.T) {
+	for _, db := range []string{"mysql", "mongo"} {
+		t.Run(db, func(t *testing.T) {
+			if db == "mongo" && os.Getenv(db) == "" { t.Skip("no db") }
+			if Charge(2) != 4 { t.Errorf("bad") }
+		})
+	}
+}
+func TestOther(t *testing.T) { if Charge(1) != 2 { t.Errorf("bad") } }
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/mysql
+=== RUN   TestCharge/mongo
+    charge_test.go:6: no db
+--- PASS: TestCharge (0.00s)
+    --- PASS: TestCharge/mysql (0.00s)
+    --- SKIP: TestCharge/mongo (0.00s)
+=== RUN   TestOther
+--- PASS: TestOther (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: the test itself skipped
+no charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("os"; "testing")
+func TestCharge(t *testing.T) {
+	if os.Getenv("DB") == "" { t.Skip("no db") }
+	for _, db := range []string{"mysql", "mongo"} {
+		t.Run(db, func(t *testing.T) {
+			
+			if Charge(2) != 4 { t.Errorf("bad") }
+		})
+	}
+}
+func TestOther(t *testing.T) { if Charge(1) != 2 { t.Errorf("bad") } }
+@@@ console
+=== RUN   TestCharge
+    charge_test.go:4: no db
+--- SKIP: TestCharge (0.00s)
+=== RUN   TestOther
+--- PASS: TestOther (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: the test asserts before its optional subtest
+ran charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("os"; "testing")
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Fatal("bad") }
+	t.Run("docker", func(t *testing.T) { if os.Getenv("DOCKER") == "" { t.Skip("no docker") }; if Charge(3) != 6 { t.Error("x") } })
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/docker
+    charge_test.go:5: no docker
+--- PASS: TestCharge (0.00s)
+    --- SKIP: TestCharge/docker (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: skipped two levels down
+no charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("os"; "testing")
+func TestCharge(t *testing.T) {
+	t.Run("a", func(t *testing.T) { t.Run("b", func(t *testing.T){ if os.Getenv("DB")=="" { t.Skip("no db") }; if Charge(3) != 6 { t.Error("x") } }) })
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/a
+=== RUN   TestCharge/a/b
+    charge_test.go:4: no db
+--- PASS: TestCharge (0.00s)
+    --- PASS: TestCharge/a (0.00s)
+        --- SKIP: TestCharge/a/b (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: ran two levels down
+ran charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("os"; "testing")
+func TestCharge(t *testing.T) {
+	_ = os.Args
+	t.Run("a", func(t *testing.T) { t.Run("b", func(t *testing.T){ if Charge(3) != 6 { t.Error("x") } }) })
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/a
+=== RUN   TestCharge/a/b
+--- PASS: TestCharge (0.00s)
+    --- PASS: TestCharge/a (0.00s)
+        --- PASS: TestCharge/a/b (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: the same in a JUnit report
+no charge/charge_test.go::TestCharge
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+import ("os"; "testing")
+func TestCharge(t *testing.T) {
+	for _, d := range []string{"mysql","mongo"} { t.Run(d, func(t *testing.T) { if os.Getenv("DB")=="" { t.Skip("no db") }; if Charge(3) != 6 { t.Error("x") } }) }
+}
+@@@ report j.xml
+<testsuites><testsuite name="ex.com/shop/charge" tests="3" skipped="2"><testcase classname="ex.com/shop/charge" name="TestCharge"/><testcase classname="ex.com/shop/charge" name="TestCharge/mysql"><skipped/></testcase><testcase classname="ex.com/shop/charge" name="TestCharge/mongo"><skipped/></testcase></testsuite></testsuites>
+
+=== node: each subtest skipped
+no a.test.js::stores
+@@@ file two.js
+exports.two=()=>2;
+@@@ file a.test.js
+const test=require('node:test');const assert=require('node:assert');const {two}=require('./two');
+test('stores', async (t)=>{
+  for (const db of ['mysql','mongo']) await t.test(db,{skip:!process.env[db]},()=>{assert.equal(two(),2);});
+});
+test('other',()=>{assert.equal(two(),2);});
+@@@ console
+TAP version 13
+# Subtest: stores
+    # Subtest: mysql
+    ok 1 - mysql # SKIP
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    # Subtest: mongo
+    ok 2 - mongo # SKIP
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..2
+ok 1 - stores
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: other
+ok 2 - other
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+1..2
+# tests 4
+# suites 0
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 2
+# todo 0
+# duration_ms 1
+
+=== node: the test itself skipped
+no a.test.js::stores
+@@@ file two.js
+exports.two=()=>2;
+@@@ file a.test.js
+const test=require('node:test');const assert=require('node:assert');const {two}=require('./two');
+test('stores', {skip:!process.env.DB}, async (t)=>{
+  for (const db of ['mysql','mongo']) await t.test(db,{skip:!process.env[db]},()=>{assert.equal(two(),2);});
+});
+test('other',()=>{assert.equal(two(),2);});
+@@@ console
+TAP version 13
+# Subtest: stores
+ok 1 - stores # SKIP
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: other
+ok 2 - other
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 1
+
+=== pytest: the summary gives the line of each skip
+no test_pay.py::test_stores
+no test_pay.py::test_u
+@@@ file pay.py
+def pay(n):
+    return n*2
+@@@ file test_pay.py
+import os, pytest, unittest
+from pay import pay
+def test_stores(subtests):
+    for db in ("MYSQL", "MONGO"):
+        with subtests.test(db):
+            if not os.environ.get(db):
+                pytest.skip("no db")
+            assert pay(2) == 4
+class TestU(unittest.TestCase):
+    def test_u(self):
+        for db in ("MYSQL", "MONGO"):
+            with self.subTest(db):
+                if not os.environ.get(db):
+                    self.skipTest("no db")
+                self.assertEqual(pay(2), 4)
+def test_other():
+    assert pay(1) == 2
+@@@ console
+--...                                                                  [100%]
+==================================== PASSES ====================================
+_________________________________ TestU.test_u _________________________________
+----------------------------- Captured stdout call -----------------------------
+--
+=========================== short test summary info ============================
+PASSED test_pay.py::test_stores
+PASSED test_pay.py::TestU::test_u
+PASSED test_pay.py::test_other
+SUBSKIPPED[MYSQL] [2] test_pay.py:7: no db
+SUBSKIPPED[MYSQL] [2] test_pay.py:10: no db
+3 passed, 4 skipped in 0.02s

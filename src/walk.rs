@@ -176,7 +176,8 @@ pub struct Links<'t> {
     /// Slot of the parent, previous sibling and next sibling (`NONE` if
     /// there is none).
     links: Vec<[u32; 3]>,
-    /// Memoized [`Links::inherited`] facts, by fact and slot.
+    /// Memoized [`Links::inherited`] facts, by fact and the slot of the parent
+    /// that hands them down.
     facts: std::cell::RefCell<std::collections::HashMap<(u8, u32), u32>>,
 }
 
@@ -208,6 +209,14 @@ pub mod fact {
     pub const JVM_SKIPPED_CLASS: u8 = 9;
     /// C#: the nearest class carrying `[Ignore]`/`[Explicit]`.
     pub const CS_SKIPPED_CLASS: u8 = 10;
+    /// JavaScript: the nearest function.
+    pub const JS_FUNCTION: u8 = 11;
+    /// Java/Kotlin: the nearest method or constructor.
+    pub const JVM_METHOD: u8 = 12;
+    /// Java, Kotlin, C#: the nearest function, or `catch` in one.
+    pub const THROW_SCOPE: u8 = 13;
+    /// Java, Kotlin, C#: the nearest function or lambda.
+    pub const RETURN_SCOPE: u8 = 14;
 }
 
 impl<'t> Links<'t> {
@@ -326,24 +335,25 @@ impl<'t> Links<'t> {
             let up: Vec<Node<'t>> = std::iter::successors(n.parent(), |p| p.parent()).collect();
             return up.iter().rev().fold(top, |v, &p| step(p, v));
         };
+        // Kept by parent: what a node hands down is the same for each of its
+        // children, so a module's is worked out once, not for every
+        // statement in it.
         let mut facts = self.facts.borrow_mut();
         let mut path = Vec::new();
+        i = self.links[i as usize][0];
         let mut value = loop {
+            if i == NONE {
+                break top;
+            }
             if let Some(&v) = facts.get(&(tag, i)) {
                 break v;
             }
-            let p = self.links[i as usize][0];
-            if p == NONE {
-                facts.insert((tag, i), top);
-                break top;
-            }
             path.push(i);
-            i = p;
+            i = self.links[i as usize][0];
         };
-        for &k in path.iter().rev() {
-            let p = self.links[k as usize][0];
+        for &p in path.iter().rev() {
             value = step(self.nodes[p as usize], value);
-            facts.insert((tag, k), value);
+            facts.insert((tag, p), value);
         }
         value
     }

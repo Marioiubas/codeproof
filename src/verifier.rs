@@ -131,6 +131,13 @@ pub fn resolve_project_root(path: &Path) -> Result<PathBuf> {
 pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
     let root = resolve_project_root(&opts.root)?;
     let (config, resolved_config_path) = CodeProofConfig::load(&root, opts.config_path.as_deref())?;
+    if let Some(ws) = &config.workspace {
+        anyhow::bail!(
+            "{} is a workspace: what is verified are its members, each by its own codeproof.toml ({}). Verify one of them, or run `codeproof verify` here",
+            root.display(),
+            crate::term::sanitize(&ws.members.join(", "))
+        );
+    }
     let (scanned_files, analyses) = {
         let mut span = crate::telemetry::span("verify.analyze");
         let r = analyze_repo(&root, &config)?;
@@ -347,7 +354,13 @@ pub fn verify_project(opts: &VerifyOptions) -> Result<VerificationReport> {
         test_run.as_ref().and_then(|t| t.observed_tests.as_ref()),
         config.thresholds.min_evidence_level,
         &root,
+        config.project.test_command.as_deref(),
     );
+    // The results are matched by now: the report needs no names in full.
+    let mut test_run = test_run;
+    if let Some(observed) = test_run.as_mut().and_then(|t| t.observed_tests.as_mut()) {
+        observed.redact();
+    }
 
     let (threshold_failures, inconclusive_gates) = evaluate_thresholds(
         &config,
@@ -638,6 +651,12 @@ fn run_baseline_tests(
     let results_root = workspace.as_ref().map_or(root, |w| w.path());
     let imported =
         crate::results_import::import_new(results_root, &config.project.results, started, &there);
+    // A results file knows better than what the console says of the run.
+    if let Some(o) = &imported.observed
+        && !(o.passed.is_empty() && o.failed.is_empty())
+    {
+        summary.zero_tests_detected = false;
+    }
     summary.observed_tests =
         crate::results_import::merge(summary.observed_tests.take(), imported.observed);
     summary.refused_results = imported.refused;
@@ -867,8 +886,10 @@ fn evaluate_requirements(
     observed: Option<&ObservedTests>,
     min_level: Option<EvidenceLevel>,
     root: &Path,
+    command: Option<&str>,
 ) -> Vec<RequirementResult> {
-    let matches = observed.map(|o| crate::observed_match::match_results_in(Some(root), o, tests));
+    let matches =
+        observed.map(|o| crate::observed_match::match_results_of(Some(root), command, o, tests));
     let observed = observed.zip(matches.as_ref());
     specs
         .iter()
@@ -1081,19 +1102,30 @@ fn evaluate_single_requirement(
                 let mut failed = Vec::new();
                 let mut missing = Vec::new();
                 let mut unclear = Vec::new();
+                let mut doubtful = Vec::new();
                 for t in &active_tests {
                     match matches.of(t) {
                         Observation::Passed => {}
                         Observation::Failed => failed.push(t.name.clone()),
                         Observation::Ambiguous => {
-                            unclear.push(format!("{} ({}:{})", t.name, t.file, t.line))
+                            let at = format!("{} ({}:{})", t.name, t.file, t.line);
+                            match matches.why(t) {
+                                Some(why) => doubtful.push(format!("{at}: {why}")),
+                                None => unclear.push(at),
+                            }
                         }
                         Observation::Ignored | Observation::NotObserved => {
-                            missing.push(t.name.clone())
+                            missing.push(match matches.why(t) {
+                                Some(why) => format!("{} ({why})", t.name),
+                                None => t.name.clone(),
+                            })
                         }
                     }
                 }
-                if !failed.is_empty() || !missing.is_empty() || !unclear.is_empty() {
+                if [&failed, &missing, &unclear, &doubtful]
+                    .iter()
+                    .any(|l| !l.is_empty())
+                {
                     per_test_confirmed = false;
                 }
                 if !failed.is_empty() {
@@ -1118,6 +1150,12 @@ fn evaluate_single_requirement(
                     reasons.push(format!(
                         "Other tests have the same name, and the runner's results do not tell which of them ran: {}. Give each its own name, or use results that name the file or class (JUnit XML, `[project] results`)",
                         unclear.join(", ")
+                    ));
+                    force_inconclusive = true;
+                } else if !doubtful.is_empty() {
+                    reasons.push(format!(
+                        "The runner's results do not show that these mapped test(s) ran and checked something: {}",
+                        doubtful.join("; ")
                     ));
                     force_inconclusive = true;
                 }

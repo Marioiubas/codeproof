@@ -10,6 +10,7 @@ use codeproof::accept::gate::{
 };
 use codeproof::accept::intelos::{self, ExportOptions};
 use codeproof::accept::policy::Policy;
+use codeproof::accept::trust::TrustFiles;
 use codeproof::accept::{fleet, keys, policy_layers, translog};
 use codeproof::api::{self, ApiConfig};
 use codeproof::output::write_file;
@@ -366,7 +367,34 @@ fn refuse_revoked(revoked: &keys::RevocationList, what: &str, key: Option<&Path>
     Ok(())
 }
 
-pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
+pub fn run_gate(mut a: GateArgs) -> Result<ExitCode> {
+    let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
+    let changed_paths = match (&a.diff, &a.changed_files) {
+        (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
+        (None, Some(f)) => {
+            let listed = gate::parse_changed_files(
+                &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
+            )?;
+            gate::check_changed_files(&repo_top, &listed)?;
+            Some(listed)
+        }
+        (None, None) => None,
+    };
+    // Before any of them is used: the change must not have put its own keys
+    // and lists in place of those it is judged with.
+    let trust = TrustFiles::new(Some(&repo_top), changed_paths.as_deref(), a.diff.as_deref())?;
+    a.revoked = trust.given("--revoked", a.revoked.as_deref())?;
+    a.evidence_key = trust.given("--evidence-key", a.evidence_key.as_deref())?;
+    a.approver_key = trust.given("--approver-key", a.approver_key.as_deref())?;
+    a.layer_key = trust.given("--layer-key", a.layer_key.as_deref())?;
+    a.log_key = trust.given("--log-key", a.log_key.as_deref())?;
+    a.log_checkpoint = trust.given("--log-checkpoint", a.log_checkpoint.as_deref())?;
+    for (n, k) in &mut a.layer_keys {
+        *k = trust.file(&format!("--layer-key-for {n}"), k)?;
+    }
+    if let Some(log) = &a.log {
+        trust.check_log(log)?;
+    }
     let revoked = match &a.revoked {
         Some(p) => keys::RevocationList::load(p)?,
         None => keys::RevocationList::default(),
@@ -444,7 +472,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         *m = (*m).max(*v);
     }
     let keyring = match &a.keyring {
-        Some(p) => Some(keys::Keyring::load(p)?),
+        Some(p) => Some(keys::Keyring::load_from(p, &|what, f| trust.file(what, f))?),
         None => None,
     };
     if let Some(ring) = &keyring {
@@ -459,7 +487,6 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         }
     }
     refuse_self_approval(a.approver_key.as_deref(), a.sign_key.as_deref())?;
-    let repo_top = gate::repo_toplevel(&a.repo).unwrap_or_else(|_| a.repo.clone());
     let mut policy = Policy::load(&a.policy)?;
     let mut layer_refs = Vec::new();
     // A layer the log's decisions used and this run was not given: its
@@ -509,17 +536,6 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
         reports.push(report);
         evidence.push(integrity);
     }
-    let changed_paths = match (&a.diff, &a.changed_files) {
-        (Some(base), _) => Some(changed_paths_since(&a.repo, base)?),
-        (None, Some(f)) => {
-            let listed = gate::parse_changed_files(
-                &fs::read(f).with_context(|| format!("Failed to read {}", f.display()))?,
-            )?;
-            gate::check_changed_files(&repo_top, &listed)?;
-            Some(listed)
-        }
-        (None, None) => None,
-    };
     let changed_submodules = match &a.diff {
         Some(base) => gate::changed_submodules_since(&a.repo, base)?,
         None => Vec::new(),
@@ -545,6 +561,7 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
             strict: a.strict,
         },
     )?;
+    decision.warnings.extend(trust.notes());
     for name in &missing_layers {
         decision.warnings.push(format!(
             "policy layer `{name}` was used by earlier decisions in the log and is not among the layers of this one (--min-layer-version {name}=SERIAL requires it)"
@@ -552,8 +569,9 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     }
     if !layer_refs.is_empty() {
         decision.policy.layers = layer_refs;
-        decision.seal()?;
     }
+    // The digest covers the warnings too.
+    decision.seal()?;
     if let Some(key) = &a.sign_key {
         decision.sign(key)?;
     }
@@ -577,7 +595,14 @@ pub fn run_gate(a: GateArgs) -> Result<ExitCode> {
     Ok(ExitCode::from(decision.outcome.exit_code()))
 }
 
-pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
+pub fn run_approve(mut a: ApproveArgs) -> Result<ExitCode> {
+    let changed = changed_paths_since(&a.repo, &a.diff)?;
+    let root = gate::repo_toplevel(&a.repo)?;
+    let trust = TrustFiles::new(Some(&root), Some(&changed), Some(&a.diff))?;
+    a.layer_key = trust.given("--layer-key", a.layer_key.as_deref())?;
+    for (n, k) in &mut a.layer_keys {
+        *k = trust.file(&format!("--layer-key-for {n}"), k)?;
+    }
     let mut policy = Policy::load(&a.policy)?;
     // The gate protects what the organisation's layers protect too, and an
     // approval must cover exactly the same paths.
@@ -598,8 +623,6 @@ pub fn run_approve(a: ApproveArgs) -> Result<ExitCode> {
     } else if a.layer_key.is_some() || !a.layer_keys.is_empty() {
         anyhow::bail!("--layer-key and --layer-key-for apply to --base-policy layers");
     }
-    let changed = changed_paths_since(&a.repo, &a.diff)?;
-    let root = gate::repo_toplevel(&a.repo)?;
     protect_layer_files(&mut policy.policy, &root, &a.base_policies)?;
     let hits = gate::protected_hits(
         &policy.policy.protect.paths,
@@ -1648,6 +1671,12 @@ pub struct PolicyEngineArgs {
     /// PolicyReport read from a cluster)
     #[arg(long, value_enum)]
     pub evidence: Option<codeproof::accept::import::policy_engine::EvidenceOverride>,
+    /// Full id of the commit whose files were checked (`git rev-parse
+    /// HEAD`), which the result does not say. The gate then treats the
+    /// report as stale for another commit; a strict gate needs it, unless
+    /// the result was observed in a cluster
+    #[arg(long)]
+    pub commit: Option<String>,
     /// Write the acceptance report here (default: stdout)
     #[arg(long, short)]
     pub output: Option<PathBuf>,
@@ -1712,7 +1741,7 @@ pub struct AegisqArgs {
 }
 
 fn import_policy_engine(p: PolicyEngineArgs, engine: policy_engine::Engine) -> Result<ExitCode> {
-    let report = policy_engine::import(
+    let mut report = policy_engine::import(
         &p.file,
         &policy_engine::PolicyImportOptions {
             engine,
@@ -1720,6 +1749,9 @@ fn import_policy_engine(p: PolicyEngineArgs, engine: policy_engine::Engine) -> R
             evidence: p.evidence,
         },
     )?;
+    if let Some(c) = &p.commit {
+        codeproof::accept::gate::state_commit(&mut report, c)?;
+    }
     finish(&report, p.output.as_deref())
 }
 
@@ -1999,6 +2031,11 @@ pub enum InfraCommand {
         /// (observed drift)
         #[arg(long)]
         live: Option<PathBuf>,
+        /// Full id of the commit the plan or manifests were made from (`git
+        /// rev-parse HEAD`), which they do not say. The gate then treats the
+        /// report as stale for another commit; a strict gate needs it
+        #[arg(long)]
+        commit: Option<String>,
         /// Write the acceptance report here (default: stdout)
         #[arg(long, short)]
         output: Option<PathBuf>,
@@ -2019,6 +2056,7 @@ pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
             require_digest,
             allow_open_ports,
             live,
+            commit,
             output,
         } => {
             let opts = codeproof::accept::manifests::ManifestOptions {
@@ -2026,7 +2064,7 @@ pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
                 require_digest,
                 allow_open_ports: allow_open_ports.into_iter().collect(),
             };
-            let report = match &live {
+            let mut report = match &live {
                 Some(l) => codeproof::accept::manifests::check_with_live(
                     &manifest,
                     l,
@@ -2035,6 +2073,9 @@ pub fn run_infra(cmd: InfraCommand) -> Result<ExitCode> {
                 )?,
                 None => codeproof::accept::manifests::check(&manifest, name.as_deref(), &opts)?,
             };
+            if let Some(c) = &commit {
+                codeproof::accept::gate::state_commit(&mut report, c)?;
+            }
             finish(&report, output.as_deref())
         }
     }

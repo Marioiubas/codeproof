@@ -1,0 +1,70 @@
+{
+ "result": [
+  {
+   "scriptId": "1",
+   "url": "file://{ROOT}/src/pricing.ts",
+   "functions": [
+    {
+     "functionName": "",
+     "ranges": [
+      {
+       "startOffset": 0,
+       "endOffset": 1401,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "__name",
+     "ranges": [
+      {
+       "startOffset": 47,
+       "endOffset": 113,
+       "count": 2
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "total",
+     "ranges": [
+      {
+       "startOffset": 114,
+       "endOffset": 147,
+       "count": 1
+      }
+     ],
+     "isBlockCoverage": true
+    },
+    {
+     "functionName": "refund",
+     "ranges": [
+      {
+       "startOffset": 169,
+       "endOffset": 240,
+       "count": 0
+      }
+     ],
+     "isBlockCoverage": false
+    }
+   ]
+  }
+ ],
+ "source-map-cache": {
+  "file://{ROOT}/src/pricing.ts": {
+   "lineLengths": [
+    285,
+    0,
+    1114
+   ],
+   "data": {
+    "version": 3,
+    "sources": [
+     "file://{ROOT}/src/pricing.ts"
+    ],
+    "mappings": "kHAUO,SAAS,MAAM,EAAkB,CACtC,OAAO,EAAE,KACX,CAFgB,sBAIT,SAAS,OAAO,EAAkB,CACvC,GAAI,EAAE,OAAS,OAAQ,CACrB,OAAO,EAAE,KACX,CACA,OAAO,EAAE,MAAQ,CACnB,CALgB"
+   }
+  }
+ }
+}

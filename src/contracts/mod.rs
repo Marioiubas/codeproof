@@ -86,9 +86,14 @@ pub fn run_requirement_contracts(
     specs
         .iter()
         .map(|spec| match spec.kind.to_ascii_lowercase().as_str() {
-            // HTTP and SQLite adapters run on the host, outside the container, so
-            // they would bypass isolation. Report them as skipped instead.
-            kind @ ("http" | "sqlite") if policy.mode == ExecutionMode::Isolated => {
+            // HTTP and SQLite adapters run on the host, outside the container
+            // and past the broker. Report them as skipped instead.
+            kind @ ("http" | "sqlite")
+                if matches!(
+                    policy.mode,
+                    ExecutionMode::Isolated | ExecutionMode::Brokered
+                ) =>
+            {
                 ContractResult {
                     name: spec.name.clone(),
                     requirement_id: spec.requirement_id.clone(),
@@ -97,7 +102,12 @@ pub fn run_requirement_contracts(
                     status_code: None,
                     duration_ms: 0,
                     message: format!(
-                        "`{kind}` contracts run on the host and are not available in isolated mode"
+                        "`{kind}` contracts run on the host and are not available in {} mode",
+                        if policy.mode == ExecutionMode::Brokered {
+                            "brokered"
+                        } else {
+                            "isolated"
+                        }
                     ),
                 }
             }

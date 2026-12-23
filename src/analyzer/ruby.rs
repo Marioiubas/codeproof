@@ -32,7 +32,6 @@ pub(crate) fn analyze_with<'t>(
     out: &mut FileAnalysis,
 ) -> Vec<crate::dataflow::DfTest<'t>> {
     let mut tests = Vec::new();
-    let links = crate::walk::Links::new(root);
     // What the production rules read in each method.
     let hits = if is_test_file {
         Default::default()
@@ -46,7 +45,6 @@ pub(crate) fn analyze_with<'t>(
     crate::walk::preorder_with(root, Scope::default(), |node, scope| {
         walk(
             node,
-            &links,
             &hits,
             source,
             file,
@@ -211,44 +209,6 @@ fn metadata(call: Node<'_>, source: &str) -> (bool, bool) {
     (focus, skip)
 }
 
-/// Comments naming requirements for an example or test method:
-/// those just above it, and those that tree-sitter-ruby attaches to a
-/// node rather than to its body. A comment above the first statement of a
-/// block or class is a child of the block (not a sibling of the
-/// statement), and so is one on the first line of a method or block body.
-fn comments_of<'t>(node: Node<'t>, links: &crate::walk::Links<'t>, source: &str) -> Vec<String> {
-    let mut out = common::preceding_comments(node, links, source);
-    let direct = |n: Node<'_>, out: &mut Vec<String>| {
-        let mut w = n.walk();
-        for c in n.children(&mut w) {
-            if c.kind() == "comment" {
-                out.push(node_text(c, source).to_string());
-            }
-        }
-    };
-    if links.prev_named_sibling(node).is_none()
-        && let Some(parent) = links.parent(node)
-        && parent.kind() == "body_statement"
-        && let Some(owner) = links.parent(parent)
-    {
-        let mut w = owner.walk();
-        for c in owner.children(&mut w) {
-            if c.id() == parent.id() {
-                break;
-            }
-            if c.kind() == "comment" {
-                out.push(node_text(c, source).to_string());
-            }
-        }
-    }
-    if node.kind() == "method" {
-        direct(node, &mut out);
-    } else if let Some(b) = node.child_by_field_name("block") {
-        direct(b, &mut out);
-    }
-    out
-}
-
 fn block_body(call: Node<'_>) -> Option<Node<'_>> {
     let b = call.child_by_field_name("block")?;
     Some(b.child_by_field_name("body").unwrap_or(b))
@@ -278,7 +238,6 @@ const CONTAINERS: &[&str] = &[
 #[allow(clippy::too_many_arguments)]
 fn walk<'t>(
     node: Node<'t>,
-    links: &crate::walk::Links<'t>,
     hits: &common::SubtreeHits<'t>,
     source: &str,
     file: &str,
@@ -357,7 +316,7 @@ fn walk<'t>(
                             body,
                             kind,
                             via,
-                            extra_text: comments_of(node, links, source),
+                            extra_text: Vec::new(),
                             hook_asserts: scope.hook_asserts,
                         },
                         source,
@@ -389,7 +348,7 @@ fn walk<'t>(
                         body: body.or(Some(node)),
                         kind,
                         via: "skip".into(),
-                        extra_text: comments_of(node, links, source),
+                        extra_text: Vec::new(),
                         hook_asserts: false,
                     },
                     source,
@@ -485,7 +444,12 @@ fn record<'t>(
         source,
         file,
         Family::Ruby,
-        &|n| assertion_at(n, source),
+        &|n| {
+            if written_callee(n, source).is_some_and(|c| h.is_hollow_call(&c)) {
+                return Assertion::No;
+            }
+            assertion_at(n, source)
+        },
         h,
         &|n| written_callee(n, source),
         out,
@@ -618,25 +582,60 @@ pub fn file_helpers(root: Node<'_>, source: &str) -> FileHelpers {
     // Every method read in one walk: a method nested in another is read
     // once, and what it calls added to the outer one's.
     let targets: std::collections::HashSet<usize> = methods.iter().map(|(n, _)| n.id()).collect();
+    let none = FileHelpers::default();
+    let reach = super::inert::Reach::new(
+        methods
+            .iter()
+            .filter_map(|(n, _)| n.child_by_field_name("body"))
+            .collect(),
+        source,
+        Family::Ruby,
+        &none,
+    );
     let summaries = crate::walk::fold_subtrees(
         root,
         &targets,
         |c, s: &mut common::CallSummary| {
-            if matches!(assertion_at(c, source), Assertion::Yes) {
-                s.asserts = true;
+            // A block the test passed, what an override replaces, and
+            // Ruby's bare `raise`.
+            if matches!(c.kind(), "yield" | "super")
+                || (c.kind() == "identifier" && matches!(node_text(c, source), "raise" | "flunk"))
+            {
+                if reach.counts(c) {
+                    s.fails();
+                }
+                return;
+            }
+            let Some(w) = written_callee(c, source) else {
+                return;
+            };
+            if !reach.counts(c) {
+                return;
+            }
+            if crate::dataflow::helpers::checks_something(c, source, Family::Ruby) {
+                let asserts = matches!(assertion_at(c, source), Assertion::Yes);
+                s.asserts |= asserts;
+                s.may_fail(&w, asserts);
             }
             if let Some((f, None)) = call_parts(c, source) {
                 s.callees.insert(f.to_string());
             }
-            if let Some(w) = written_callee(c, source) {
-                s.sites.insert(w);
-            }
+            s.sites.insert(w);
         },
         common::CallSummary::merge,
     );
+    let (owners, within) = crate::dataflow::owners::Owners::read(root, source, |n| {
+        matches!(n.kind(), "method")
+            && n.child_by_field_name("name")
+                .is_some_and(|x| node_text(x, source).starts_with("test_"))
+    });
+    h.owners = owners;
     for (n, name) in methods {
         let s = &summaries[&n.id()];
+        h.note_calls(within.get(&n.id()), &name, s);
         if s.asserts {
+            // Kept as well: `assert_paid` may turn out to check nothing.
+            h.record_calls(&name, s.callees.clone());
             h.asserting.insert(name);
         } else {
             h.record_call_sites(&name, s.sites.clone());

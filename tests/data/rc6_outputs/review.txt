@@ -1,0 +1,1017 @@
+Forms that the review of the fixes found: tests that did not run and were credited, and some that ran and were not.
+
+Recorded: see `tests/v100_rc6_outputs_tests.rs`.
+
+=== go: `go vet` has a build tag and `go test` has not
+no charge/charge_integration_test.go::TestCharge
+ran charge/charge_test.go::TestCharge
+command go vet -tags=integration ./... && go test -v -count=1 ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.24
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+//go:build !integration
+
+package charge
+
+import "testing"
+
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Fatal("bad") }
+}
+@@@ file charge/charge_integration_test.go
+//go:build integration
+
+package charge
+
+import "testing"
+
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Fatal("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/shop/charge	0.007s
+
+=== go: `go test` has the build tag
+ran p_test.go::TestCharge
+command go test -v -count=1 -tags integration ./...
+@@@ file go.mod
+module ex.com/s
+
+go 1.24
+@@@ file p.go
+package s
+
+func Charge(n int) int { return n * 2 }
+@@@ file p_test.go
+//go:build integration
+
+package s
+
+import "testing"
+
+func TestCharge(t *testing.T) {
+	for _, n := range []string{"a b", "c/d"} {
+		t.Run(n, func(t *testing.T) {
+			if Charge(2) != 4 {
+				t.Fatal("bad")
+			}
+		})
+	}
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/a_b
+=== RUN   TestCharge/c/d
+--- PASS: TestCharge (0.00s)
+    --- PASS: TestCharge/a_b (0.00s)
+    --- PASS: TestCharge/c/d (0.00s)
+PASS
+ok  	ex.com/s	0.020s
+
+=== maven: one class name in two source sets, one of them built
+no a/src/integrationTest/java/com/shop/StoreTest.java::one
+ran a/src/test/java/com/shop/StoreTest.java::one
+@@@ file a/src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file a/src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ file a/src/integrationTest/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ report a/target/surefire-reports/TEST-com.shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.StoreTest" time="0.1" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="one" classname="com.shop.StoreTest" time="0.1"/>
+</testsuite>
+
+=== maven: two source sets with a class each
+no a/src/integrationTest/java/com/shop/StoreIT.java::one
+ran a/src/test/java/com/shop/StoreTest.java::one
+@@@ file a/src/main/java/com/shop/Store.java
+package com.shop;
+public class Store { public int save(int x){ return x; } }
+@@@ file a/src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ file a/src/integrationTest/java/com/shop/StoreIT.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreIT {
+  @Test
+  void one() { assertEquals(2, new Store().save(2)); }
+}
+@@@ report a/target/surefire-reports/TEST-com.shop.StoreTest.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.shop.StoreTest" time="0.1" tests="1" errors="0" skipped="0" failures="0">
+  <testcase name="one" classname="com.shop.StoreTest" time="0.1"/>
+</testsuite>
+
+=== maven: the root and a module have a class of one name
+ran src/test/java/com/shop/StoreTest.java::saves
+ran a/src/test/java/com/shop/StoreTest.java::saves
+@@@ file src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void saves() { assertEquals(2, new Store().save(2)); }
+}
+@@@ file a/src/test/java/com/shop/StoreTest.java
+package com.shop;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+class StoreTest {
+  @Test
+  void saves() { assertEquals(2, new Store().save(2)); }
+}
+@@@ report a/target/surefire-reports/r.xml
+<testsuite name="s" tests="1" failures="0" errors="0"><testcase name="saves" classname="com.shop.StoreTest"/></testsuite>
+@@@ report target/surefire-reports/r.xml
+<testsuite name="s" tests="1" failures="0" errors="0"><testcase name="saves" classname="com.shop.StoreTest"/></testsuite>
+
+=== go: a table of checks that only skipped subtests call
+no charge/charge_test.go::TestStores
+command go test -v -count=1 ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.24
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+
+import (
+	"os"
+	"testing"
+)
+
+func TestStores(t *testing.T) {
+	tests := []struct {
+		name  string
+		check func(t *testing.T, got int)
+	}{
+		{"mysql", func(t *testing.T, got int) {
+			if got != 4 {
+				t.Errorf("got %d", got)
+			}
+		}},
+		{"mongo", func(t *testing.T, got int) {
+			if got != 4 {
+				t.Errorf("got %d", got)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if os.Getenv("STORE_DSN") == "" {
+				t.Skip("no STORE_DSN")
+			}
+			tt.check(t, Charge(2))
+		})
+	}
+}
+@@@ console
+=== RUN   TestStores
+=== RUN   TestStores/mysql
+    charge_test.go:27: no STORE_DSN
+=== RUN   TestStores/mongo
+    charge_test.go:27: no STORE_DSN
+--- PASS: TestStores (0.00s)
+    --- SKIP: TestStores/mysql (0.00s)
+    --- SKIP: TestStores/mongo (0.00s)
+PASS
+ok  	ex.com/shop/charge	0.005s
+
+=== go: the test asserts through a helper, beside a skipped subtest
+ran charge/charge_test.go::TestStores
+command go test -v -count=1 ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.24
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+package charge
+
+import (
+	"os"
+	"testing"
+)
+
+func wantCharge(t *testing.T, n, want int) {
+	t.Helper()
+	if got := Charge(n); got != want {
+		t.Errorf("got %d", got)
+	}
+}
+
+func TestStores(t *testing.T) {
+	wantCharge(t, 2, 4)
+	wantCharge(t, 3, 6)
+	t.Run("docker", func(t *testing.T) {
+		if os.Getenv("DOCKER") == "" {
+			t.Skip("no docker")
+		}
+		wantCharge(t, 4, 8)
+	})
+}
+@@@ console
+=== RUN   TestStores
+=== RUN   TestStores/docker
+    charge_test.go:20: no docker
+--- PASS: TestStores (0.00s)
+    --- SKIP: TestStores/docker (0.00s)
+PASS
+ok  	ex.com/shop/charge	0.005s
+
+=== node: a check that only skipped subtests call
+no tests/s.test.js::stores
+@@@ file src/pay.js
+export const charge = (n) => n * 2;
+@@@ file tests/s.test.js
+import { test, describe, it, suite } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge } from '../src/pay.js';
+
+test('stores', async (t) => {
+  const check = (got) => assert.equal(got, 4);
+  for (const name of ['mysql', 'mongo']) {
+    await t.test(name, { skip: !process.env.STORE_DSN }, () => check(charge(2)));
+  }
+});
+@@@ console
+TAP version 13
+# Subtest: stores
+    # Subtest: mysql
+    ok 1 - mysql # SKIP
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    # Subtest: mongo
+    ok 2 - mongo # SKIP
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..2
+ok 1 - stores
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+1..1
+# tests 3
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 2
+# todo 0
+# duration_ms 1
+
+=== pytest: a check that only skipped subtests call
+no tests/test_s.py::test_stores
+@@@ file pay.py
+def charge(n):
+    return n * 2
+@@@ file tests/test_s.py
+import os
+from pay import charge
+
+
+def test_stores(subtests):
+    def check(got):
+        assert got == 4
+
+    for name in ("mysql", "mongo"):
+        with subtests.test(name=name):
+            if not os.environ.get("STORE_DSN"):
+                import pytest
+                pytest.skip("no STORE_DSN")
+            check(charge(2))
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+rootdir: /ci/m_py_closure
+plugins: anyio-4.15.1
+collecting ... collected 1 item
+
+tests/test_s.py::test_stores SUBSKIPPED(name='mysql') (no STORE_DSN)     [100%]
+tests/test_s.py::test_stores SUBSKIPPED(name='mongo') (no STORE_DSN)     [100%]
+tests/test_s.py::test_stores PASSED                                      [100%]
+
+========================= 1 passed, 2 skipped in 0.01s =========================
+
+=== node: another file makes the title in a loop
+no tests/mongo.test.js::saves
+@@@ file src/pay.js
+export const charge = (n) => n * 2;
+@@@ file tests/redis.test.js
+import { test, describe, it, suite } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge } from '../src/pay.js';
+for (const op of ['saves', 'loads']) { test(op, () => { assert.equal(charge(2), 4); }); }
+test('connects', () => { assert.equal(charge(2), 4); });
+@@@ file tests/mongo.test.js
+import { test, describe, it, suite } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge } from '../src/pay.js';
+test('saves', () => { assert.equal(charge(3), 6); });
+@@@ console
+TAP version 13
+# Subtest: saves
+ok 1 - saves
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: loads
+ok 2 - loads
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: connects
+ok 3 - connects
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== jest: the same in a suite of the same name
+no test/mongo.spec.js::saves
+@@@ file src/two.js
+exports.two=function two(){return 2;};
+@@@ file test/redis.test.js
+const {two}=require('../src/two');
+describe('store', () => {
+  for (const op of ['saves', 'loads']) {
+    it(op, () => { expect(two()).toBe(2); });
+  }
+  it('connects', () => { expect(two()).toBe(2); });
+});
+@@@ file test/mongo.spec.js
+const {two}=require('../src/two');
+describe('store', () => {
+  it('saves', () => { expect(two()).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="3" failures="0" errors="0" time="0.1">
+  <testsuite name="store" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="3">
+    <testcase classname="store saves" name="store saves" time="0.1">
+    </testcase>
+    <testcase classname="store loads" name="store loads" time="0.1">
+    </testcase>
+    <testcase classname="store connects" name="store connects" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== node: no other file has the title
+ran tests/a.test.js::doubles
+exclude e2e/**
+@@@ file src/pay.js
+export const charge = (n) => n * 2;
+@@@ file tests/a.test.js
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge } from '../src/pay.js';
+test('doubles', () => { assert.equal(charge(2), 4); });
+@@@ console
+TAP version 13
+# Subtest: doubles
+ok 1 - doubles
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== node: an excluded file has the title too
+no tests/a.test.js::doubles
+exclude e2e/**
+@@@ file src/pay.js
+export const charge = (n) => n * 2;
+@@@ file tests/a.test.js
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge } from '../src/pay.js';
+test('doubles', () => { assert.equal(charge(2), 4); });
+@@@ file e2e/a.spec.js
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge } from '../src/pay.js';
+test('doubles', () => { assert.equal(charge(2), 4); });
+@@@ console
+TAP version 13
+# Subtest: doubles
+ok 1 - doubles
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== pytest: a helper skips each subtest
+no tests/test_s.py::test_stores
+@@@ file pay.py
+def charge(n):
+    return n * 2
+@@@ file helpers.py
+import os
+import pytest
+
+
+def need(var):
+    if not os.environ.get(var):
+        pytest.skip("no " + var)
+@@@ file tests/test_s.py
+from pay import charge
+from helpers import need
+
+
+def test_stores(subtests):
+    for name in ("MYSQL_DSN", "MONGO_DSN"):
+        with subtests.test(name=name):
+            need(name)
+            assert charge(2) == 4
+@@@ console
+--.                                                                      [100%]
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_s.py::test_stores
+SUBSKIPPED(name='MYSQL_DSN') [1] helpers.py:7: no MYSQL_DSN
+SUBSKIPPED(name='MYSQL_DSN') [1] helpers.py:7: no MONGO_DSN
+1 passed, 2 skipped in 0.02s
+
+=== pytest: expected failures beside skipped subtests
+no tests/test_s.py::test_stores
+@@@ file pay.py
+def charge(n):
+    return n * 2
+@@@ file tests/test_s.py
+import os
+import unittest
+from pay import charge
+
+
+class Stores(unittest.TestCase):
+    def test_stores(self):
+        for name in ("mysql", "mongo"):
+            with self.subTest(name=name):
+                if not os.environ.get("STORE_DSN"):
+                    self.skipTest("no STORE_DSN")
+                self.assertEqual(charge(2), 4)
+@@@ file tests/test_x.py
+import pytest
+from pay import charge
+
+
+@pytest.mark.xfail(reason="ticket 12")
+def test_round():
+    assert charge(1) == 3
+
+
+@pytest.mark.xfail(reason="ticket 13")
+def test_neg():
+    assert charge(-1) == 3
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+rootdir: /ci/m_py_xfail_hides
+plugins: anyio-4.15.1
+collecting ... collected 3 items
+
+tests/test_s.py::Stores::test_stores 
+tests/test_s.py::Stores::test_stores PASSED                              [ 33%]
+tests/test_x.py::test_round XFAIL (ticket 12)                            [ 66%]
+tests/test_x.py::test_neg XFAIL (ticket 13)                              [100%]
+
+=================== 1 passed, 2 skipped, 2 xfailed in 0.11s ====================
+
+=== pytest: a file that is skipped whole beside subtests that ran
+ran tests/test_pay.py::test_table
+@@@ file pay.py
+def charge(n):
+    return n * 2
+@@@ file tests/test_pay.py
+import unittest
+from pay import charge
+
+
+class ChargeCase(unittest.TestCase):
+    def test_table(self):
+        for n in (1, 2):
+            with self.subTest(n=n):
+                self.assertEqual(charge(n), 2 * n)
+@@@ file tests/test_opt.py
+import pytest
+drv = pytest.importorskip("not_installed_driver")
+from pay import charge
+
+
+def test_driver():
+    assert charge(2) == drv.four
+@@@ console
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.1.1, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+rootdir: /ci/m_py_optmod_v
+plugins: anyio-4.15.1
+collecting ... collected 1 item / 1 skipped
+
+tests/test_pay.py::ChargeCase::test_table 
+tests/test_pay.py::ChargeCase::test_table PASSED                         [100%]
+
+=============== 1 passed, 1 skipped, 2 subtests passed in 0.01s ================
+
+=== node: suites whose titles are computed
+ran tests/pay.test.js::doubles
+ran tests/pay.test.js::adds
+ran tests/pay.test.js::deep
+ran tests/pay.test.js::named by const
+ran tests/pay.test.js::named by fn
+ran tests/pay.test.js::works in loop
+ran tests/pay.test.js::parent
+no tests/pay.test.js::child
+ran tests/pay.test.js::in alias
+ran tests/pay.test.js::in suite
+@@@ file src/pay.js
+export const charge = (n) => n * 2;
+@@@ file tests/pay.test.js
+import { test, describe, it, suite } from 'node:test';
+import assert from 'node:assert/strict';
+import { charge } from '../src/pay.js';
+
+test('doubles', () => { assert.equal(charge(2), 4); });
+describe('charge', () => {
+  it('adds', () => { assert.equal(charge(1), 2); });
+  describe('nested', () => { it('deep', () => { assert.equal(charge(1), 2); }); });
+});
+const NAME = 'billing';
+describe(NAME, () => { it('named by const', () => { assert.equal(charge(1), 2); }); });
+describe(charge.name, () => { it('named by fn', () => { assert.equal(charge(1), 2); }); });
+for (const db of ['mem', 'disk']) {
+  describe(db, () => { it('works in loop', () => { assert.equal(charge(1), 2); }); });
+}
+for (const n of [1, 2]) { test(`charges ${n}`, () => { assert.equal(charge(n), 2 * n); }); }
+test('parent', async (t) => {
+  await t.test('child', () => { assert.equal(charge(1), 2); });
+});
+const d = process.env.X ? describe.skip : describe;
+d('aliased', () => { it('in alias', () => { assert.equal(charge(1), 2); }); });
+suite('su', () => { test('in suite', () => { assert.equal(charge(1), 2); }); });
+@@@ console
+TAP version 13
+# Subtest: doubles
+ok 1 - doubles
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: charge
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    # Subtest: nested
+        # Subtest: deep
+        ok 1 - deep
+          ---
+          duration_ms: 1
+          type: 'test'
+          ...
+        1..1
+    ok 2 - nested
+      ---
+      duration_ms: 1
+      type: 'suite'
+      ...
+    1..2
+ok 2 - charge
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: billing
+    # Subtest: named by const
+    ok 1 - named by const
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 3 - billing
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: charge
+    # Subtest: named by fn
+    ok 1 - named by fn
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 4 - charge
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: mem
+    # Subtest: works in loop
+    ok 1 - works in loop
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 5 - mem
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: disk
+    # Subtest: works in loop
+    ok 1 - works in loop
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 6 - disk
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: charges 1
+ok 7 - charges 1
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: charges 2
+ok 8 - charges 2
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: parent
+    # Subtest: child
+    ok 1 - child
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 9 - parent
+  ---
+  duration_ms: 1
+  type: 'test'
+  ...
+# Subtest: aliased
+    # Subtest: in alias
+    ok 1 - in alias
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 10 - aliased
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: su
+    # Subtest: in suite
+    ok 1 - in suite
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 11 - su
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..11
+# tests 13
+# suites 8
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== vitest: suites whose titles are computed
+ran test/a.test.js::adds
+ran test/a.test.js::deep
+ran test/a.test.js::row %i is %i
+ran test/a.test.js::top
+ran test/a.test.js::named by const
+ran test/a.test.js::named by fn
+ran test/a.test.js::works in loop
+ran test/a.test.js::in template
+ran test/a.test.js::in describe.each
+ran test/a.test.js::in alias
+@@@ file src/two.js
+export function two(){return 2;}
+@@@ file test/a.test.js
+
+import {two} from '../src/two.js';
+import {describe,it,expect} from 'vitest';
+
+describe('format', () => {
+  it('adds', () => { expect(two()).toBe(2); });
+  describe('nested', () => { it('deep', () => { expect(two()).toBe(2); }); });
+  it.each([[1, 1], [2, 2]])('row %i is %i', (a, b) => { expect(a).toBe(b); });
+});
+it('top', () => { expect(two()).toBe(2); });
+const NAME = 'billing';
+describe(NAME, () => { it('named by const', () => { expect(two()).toBe(2); }); });
+describe(two.name, () => { it('named by fn', () => { expect(two()).toBe(2); }); });
+for (const db of ['mem', 'disk']) {
+  describe(db, () => { it('works in loop', () => { expect(two()).toBe(2); }); });
+}
+[1, 2].forEach((n) => { describe(`case ${n}`, () => { it('in template', () => { expect(two()).toBe(2); }); }); });
+describe.each([['x', 1], ['y', 1]])('kind %s', (k, n) => { it('in describe.each', () => { expect(n).toBe(1); }); });
+const d = process.env.X ? describe.skip : describe;
+d('aliased', () => { it('in alias', () => { expect(two()).toBe(2); }); });
+@@@ console
+TAP version 13
+1..1
+ok 1 - test/a.test.js # time=15.03ms {
+    1..11
+    ok 1 - format # time=2.60ms {
+        1..4
+        ok 1 - adds # time=1.43ms
+        ok 2 - nested # time=0.28ms {
+            1..1
+            ok 1 - deep # time=0.21ms
+        }
+        ok 3 - row 1 is 1 # time=0.17ms
+        ok 4 - row 2 is 2 # time=0.23ms
+    }
+    ok 2 - top # time=0.11ms
+    ok 3 - billing # time=0.13ms {
+        1..1
+        ok 1 - named by const # time=0.10ms
+    }
+    ok 4 - two # time=0.15ms {
+        1..1
+        ok 1 - named by fn # time=0.13ms
+    }
+    ok 5 - mem # time=0.14ms {
+        1..1
+        ok 1 - works in loop # time=0.12ms
+    }
+    ok 6 - disk # time=8.08ms {
+        1..1
+        ok 1 - works in loop # time=8.01ms
+    }
+    ok 7 - case 1 # time=0.39ms {
+        1..1
+        ok 1 - in template # time=0.30ms
+    }
+    ok 8 - case 2 # time=0.14ms {
+        1..1
+        ok 1 - in template # time=0.11ms
+    }
+    ok 9 - kind x # time=0.11ms {
+        1..1
+        ok 1 - in describe.each # time=0.09ms
+    }
+    ok 10 - kind y # time=0.10ms {
+        1..1
+        ok 1 - in describe.each # time=0.07ms
+    }
+    ok 11 - aliased # time=0.11ms {
+        1..1
+        ok 1 - in alias # time=0.09ms
+    }
+}
+
+=== mocha: suites whose titles are computed
+ran test/a.test.js::adds
+ran test/a.test.js::deep
+ran test/a.test.js::top
+ran test/a.test.js::named by const
+ran test/a.test.js::named by fn
+ran test/a.test.js::works in loop
+ran test/a.test.js::in template
+ran test/a.test.js::in alias
+@@@ file src/two.js
+exports.two=function two(){return 2;};
+@@@ file test/a.test.js
+const assert=require('assert');
+
+const {two}=require('../src/two');
+describe('format', () => {
+  it('adds', () => { assert.equal(two(), 2); });
+  describe('nested', () => { it('deep', () => { assert.equal(two(), 2); }); });
+});
+it('top', () => { assert.equal(two(), 2); });
+const NAME = 'billing';
+describe(NAME, () => { it('named by const', () => { assert.equal(two(), 2); }); });
+describe(two.name, () => { it('named by fn', () => { assert.equal(two(), 2); }); });
+for (const db of ['mem', 'disk']) {
+  describe(db, () => { it('works in loop', () => { assert.equal(two(), 2); }); });
+}
+[1, 2].forEach((n) => { describe(`case ${n}`, () => { it('in template', () => { assert.equal(two(), 2); }); }); });
+const d = process.env.X ? describe.skip : describe;
+d('aliased', () => { it('in alias', () => { assert.equal(two(), 2); }); });
+@@@ report r.xml
+<testsuite name="Mocha Tests" tests="10" failures="0" errors="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1">
+<testcase classname="" name="top" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="format" name="adds" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="format nested" name="deep" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="billing" name="named by const" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="two" name="named by fn" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="mem" name="works in loop" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="disk" name="works in loop" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="case 1" name="in template" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="case 2" name="in template" file="/ci/work/test/a.test.js" time="0.1"/>
+<testcase classname="aliased" name="in alias" file="/ci/work/test/a.test.js" time="0.1"/>
+</testsuite>
+
+=== jest: suites whose titles are computed
+ran test/a.test.js::adds
+ran test/a.test.js::deep
+ran test/a.test.js::row %i is %i
+ran test/a.test.js::top
+ran test/a.test.js::named by const
+ran test/a.test.js::named by fn
+ran test/a.test.js::works in loop
+ran test/a.test.js::in template
+ran test/a.test.js::in describe.each
+ran test/a.test.js::in alias
+@@@ file src/two.js
+exports.two=function two(){return 2;};
+@@@ file test/a.test.js
+
+const {two}=require('../src/two');
+describe('format', () => {
+  it('adds', () => { expect(two()).toBe(2); });
+  describe('nested', () => { it('deep', () => { expect(two()).toBe(2); }); });
+  it.each([[1, 1], [2, 2]])('row %i is %i', (a, b) => { expect(a).toBe(b); });
+});
+it('top', () => { expect(two()).toBe(2); });
+const NAME = 'billing';
+describe(NAME, () => { it('named by const', () => { expect(two()).toBe(2); }); });
+describe(two.name, () => { it('named by fn', () => { expect(two()).toBe(2); }); });
+for (const db of ['mem', 'disk']) {
+  describe(db, () => { it('works in loop', () => { expect(two()).toBe(2); }); });
+}
+[1, 2].forEach((n) => { describe(`case ${n}`, () => { it('in template', () => { expect(two()).toBe(2); }); }); });
+describe.each([['x', 1], ['y', 1]])('kind %s', (k, n) => { it('in describe.each', () => { expect(n).toBe(1); }); });
+const d = process.env.X ? describe.skip : describe;
+d('aliased', () => { it('in alias', () => { expect(two()).toBe(2); }); });
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="14" failures="0" errors="0" time="0.1">
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="14">
+    <testcase classname="format" name="adds" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="format nested" name="deep" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="format" name="row 1 is 1" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="format" name="row 2 is 2" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="" name="top" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="billing" name="named by const" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="two" name="named by fn" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="mem" name="works in loop" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="disk" name="works in loop" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="case 1" name="in template" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="case 2" name="in template" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="kind x" name="in describe.each" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="kind y" name="in describe.each" time="0.1" file="test/a.test.js">
+    </testcase>
+    <testcase classname="aliased" name="in alias" time="0.1" file="test/a.test.js">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== kotlin: a class without a body inherits the test
+ran src/test/kotlin/com/shop/StoreContract.kt::saves
+@@@ file src/main/kotlin/com/shop/Store.kt
+package com.shop
+open class Store { fun save(n: Int) = n }
+class PgStore : Store()
+class MemStore : Store()
+@@@ file src/test/kotlin/com/shop/StoreContract.kt
+package com.shop
+import org.junit.jupiter.api.Test
+import kotlin.test.assertEquals
+abstract class StoreContract(private val s: Store) {
+    @Test
+    fun saves() {
+        assertEquals(2, s.save(2))
+    }
+}
+@@@ file src/test/kotlin/com/shop/PgStoreTest.kt
+package com.shop
+
+class PgStoreTest : StoreContract(PgStore())
+@@@ report out/r.xml
+<testsuite name="s" tests="1" failures="0" errors="0"><testcase name="saves()" classname="com.shop.PgStoreTest"/></testsuite>
+
+=== kotlin: two of them in one file
+ran src/test/kotlin/com/shop/StoreContract.kt::saves
+@@@ file src/main/kotlin/com/shop/Store.kt
+package com.shop
+open class Store { fun save(n: Int) = n }
+class PgStore : Store()
+class MemStore : Store()
+@@@ file src/test/kotlin/com/shop/StoreContract.kt
+package com.shop
+import org.junit.jupiter.api.Test
+import kotlin.test.assertEquals
+abstract class StoreContract(private val s: Store) {
+    @Test
+    fun saves() {
+        assertEquals(2, s.save(2))
+    }
+}
+
+class PgStoreTest : StoreContract(PgStore())
+class MemStoreTest : StoreContract(MemStore())
+@@@ report out/r.xml
+<testsuite name="s" tests="2" failures="0" errors="0"><testcase name="saves()" classname="com.shop.PgStoreTest"/><testcase name="saves()" classname="com.shop.MemStoreTest"/></testsuite>

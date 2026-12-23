@@ -1,0 +1,1144 @@
+Two tests that share a name, and results that do not say which of them ran.
+
+Recorded: see `tests/v100_rc6_outputs_tests.rs`.
+
+=== node: a shared suite runs for two stores, the third is skipped
+no store.test.js::saves
+@@@ file store.js
+exports.store=(n)=>({save:(x)=>x});
+@@@ file store.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');
+const {store}=require('./store.js');
+function storeContract(name,opts={}){ describe(name,opts,()=>{ it('saves',()=>{assert.equal(store(name).save(2),2);}); }); }
+storeContract('redis');
+storeContract('memory');
+describe('mongo',{skip:!process.env.MONGO_URL},()=>{ it('saves',()=>{assert.equal(store('mongo').save(3),3);}); });
+@@@ console
+TAP version 13
+# Subtest: redis
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 1 - redis
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: memory
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 2 - memory
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: mongo
+ok 3 - mongo # SKIP
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..3
+# tests 2
+# suites 3
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== node: the same, asked for by its tag
+no MONGO
+@@@ file store.js
+exports.store=(n)=>({save:(x)=>x});
+@@@ file store.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');
+const {store}=require('./store.js');
+function storeContract(name,opts={}){ describe(name,opts,()=>{ it('saves',()=>{assert.equal(store(name).save(2),2);}); }); }
+storeContract('redis');
+storeContract('memory');
+describe('mongo',{skip:!process.env.MONGO_URL},()=>{
+  // @req(MONGO)
+  it('saves',()=>{assert.equal(store('mongo').save(3),3);}); });
+@@@ console
+TAP version 13
+# Subtest: redis
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 1 - redis
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: memory
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 2 - memory
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: mongo
+ok 3 - mongo # SKIP
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..3
+# tests 2
+# suites 3
+# pass 2
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== node: the third store runs too
+ran MONGO
+@@@ file store.js
+exports.store=(n)=>({save:(x)=>x});
+@@@ file store.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');
+const {store}=require('./store.js');
+function storeContract(name,opts={}){ describe(name,opts,()=>{ it('saves',()=>{assert.equal(store(name).save(2),2);}); }); }
+storeContract('redis');
+storeContract('memory');
+describe('mongo',()=>{
+  // @req(MONGO)
+  it('saves',()=>{assert.equal(store('mongo').save(3),3);}); });
+@@@ console
+TAP version 13
+# Subtest: redis
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 1 - redis
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: memory
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 2 - memory
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+# Subtest: mongo
+    # Subtest: saves
+    ok 1 - saves
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 3 - mongo
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..3
+# tests 3
+# suites 3
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== go: a file whose build tag is not set, beside one with two subtests
+no charge/charge_integration_test.go::TestCharge
+ran charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+//go:build !integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		t.Run([]string{"zero","one","two"}[n], func(t *testing.T) {
+			if Charge(n) != n*2 { t.Errorf("bad") }
+		})
+	}
+}
+@@@ file charge/charge_integration_test.go
+//go:build integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(3) != 6 { t.Errorf("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/one
+=== RUN   TestCharge/two
+--- PASS: TestCharge (0.00s)
+    --- PASS: TestCharge/one (0.00s)
+    --- PASS: TestCharge/two (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: the same without subtests
+no charge/charge_integration_test.go::TestCharge
+ran charge/charge_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_test.go
+//go:build !integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ file charge/charge_integration_test.go
+//go:build integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(3) != 6 { t.Errorf("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: a file for Windows
+no charge/charge_windows_test.go::TestCharge
+ran-on-unix charge/charge_unix_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/charge_unix_test.go
+//go:build unix
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		t.Run([]string{"zero","one","two"}[n], func(t *testing.T) {
+			if Charge(n) != n*2 { t.Errorf("bad") }
+		})
+	}
+}
+@@@ file charge/charge_windows_test.go
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(3) != 6 { t.Errorf("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+=== RUN   TestCharge/one
+=== RUN   TestCharge/two
+--- PASS: TestCharge (0.00s)
+    --- PASS: TestCharge/one (0.00s)
+    --- PASS: TestCharge/two (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: `package charge` and `package charge_test` in one binary
+ran charge/a_test.go::TestCharge
+ran charge/x_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/a_test.go
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ file charge/x_test.go
+package charge_test
+import ("testing"; "ex.com/shop/charge")
+func TestCharge(t *testing.T) {
+	if charge.Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: `-count=2` gives two results of one test
+no charge/b_test.go::TestCharge
+command go test -v -count=2 ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/a_test.go
+//go:build !integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ file charge/b_test.go
+//go:build integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/shop/charge	0.005s
+
+=== go: of a pair by tag, the one that is built
+ran charge/a_test.go::TestCharge
+command go test -v ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/a_test.go
+//go:build !integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ file charge/b_test.go
+//go:build integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== go: a run with the tag and one without
+no charge/a_test.go::TestCharge
+no charge/b_test.go::TestCharge
+command go test -v ./... && go test -v -tags integration ./...
+@@@ file go.mod
+module ex.com/shop
+
+go 1.21
+@@@ file charge/charge.go
+package charge
+
+func Charge(n int) int { return n * 2 }
+@@@ file charge/a_test.go
+//go:build !integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ file charge/b_test.go
+//go:build integration
+
+package charge
+import "testing"
+func TestCharge(t *testing.T) {
+	if Charge(2) != 4 { t.Errorf("bad") }
+}
+@@@ console
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+=== RUN   TestCharge
+--- PASS: TestCharge (0.00s)
+PASS
+ok  	ex.com/shop/charge	(cached)
+
+=== pytest: two rows of one test, and a namesake in another directory
+no billing/tests/test_pay.py::test_pay
+no refunds/tests/test_pay.py::test_pay
+@@@ file billing/billing/__init__.py
+@@@ file billing/billing/pay.py
+def pay(n):
+    return n * 2
+@@@ file billing/tests/test_pay.py
+import pytest
+from billing.pay import pay
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_pay(n):
+    assert pay(n) == n * 2
+@@@ file billing/pytest.ini
+[pytest]
+pythonpath=.
+@@@ file refunds/refunds/__init__.py
+@@@ file refunds/refunds/pay.py
+def pay(n):
+    return n * 2
+@@@ file refunds/tests/test_pay.py
+import pytest
+from refunds.pay import pay
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_pay(n):
+    assert pay(n) == n * 2
+@@@ file refunds/pytest.ini
+[pytest]
+pythonpath=.
+@@@ console
+..                                                                       [100%]
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_pay.py::test_pay[1]
+PASSED tests/test_pay.py::test_pay[2]
+2 passed in 0.01s
+
+=== pytest: two reports of the same tests
+no a/tests/test_m.py::test_pay
+no b/tests/test_m.py::test_pay
+@@@ file pay.py
+def two():
+    return 2
+@@@ file a/tests/test_m.py
+import pay
+def test_pay():
+    assert pay.two() == 2
+@@@ file b/tests/test_m.py
+import pay
+def test_pay():
+    assert pay.two() == 2
+@@@ report out/py312.xml
+<testsuites><testsuite name="pytest"><testcase classname="tests.test_m" name="test_pay"/></testsuite></testsuites>
+@@@ report out/py313.xml
+<testsuites><testsuite name="pytest"><testcase classname="tests.test_m" name="test_pay"/></testsuite></testsuites>
+
+=== jest: a file that two projects run
+no test/shared.test.js::works
+no test/mongo.spec.js::works
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/shared.test.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ file test/mongo.spec.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="format works" name="format works" time="0.1">
+    </testcase>
+  </testsuite>
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="format works" name="format works" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: the same with the file in the report
+ran test/shared.test.js::works
+no test/mongo.spec.js::works
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/shared.test.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ file test/mongo.spec.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="format works" name="format works" time="0.1" file="test/shared.test.js">
+    </testcase>
+  </testsuite>
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="format works" name="format works" time="0.1" file="test/shared.test.js">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: a second report repeats the only result
+ran test/shared.test.js::works
+no test/mongo.spec.js::works
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/shared.test.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ file test/mongo.spec.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ report ctrf/ctrf-report.json
+{
+  "reportFormat": "CTRF",
+  "specVersion": "0.3.0",
+  "reportId": "7745171a-f1dd-4edc-aa93-ea39ec7e9aab",
+  "timestamp": "2026-12-23T04:57:26.689Z",
+  "generatedBy": "jest-ctrf-json-reporter",
+  "results": {
+    "tool": {
+      "name": "jest"
+    },
+    "summary": {
+      "tests": 1,
+      "passed": 1,
+      "failed": 0,
+      "pending": 0,
+      "skipped": 0,
+      "other": 0,
+      "start": 1798001846691,
+      "stop": 1798001846851
+    },
+    "tests": [
+      {
+        "testId": "ctrf:jest:v1:cdba9f2eed2ab2ed2e8499bdcf4524adb66e07e34d828af68c9ef90b2bd2351a",
+        "executionId": "1dd206cf-cf42-440b-8f5b-8611ef85a4ef",
+        "attemptId": "a2e0e98a-eea5-4aa0-ad66-95e011ca7ccb",
+        "name": "format works",
+        "duration": 2,
+        "status": "passed",
+        "rawStatus": "passed",
+        "type": "unit",
+        "filePath": "/ci/work/test/shared.test.js",
+        "retries": 0,
+        "flaky": false,
+        "suite": [
+          "shared.test.js",
+          "format"
+        ]
+      }
+    ]
+  }
+}
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="1" failures="0" errors="0" time="0.1">
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="format works" name="format works" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== jest: both ran, in both reports
+ran test/shared.test.js::works
+ran test/mongo.spec.js::works
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/shared.test.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ file test/mongo.spec.js
+const {two}=require('../src/two');
+describe('format', () => {
+  test('works', () => { expect(two()).toBe(2); });
+});
+@@@ report ctrf/ctrf-report.json
+{
+  "reportFormat": "CTRF",
+  "specVersion": "0.3.0",
+  "reportId": "7228e8bc-80b4-437a-a24e-225828f28ec9",
+  "timestamp": "2026-12-23T04:57:32.424Z",
+  "generatedBy": "jest-ctrf-json-reporter",
+  "results": {
+    "tool": {
+      "name": "jest"
+    },
+    "summary": {
+      "tests": 2,
+      "passed": 2,
+      "failed": 0,
+      "pending": 0,
+      "skipped": 0,
+      "other": 0,
+      "start": 1798001852426,
+      "stop": 1798001852586
+    },
+    "tests": [
+      {
+        "testId": "ctrf:jest:v1:a216e67ab4fad19fac41b7df394ee75c3bffe81ebfa97115c32647fbbca14db9",
+        "executionId": "821dfe4b-69d4-4aa6-9545-1ea78e0b3c35",
+        "attemptId": "2f4e17dc-4162-497e-8d76-12a3a244d8e1",
+        "name": "format works",
+        "duration": 1,
+        "status": "passed",
+        "rawStatus": "passed",
+        "type": "unit",
+        "filePath": "/ci/work/test/shared.test.js",
+        "retries": 0,
+        "flaky": false,
+        "suite": [
+          "shared.test.js",
+          "format"
+        ]
+      },
+      {
+        "testId": "ctrf:jest:v1:3d627b2d9bb0d44d2230cffea1c81dbcd56b8e81dc892463cfb8d2913ebe1f9b",
+        "executionId": "77fc8c89-96f5-4079-92be-87918c7324f9",
+        "attemptId": "d719c388-df12-4405-bc81-79a9d1123e41",
+        "name": "format works",
+        "duration": 0,
+        "status": "passed",
+        "rawStatus": "passed",
+        "type": "unit",
+        "filePath": "/ci/work/test/mongo.spec.js",
+        "retries": 0,
+        "flaky": false,
+        "suite": [
+          "mongo.spec.js",
+          "format"
+        ]
+      }
+    ]
+  }
+}
+@@@ report junit.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="2" failures="0" errors="0" time="0.1">
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="format works" name="format works" time="0.1">
+    </testcase>
+  </testsuite>
+  <testsuite name="format" errors="0" failures="0" skipped="0" timestamp="2026-01-01T00:00:00" time="0.1" tests="1">
+    <testcase classname="format works" name="format works" time="0.1">
+    </testcase>
+  </testsuite>
+</testsuites>
+
+=== node: the TAP on the console and a JUnit report of the same run
+no test/shared.test.js::works
+no test/mongo.spec.js::works
+@@@ file src/two.js
+exports.two=()=>2;
+@@@ file test/shared.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('format',()=>{ it('works',()=>{assert.equal(two(),2);}); });
+@@@ file test/mongo.spec.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('format',()=>{ it('works',()=>{assert.equal(two(),2);}); });
+@@@ file test/m.test.js
+const {describe,it}=require('node:test');const assert=require('node:assert');const {two}=require('../src/two');
+describe('format',()=>{ it('other',()=>{assert.equal(two(),2);}); });
+@@@ report junit.xml
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="format" time="0.1" disabled="0" errors="0" tests="1" failures="0" skipped="0" hostname="h">
+		<testcase name="works" time="0.1" classname="test"/>
+	</testsuite>
+	<!-- tests 1 -->
+	<!-- suites 1 -->
+	<!-- pass 1 -->
+	<!-- fail 0 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 1 -->
+</testsuites>
+@@@ console
+TAP version 13
+# Subtest: format
+    # Subtest: works
+    ok 1 - works
+      ---
+      duration_ms: 1
+      type: 'test'
+      ...
+    1..1
+ok 1 - format
+  ---
+  duration_ms: 1
+  type: 'suite'
+  ...
+1..1
+# tests 1
+# suites 1
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1
+
+=== cargo: a debug and a release run of one crate
+ran crates/core/src/lib.rs::works
+no crates/api/src/lib.rs::works
+@@@ file Cargo.toml
+[workspace]
+members = ["crates/*"]
+@@@ file crates/core/Cargo.toml
+[package]
+name = "acme-core"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/core/src/lib.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file crates/api/Cargo.toml
+[package]
+name = "acme-api"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/api/src/lib.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/acme_core-aa11)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/acme_core-bb22)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/acme_core-aa11)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/deps/acme_core-bb22)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: both crates ran
+ran crates/core/src/lib.rs::works
+ran crates/api/src/lib.rs::works
+@@@ file Cargo.toml
+[workspace]
+members = ["crates/*"]
+@@@ file crates/core/Cargo.toml
+[package]
+name = "acme-core"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/core/src/lib.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file crates/api/Cargo.toml
+[package]
+name = "acme-api"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/api/src/lib.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/acme_core-aa11)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/acme_api-77aa)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/acme_core-aa11)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/acme_api-77aa)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: a module of the library and the program, and one no `mod` names
+ran crates/pay/src/util.rs::works
+no crates/tax/src/util.rs::works
+@@@ file crates/pay/Cargo.toml
+[package]
+name = "acme-pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/pay/src/lib.rs
+pub mod util;
+@@@ file crates/pay/src/main.rs
+mod util;
+fn main(){ println!("{}", util::two()); }
+@@@ file crates/pay/src/util.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file Cargo.toml
+[workspace]
+members=["crates/*"]
+@@@ file crates/tax/Cargo.toml
+[package]
+name = "acme-tax"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/tax/src/lib.rs
+pub fn a()->i32{1}
+@@@ file crates/tax/src/util.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/acme_pay-1a)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/acme_pay-2b)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/acme_tax-3c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/acme_pay-1a)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/acme_pay-2b)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/acme_tax-3c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: a module of the library and the program
+ran src/util.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod util;
+@@@ file src/main.rs
+mod util;
+fn main(){ println!("{}", util::two()); }
+@@@ file src/util.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/pay-2b)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/deps/pay-2b)
+
+running 1 test
+test util::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: a module for Windows
+ran src/unix.rs::works
+no src/windows.rs::works
+@@@ file Cargo.toml
+[package]
+name = "pay"
+version = "0.1.0"
+edition = "2021"
+@@@ file src/lib.rs
+pub mod unix;
+#[cfg(windows)] pub mod windows;
+@@@ file src/unix.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file src/windows.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file out.txt
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test unix::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/pay-1a)
+
+running 1 test
+test unix::tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+=== cargo: the console and a report of the same run
+ran crates/core/src/lib.rs::works
+no crates/api/src/lib.rs::works
+@@@ file Cargo.toml
+[workspace]
+members = ["crates/*"]
+@@@ file crates/core/Cargo.toml
+[package]
+name = "acme-core"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/core/src/lib.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ file crates/api/Cargo.toml
+[package]
+name = "acme-api"
+version = "0.1.0"
+edition = "2021"
+@@@ file crates/api/src/lib.rs
+pub fn two() -> i32 {
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {
+        assert_eq!(super::two(), 2);
+    }
+}
+@@@ report j.xml
+<testsuites><testsuite name="acme-core"><testcase name="tests::works" classname="acme-core"/></testsuite></testsuites>
+@@@ console
+     Running unittests src/lib.rs (target/debug/deps/acme_core-aa11)
+
+running 1 test
+test tests::works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

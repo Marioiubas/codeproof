@@ -18,7 +18,8 @@ pub(crate) struct FoundTest<'t> {
     pub kind: TestKind,
     /// How the test is declared (`@Disabled`, `xit`, `Skip = "…"`), for messages.
     pub via: String,
-    /// Comments and attribute text to read requirement IDs from.
+    /// Attribute text to read requirement IDs from; its comments are read
+    /// for every language in `tags`.
     pub extra_text: Vec<String>,
     /// A hook that runs around the test asserts for it (RSpec
     /// `before { expect(x).to receive(:y) }`).
@@ -58,9 +59,6 @@ pub(crate) fn record_test(
     };
     for text in &t.extra_text {
         push_ids(text, &mut req_ids);
-    }
-    if let Some(b) = t.body {
-        push_ids(node_text(b, source), &mut req_ids);
     }
     let skipped = matches!(t.kind, TestKind::Skipped | TestKind::Todo);
     match t.kind {
@@ -244,16 +242,58 @@ impl ChainMemo {
 #[derive(Default)]
 pub(crate) struct CallSummary {
     pub asserts: bool,
+    /// It throws an assertion's error when a condition on what it was given
+    /// says so: see [`super::guards`].
+    pub throws_failure: bool,
     pub callees: std::collections::BTreeSet<String>,
     pub sites: std::collections::BTreeSet<String>,
+    /// How it might fail a test: see `FileHelpers::fails_by`.
+    pub ways: std::collections::BTreeSet<String>,
 }
 
 impl CallSummary {
+    /// It can fail the test by itself.
+    pub fn fails(&mut self) {
+        self.ways
+            .insert(crate::dataflow::helpers::BY_ITSELF.to_string());
+    }
+
+    /// It calls `callee`, which is an assertion when `asserts`.
+    pub fn may_fail(&mut self, callee: &str, asserts: bool) {
+        match crate::dataflow::helpers::way_to_fail(callee) {
+            Some(way) => {
+                self.ways.insert(way);
+            }
+            None if asserts => self.fails(),
+            None => {}
+        }
+    }
+
+    /// It holds `statement`, a `throw` whose exception reaches the test.
+    pub fn throws<'t>(
+        &mut self,
+        statement: Node<'t>,
+        guards: &super::guards::Guards<'t, '_>,
+        source: &str,
+    ) {
+        self.fails();
+        self.throws_failure |=
+            crate::dataflow::helpers::throws_assertion_error(node_text(statement, source))
+                && guards.checks(statement);
+    }
+
+    /// Whether the function whose body this is asserts something.
+    pub fn is_check(&self, body: Node<'_>, source: &str) -> bool {
+        (self.asserts && !super::guards::is_stub(body, source)) || self.throws_failure
+    }
+
     /// Adds what a body nested in this one calls.
     pub fn merge(&mut self, inner: &Self) {
         self.asserts |= inner.asserts;
+        self.throws_failure |= inner.throws_failure;
         self.callees.extend(inner.callees.iter().cloned());
         self.sites.extend(inner.sites.iter().cloned());
+        self.ways.extend(inner.ways.iter().cloned());
     }
 }
 
@@ -312,25 +352,6 @@ pub(crate) fn is_empty_block(block: Node<'_>) -> bool {
     block
         .children(&mut w)
         .all(|c| matches!(c.kind(), "{" | "}") || c.kind().contains("comment"))
-}
-
-/// Comments directly before `node` (attributes and annotations skipped).
-pub(crate) fn preceding_comments<'t>(
-    node: Node<'t>,
-    links: &crate::walk::Links<'t>,
-    source: &str,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = links.prev_sibling(node);
-    while let Some(p) = cur {
-        if p.kind().contains("comment") {
-            out.push(node_text(p, source).to_string());
-        } else if !p.kind().contains("attribute") {
-            break;
-        }
-        cur = links.prev_sibling(p);
-    }
-    out
 }
 
 /// A catch variable named to say the exception is dropped on purpose.

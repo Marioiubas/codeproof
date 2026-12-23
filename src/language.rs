@@ -83,6 +83,11 @@ impl Language {
             .unwrap_or("")
             .to_ascii_lowercase();
 
+        // `src/api/tests/route.ts` answers `/api/tests`.
+        if is_route_file(&normalized) {
+            return false;
+        }
+
         if normalized.contains("/tests/")
             || normalized.starts_with("tests/")
             || normalized.contains("/__tests__/")
@@ -128,6 +133,23 @@ impl Language {
             || is_ruby_test_file(&normalized, &file_name)
     }
 
+    /// [`Self::is_test_file`], for a file whose text is at hand: `src/lab_test.py`
+    /// is a test by its name alone, and only if there is a test in it.
+    pub fn is_test_source(path: &Path, source: &str) -> bool {
+        if !Self::is_test_file(path) {
+            return false;
+        }
+        let by_name_alone = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().ends_with("_test.py"))
+            && !Self::is_test_file(&path.with_file_name("module.py"));
+        !by_name_alone
+            || ["def test", "class Test", "pytest", "unittest", "TestCase"]
+                .iter()
+                .any(|w| source.contains(w))
+    }
+
     /// Human-readable display name.
     pub fn display_name(&self) -> &'static str {
         match self {
@@ -142,6 +164,35 @@ impl Language {
             Self::CSharp => "C#",
             Self::Ruby => "Ruby",
         }
+    }
+}
+
+/// A file a web framework serves by its place in the tree, in a directory
+/// that happens to be called `tests`: Next.js's `app/tests/page.tsx` and
+/// `pages/tests/[id].tsx`, SvelteKit's `routes/tests/+page.server.ts`.
+/// `normalized` is the path in lower case.
+fn is_route_file(normalized: &str) -> bool {
+    let Some((above, rest)) = normalized.split_once("/tests/") else {
+        return false;
+    };
+    // An app inside a test tree is a fixture.
+    if above
+        .split('/')
+        .any(|d| matches!(d, "test" | "tests" | "__tests__" | "e2e" | "fixtures"))
+    {
+        return false;
+    }
+    let file = rest.rsplit('/').next().unwrap_or(rest);
+    let Some((stem, "js" | "jsx" | "ts" | "tsx" | "mjs" | "mts")) = file.rsplit_once('.') else {
+        return false;
+    };
+    let under = |dirs: &[&str]| above.split('/').any(|d| dirs.contains(&d));
+    match stem {
+        "route" => under(&["app", "api", "routes"]),
+        "page" | "layout" => under(&["app"]),
+        "index" => under(&["pages"]),
+        _ if stem.starts_with('[') && stem.ends_with(']') => under(&["pages", "api"]),
+        _ => stem.starts_with('+') && under(&["routes"]),
     }
 }
 

@@ -28,7 +28,7 @@ use crate::accept::evidence::{
 use crate::accept::gate::{Decision, Outcome};
 use crate::accept::policy::RuleOutcome;
 use anyhow::{Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub struct RemediationInput<'a> {
@@ -102,6 +102,119 @@ fn not_judged_again(o: &Decision, f: &Decision) -> BTreeSet<String> {
         }
     }
     unseen
+}
+
+/// Why it cannot be seen that every report was made again, when several of
+/// the original's say the same of the same subject: a second run for
+/// staging then counts as the one for production (1.0.0-rc.5 audit). Only
+/// the names of their files tell such reports apart, so each of the
+/// original's needs a fresh one that is named after it.
+fn same_name_not_shown(o: &Decision, f: &Decision) -> Option<String> {
+    let twice = |ids: &[String]| ids.iter().collect::<BTreeSet<_>>().len() < ids.len();
+    let mut unmet = o
+        .rules
+        .iter()
+        .filter(|r| r.outcome != RuleOutcome::Satisfied);
+    if !unmet.any(|r| twice(&r.matched_checks)) {
+        return None;
+    }
+    let about = |s: &Subject| (s.kind.label(), s.name.clone());
+    let mut seen = BTreeSet::new();
+    let shared: BTreeSet<_> = o
+        .subjects
+        .iter()
+        .map(about)
+        .filter(|s| !seen.insert(s.clone()))
+        .collect();
+    for subject in shared {
+        // An older decision lists no reports.
+        let files = |d: &Decision| -> Vec<String> {
+            let of_subject = d.subjects.iter().zip(&d.evidence);
+            of_subject
+                .filter(|(s, _)| about(s) == subject)
+                .map(|(_, e)| e.path.clone())
+                .collect()
+        };
+        let (before, after) = (files(o), files(f));
+        if before.is_empty() || !each_named_again(&before, &after) {
+            return Some(format!(
+                "several reports of the original decision are about {:?} and hold the same checks, and the names of the fresh reports do not show that each was made again: give each its own subject name, or keep the names of the files",
+                subject.1
+            ));
+        }
+    }
+    None
+}
+
+fn words(path: &str) -> Vec<String> {
+    path.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether each of `before` has one of `after` that is named after it. A
+/// report's own words are those no other of `before` has; a fresh file is
+/// named after the only one whose words it has. Such a word may have a number
+/// added (`windows2.json` for `windows.json`), but `shard12` is not a second
+/// `shard1`. A word that every fresh file has, such as the directory they are
+/// in, names none of them (1.0.0-rc.6 review).
+fn each_named_again(before: &[String], after: &[String]) -> bool {
+    let of = |paths: &[String]| paths.iter().map(|p| words(p)).collect::<Vec<_>>();
+    let (paths, before, after) = (before, of(before), of(after));
+    // By word, which report it belongs to; None if to several.
+    let mut owner: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    for (i, file) in before.iter().enumerate() {
+        for w in file {
+            let of = owner.entry(w).or_insert(Some(i));
+            *of = of.filter(|o| *o == i);
+        }
+    }
+    // How often every fresh file has a word: `prod/prod.json` beside
+    // `prod/staging.json` keeps one `prod`.
+    let count = |file: &[String]| {
+        let mut n: BTreeMap<String, usize> = BTreeMap::new();
+        for w in file {
+            *n.entry(w.clone()).or_default() += 1;
+        }
+        n
+    };
+    let counts: Vec<_> = after.iter().map(|f| count(f)).collect();
+    let mut shared = counts.first().cloned().unwrap_or_default();
+    for n in &counts {
+        shared.retain(|w, k| {
+            *k = (*k).min(n.get(w).copied().unwrap_or(0));
+            *k > 0
+        });
+    }
+    let owner_of = |word: &str| {
+        owner.get(word).copied().unwrap_or_else(|| {
+            let stem = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            owner.get(stem).copied().flatten()
+        })
+    };
+    let mut again = vec![false; before.len()];
+    let mut unnamed = Vec::new();
+    for n in &counts {
+        let left = n.iter().filter(|(w, k)| shared.get(*w) != Some(*k));
+        let named: BTreeSet<usize> = left.filter_map(|(w, _)| owner_of(w)).collect();
+        match named.len() {
+            0 => unnamed.push(n),
+            1 => named.iter().for_each(|i| again[*i] = true),
+            // It could be either.
+            _ => {}
+        }
+    }
+    // One of `before` may have no word of its own (`report.json` beside
+    // `report-prod.json`): a fresh file with its words and nobody's is it.
+    let own: BTreeSet<usize> = owner.values().flatten().copied().collect();
+    let mut plain = (0..before.len()).filter(|i| !own.contains(i));
+    if let Some(i) = plain.next() {
+        let name = words(paths[i].rsplit(['/', '\\']).next().unwrap_or_default());
+        let is = |n: &&BTreeMap<String, usize>| name.iter().all(|w| n.contains_key(w));
+        again[i] = plain.next().is_none() && unnamed.iter().any(is);
+    }
+    again.iter().all(|a| *a)
 }
 
 fn check(id: &str, title: &str) -> Check {
@@ -381,6 +494,12 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
                 .join(", ")
         ));
     }
+    if let Some(why) = same_name_not_shown(o, f) {
+        if c.verdict == CheckVerdict::Pass {
+            c = c.verdict(CheckVerdict::Inconclusive);
+        }
+        c = c.reason(why);
+    }
     checks.push(c);
 
     let c = check("outcome", "The fresh decision accepts").attr("fresh_outcome", f.outcome.label());
@@ -462,4 +581,23 @@ pub fn reevaluate(input: &RemediationInput) -> Result<AcceptanceReport> {
     ];
     report.refresh_verdict();
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This took time in the cube of the number of reports: 800 half a
+    /// minute.
+    // @req(CP-74)
+    #[test]
+    fn the_names_of_many_reports_are_compared_in_time() {
+        let files = |dir: &str, n: usize| -> Vec<String> {
+            let path = |i| format!("{dir}/out/results/a{i}x.json");
+            (0..n).rev().map(path).collect()
+        };
+        let before = files("run1", 20_000);
+        assert!(each_named_again(&before, &files("run2", 20_000)));
+        assert!(!each_named_again(&before, &files("run2", 19_999)));
+    }
 }

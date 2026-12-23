@@ -1,6 +1,6 @@
 [package]
 name = "codeproof"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 edition = "2024"
 rust-version = "1.90"
 description = "Evidence-based verification engine for software claims"
@@ -75,6 +75,14 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
+
+# `cargo test`: optimised a little, because the suite parses a lot and took as
+# long as its time limit on Windows. Overflow checks and debug assertions stay.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [dev-dependencies]
 jsonschema = { version = "0.66", default-features = false }

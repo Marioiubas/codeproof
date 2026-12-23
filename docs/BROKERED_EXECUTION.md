@@ -3,7 +3,9 @@
 `ExecutionMode::Brokered` runs repository commands (tests, mutation runs,
 behavioral CLI contracts) through the Sandbox broker's execution contract,
 `broker.exec/v1`, instead of on the host or in a container. It is optional
-and off by default; the other modes are unchanged.
+and off by default; the other modes are unchanged. HTTP and SQLite contracts
+run on the host, which the broker would not see, so this mode skips them, as
+`isolated` does (since 1.0.0-rc.6).
 
 ```bash
 codeproof verify . --exec-mode brokered

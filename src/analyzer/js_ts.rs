@@ -2,7 +2,7 @@ use super::decl::{JsDeclaration, JsFile, js_declaration};
 use super::{contains_placeholder_phrase, extract_requirement_ids, make_finding, node_text};
 use crate::dataflow::assertion::{self, Family};
 use crate::dataflow::helpers::{FileHelpers, js_callee_asserts};
-use crate::model::{FileAnalysis, FindingKind, Severity, TestCase, TestKind};
+use crate::model::{FileAnalysis, Finding, FindingKind, Severity, TestCase, TestKind};
 use crate::walk::{Visit, preorder, preorder_with};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
@@ -15,9 +15,6 @@ struct Ctx<'t> {
     /// Declaration roots the file binds itself, at the top level or around
     /// a call: calls to them are not tests.
     js: JsFile,
-    /// Names destructured from an assertion module (`const { equal } =
-    /// require('node:assert')`), with what each stands for.
-    aliases: std::collections::BTreeMap<String, String>,
 }
 
 pub fn analyze(
@@ -29,30 +26,27 @@ pub fn analyze(
     out: &mut FileAnalysis,
 ) {
     let helpers = crate::dataflow::helpers::js_file_helpers(root, source).with_package(package);
-    let aliases = crate::dataflow::helpers::js_assertion_aliases(root, source);
-    analyze_with(root, source, file, is_test_file, helpers, aliases, out);
+    analyze_with(root, source, file, is_test_file, helpers, out);
 }
 
-/// The syntax rules over `root` with the file's helpers and assertion
-/// aliases already built.
+/// The syntax rules over `root` with the file's helpers already built.
 pub(crate) fn analyze_with(
     root: Node<'_>,
     source: &str,
     file: &str,
     is_test_file: bool,
     helpers: FileHelpers,
-    aliases: std::collections::BTreeMap<String, String>,
     out: &mut FileAnalysis,
 ) {
     let ctx = Ctx {
         helpers,
         links: crate::walk::Links::new(root),
         js: JsFile::new(root, source),
-        aliases,
     };
     let first = out.tests.len();
     let mut state = Focus {
-        lines: source.lines().collect(),
+        // The markers and rows of TypeScript are those of JavaScript.
+        tags: super::tags::Tags::new(crate::language::Language::JavaScript, root, source),
         ..Focus::default()
     };
     preorder_with(root, Scope::default(), |node, scope| {
@@ -91,7 +85,7 @@ struct Scope {
 /// Focus seen so far in the file, and whether each extracted test is in it.
 #[derive(Default)]
 struct Focus<'s> {
-    lines: Vec<&'s str>,
+    tags: super::tags::Tags<'s>,
     any: bool,
     per_test: Vec<bool>,
     /// The suites of the file, in document order.
@@ -235,7 +229,7 @@ fn suite_scope(
         start: node.start_position().row + 1,
         end: node.end_position().row + 1,
         names: vec![decl.name.clone()],
-        tags: super::scope::tags_above(&focus.lines, node.start_position().row),
+        tags: focus.tags.above(node.start_position().row),
     });
     match decl.kind {
         TestKind::Skipped => out.findings.push(make_finding(
@@ -285,36 +279,6 @@ fn extract_js_test<'t>(
     let skipped = scope.skipped || !decl.active();
     let mut req_ids = extract_requirement_ids(&test_name);
     let links = &ctx.links;
-    let mut prev_anchor = links.prev_sibling(node);
-    while let Some(prev) = prev_anchor {
-        if prev.kind() == "comment" {
-            for id in extract_requirement_ids(node_text(prev, source)) {
-                if !req_ids.contains(&id) {
-                    req_ids.push(id);
-                }
-            }
-            prev_anchor = links.prev_sibling(prev);
-        } else {
-            break;
-        }
-    }
-    if let Some(parent) = links.parent(node)
-        && parent.kind() == "expression_statement"
-    {
-        let mut prev_stmt = links.prev_sibling(parent);
-        while let Some(prev) = prev_stmt {
-            if prev.kind() == "comment" {
-                for id in extract_requirement_ids(node_text(prev, source)) {
-                    if !req_ids.contains(&id) {
-                        req_ids.push(id);
-                    }
-                }
-                prev_stmt = links.prev_sibling(prev);
-            } else {
-                break;
-            }
-        }
-    }
 
     match decl.kind {
         TestKind::Skipped => out.findings.push(make_finding(
@@ -350,20 +314,25 @@ fn extract_js_test<'t>(
     }
 
     let mut assertions = 0;
+    // Assertions in a promise nobody waits for.
+    let mut lost = Vec::new();
     let findings_before = out.findings.len();
     let body = decl
         .body
         .map(|b| resolve_function_reference(b, links.root(), source));
     if let Some(callback) = body.as_ref() {
-        for id in extract_requirement_ids(node_text(*callback, source)) {
-            if !req_ids.contains(&id) {
-                req_ids.push(id);
+        // The comments of the test itself are read for every language alike.
+        if !(node.start_byte()..node.end_byte()).contains(&callback.start_byte()) {
+            for id in super::tags::ids_under(*callback, source) {
+                if !req_ids.contains(&id) {
+                    req_ids.push(id);
+                }
             }
         }
         let mut builders = BTreeSet::new();
         collect_request_builders(*callback, source, &mut builders);
         assertions = count_js_assertions(
-            *callback, *callback, source, file, &test_name, ctx, &builders, out,
+            *callback, *callback, source, file, &test_name, ctx, &builders, &mut lost, out,
         );
         // The project's own `test(name, f)` may check what `f` returns.
         if assertions == 0
@@ -398,16 +367,30 @@ fn extract_js_test<'t>(
     let only_unawaited = out.findings[findings_before..]
         .iter()
         .any(|f| f.kind == FindingKind::UnawaitedAssertion);
-    if !skipped && assertions == 0 && !only_unawaited {
+    let message = match lost.first() {
+        Some(first) if assertions == 0 => Some(format!(
+            "Test `{test_name}` has no assertion that can fail it: `{}` (line {}) runs in a promise that is neither awaited, returned nor passed on",
+            first.snippet, first.line
+        )),
+        _ if assertions == 0 && !only_unawaited => Some(format!(
+            "Test `{test_name}` has no non-tautological assertions"
+        )),
+        _ => None,
+    };
+    if let Some(message) = message.filter(|_| !skipped) {
         out.findings.push(make_finding(
             FindingKind::AssertionlessTest,
             Severity::High,
             file,
             node,
             &test_name,
-            format!("Test `{test_name}` has no non-tautological assertions"),
+            message,
             source,
         ));
+    }
+    // The test checks something else: these are the checks it lost.
+    if assertions > 0 {
+        out.findings.append(&mut lost);
     }
 
     TestCase {
@@ -533,6 +516,7 @@ fn count_js_assertions<'t>(
     test_name: &str,
     ctx: &Ctx<'t>,
     builders: &BTreeSet<String>,
+    lost: &mut Vec<Finding>,
     out: &mut FileAnalysis,
 ) -> usize {
     let mut count = 0;
@@ -540,7 +524,22 @@ fn count_js_assertions<'t>(
     preorder(node, |n, _| {
         let (here, inside) =
             js_assertions_at(n, callback, source, file, test_name, ctx, builders, out);
-        count += inert.credit(n, here);
+        let credited = inert.credit(n, here);
+        count += credited;
+        if here > credited && super::decl::encloses(&ctx.helpers.lost, n, false) {
+            lost.push(make_finding(
+                FindingKind::UnawaitedAssertion,
+                Severity::Medium,
+                file,
+                n,
+                test_name,
+                format!(
+                    "Assertion `{}` in `{test_name}` runs in a promise that is neither awaited, returned nor passed on, so its failure does not reach the test",
+                    super::clip_chars(node_text(n, source), 120)
+                ),
+                source,
+            ));
+        }
         if inside { Visit::Descend } else { Visit::Skip }
     });
     count
@@ -568,9 +567,12 @@ fn js_assertions_at<'t>(
         let raw_fn_text = node_text(func, source).trim();
         // `equal(a, b)` destructured from `node:assert` reads as
         // `assert.equal(a, b)`.
-        let fn_text_owned = crate::dataflow::helpers::js_dealias(&ctx.aliases, raw_fn_text);
-        let full_owned =
-            crate::dataflow::helpers::js_dealias(&ctx.aliases, node_text(node, source));
+        let fn_text_owned =
+            crate::dataflow::helpers::js_dealias(&ctx.helpers.js_names.aliases, raw_fn_text);
+        let full_owned = crate::dataflow::helpers::js_dealias(
+            &ctx.helpers.js_names.aliases,
+            node_text(node, source),
+        );
         // `expect.soft(x).toBe(y)` checks what `expect(x).toBe(y)` does.
         let plain = |t: String| match t.strip_prefix("expect.soft(") {
             Some(rest) => format!("expect({rest}"),
@@ -594,8 +596,29 @@ fn js_assertions_at<'t>(
         // and at run time they do nothing.
         let is_type_check = (file.contains(".test-d.") || file.contains(".spec-d."))
             && (fn_text.starts_with("expectTypeOf(") || fn_text == "assertType");
-        let is_assert_call =
-            js_callee_asserts(fn_text) || is_builder_expect || is_helper_call || is_type_check;
+        let is_assert_call = js_callee_asserts(fn_text)
+            || ctx.helpers.js_names.checks(node)
+            || is_builder_expect
+            || is_helper_call
+            || is_type_check;
+
+        if let Some((subject, value)) =
+            super::hollow::misplaced(node, fn_text, source, Family::JavaScript, &ctx.helpers)
+        {
+            out.findings.push(make_finding(
+                FindingKind::TautologicalAssertion,
+                Severity::High,
+                file,
+                node,
+                test_name,
+                format!(
+                    "`{}` in `{test_name}` only checks whether `{subject}` is truthy: `{value}` is its message, not the value to compare with",
+                    super::clip_chars(node_text(node, source).trim(), 120)
+                ),
+                source,
+            ));
+            return (count, false);
+        }
 
         // fast-check fails a property whose function returns `false`.
         if raw_fn_text == "fc.assert" && returns_a_check(node, source) {
@@ -604,7 +627,12 @@ fn js_assertions_at<'t>(
 
         if is_expect_chain {
             let full: &str = &full_owned;
-            if settles_later(fn_text) && !is_awaited_or_returned(node, callback, &ctx.links) {
+            let dropped = is_dropped(node, &ctx.links)
+                && fn_text.contains("eventually")
+                && !fn_text.ends_with(".notify");
+            if dropped
+                || (settles_later(fn_text) && !is_awaited_or_returned(node, callback, &ctx.links))
+            {
                 // Jest/Vitest check `.resolves`/`.rejects` only when the
                 // test waits for them; otherwise the test ends first.
                 out.findings.push(make_finding(
@@ -640,6 +668,24 @@ fn js_assertions_at<'t>(
             return (count, false);
         } else if is_assert_call {
             let full: &str = &full_owned;
+            // Node's `assert.rejects(p)` gives a promise as well.
+            if matches!(fn_text, "assert.rejects" | "assert.doesNotReject")
+                && is_dropped(node, &ctx.links)
+            {
+                out.findings.push(make_finding(
+                    FindingKind::UnawaitedAssertion,
+                    Severity::Medium,
+                    file,
+                    node,
+                    test_name,
+                    format!(
+                        "Assertion `{}` in `{test_name}` is neither awaited nor returned, so the test ends before it is checked",
+                        super::clip_chars(full, 120)
+                    ),
+                    source,
+                ));
+                return (count, false);
+            }
             if asserts_literal_true(node, fn_text)
                 || (!is_helper_call && assertion::is_tautological(Family::JavaScript, full))
             {
@@ -786,6 +832,13 @@ fn settles_later(callee: &str) -> bool {
     compact.contains(").resolves.") || compact.contains(").rejects.")
 }
 
+/// Whether what `node` gives is all a statement does.
+fn is_dropped<'t>(node: Node<'t>, links: &crate::walk::Links<'t>) -> bool {
+    links
+        .parent(node)
+        .is_some_and(|p| p.kind() == "expression_statement")
+}
+
 /// True when the test waits for `node`: it sits under an `await`, is
 /// returned, or is the expression body of the test's own arrow function,
 /// before the enclosing statement or function ends. An inner arrow's
@@ -917,16 +970,22 @@ fn is_empty_statement_block(block: Node<'_>) -> bool {
 
 fn count_js_mock_calls(root: Node<'_>, source: &str) -> usize {
     let mut count = 0;
+    // Up to where the text of a callee is known to name none of these: a
+    // long chain is not searched again at each link.
+    let mut none_until = 0;
     preorder(root, |node, _| {
         if node.kind() == "call_expression"
             && let Some(func) = node.child_by_field_name("function")
         {
             let txt = node_text(func, source);
-            if txt.contains("jest.mock")
-                || txt.contains("vi.mock")
-                || txt.contains("jest.fn")
-                || txt.contains("vi.fn")
-                || txt.contains("sinon.stub")
+            let named = func.end_byte() > none_until
+                && ["jest.mock", "vi.mock", "jest.fn", "vi.fn", "sinon.stub"]
+                    .iter()
+                    .any(|m| txt.contains(m));
+            if !named {
+                none_until = none_until.max(func.end_byte());
+            }
+            if named
                 || txt.ends_with(".mockReturnValue")
                 || txt.ends_with(".mockResolvedValue")
                 || txt.ends_with(".mockImplementation")

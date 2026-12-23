@@ -394,6 +394,7 @@ codeproof import formal flag --tool
 codeproof import kyverno argument <FILE>
 codeproof import kyverno command
 codeproof import kyverno flag --color
+codeproof import kyverno flag --commit
 codeproof import kyverno flag --evidence
 codeproof import kyverno flag --otel-file
 codeproof import kyverno flag --output
@@ -401,6 +402,7 @@ codeproof import kyverno flag --subject
 codeproof import opa argument <FILE>
 codeproof import opa command
 codeproof import opa flag --color
+codeproof import opa flag --commit
 codeproof import opa flag --evidence
 codeproof import opa flag --otel-file
 codeproof import opa flag --output
@@ -423,6 +425,7 @@ codeproof infra manifests argument <MANIFEST>
 codeproof infra manifests command
 codeproof infra manifests flag --allow-open-port
 codeproof infra manifests flag --color
+codeproof infra manifests flag --commit
 codeproof infra manifests flag --live
 codeproof infra manifests flag --name
 codeproof infra manifests flag --otel-file

@@ -43,8 +43,24 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
    `enabled = false`, xUnit's `Skip = "…"`) stays in code. What an
    assertion checks (equal, not equal, truthy, falsy) is read once in
    `dataflow::assertion`, whose single rule decides CP004 for every API and
-   language, with constant folding. `analyzer` also
-   contains per-file panics so one bad file cannot abort a run.
+   language, with constant folding. Which test a tag is about is decided in
+   `analyzer::tags`, by one rule for every language: a tag in a comment binds
+   to the test its comment block touches. A blank line ends the block, and so
+   does a test, or a row of its table, that is commented out. A remark that is
+   nothing but a disclaimer (`Disabled: @req(X)`), or says that a test does
+   not cover the requirement, binds to nothing; what a sentence says about the
+   code does not matter. A tag that binds to no test is named by
+   `scan` and `verify`, and listed in `unbound_tags` of `scan --format json`.
+   Whether a failed assertion reaches the test is decided in
+   `analyzer::inert`, with `analyzer::chains` (JavaScript promises) and
+   `analyzer::chains_jvm` (futures, reactive and coroutine pipelines) for the
+   chains nothing waits for, and `analyzer::flushed` for what an Angular zone
+   or an AngularJS digest waits for. `analyzer::guards` tells which `throw` of
+   an assertion's error in a helper is a check, and `dataflow::library_types`
+   which variables hold a value of the platform's own. Whether the runner runs a test at all is decided
+   in `analyzer::collected` (JUnit 5, pytest). The names a file imports for
+   assertions are resolved in `dataflow::py_names` and `dataflow::js_names`.
+   `analyzer` also contains per-file panics so one bad file cannot abort a run.
 3. **Data-flow** (`dataflow`, one module per language): tracks where each
    asserted value comes from inside a test (production call, local constant,
    mock) for CP009, CP012 and CP013. Assertion helpers are resolved within
@@ -106,7 +122,16 @@ source tree ──► analyzer ──► dataflow ──► findings + test case
   (`git diff --name-only --no-renames` plus untracked files) and closes the
   set of affected members over dependents. Source files outside every
   member (with `--affected`, changed ones and the root config) make a
-  passing workspace INCONCLUSIVE.
+  passing workspace INCONCLUSIVE. Any other changed file outside the
+  members, such as shared data, a lock file or a runner's settings, also
+  one elsewhere in the repository, may be read by each of them: then all
+  are verified (1.0.0-rc.6). Documentation is left out of that: a `*.md`,
+  `*.rst` or `*.adoc` file at the top, below `docs/` or `.github/`, and
+  `README`, `LICENSE`, `CHANGELOG` and the like anywhere. Another `*.md`
+  file may be data, such as a prompt, and reaches all. A test command, thresholds,
+  requirements, contracts or framework packs beside `[workspace]` would
+  apply to nothing and are an error. The API and the MCP server verify one
+  project at a time and refuse the root of a workspace.
 
 ## Symbol index (`index`)
 

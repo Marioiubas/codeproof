@@ -619,7 +619,14 @@ impl<'a> Rb<'a> {
         let mut bodies: Vec<Node<'t>> = links
             .ancestors(test)
             .filter(|p| matches!(p.kind(), "body_statement" | "block_body"))
+            .take(MAX_EVAL_DEPTH + 1)
             .collect();
+        // Every group is read for the examples of each one inside it, which
+        // takes time by the square of the nesting: not judged past a bound.
+        if bodies.len() > MAX_EVAL_DEPTH {
+            st.budget.abstain();
+            return;
+        }
         bodies.reverse();
         // The seed depends only on the groups around the example: computed
         // once per group, not once per example.
@@ -992,6 +999,8 @@ impl<'a> Rb<'a> {
 
     fn is_assertion(&self, n: Node<'_>) -> bool {
         matches!(assertion_at(n, self.source), Assertion::Yes)
+            && !crate::analyzer::ruby::written_callee(n, self.source)
+                .is_some_and(|c| self.h.is_hollow_call(&c))
     }
 
     fn expr_stmt<'t>(&self, n: Node<'t>, st: &mut St<'t>)

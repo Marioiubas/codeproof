@@ -17,12 +17,13 @@
 //! as is evidence the evidence key did not sign.
 
 use super::evidence::{
-    AcceptanceReport, EvidenceIntegrity, Integrity, SourceRef, Subject, SubjectKind, sha256_hex,
+    AcceptanceReport, EvidenceIntegrity, EvidenceKind, Integrity, SourceRef, Subject, SubjectKind,
+    sha256_hex,
 };
 use super::policy::{LoadedPolicy, OnInconclusive, RuleOutcome, RuleResult, evaluate};
 use crate::paths::PathExt as _;
 use anyhow::{Context, Result};
-use globset::{Glob, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobSetBuilder};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -555,6 +556,10 @@ fn check_protection(policy: &LoadedPolicy, opts: &GateOptions) -> Result<Protect
 /// matches at any depth) protects every submodule. `submodules` names the
 /// changed paths that are or were submodules, so that one the change
 /// removed or replaced by a link is still seen as such.
+///
+/// A path that differs from a protected one only in the case of its letters
+/// is protected too: Windows and macOS read `Golden/x` as `golden/x`
+/// (1.0.0-rc.5 audit).
 pub fn protected_hits(
     protect: &[String],
     policy_repo_path: Option<&str>,
@@ -565,7 +570,10 @@ pub fn protected_hits(
     let mut set = GlobSetBuilder::new();
     let mut globs = Vec::new();
     for pat in protect {
-        let glob = Glob::new(pat).with_context(|| format!("invalid [protect] glob `{pat}`"))?;
+        let glob = GlobBuilder::new(pat)
+            .case_insensitive(true)
+            .build()
+            .with_context(|| format!("invalid [protect] glob `{pat}`"))?;
         set.add(glob.clone());
         globs.push(glob);
     }
@@ -575,8 +583,8 @@ pub fn protected_hits(
         let end = pat.find(['*', '?', '[', '{', '\\']).unwrap_or(pat.len());
         pat[..end].to_string()
     };
-    let mut prefixes: Vec<String> = protect.iter().map(|p| literal(p)).collect();
-    let policy_path = policy_repo_path.map(normalise);
+    let mut prefixes: Vec<String> = protect.iter().map(|p| literal(p).to_lowercase()).collect();
+    let policy_path = policy_repo_path.map(|p| normalise(p).to_lowercase());
     prefixes.extend(policy_path.clone());
     let mut hits = Vec::new();
     for c in changed {
@@ -588,9 +596,9 @@ pub fn protected_hits(
                 .is_some_and(|r| std::fs::symlink_metadata(r.join(&c)).is_ok_and(|m| m.is_dir()));
         if set.is_match(&c)
             || set.is_match(&slash)
-            || policy_path.as_deref() == Some(slash.as_str())
+            || policy_path.as_ref() == Some(&slash.to_lowercase())
             // The protected files lie below `c`, whatever `c` is.
-            || prefixes.iter().any(|p| p.starts_with(&below))
+            || prefixes.iter().any(|p| p.starts_with(&below.to_lowercase()))
             || (whole_tree && globs.iter().any(|g| can_match_below(g, &below)))
         {
             hits.push(c);
@@ -936,6 +944,8 @@ pub fn bind_evidence(
         .filter(|v| is_commit_id(v))
         .map(str::to_ascii_lowercase);
     let software = report.subject.kind == SubjectKind::Software;
+    let configuration = is_about_configuration(report, commit_id.is_some());
+    let about_code = software || configuration;
     if is_acceptance && commit_id.is_none() {
         let from_aegisq = report
             .sources
@@ -949,6 +959,10 @@ pub fn bind_evidence(
             Some(format!(
                 "{named} is about software and does not say which commit (its subject's version is not a full commit id)"
             ))
+        } else if configuration {
+            Some(format!(
+                "{named} is about configuration and does not say of which commit (make it with --commit)"
+            ))
         } else {
             None
         });
@@ -956,16 +970,24 @@ pub fn bind_evidence(
     let top = match opened {
         Ok(t) => t,
         Err(why) => {
-            return Ok((!is_acceptance || software)
+            return Ok((!is_acceptance || about_code)
                 .then(|| format!("{named} cannot be compared with the gated commit: {why}")));
         }
     };
     let top_canon = top.canonical().unwrap_or_else(|_| top.clone());
+    // The directory a verification report describes, original or converted,
+    // when it lies inside the gated work tree.
+    let root = report
+        .scanned
+        .as_ref()
+        .and_then(|s| PathBuf::from(&s.root).canonical().ok())
+        .filter(|r| r.starts_with(&top_canon));
     let mut stale = Vec::new();
+    let mut commit = commit_id;
     if is_acceptance {
-        let c = commit_id.unwrap_or_default();
+        let c = commit.clone().unwrap_or_default();
         let Ok(resolved) = crate::git::resolve_commit(&top, &c) else {
-            return Ok(software.then(|| {
+            return Ok(about_code.then(|| {
                 format!(
                     "{named} is for commit {c}, which the gated repository at {} does not contain",
                     top.display()
@@ -981,18 +1003,13 @@ pub fn bind_evidence(
             ));
         }
     } else {
-        // A verification report: the work tree it describes, when it lies
-        // inside the gated one (a submodule has its own HEAD).
-        let root = str_at("/root_path")
-            .map(PathBuf::from)
-            .and_then(|r| r.canonical().ok())
-            .filter(|r| r.starts_with(&top_canon));
+        // A verification report. A submodule has its own HEAD.
         let owner = root
             .as_deref()
             .and_then(|r| repo_toplevel(r).ok())
             .unwrap_or_else(|| top.clone());
         let head = crate::git::resolve_commit(&owner, "HEAD").ok();
-        let commit = str_at("/git_commit").map(str::to_ascii_lowercase);
+        commit = str_at("/git_commit").map(str::to_ascii_lowercase);
         match &commit {
             Some(c) => {
                 let resolved = crate::git::resolve_commit(&owner, c).ok();
@@ -1019,39 +1036,74 @@ pub fn bind_evidence(
             }
             None => {}
         }
-        if stale.is_empty()
-            && let Some(root) = &root
-        {
-            let fresh =
-                crate::artifact::verify_proof_artifact_with_key(report_path, root, None, None)
-                    .with_context(|| {
-                        format!(
-                            "Failed to recompute the tree digests of {} for {}",
-                            root.display(),
-                            report_path.display()
-                        )
-                    })?;
-            if fresh.config_fresh && !fresh.source_tree_fresh {
+    }
+    // The uncommitted files of the scanned tree, if they are still as they
+    // were: the tree is then the one that was scanned, with more in it.
+    let mut kept = None;
+    let mut same_tree = false;
+    if stale.is_empty()
+        && let (Some(root), Some(scanned)) = (&root, &report.scanned)
+    {
+        let fresh = crate::artifact::compare_tree(
+            root,
+            None,
+            &scanned.source_tree_hash,
+            &scanned.config_digest,
+            scanned.input_tree_digest.as_deref(),
+        )
+        .with_context(|| {
+            format!(
+                "Failed to recompute the tree digests of {} for {}",
+                root.display(),
+                report_path.display()
+            )
+        })?;
+        if let (Some(files), Some(digest)) = (&scanned.uncommitted, &scanned.uncommitted_digest) {
+            kept = crate::artifact::still_uncommitted(root, files, digest);
+        }
+        same_tree = kept.is_some()
+            || (fresh.config_fresh && fresh.source_fresh && fresh.inputs_fresh != Some(false));
+        let commit = commit.as_deref().unwrap_or("not recorded");
+        if fresh.config_fresh && !fresh.source_fresh {
+            stale.push(format!(
+                "the scanned source under {} changed since the report was written (commit {commit})",
+                root.display(),
+            ));
+        } else if fresh.inputs_fresh == Some(false) {
+            // Other inputs (test data, scripts): only an edit to a file
+            // git tracks counts, so the report itself, a policy or a
+            // decision written into the tree afterwards does not.
+            let edited = tracked_edits(root, report_path, kept.as_deref().unwrap_or_default());
+            if !edited.is_empty() {
                 stale.push(format!(
-                    "the scanned source under {} changed since the report was written (commit {})",
+                    "tracked files under {} changed since the report was written (commit {commit}): {}",
                     root.display(),
-                    commit.as_deref().unwrap_or("not recorded")
+                    edited.join(", ")
                 ));
-            } else if fresh.inputs_fresh == Some(false) {
-                // Other inputs (test data, scripts): only an edit to a file
-                // git tracks counts, so the report itself, a policy or a
-                // decision written into the tree afterwards does not.
-                let edited = tracked_edits(root, report_path);
-                if !edited.is_empty() {
-                    stale.push(format!(
-                        "tracked files under {} changed since the report was written (commit {}): {}",
-                        root.display(),
-                        commit.as_deref().unwrap_or("not recorded"),
-                        edited.join(", ")
-                    ));
-                }
             }
         }
+    }
+    // The commit does not name what was scanned if there was more in the
+    // tree. Then only the tree itself can show that it is the one judged.
+    if stale.is_empty()
+        && !same_tree
+        && commit.is_some()
+        && let Some(scanned) = &report.scanned
+        && scanned.git_dirty != Some(false)
+        && scanned.uncommitted.as_ref().is_none_or(|u| !u.is_empty())
+    {
+        let what = match &scanned.uncommitted {
+            Some(files) => format!(" ({})", files.join(", ").escape_debug()),
+            None => String::new(),
+        };
+        let since = if root.is_some() {
+            "and they are not the same any more"
+        } else {
+            "and that tree is not the one judged here"
+        };
+        return Ok(Some(format!(
+            "{named} was made on a work tree with uncommitted changes{what}, {since}: commit them (or list generated code in [project].exclude) and verify again"
+        )));
     }
     if !stale.is_empty() {
         let why = format!("stale: {}", stale.join("; "));
@@ -1065,8 +1117,23 @@ pub fn bind_evidence(
     Ok(None)
 }
 
-/// States which commit an imported report about software is for, when its tool
-/// does not record one. `commit` has to be a full commit id.
+/// Whether a report judges configuration as it is written in files: a plan
+/// or manifests, or what a policy engine said of them. One that observed a
+/// cluster is about what runs there, which no commit names; if it was
+/// `stated` to be of a commit all the same, it is held to that.
+fn is_about_configuration(report: &AcceptanceReport, stated: bool) -> bool {
+    use super::{import::policy_engine, manifests};
+    let of = |kinds: &[&str]| {
+        let mut sources = report.sources.iter();
+        sources.any(|s| kinds.contains(&s.kind.as_str()))
+    };
+    let from_files = (of(manifests::SOURCES) || of(policy_engine::SOURCES))
+        && report.checks.iter().any(|c| c.kind == EvidenceKind::Static);
+    from_files || (stated && (of(&[manifests::LIVE]) || of(policy_engine::SOURCES)))
+}
+
+/// States which commit an imported report about code or configuration is
+/// for, when its tool does not record one. `commit` has to be a full commit id.
 pub fn state_commit(report: &mut AcceptanceReport, commit: &str) -> Result<()> {
     if !is_commit_id(commit) {
         anyhow::bail!("--commit takes a full commit id (`git rev-parse HEAD`), not {commit:?}");
@@ -1079,51 +1146,24 @@ pub fn state_commit(report: &mut AcceptanceReport, commit: &str) -> Result<()> {
 }
 
 /// Tracked files under `root` that differ from `HEAD`, apart from CodeProof's
-/// own `.codeproof/` directory and `report` itself (at most five, then a
-/// count).
-fn tracked_edits(root: &Path, report: &Path) -> Vec<String> {
-    let o = match crate::git::hardened_git(root)
-        .args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=no",
-            crate::git::IGNORE_SUBMODULE_TREES,
-            "--",
-            ".",
-        ])
-        .output()
-    {
-        Ok(o) if o.status.success() => o,
+/// own `.codeproof/` directory, `report` itself and those that are as the
+/// report `kept` them (at most five, then a count).
+fn tracked_edits(root: &Path, report: &Path, kept: &[String]) -> Vec<String> {
+    let edits = repo_toplevel(root).and_then(|top| Ok((crate::git::tracked_edits(&top)?, top)));
+    let (mut out, top) = match edits {
+        Ok(found) => found,
         // Not knowing is not the same as nothing edited.
-        _ => return vec!["(git status failed, so local edits are unknown)".into()],
+        Err(e) => return vec![format!("({e:#}, so local edits are unknown)")],
     };
-    let top = repo_toplevel(root).ok();
+    let top = top.canonical().unwrap_or(top);
     let report = report.canonical().ok();
-    let mut out: Vec<String> = Vec::new();
-    let mut fields = o.stdout.split(|b| *b == 0).filter(|f| f.len() > 3);
-    while let Some(f) = fields.next() {
-        let status = &f[..2];
-        let path = String::from_utf8_lossy(&f[3..]).into_owned();
-        if status.contains(&b'R') || status.contains(&b'C') {
-            fields.next(); // the rename's source
-        }
-        if path.split('/').any(|c| c == ".codeproof") {
-            continue;
-        }
-        if let (Some(t), Some(r)) = (&top, &report)
-            && t.join(&path).canonical().ok().as_ref() == Some(r)
-        {
-            continue;
-        }
-        out.push(path);
-    }
-    match crate::git::edited_submodules(root) {
-        Ok(subs) => out.extend(subs),
-        Err(_) => out.push("(submodules could not be read)".into()),
-    }
-    out.sort();
-    out.dedup();
+    let kept: std::collections::HashSet<&String> = kept.iter().collect();
+    out.retain(|path| {
+        let full = top.join(path);
+        full.starts_with(root)
+            && !kept.contains(path)
+            && (report.is_none() || full.canonical().ok() != report)
+    });
     if out.len() > 5 {
         let more = out.len() - 5;
         out.truncate(5);

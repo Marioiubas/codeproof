@@ -160,7 +160,16 @@ fn valid_role(r: &str) -> bool {
 
 impl Keyring {
     pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
+        Self::load_from(path, &|_, file| Ok(file.to_path_buf()))
+    }
+
+    /// Loads a keyring and the keys it names from where `read` says each
+    /// file is to be read.
+    pub fn load_from(
+        path: &Path,
+        read: &dyn Fn(&str, &Path) -> Result<std::path::PathBuf>,
+    ) -> Result<Self> {
+        let text = std::fs::read_to_string(read("--keyring", path)?)
             .with_context(|| format!("Failed to read keyring {}", path.display()))?;
         let file: KeyringFile = toml::from_str(&text)
             .with_context(|| format!("{} is not a keyring", path.display()))?;
@@ -181,7 +190,7 @@ impl Keyring {
             {
                 bail!("{at}: not_after is not after not_before");
             }
-            let public_key = dir.join(&k.public_key);
+            let public_key = read("keyring key", &dir.join(&k.public_key))?;
             let pem = std::fs::read(&public_key)
                 .with_context(|| format!("{at}: Failed to read {}", public_key.display()))?;
             if String::from_utf8_lossy(&pem).contains("PRIVATE KEY") {

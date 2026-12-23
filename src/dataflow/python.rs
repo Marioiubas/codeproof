@@ -36,6 +36,13 @@ pub(super) struct PyImportTable {
     helpers: Option<helpers::FileHelpers>,
 }
 
+impl PyImportTable {
+    fn names(&self) -> &super::py_names::Names {
+        static NONE: super::py_names::Names = super::py_names::Names::new();
+        self.helpers.as_ref().map_or(&NONE, |h| &h.py_names)
+    }
+}
+
 pub(super) fn is_python_stdlib_or_test_mod(mod_name: &str) -> bool {
     let top = mod_name
         .trim_start_matches('.')
@@ -311,14 +318,18 @@ pub(super) fn analyze_python_test_body<'a>(
 
 /// Whether a `try` statement is the expected-exception idiom: its body ends
 /// in `pytest.fail(..)` or `self.fail(..)`, and it has an `except` clause.
-fn py_try_expects_raise(stmt: Node<'_>, source: &str) -> bool {
+fn py_try_expects_raise(stmt: Node<'_>, source: &str, names: &super::py_names::Names) -> bool {
     let Some(body) = stmt.child_by_field_name("body") else {
         return false;
     };
     let mut w = body.walk();
     let last_fails = body.named_children(&mut w).last().is_some_and(|last| {
         let t = node_text(last, source).trim();
-        t.starts_with("pytest.fail(") || t.starts_with("self.fail(")
+        let callee = t.split('(').next().unwrap_or("");
+        matches!(
+            &*super::py_names::canonical(names, callee, last.start_byte()),
+            "pytest.fail" | "self.fail"
+        )
     });
     let mut cw = stmt.walk();
     let has_except = stmt
@@ -382,7 +393,7 @@ fn python_block<'a>(
                                 .as_ref()
                                 .is_some_and(|h| h.is_asserting_call(node_text(f, source).trim()))
                         });
-                        if via_helper || python_library_assertion(txt) {
+                        if via_helper || python_library_assertion(expr, source, imports.names()) {
                             // An asserting helper, or a library's own
                             // assertion: one whose subject is not known here.
                             state.assertions.push(AssertionRecord {
@@ -454,6 +465,7 @@ fn python_block<'a>(
                 ]
                 .iter()
                 .any(|m| txt.contains(m))
+                    || super::py_names::checks_body(stmt, source, imports.names())
                 {
                     // A body that only calls test helpers that always
                     // raise expects an exception production code never
@@ -482,8 +494,8 @@ fn python_block<'a>(
             "for_statement" | "while_statement" | "if_statement" | "try_statement" => {
                 // `try: call(); pytest.fail(..) except E: ..` expects `call`
                 // to raise: its return value is never meant to be used.
-                let expects_raise =
-                    stmt.kind() == "try_statement" && py_try_expects_raise(stmt, source);
+                let expects_raise = stmt.kind() == "try_statement"
+                    && py_try_expects_raise(stmt, source, imports.names());
                 let mut cw = stmt.walk();
                 for c in stmt.named_children(&mut cw) {
                     if c.kind() == "block" {
@@ -683,8 +695,9 @@ pub(super) fn py_ignored_prod_call(
 /// A library assertion written as a call (`np.testing.assert_allclose(a, b)`,
 /// `m.assert_called_once()`, `pytest.fail("…")`); `self.assert*` is read
 /// with its operands.
-fn python_library_assertion(call_text: &str) -> bool {
-    !call_text.starts_with("self.") && helpers::python_call_asserts(call_text)
+fn python_library_assertion(call: Node<'_>, source: &str, names: &super::py_names::Names) -> bool {
+    !node_text(call, source).starts_with("self.")
+        && helpers::python_call_asserts(call, source, names)
 }
 
 /// True when every statement of a `with pytest.raises(...)` body calls a

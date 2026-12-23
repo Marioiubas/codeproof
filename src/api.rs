@@ -61,6 +61,7 @@ pub struct ApiConfig {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ScanParams {
     path: PathBuf,
     #[serde(default)]
@@ -68,6 +69,7 @@ struct ScanParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VerifyParams {
     path: PathBuf,
     #[serde(default)]
@@ -81,6 +83,7 @@ struct VerifyParams {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EvidenceParams {
     report: PathBuf,
 }
@@ -263,7 +266,15 @@ fn protected_policy_path(p: &GateParams) -> Result<Option<String>> {
     }
 }
 
-fn run_gate(p: GateParams) -> Result<gate::Decision> {
+fn run_gate(mut p: GateParams) -> Result<gate::Decision> {
+    // A key that the change touches is not one to judge it with.
+    let trust = crate::accept::trust::TrustFiles::new(
+        p.repo_root.as_deref(),
+        p.changed_paths.as_deref(),
+        None,
+    )?;
+    p.evidence_key = trust.given("evidence_key", p.evidence_key.as_deref())?;
+    p.approver_key = trust.given("approver_key", p.approver_key.as_deref())?;
     let policy = Policy::load(&p.policy)?;
     let mut reports = Vec::with_capacity(p.reports.len());
     let mut evidence = Vec::with_capacity(p.reports.len());

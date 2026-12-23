@@ -106,8 +106,13 @@ runs:
           # with the base, what others changed on the base since is not part of
           # it. A shallow clone cannot say, and then the base is used as it is.
           if [ -z "${CP_BASE_GIVEN:-}" ] \
-            && from="$(git -C "$CP_PATH" merge-base --end-of-options "$CP_BASE" HEAD 2>/dev/null)"; then
-            CP_BASE="$from"
+            && from="$(git -C "$CP_PATH" merge-base --all --end-of-options "$CP_BASE" HEAD 2>/dev/null)"; then
+            # Branches that merged each other can have several, and each of
+            # them hides what the others would show: the base itself is right.
+            case "$from" in
+              *[!0-9a-f]*) ;;
+              *) CP_BASE="$from" ;;
+            esac
           fi
           diff_args=(--diff "$CP_BASE")
         fi

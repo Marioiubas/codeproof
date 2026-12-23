@@ -274,9 +274,13 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
             names.extend((1..=parts.len()).map(|n| format!("{}.py", parts[..n].join("/"))));
         }
     }
-    if names.is_empty() || names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
+    if names.iter().any(|n| Path::new(n).is_absolute() || is(n)) {
         return;
     }
+    // Two modules of a build may each have a class of this name, and each
+    // writes its reports below itself.
+    let class = place.class.clone().filter(|_| place.file.is_empty());
+    let class = class.as_deref().and_then(jvm_class);
     let mut dir = results;
     while let Some((above, _)) = dir.rsplit_once('/') {
         dir = above;
@@ -284,6 +288,73 @@ fn settle(root: &Path, results: &str, place: &mut Place) {
             place.file = format!("{dir}/{n}");
             return;
         }
+        if let Some(file) = class
+            .as_ref()
+            .and_then(|(package, class)| jvm_source(root, dir, results, package, class))
+        {
+            place.file = file;
+            return;
+        }
+    }
+    // The root's own build writes below `build` or `target`.
+    if results.starts_with("build/") || results.starts_with("target/") {
+        let own = class.and_then(|(package, class)| jvm_source(root, "", results, &package, class));
+        if let Some(file) = own {
+            place.file = file;
+        }
+    }
+}
+
+/// `com.shop.PayTest$Refunds` as `com/shop` and `PayTest`.
+fn jvm_class(name: &str) -> Option<(String, &str)> {
+    let name = name.split('$').next().unwrap_or(name);
+    let ident = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if !name.split('.').all(ident) {
+        return None;
+    }
+    let (package, class) = name.rsplit_once('.').unwrap_or(("", name));
+    Some((package.replace('.', "/"), class))
+}
+
+/// The source of a class in the module at `dir`, where Maven and Gradle
+/// look for it: `src/test/java/com/shop/PayTest.java`. When several source
+/// sets have one, the directory of the `results` may tell which of them ran;
+/// the file is empty when it does not.
+fn jvm_source(root: &Path, dir: &str, results: &str, package: &str, class: &str) -> Option<String> {
+    let sets = std::fs::read_dir(root.join(dir).join("src")).ok()?;
+    let sets = sets
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok());
+    let mut found: Vec<(String, String)> = Vec::new();
+    let above = if dir.is_empty() { "" } else { "/" };
+    for set in sets {
+        for (lang, ext) in [("java", "java"), ("kotlin", "kt"), ("java", "kt")] {
+            let sep = if package.is_empty() { "" } else { "/" };
+            let file = format!("{dir}{above}src/{set}/{lang}/{package}{sep}{class}.{ext}");
+            if root.join(&file).is_file() {
+                found.push((set.clone(), file));
+            }
+        }
+    }
+    if let [(_, file)] = &found[..] {
+        return Some(file.clone());
+    }
+    // `test-results/integrationTest`, `surefire-reports`, Android's
+    // `test-results/testDebugUnitTest`.
+    let ran = |set: &str| {
+        results.split('/').any(|p| {
+            p == set
+                || (set == "test"
+                    && (p == "surefire-reports"
+                        || (p.starts_with("test") && p.ends_with("UnitTest"))))
+        })
+    };
+    let mut of: Vec<String> = Vec::new();
+    of.extend(found.iter().filter(|(s, _)| ran(s)).map(|(_, f)| f.clone()));
+    match (found.len(), of.len()) {
+        (0, _) => None,
+        (_, 1) => of.pop(),
+        _ => Some(String::new()),
     }
 }
 
