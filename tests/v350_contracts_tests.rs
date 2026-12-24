@@ -22,6 +22,26 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// A log with one intact entry that this release refuses to append, because
+/// it could not read it again.
+fn log_as_a_newer_release(log: &Path, kind: &str, record: &str) {
+    let e = translog::append(log, kind, record.as_bytes()).unwrap_err();
+    assert!(format!("{e:#}").contains("not supported"), "{e:#}");
+    assert!(!log.exists());
+    let mut e = translog::append(log, "policy", b"{}").unwrap();
+    e.kind = kind.into();
+    e.record = record.into();
+    e.record_sha256 = evidence::sha256_hex(record.as_bytes());
+    e.hash = evidence::sha256_hex(
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            e.schema, e.seq, e.prev, e.kind, e.record_sha256, e.appended_at
+        )
+        .as_bytes(),
+    );
+    std::fs::write(log, serde_json::to_string(&e).unwrap() + "\n").unwrap();
+}
+
 /// Runs the binary with no colour and closed stdin.
 fn run_in(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     run_stdin(dir, args, "")
@@ -1081,7 +1101,7 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
     let mut newer = read_json(&f.join("decision.json"));
     newer["schema_version"] = "2.0.0".into();
     let newer_log = t.path().join("newer.jsonl");
-    translog::append(&newer_log, "decision", newer.to_string().as_bytes()).unwrap();
+    log_as_a_newer_release(&newer_log, "decision", &newer.to_string());
     let e = err_of(translog::read(&newer_log));
     assert!(
         e.contains("\"2.0.0\"") && e.contains("not supported"),
@@ -1090,7 +1110,7 @@ fn an_artifact_from_a_newer_format_is_refused_by_its_version() {
     let mut approval = read_json(&f.join("approval.json"));
     approval["version"] = 3.into();
     let approval_log = t.path().join("approval.jsonl");
-    translog::append(&approval_log, "approval", approval.to_string().as_bytes()).unwrap();
+    log_as_a_newer_release(&approval_log, "approval", &approval.to_string());
     let e = err_of(translog::read(&approval_log));
     assert!(e.contains("approval format version 3"), "{e}");
     let e = err_of(fleet::log_anchors(&newer_log));

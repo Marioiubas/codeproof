@@ -206,7 +206,9 @@ Integrity holds only up to the last checkpoint stored out of the writer's reach.
 
 ### Concurrent writers
 
-Writers on one host are serialised by a lock file (`audit.jsonl.lock`). Do not put the log on a network filesystem shared by several hosts. Instead, send decisions to one writer.
+Writers on one host are serialised by a lock of the operating system on `audit.jsonl.lock`, which is there while a writer works. The log needs a file system that supports file locks. Do not put it on a network filesystem shared by several hosts. Instead, send decisions to one writer.
+
+The gate checks revoked keys and the serials of its policy layers again under this lock. If another gate has logged a newer layer meanwhile, it exits 2, logs nothing and leaves no `--decision-out`: run it again with the newer layer. The same goes for a log that was cut or exchanged since the gate read it.
 
 ## Key revocation
 
@@ -304,17 +306,18 @@ codeproof audit verify-log audit.jsonl --checkpoint cp.json --key log.pub.pem --
 | Message | Likely cause | Repair |
 |---|---|---|
 | `not a log entry: EOF while parsing …` on the last line | A writer died halfway through its entry. It had not reported success. | Remove that incomplete last line, and nothing else |
-| `not a log entry: trailing characters …` | A writer died before the newline, and the next entry was written on the same line | Put a newline between the two entries, before the second `{"schema":` |
-| `appended before the entry it follows` on the last entry | The clock was set back, or was ahead when the entry before was written | Correct the clock. Remove the last entry if it is the only one with this message, and append its record again once the clock is past the entry before it. Not possible for an entry that a checkpoint covers |
-| `does not link to the entry before it`, or a wrong sequence number | Two writers took over one stale lock at once, or the log was edited | Treat it as edited until you know better. Start a new log, and keep the old one with its checkpoints |
+| `the clock says …, but the last entry was appended at …` | The clock is behind, or was ahead when the last entry was written. Nothing was logged | Correct the clock. If the last entry's time is wrong, remove that entry and append its record again. Not possible for an entry that a checkpoint covers: start a new log, append the revocations again, and keep the old log with its checkpoints |
+| `not a log entry: trailing characters …` | A writer up to 1.0.0-rc.7 wrote its entry on the line of one that had died before the newline | Put a newline between the two entries, before the second `{"schema":` |
+| `appended before the entry it follows` on the last entry | A writer up to 1.0.0-rc.7 wrote it while its clock was behind | Correct the clock. Remove the last entry if it is the only one with this message, and append its record again once the clock is past the entry before it. Not possible for an entry that a checkpoint covers |
+| `does not link to the entry before it`, or a wrong sequence number | Two writers, one of them up to 1.0.0-rc.7, took over one stale lock at once, or the log was edited | Treat it as edited until you know better. Start a new log, and keep the old one with its checkpoints |
 
-Up to 1.0.0-rc.7 the last three can follow a command that exited 0. To notice it early, run `codeproof audit verify-log` after each append or gate. A last line without its newline still passes `verify-log`: check for it with `tail -c 1 audit.jsonl | wc -l`, which prints `1` when the newline is there.
+Up to 1.0.0-rc.7 the last three can follow a command that exited 0. Update every writer of a log, and until then run `codeproof audit verify-log` after each append or gate.
 
-When a writer has died, start one writer alone before the others, so that only one takes over its lock.
+### The lock
 
-### Lock takeover
+The operating system releases the lock when its writer ends, also when it is killed. The file `audit.jsonl.lock` holds the writer's pid, host, start time and PID namespace, and is removed afterwards. One that a killed writer left behind stops nobody on the same host; if it is empty, the next writer waits five seconds first. (A release up to 1.0.0-rc.7 that stalls for longer than that between making the file and writing its name loses its lock.)
 
-The lock file holds the writer's pid, host, start time and PID namespace. Another writer takes it over only when the holder ran on the same host, in the same PID namespace, and its process has exited, and says so on stderr. A writer removes the lock on exit only if it still holds it. A lock from a live process, from another host, or that cannot be read is never broken: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops and names the holder.
+Releases up to 1.0.0-rc.7 go by the file alone, so they wait while a newer one writes. A file that such a release left is taken over only when its writer ran on this host, in the same PID namespace, and has exited; stderr says so. A file from another host, with other content, or that this user may neither write nor remove, is never touched: after `CODEPROOF_LOG_LOCK_WAIT_SECS` (30 s) the writer stops, exits 2 and names the holder. Remove the file by hand once that writer is gone. The same message with `another name` means that the log itself is locked: by a writer that reaches it by another name, or by a program around this command, such as `flock audit.jsonl codeproof …`. Use another file for that.
 
 ## Fleet view
 

@@ -269,6 +269,33 @@ pub struct LayerTrust<'a> {
     pub logged_serial: std::collections::BTreeMap<(String, String), u64>,
 }
 
+fn refuse_below(name: &str, serial: Option<u64>, floor: u64) -> Result<()> {
+    match serial {
+        None => {
+            bail!("policy layer `{name}` states no serial, but serial {floor} or later is required")
+        }
+        Some(s) if s < floor => bail!(
+            "policy layer `{name}` is serial {s}, older than {floor}: refusing a rolled-back layer"
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses `layers` if one is older than the log's highest `serials` for it
+/// ([`super::translog::layer_serials`]).
+#[doc(hidden)]
+pub fn refuse_older(
+    layers: &[LayerRef],
+    serials: &std::collections::BTreeMap<(String, String), u64>,
+) -> Result<()> {
+    for l in layers {
+        if let Some(floor) = serials.get(&(l.name.clone(), l.key_id.to_ascii_lowercase())) {
+            refuse_below(&l.name, l.serial, *floor)?;
+        }
+    }
+    Ok(())
+}
+
 /// Loads base layers (outermost first), each with its attestation
 /// (`<file>.att.json`, purpose [`PURPOSE`]) checked against `key`, and
 /// merges `repo` under them.
@@ -343,15 +370,7 @@ pub fn resolve_with(
             (a, b) => a.or(b),
         };
         if let Some(floor) = floor {
-            match serial {
-                None => bail!(
-                    "policy layer `{name}` states no serial, but serial {floor} or later is required"
-                ),
-                Some(s) if s < floor => bail!(
-                    "policy layer `{name}` is serial {s}, older than {floor}: refusing a rolled-back layer"
-                ),
-                _ => {}
-            }
+            refuse_below(&name, serial, floor)?;
         }
         refs.push(LayerRef {
             name,

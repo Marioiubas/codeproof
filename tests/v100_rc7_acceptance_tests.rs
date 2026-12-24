@@ -3206,8 +3206,7 @@ fn a_count_that_is_no_number_is_not_zero() {
 
 // A writer that died, and a clock that was wrong. Whatever such a log
 // makes later writers do, it never passes with an entry missing. That the
-// next append may still report success is a known defect, listed in
-// docs/THREAT_MODEL.md; this test holds with and without it.
+// next append does not break the log is for tests/v100_rc8_log_tests.rs.
 // @req(CP-60)
 #[test]
 fn a_log_left_by_a_dead_writer_or_a_wrong_clock_never_passes_with_an_entry_missing() {

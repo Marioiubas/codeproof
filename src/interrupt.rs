@@ -71,6 +71,26 @@ pub fn register(c: Cleanup) -> Registration {
     Registration(id)
 }
 
+/// Starts `command`, whose first process leads its own process group, and
+/// registers that group. An interrupt between the two waits: its cleanup
+/// would miss the group, and the command would outlive CodeProof.
+#[cfg(unix)]
+pub fn spawn_group(
+    command: &mut std::process::Command,
+) -> std::io::Result<(std::process::Child, Registration)> {
+    let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    if signalled().is_some() {
+        // The cleanup may be over: start nothing that it would not see.
+        drop(registry);
+        park_if_interrupted();
+        registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    let child = command.spawn()?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    registry.push((id, Cleanup::ProcessGroup(child.id() as i32)));
+    Ok((child, Registration(id)))
+}
+
 /// The cleanups registered now, oldest first.
 pub fn registered() -> Vec<Cleanup> {
     REGISTRY

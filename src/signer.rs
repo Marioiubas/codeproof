@@ -190,10 +190,16 @@ fn verify_with_pem(message: &[u8], sig: &[u8], pem: &[u8]) -> Result<bool> {
 /// and holds it until that child execs. The window is short, so a few
 /// retries over about a second cover it; any other error is returned at
 /// once.
-fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+///
+/// Stopped too if CodeProof is interrupted: see `crate::interrupt`.
+fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<Spawned> {
+    #[cfg(unix)]
+    let spawn = crate::interrupt::spawn_group;
+    #[cfg(not(unix))]
+    let spawn = |cmd: &mut Command| cmd.spawn().map(|child| (child, ()));
     let mut wait = std::time::Duration::from_millis(5);
     for _ in 0..8 {
-        match cmd.spawn() {
+        match spawn(cmd) {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(wait);
                 wait *= 2;
@@ -201,8 +207,13 @@ fn spawn_retrying_busy(cmd: &mut Command) -> std::io::Result<std::process::Child
             other => return other,
         }
     }
-    cmd.spawn()
+    spawn(cmd)
 }
+
+#[cfg(unix)]
+type Spawned = (std::process::Child, crate::interrupt::Registration);
+#[cfg(not(unix))]
+type Spawned = (std::process::Child, ());
 
 /// Runs `prog op`, feeding `input` on stdin; bounded in time and output.
 fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
@@ -214,7 +225,7 @@ fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
     // Its own process group, so a timeout also stops anything it started.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = spawn_retrying_busy(&mut cmd)
+    let (mut child, _registration) = spawn_retrying_busy(&mut cmd)
         .with_context(|| format!("Failed to run signer {}", prog.display()))?;
     let pid = child.id();
     let kill_group = || {
@@ -268,6 +279,8 @@ fn run_signer(prog: &Path, op: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    // Interrupted: the cleanup killed it and ends the process.
+    crate::interrupt::park_if_interrupted();
     // A program that exits while something it started keeps the pipes
     // open must not hold us past the deadline.
     while !(reader.is_finished() && err_reader.is_finished()) {
