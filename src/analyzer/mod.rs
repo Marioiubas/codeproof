@@ -2144,6 +2144,7 @@ impl PackageIndex {
         let mut support: BTreeSet<String> = BTreeSet::new();
         // Stored once the calls are judged too, below.
         let mut unstored = None;
+        let mixed = has_other_jvm(files);
         let (mut symbols, reused) = {
             let mut parts: Vec<crate::index::cache::KeyPart<'_>> = Vec::new();
             let mut keyed = cache.is_some();
@@ -2174,7 +2175,8 @@ impl PackageIndex {
                 .collect();
             // Past the deadline the inputs may be partial: never stored.
             let key = (keyed && !crate::deadline::expired())
-                .then(|| crate::index::cache::index_key(&parts));
+                .then(|| crate::index::cache::index_key(&parts))
+                .map(|k| if mixed { format!("{k}-mixed") } else { k });
             match (cache, &key) {
                 (Some(c), Some(k)) => match crate::index::cache::load(c, k) {
                     Some(ix) => (ix, true),
@@ -2313,7 +2315,7 @@ impl PackageIndex {
             .map(|(scope, h)| (scope, Shared::new(h)))
             .collect();
         if !reused && !crate::deadline::expired() {
-            symbols.verdicts = judge_calls(&calls, &scopes, &symbols, &support);
+            symbols.verdicts = judge_calls(&calls, mixed, &scopes, &symbols, &support);
         }
         if let Some((cache, key, probes)) = unstored
             && !crate::deadline::expired()
@@ -2532,9 +2534,32 @@ fn supporting(inputs: &[crate::index::IndexInput<'_>]) -> std::collections::BTre
         .collect()
 }
 
+/// Whether some of a project's tests or code are in a language of the JVM that
+/// is not read: its classes can extend those of Java and Kotlin.
+fn has_other_jvm(files: &[ScannedFile]) -> bool {
+    const OTHERS: [&str; 3] = ["groovy", "scala", "clojure"];
+    let mut seen: std::collections::BTreeSet<&Path> = Default::default();
+    files
+        .iter()
+        .filter(|f| matches!(f.language, Language::Java | Language::Kotlin))
+        .any(|f| {
+            // `src/test` of `src/test/java/com/acme/PriceTest.java`
+            let sources = f.abs_path.ancestors().find(|a| {
+                let name = a.file_name().and_then(|n| n.to_str());
+                name.is_some_and(|n| matches!(n, "java" | "kotlin") || OTHERS.contains(&n))
+            });
+            let Some((own, of)) = sources.and_then(|s| Some((s, s.parent()?))) else {
+                return false;
+            };
+            OTHERS.iter().any(|o| own.ends_with(o))
+                || seen.insert(of) && OTHERS.iter().any(|o| of.join(o).is_dir())
+        })
+}
+
 /// What each call of each file does, by the function it names.
 fn judge_calls(
     calls: &[Calls<'_>],
+    mixed: bool,
     scopes: &std::collections::BTreeMap<String, crate::dataflow::shared::Shared>,
     index: &crate::index::SymbolIndex,
     support: &std::collections::BTreeSet<String>,
@@ -2559,7 +2584,7 @@ fn judge_calls(
             callee,
         )
     };
-    crate::dataflow::nearest::verdicts(&files, &by_name)
+    crate::dataflow::nearest::verdicts(&files, mixed, &by_name)
         .into_iter()
         .zip(calls)
         .filter(|(v, _)| !v.is_empty())

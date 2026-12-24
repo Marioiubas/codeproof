@@ -90,10 +90,20 @@ pub(crate) struct Scope {
     /// Attributes given to an object of the type by its own code (`self.check
     /// = …`): they come before the functions of that name.
     pub rebound: BTreeSet<String>,
+    /// It has a say in what extends it, or in what making one gives: a
+    /// metaclass, `__init_subclass__`, `included do`, a constructor that
+    /// returns something else.
+    pub hooked: bool,
 }
 
-/// A parameter that nothing is known of.
+/// A parameter that nothing is known of. Before a type, one of Python's that
+/// says that type and is given by a fixture.
 pub(crate) const PARAM: &str = "@";
+/// Before the name of an object that is written out: `#page` for `const page =
+/// { … }`. No other value can be meant.
+pub(crate) const OBJECT: char = '#';
+/// Before a type: a variable that is declared as one, and given a value later.
+const LATER: char = '=';
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Def {
@@ -104,6 +114,8 @@ pub(crate) struct Def {
     pub judged: Option<Judged>,
     /// What shows the type of what it returns.
     pub returns: String,
+    /// The same by its `return` statements, where it also says a type.
+    pub gives_back: String,
     /// It is another name for this function: `same = check`.
     pub of: String,
     /// Python: its decorators.
@@ -121,8 +133,8 @@ pub(crate) struct Def {
     pub opaque: bool,
     /// The functions it hands to something else: `d.addCallback(check)`.
     pub hands: BTreeSet<String>,
-    /// An extension function: called on a value of another type.
-    pub extension: bool,
+    /// An extension function: the type it is called on a value of.
+    pub extends: Option<String>,
     /// Kotlin: the receiver of the function it takes, `Robot` in `f:
     /// Robot.() -> Unit`.
     pub gives: String,
@@ -161,6 +173,20 @@ pub struct Defs {
     /// .check = …`), names it gives to `setattr`, `patch` or `spyOn`, modules
     /// it mocks.
     pub(crate) patched: BTreeSet<String>,
+    /// Types, objects and modules that it gives attributes of a name that is
+    /// worked out: `Page.prototype[k] = …`, `setattr(Page, name, f)`.
+    pub(crate) remade: BTreeSet<String>,
+    /// Names of its own that it gives another value by an assignment, in any
+    /// scope; `*` for one that is worked out.
+    pub(crate) reassigned: BTreeSet<String>,
+    /// Python: parameters of tests that come from a table, and fixtures under
+    /// another name than their function's; `*` as above.
+    pub(crate) fed: BTreeSet<String>,
+    /// Names of types in what the parser did not understand: something there
+    /// may extend them.
+    pub(crate) unread: BTreeSet<String>,
+    /// Scopes in which something is called that has no name: `fns[0](x)`.
+    pub(crate) unnamed: Vec<u32>,
     /// Ruby: it includes a module in every example group.
     pub(crate) everywhere: bool,
 }
@@ -185,9 +211,28 @@ fn shown(ty: &str) -> String {
 
 /// A value and the type it is declared as: what it is made as says more.
 fn declared(ty: String, value: String) -> String {
-    let made = value.strip_prefix("new").unwrap_or(&value);
-    let made = made.starts_with(char::is_uppercase) && matches!(links(&value)[..], [(_, true)]);
-    if ty.is_empty() || made { value } else { ty }
+    if ty.is_empty() || makes(&value) {
+        return value;
+    }
+    // What is handed the class makes of it what it likes: `mock(Page.class)`,
+    // `mockk<Page>()`.
+    let name = ty.trim_start_matches(':');
+    let handed = value.contains(".class") || value.contains("::class");
+    match handed || value.contains(&format!("<{name}>")) {
+        true => format!("?{ty}"),
+        false => ty,
+    }
+}
+
+/// Whether a value is an object that is made there: `new Page(x)`, `Page(x)`.
+fn makes(value: &str) -> bool {
+    let made = value.strip_prefix("new").unwrap_or(value);
+    made.starts_with(char::is_uppercase) && matches!(links(value)[..], [(_, true)])
+}
+
+/// What an object is made of, without what it is given.
+fn made_of(value: &str) -> &str {
+    value.split('(').next().unwrap_or(value)
 }
 
 /// The last name in a path: `check` in `page.check`.
@@ -262,6 +307,10 @@ struct Reader<'s> {
     pending: Vec<(usize, usize, &'s str)>,
     /// Objects that something else adds to: `Object.assign(page, …)`.
     blurred: BTreeSet<&'s str>,
+    /// JavaScript: the scopes of constructors.
+    constructors: BTreeSet<u32>,
+    /// Up to where [`Defs::unread`] is filled.
+    unread_to: usize,
 }
 
 /// What a decorator, an annotation or an attribute is called: `gen.coroutine`
@@ -295,8 +344,6 @@ fn leaves_as_is(family: Family, text: &str) -> bool {
                         | "override"
                         | "final"
                         | "no_type_check"
-                        | "property"
-                        | "cached_property"
                         | "dataclass"
                         | "define"
                         | "frozen"
@@ -461,6 +508,8 @@ impl Defs {
             body_of: BTreeMap::new(),
             pending: Vec::new(),
             blurred: BTreeSet::new(),
+            constructors: BTreeSet::new(),
+            unread_to: 0,
         };
         let start = At {
             scope: 0,
@@ -716,6 +765,9 @@ impl<'s> Reader<'s> {
         let s = &mut self.d.scopes[scope as usize];
         // One name with two types is a name with none.
         let known = s.vars.get(name).filter(|v| **v != value);
+        if known.is_some_and(|k| k.starts_with(LATER)) {
+            return self.assign(scope, name, value);
+        }
         let value = if known.is_some() {
             String::new()
         } else {
@@ -751,6 +803,13 @@ impl<'s> Reader<'s> {
         for _ in 0..DEEPEST {
             let s = &mut self.d.scopes[at as usize];
             if let Some(known) = s.vars.get_mut(name) {
+                if let Some(ty) = known.strip_prefix(LATER) {
+                    *known = if makes(&value) { value } else { ty.to_string() };
+                    return;
+                }
+                if makes(&value) && made_of(known) == made_of(&value) {
+                    return;
+                }
                 if known.starts_with([':', '?']) || *known == value {
                     return;
                 }
@@ -876,8 +935,20 @@ impl<'s> Reader<'s> {
         out
     }
 
+    /// Notes that `on` is given attributes under names that are worked out.
+    fn remake(&mut self, on: &str, at: &At) {
+        let on = on.trim_end_matches(".prototype");
+        if matches!(on, "self" | "cls" | "this") {
+            if let Some(t) = self.around(at.scope) {
+                self.d.scopes[t as usize].hooked = true;
+            }
+            return;
+        }
+        self.d.remade.insert(last_word(on).to_string());
+    }
+
     /// Notes what a call puts in the place of something else.
-    fn replaces(&mut self, callee: &str, args: Option<Node<'_>>) {
+    fn replaces(&mut self, callee: &str, args: Option<Node<'_>>, at: &At) {
         let last = last_word(callee);
         if !matches!(
             last,
@@ -912,9 +983,18 @@ impl<'s> Reader<'s> {
         let Some(args) = args else { return };
         let mut w = args.walk();
         let args: Vec<Node<'_>> = args.named_children(&mut w).collect();
+        let string = |a: &Node<'_>| a.kind().contains("string") || a.kind().contains("symbol");
+        // Under a name that is worked out.
+        if let [on, name, ..] = args[..]
+            && !string(&on)
+            && !string(&name)
+            && !matches!(name.kind(), "keyword_argument" | "number" | "integer")
+        {
+            self.remake(self.text(on), at);
+        }
         for a in &args {
             let text = self.text(*a);
-            if a.kind().contains("string") || a.kind().contains("symbol") {
+            if string(a) {
                 let text = text.trim_matches(['"', '\'', '`', ':']);
                 let text = [".js", ".ts", ".mjs", ".tsx", ".jsx"]
                     .iter()
@@ -935,6 +1015,7 @@ impl<'s> Reader<'s> {
             let text = self.text(*first);
             let root = text.split(['.', '(']).next().unwrap_or(text);
             self.blurred.insert(root);
+            self.d.remade.insert(root.to_string());
         }
     }
 
@@ -955,6 +1036,31 @@ impl<'s> Reader<'s> {
 
     fn call(&mut self, n: Node<'_>, callee: Option<String>, args: u8, hands: Vec<String>, at: &At) {
         self.hand(&hands, at.scope);
+        let computed = |f: Node<'_>| {
+            matches!(
+                f.kind(),
+                "parenthesized_expression"
+                    | "call"
+                    | "call_expression"
+                    | "invocation_expression"
+                    | "subscript"
+                    | "subscript_expression"
+                    | "index_expression"
+                    | "element_access_expression"
+                    | "element_reference"
+            )
+        };
+        // Kotlin: `with(page) { … }` is a call of a call.
+        let function = n.child_by_field_name("function");
+        let written_there = |f: Node<'_>| {
+            let inner = f.named_child(0).map_or("", |c| c.kind());
+            inner.contains("function") || inner.contains("lambda") || inner.contains("closure")
+        };
+        if self.family != Family::Kotlin
+            && function.is_some_and(|f| computed(f) && !written_there(f))
+        {
+            self.d.unnamed.push(at.scope);
+        }
         let Some(callee) =
             callee.filter(|c| !c.is_empty() && !c.starts_with('…') && c.len() <= LONGEST)
         else {
@@ -1065,6 +1171,15 @@ impl<'s> Reader<'s> {
         if n.child_count() == 0 {
             return None;
         }
+        // Those within it are part of its text.
+        if n.is_error() && n.end_byte() > self.unread_to {
+            self.unread_to = n.end_byte();
+            let words = self
+                .text(n)
+                .split(|c: char| !c.is_alphanumeric() && c != '_');
+            let types = words.filter(|w| w.starts_with(char::is_uppercase));
+            self.d.unread.extend(types.map(str::to_string));
+        }
         if matches!(n.kind(), "attribute_item" | "decorator") && self.family != Family::Python {
             self.pending
                 .push((n.start_byte(), n.end_byte(), self.text(n)));
@@ -1116,10 +1231,17 @@ impl<'s> Reader<'s> {
                 down.scope = self.open_type(n, self.field(n, "name"), at, bases);
                 let s = &mut self.d.scopes[down.scope as usize];
                 s.unclear |= made;
+                s.hooked |= made;
                 s.cut = cut;
                 down.unsure = false;
             }
             "function_definition" => {
+                let hook = matches!(
+                    self.field(n, "name"),
+                    "__new__" | "__getattribute__" | "__init_subclass__"
+                );
+                let s = &mut self.d.scopes[at.scope as usize];
+                s.hooked |= hook && s.kind == Kind::Type;
                 let body = n.child_by_field_name("body");
                 let inner = self.function(n, body, at.scope, at);
                 let returns = shown(self.field(n, "return_type"));
@@ -1163,6 +1285,12 @@ impl<'s> Reader<'s> {
             "if_statement" | "try_statement" | "match_statement" | "while_statement" => {
                 down.unsure = true;
             }
+            "global_statement" | "nonlocal_statement" => {
+                let mut w = n.walk();
+                let names = n.named_children(&mut w).map(|c| self.text(c).to_string());
+                let names: Vec<String> = names.collect();
+                self.d.reassigned.extend(names);
+            }
             "assignment" => {
                 let (Some(l), Some(r)) = (
                     n.child_by_field_name("left"),
@@ -1186,11 +1314,7 @@ impl<'s> Reader<'s> {
                             let def = self.alias(at, self.text(of));
                             self.declare(at.scope, name, def);
                         } else {
-                            let value = if ty.is_empty() {
-                                short(self.text(r))
-                            } else {
-                                ty
-                            };
+                            let value = declared(ty, short(self.text(r)));
                             self.variable(at.scope, name, value.clone());
                             if matches!(r.kind(), "identifier" | "attribute")
                                 && self.text(r) != name
@@ -1212,7 +1336,28 @@ impl<'s> Reader<'s> {
                         let name = self.field(l, "attribute");
                         self.d.patched.insert(name.to_string());
                     }
-                    "subscript" => {}
+                    "subscript" => {
+                        let of = self.field(l, "value");
+                        let index = l.child_by_field_name("subscript");
+                        let literal = index
+                            .filter(|i| i.kind() == "string")
+                            .map(|i| self.text(i).trim_matches(['"', '\'']).to_string());
+                        let module = of == "globals()";
+                        let on = (of.strip_suffix(".__dict__")).or_else(|| {
+                            let of = of.strip_prefix("vars(")?;
+                            of.strip_suffix(')')
+                        });
+                        match (module, on, literal) {
+                            (true, _, name) => {
+                                self.d.reassigned.insert(name.unwrap_or("*".into()));
+                            }
+                            (_, Some(_), Some(name)) => {
+                                self.d.patched.insert(name);
+                            }
+                            (_, Some(on), None) => self.remake(on, at),
+                            _ => {}
+                        }
+                    }
                     _ => self.unknown(at.scope, Some(l)),
                 }
             }
@@ -1239,12 +1384,56 @@ impl<'s> Reader<'s> {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
                 let args = n.child_by_field_name("arguments");
-                self.replaces(callee.as_deref().unwrap_or(""), args);
+                let name = callee.as_deref().unwrap_or("");
+                self.replaces(name, args, at);
+                self.feeds(name, args);
+                if let Some(on) = name.strip_suffix(".__dict__.update") {
+                    self.remake(on, at);
+                } else if name == "globals().update" {
+                    self.d.reassigned.insert("*".into());
+                }
                 self.call(n, callee, ANY, self.handed(args, false), at);
             }
             _ => {}
         }
         Some(down)
+    }
+
+    /// Notes the parameters that `parametrize("check, x", …)` gives values,
+    /// and the fixture that `fixture(name="check")` makes.
+    fn feeds(&mut self, callee: &str, args: Option<Node<'_>>) {
+        let last = last_word(callee);
+        let Some(args) = args.filter(|_| matches!(last, "parametrize" | "fixture")) else {
+            return;
+        };
+        let mut w = args.walk();
+        let all: Vec<Node<'_>> = args.named_children(&mut w).collect();
+        let named = |name: &str| {
+            let mut all = all.iter().filter(|a| a.kind() == "keyword_argument");
+            let found = all.find(|a| self.field(**a, "name") == name)?;
+            found.child_by_field_name("value")
+        };
+        let what = match last {
+            "fixture" => named("name"),
+            _ => named("argnames").or_else(|| all.first().copied()),
+        };
+        let Some(what) = what else { return };
+        let mut names = Vec::new();
+        let mut read = matches!(what.kind(), "string" | "list" | "tuple");
+        crate::walk::preorder(what, |c, _| {
+            read &= matches!(c.kind(), "string" | "list" | "tuple");
+            if c.kind() == "string" {
+                let names_in = self.text(c).trim_matches(['"', '\'']).split(',');
+                names.extend(names_in.map(|n| n.trim().to_string()));
+                return Visit::Skip;
+            }
+            Visit::Descend
+        });
+        self.d.fed.extend(names);
+        // In a decorator of the test itself, a table says no more than that.
+        if !read && callee.starts_with("metafunc") {
+            self.d.fed.insert("*".into());
+        }
     }
 
     /// An attribute that the code of a type gives its objects.
@@ -1272,8 +1461,8 @@ impl<'s> Reader<'s> {
             let ty = shown(self.field(p, "type").trim_matches(['"', '\'']));
             let ty = match ty.is_empty() {
                 true if table => String::new(),
-                true => PARAM.into(),
-                false => ty,
+                false if table => ty,
+                _ => format!("{PARAM}{ty}"),
             };
             self.variable(inner, name, ty);
         }
@@ -1286,11 +1475,15 @@ impl<'s> Reader<'s> {
             return;
         };
         let d = &mut self.d.defs[*d as usize];
-        if d.returns.is_empty() {
-            d.returns = value;
-        } else if !d.returns.starts_with(':') && d.returns != value {
+        let known = match d.returns.starts_with(':') && d.returns.len() > 1 {
+            true => &mut d.gives_back,
+            false => &mut d.returns,
+        };
+        if known.is_empty() {
+            *known = value;
+        } else if !known.starts_with(':') && *known != value {
             // More than one thing: none is known.
-            d.returns = ":".into();
+            *known = ":".into();
         }
     }
 
@@ -1347,8 +1540,17 @@ impl<'s> Reader<'s> {
                     self.d.exports.insert(given.to_string(), vec![id]);
                 }
                 let returns = shown(self.field(n, "return_type"));
+                let mut w = n.walk();
+                let getter = n
+                    .children(&mut w)
+                    .any(|c| matches!(c.kind(), "get" | "set"));
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
+                    // Calling it calls what it gives.
+                    d.opaque |= getter;
+                }
+                if own == Some("constructor") {
+                    self.constructors.insert(inner);
                 }
                 if let Some(b) = body.filter(|b| b.kind() != "statement_block") {
                     self.returned(inner, b);
@@ -1361,6 +1563,11 @@ impl<'s> Reader<'s> {
             "return_statement" => {
                 if let Some(v) = n.named_child(0) {
                     self.returned(at.scope, v);
+                    if self.constructors.contains(&at.scope)
+                        && let Some(t) = self.around(at.scope)
+                    {
+                        self.d.scopes[t as usize].hooked = true;
+                    }
                 }
             }
             "await_expression" => {
@@ -1374,7 +1581,14 @@ impl<'s> Reader<'s> {
             "if_statement" | "try_statement" => down.unsure = true,
             // A block of its own: what it declares is not known outside it.
             "statement_block" if !at.body => down.unsure = true,
-            "for_in_statement" => self.unknown(at.scope, n.child_by_field_name("left")),
+            "for_in_statement" => {
+                let left = n.child_by_field_name("left");
+                // `for (check of all)`
+                if n.child_by_field_name("kind").is_none() {
+                    self.reassign(at.scope, left);
+                }
+                self.unknown(at.scope, left);
+            }
             "catch_clause" => self.unknown(at.scope, n.child_by_field_name("parameter")),
             // `{ check() {}, ...real }`
             "spread_element" => {
@@ -1393,8 +1607,11 @@ impl<'s> Reader<'s> {
                     Some(v) if is_function(v) => down.given = Some(name.into()),
                     v => {
                         let ty = shown(self.field(n, "type"));
-                        let value = v.map_or_else(String::new, |v| short(self.text(v)));
-                        let value = declared(ty, value);
+                        let value = match v {
+                            Some(v) => declared(ty, short(self.text(v))),
+                            None if ty.is_empty() => ty,
+                            None => format!("{LATER}{ty}"),
+                        };
                         self.variable(at.scope, name, value);
                     }
                 }
@@ -1430,7 +1647,7 @@ impl<'s> Reader<'s> {
                     }
                     Some(v) if v.kind() == "object" => {
                         down.given = Some(name.into());
-                        self.variable(at.scope, name, format!(":{name}"));
+                        self.variable(at.scope, name, format!("{OBJECT}{name}"));
                     }
                     Some(v) if self.text(v).starts_with("require(") && at.scope == 0 => {}
                     Some(v) if matches!(v.kind(), "identifier" | "member_expression") => {
@@ -1448,7 +1665,8 @@ impl<'s> Reader<'s> {
                         let value = declared(ty, short(self.text(v)));
                         self.variable(at.scope, name, value);
                     }
-                    None => self.variable(at.scope, name, ty),
+                    None if ty.is_empty() => self.variable(at.scope, name, ty),
+                    None => self.variable(at.scope, name, format!("{LATER}{ty}")),
                 }
             }
             "object" => {
@@ -1516,7 +1734,20 @@ impl<'s> Reader<'s> {
                 } else if l.kind() == "member_expression" {
                     let name = self.field(l, "property");
                     self.d.patched.insert(name.to_string());
+                } else if l.kind() == "subscript_expression" {
+                    let index = l.child_by_field_name("index");
+                    match index.map(|i| (i.kind(), self.text(i))) {
+                        Some(("string", name)) => {
+                            let name = name.trim_matches(['"', '\'', '`']);
+                            self.d.patched.insert(name.to_string());
+                        }
+                        Some(("number", _)) => {}
+                        _ => self.remake(self.field(l, "object"), at),
+                    }
+                } else if matches!(l.kind(), "array_pattern" | "object_pattern") {
+                    self.reassign(at.scope, Some(l));
                 } else if l.kind() == "identifier" {
+                    self.d.reassigned.insert(left.clone());
                     if is_function(r) {
                         // Declared further out: `let check;`.
                         let mut holds = at.scope;
@@ -1576,12 +1807,31 @@ impl<'s> Reader<'s> {
                 let callee = n.child_by_field_name("function");
                 let callee = callee.map(|f| short(self.text(f)));
                 let args = n.child_by_field_name("arguments");
-                self.replaces(callee.as_deref().unwrap_or(""), args);
+                self.replaces(callee.as_deref().unwrap_or(""), args, at);
                 self.call(n, callee, ANY, self.handed(args, false), at);
             }
             _ => {}
         }
         Some(down)
+    }
+
+    /// Variables that a pattern gives other values.
+    fn reassign(&mut self, scope: u32, pattern: Option<Node<'_>>) {
+        let Some(pattern) = pattern else { return };
+        let mut names = Vec::new();
+        crate::walk::preorder(pattern, |c, _| {
+            if matches!(
+                c.kind(),
+                "identifier" | "shorthand_property_identifier_pattern"
+            ) {
+                names.push(self.text(c));
+            }
+            Visit::Descend
+        });
+        for name in names {
+            self.assign(scope, name, String::new());
+            self.d.reassigned.insert(name.to_string());
+        }
     }
 
     /// `exports.same = check`.
@@ -1708,12 +1958,14 @@ impl<'s> Reader<'s> {
             }
             "field_declaration" | "local_variable_declaration" => {
                 let ty = self.field(n, "type");
+                let other = self.set_by_others(n);
                 let mut w = n.walk();
                 let all: Vec<Node<'_>> = n.children_by_field_name("declarator", &mut w).collect();
                 for d in all {
                     let value = short(self.field(d, "value"));
                     let ty = if ty == "var" { "" } else { ty };
                     let value = declared(shown(ty), value);
+                    let value = format!("{other}{value}");
                     self.variable(at.scope, self.field(d, "name"), value);
                 }
             }
@@ -1751,6 +2003,13 @@ impl<'s> Reader<'s> {
             _ => {}
         }
         Some(down)
+    }
+
+    /// `?` for a field that something else gives its value, by what is written
+    /// on it: `@Mock Page page`.
+    fn set_by_others(&mut self, n: Node<'_>) -> &'static str {
+        let notes = self.notes(n);
+        if self.told(&notes).0 { "?" } else { "" }
     }
 
     fn kotlin(&mut self, n: Node<'_>, at: &At, mut down: At) -> Option<At> {
@@ -1792,6 +2051,17 @@ impl<'s> Reader<'s> {
                     .iter()
                     .find(|c| c.kind() == "function_value_parameters")
                     .copied();
+                // `Robot` in `fun Robot.check()`, `T` in `fun <T> T.check()`.
+                let head = head.trim_end();
+                let extends = head.strip_suffix('.').map(|h| {
+                    let h = h.trim_end_matches(['?', ')', ' ']);
+                    let from = match h.ends_with('>') {
+                        true => h.find('<').unwrap_or(h.len()),
+                        false => h.len(),
+                    };
+                    let from = h[..from].rfind([' ', '(', '>']).map_or(0, |i| i + 1);
+                    as_written(&h[from..])
+                });
                 let mut takes = (0u8, 0u8);
                 let mut gives = String::new();
                 if let Some(p) = params {
@@ -1838,7 +2108,7 @@ impl<'s> Reader<'s> {
                     d.takes = takes;
                     d.gives = gives;
                     d.returns = returns;
-                    d.extension = head.trim_end().ends_with('.');
+                    d.extends = extends;
                 }
                 down.scope = inner;
                 down.unsure = false;
@@ -1846,7 +2116,18 @@ impl<'s> Reader<'s> {
             "secondary_constructor" | "anonymous_initializer" => {
                 down.scope = self.open(Kind::Function, "", at.scope, Vec::new());
             }
+            "type_alias" => {
+                let of = self.text(n).split_once('=').map_or("", |(_, t)| t);
+                let bases: Vec<String> = supertypes(of).into_iter().take(1).collect();
+                let name = n.child_by_field_name("type").or_else(|| n.named_child(0));
+                let name = name.map_or("", |c| self.text(c));
+                let function = of.contains("->");
+                let t = self.open(Kind::Type, name, at.scope, bases);
+                self.d.scopes[t as usize].unclear = function;
+                return None;
+            }
             "property_declaration" | "class_parameter" => {
+                let other = self.set_by_others(n);
                 let mut w = n.walk();
                 let kids: Vec<Node<'_>> = n.children(&mut w).collect();
                 let equals = kids.iter().position(|c| c.kind() == "=");
@@ -1868,7 +2149,8 @@ impl<'s> Reader<'s> {
                 let (left, ty) = left.split_once(':').unwrap_or((left, ""));
                 let name = left.split_whitespace().next_back().unwrap_or("");
                 let ty = shown(ty);
-                self.variable(at.scope, name, declared(ty, value));
+                let value = declared(ty, value);
+                self.variable(at.scope, name, format!("{other}{value}"));
                 down.declared = true;
             }
             "assignment" => {
@@ -1971,7 +2253,10 @@ impl<'s> Reader<'s> {
                 });
                 let params = n.child_by_field_name("parameters");
                 let mut takes = (0u8, 0u8);
-                let extension = params.is_some_and(|p| self.text(p).starts_with("(this "));
+                let first = params.and_then(|p| p.named_child(0));
+                let extends = first
+                    .filter(|_| params.is_some_and(|p| self.text(p).starts_with("(this ")))
+                    .map(|p| as_written(self.field(p, "type")));
                 if let Some(p) = params {
                     let text = self.text(p);
                     let mut w = p.walk();
@@ -1986,7 +2271,7 @@ impl<'s> Reader<'s> {
                 if let Some(d) = self.last(inner) {
                     d.returns = returns;
                     d.takes = takes;
-                    d.extension = extension;
+                    d.extends = extends;
                 }
                 down.scope = inner;
             }
@@ -2036,6 +2321,11 @@ impl<'s> Reader<'s> {
                 down.scope = self.open_type(n, self.text(name), at, bases);
                 down.unsure = false;
             }
+            // `class << page`
+            "singleton_class" if self.field(n, "value") != "self" => {
+                self.blurred.insert(self.field(n, "value"));
+                down.scope = self.open(Kind::Type, "", at.scope, Vec::new());
+            }
             "if" | "unless" | "case" | "begin" | "if_modifier" | "unless_modifier" | "while"
             | "until" => down.unsure = true,
             "block_parameters" => self.unknown(at.scope, Some(n)),
@@ -2047,6 +2337,15 @@ impl<'s> Reader<'s> {
                 {
                     let name = self.field(n, "name");
                     self.d.patched.insert(name.to_string());
+                }
+                if n.kind() == "singleton_method"
+                    && matches!(
+                        self.field(n, "name"),
+                        "included" | "prepended" | "extended" | "inherited" | "new"
+                    )
+                    && let Some(t) = self.around(at.scope)
+                {
+                    self.d.scopes[t as usize].hooked = true;
                 }
                 let inner = self.function(n, None, at.scope, at);
                 if let Some(p) = n.child_by_field_name("parameters") {
@@ -2115,7 +2414,8 @@ impl<'s> Reader<'s> {
                 if shared {
                     self.d.scopes[at.scope as usize].unclear = true;
                 }
-                self.replaces(method, args);
+                self.replaces(method, args, at);
+                self.ruby_remakes(method, receiver, args, at);
                 // `let(:page) { LoginPage.new }`.
                 if matches!(method, "let" | "let!" | "subject")
                     && let (Some(name), Some(b)) = (args.and_then(|a| a.named_child(0)), block)
@@ -2156,6 +2456,61 @@ impl<'s> Reader<'s> {
         Some(down)
     }
 
+    /// Notes a type or an object that a call adds functions to, from outside
+    /// or, for a module, to all that include it.
+    fn ruby_remakes(
+        &mut self,
+        method: &str,
+        on: Option<Node<'_>>,
+        args: Option<Node<'_>>,
+        at: &At,
+    ) {
+        let first = args.and_then(|a| a.named_child(0));
+        let method = match method {
+            // `Page.send(:prepend, Loud)`
+            "send" | "public_send" | "__send__" => {
+                first.map_or("", |a| self.text(a).trim_start_matches(':'))
+            }
+            _ => method,
+        };
+        let adds = matches!(
+            method,
+            "include"
+                | "prepend"
+                | "extend"
+                | "class_eval"
+                | "class_exec"
+                | "module_eval"
+                | "instance_eval"
+                | "instance_exec"
+                | "define_method"
+                | "define_singleton_method"
+                | "alias_method"
+                | "remove_method"
+                | "undef_method"
+        );
+        match on.map(|r| self.text(r)) {
+            Some(r) if adds && r.starts_with(char::is_uppercase) => {
+                self.d.remade.insert(last_word(r).to_string());
+            }
+            Some(r) if adds && r != "self" => {
+                self.blurred.insert(r);
+            }
+            _ => {}
+        }
+        if method == "refine"
+            && let Some(of) = first
+        {
+            self.d.remade.insert(last_word(self.text(of)).to_string());
+        }
+        if on.is_none()
+            && matches!(method, "included" | "prepended" | "extended" | "inherited")
+            && let Some(t) = self.around(at.scope)
+        {
+            self.d.scopes[t as usize].hooked = true;
+        }
+    }
+
     fn go(&mut self, n: Node<'_>, at: &At, mut down: At) -> Option<At> {
         let bare = |ty: &str| {
             let ty = ty.trim().trim_start_matches(['*', '&', ' ']);
@@ -2193,6 +2548,11 @@ impl<'s> Reader<'s> {
                 down.scope = inner;
             }
             "func_literal" => down.scope = self.open(Kind::Function, "", at.scope, Vec::new()),
+            "type_alias" => {
+                let t = self.type_in(at.scope, self.field(n, "name"));
+                self.d.scopes[t as usize].bases = vec![bare(self.field(n, "type"))];
+                return None;
+            }
             "type_spec" => {
                 let t = self.type_in(at.scope, self.field(n, "name"));
                 let mut bases = Vec::new();
@@ -2319,6 +2679,11 @@ impl<'s> Reader<'s> {
                         self.declare(at.scope, &name, def);
                     }
                 }
+            }
+            "type_item" => {
+                let t = self.type_in(at.scope, self.field(n, "name"));
+                self.d.scopes[t as usize].bases = vec![bare(self.field(n, "type"))];
+                return None;
             }
             "impl_item" => {
                 let name = bare(self.field(n, "type"));

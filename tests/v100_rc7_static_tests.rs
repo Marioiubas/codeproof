@@ -497,6 +497,48 @@ fn what_makes_a_definition_uncertain_is_found_in_linear_time() {
     });
 }
 
+// A function without an assertion counted against a test although another one
+// may be what runs: a type said in Python or TypeScript binds nobody, a class of
+// Java may be extended in Kotlin, a fixture gives what it likes, and a name, an
+// object or a class can be given something else while the tests run.
+// @req(CP-75)
+#[test]
+fn what_may_be_another_function_is_judged_by_its_name() {
+    cases("what_may_be_another_function", 117);
+}
+
+// What a file gives another value, and what calls something it was given, is
+// noted once for each.
+// @req(CP-75)
+#[test]
+fn what_is_given_and_reassigned_is_found_in_linear_time() {
+    scales("python, given and reassigned", 400, |repo, n| {
+        let mut text = String::from("import pytest\n\n\n");
+        for i in 0..n {
+            let _ = write!(
+                text,
+                "class C{i}:\n    def h(self, a, b):\n        self.f{i}(a, b)\n        T[{i}](a)\n\n\n\
+                 def g{i}(a, b, k):\n    global c{i}\n    c{i} = C{i}()\n    setattr(C{i}, k, a)\n    b(a)\n\n\n\
+                 @pytest.mark.parametrize('p{i}', [1])\ndef test_{i}(p{i}):\n    C{i}().h(f({i}), 1)\n    g{i}(1, 2, 3)\n\n\n"
+            );
+        }
+        repo.write("tests/test_a.py", &text);
+    });
+    scales("typescript, given and reassigned", 400, |repo, n| {
+        let mut text = String::new();
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "class C{i} {{ constructor(private f: any) {{}} h(a, b) {{ this.f(a, b); }} }}\n\
+                 let c{i}: C{i};\nlet g{i} = () => {{}};\n\
+                 beforeEach(() => {{ c{i} = new C{i}(x); [g{i}] = [x]; C{i}.prototype[k] = x; }});\n\
+                 test('t{i}', () => {{ c{i}.h(f({i}), 1); g{i}(); }});"
+            );
+        }
+        repo.write("test/a.test.ts", &text);
+    });
+}
+
 // A Go suite was one only if it embedded testify's own: the tests of
 // `type OrderSuite struct{ BaseSuite }` were not read at all, nor was the
 // set-up it has from there. What it inherits counts under the suites that
@@ -511,12 +553,13 @@ fn a_go_suite_that_embeds_a_suite_has_tests_of_its_own() {
 // @req(CP-75)
 #[test]
 fn many_go_suites_of_one_base_are_linear() {
-    scales("go, suites", 250, |repo, n| {
+    // Two tests for each suite, the one they share and a plain one.
+    scales("go, suites", 500, |repo, n| {
         let head = "package p\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\n";
         let mut text = format!(
-            "{head}type Base struct{{ suite.Suite }}\n\nfunc (s *Base) TestShared() {{ s.Equal(3, f(3)) }}\n\n"
+            "{head}type Base struct{{ suite.Suite }}\n\nfunc (s *Base) TestShared() {{ s.Equal(3, f(3)) }}\n\nfunc TestPlain(t *testing.T) {{ if f(1) != 1 {{ t.Fatal() }} }}\n\n"
         );
-        for i in 0..n {
+        for i in 0..(n - 2) / 2 {
             let _ = writeln!(
                 text,
                 "type S{i} struct{{ Base }}\n\nfunc (s *S{i}) TestV{i}() {{ s.Equal({i}, f({i})) }}\n\nfunc TestS{i}(t *testing.T) {{ suite.Run(t, new(S{i})) }}\n"
