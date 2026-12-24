@@ -3486,39 +3486,6 @@
    ],
    "tests": 1
   },
-  "py-anything": {
-   "files": {
-    "src/price.py": "def total(a, b):\n    return a + b\n",
-    "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r == ANY\n"
-   },
-   "findings": [
-    "assertionless_test:test_total",
-    "tautological_assertion:test_total"
-   ],
-   "tests": 1
-  },
-  "py-anything_mock": {
-   "files": {
-    "src/price.py": "def total(a, b):\n    return a + b\n",
-    "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r == mock.ANY\n"
-   },
-   "findings": [
-    "assertionless_test:test_total",
-    "tautological_assertion:test_total"
-   ],
-   "tests": 1
-  },
-  "py-approx": {
-   "files": {
-    "src/price.py": "def total(a, b):\n    return a + b\n",
-    "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r == pytest.approx(r)\n"
-   },
-   "findings": [
-    "assertionless_test:test_total",
-    "tautological_assertion:test_total"
-   ],
-   "tests": 1
-  },
   "py-ok-length": {
    "files": {
     "src/price.py": "def total(a, b):\n    return a + b\n",
@@ -3559,6 +3526,38 @@
    "files": {
     "src/price.py": "def total(a, b):\n    return a + b\n",
     "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r == pytest.approx(3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-ok-approx_itself": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r == pytest.approx(r)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-ok-anything": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r == ANY\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-ok-anything_mock": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r == mock.ANY\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-ok-among_set": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from unittest.mock import ANY\nimport unittest.mock as um\nfrom unittest import mock\nimport pytest\nfrom src.price import total\n\n\ndef test_total():\n    r = total(1, 2)\n    assert r in {r}\n"
    },
    "findings": [],
    "tests": 1
@@ -3612,15 +3611,12 @@
    ],
    "tests": 1
   },
-  "unittest-any": {
+  "unittest-ok-any": {
    "files": {
     "src/price.py": "def total(a, b):\n    return a + b\n",
     "tests/test_a.py": "import unittest\nfrom unittest.mock import ANY\nfrom src.price import total\n\n\nclass TestT(unittest.TestCase):\n    def test_total(self):\n        r = [total(1, 2)]\n        self.assertEqual(r, ANY)\n"
    },
-   "findings": [
-    "assertionless_test:test_total",
-    "tautological_assertion:test_total"
-   ],
+   "findings": [],
    "tests": 1
   },
   "unittest-ok-greater": {
@@ -3892,6 +3888,1665 @@
    "files": {
     "src/main/java/p/P.java": "package p;\nimport java.util.*;\npublic class P { public static int total(int a, int b) { return a + b; } public static List<String> all() { return List.of(\"x\"); } }\n",
     "src/test/java/p/PTest.java": "package p;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass PTest {\n  @Test void t1() { assertEquals(3, P.total(1, 2)); }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_definition_that_is_not_proven_to_run": {
+  "cs-if-class-rev": {
+   "files": {
+    "src/P.cs": "namespace X { public static class P { public static int Total(int a,int b)=>a+b; } }\n",
+    "tests/X.Tests/ATests.cs": "using Xunit;\nnamespace X.Tests;\n#if !NET48\npublic static class Checks { public static void Check(int a,int b){ Assert.Equal(b,a); } }\n#else\npublic static class Checks { public static void Check(int a,int b){ } }\n#endif\npublic class ATests { [Fact] public void T(){ Checks.Check(P.Total(1,2),3); } }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "cs-same-class-other-ns": {
+   "files": {
+    "src/P.cs": "namespace X { public static class P { public static int Total(int a,int b)=>a+b; } }\n",
+    "tests/X.Tests/ATests.cs": "using Xunit;\nusing X.Tests.H;\nnamespace X.Tests;\npublic class ATests { [Fact] public void T(){ Checks.Check(P.Total(1,2),3); } }\n",
+    "tests/X.Tests/Aaa.cs": "namespace X.Tests.L;\npublic static class Checks { public static void Check(int a,int b){ } }\n",
+    "tests/X.Tests/Zed.cs": "using Xunit;\nnamespace X.Tests.H;\npublic static class Checks { public static void Check(int a,int b){ Assert.Equal(b,a); } }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "cs-virtual": {
+   "files": {
+    "src/P.cs": "namespace X { public static class P { public static int Total(int a,int b)=>a+b; } }\n",
+    "tests/X.Tests/ATests.cs": "using Xunit;\nnamespace X.Tests;\npublic class Lax { public virtual void Check(int a,int b){} }\npublic class Strict: Lax { public override void Check(int a,int b){ Assert.Equal(b,a); } }\npublic class ATests { [Fact] public void T(){ Lax c = new Strict(); c.Check(P.Total(1,2),3); } }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "dec-local-sibling": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import functools\nfrom src.p import total\ndef expect(want):\n    def deco(fn):\n        @functools.wraps(fn)\n        def inner(*a, **k):\n            got = fn(*a, **k)\n            assert got == want\n            return got\n        return inner\n    return deco\ndef test_total():\n    @expect(3)\n    def go():\n        return total(1, 2)\n    go()\ndef test_other():\n    def go():\n        assert total(2, 2) == 4\n    go()\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "g-inlineCallbacks": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from twisted.internet.defer import inlineCallbacks\nfrom twisted.trial.unittest import TestCase\nfrom src.p import total\nclass TestX(TestCase):\n    @inlineCallbacks\n    def check(self, w):\n        r = yield total(1, 2)\n        self.assertEqual(r, w)\n    def test_total(self):\n        self.check(3)\n        self.flush()\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "gen-runner-decorator": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import functools\nfrom src.p import total\ndef run_sync(fn):\n    @functools.wraps(fn)\n    def inner(*a):\n        g = fn(*a)\n        for _ in g: pass\n    return inner\n@run_sync\ndef check(a, b, want):\n    r = total(a, b)\n    yield\n    assert r == want\ndef test_total():\n    check(1, 2, 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "go-range-type": {
+   "files": {
+    "a_test.go": "package p\nimport \"testing\"\ntype no struct{}\nfunc (no) check(t *testing.T,a,b int){}\ntype yes struct{}\nfunc (yes) check(t *testing.T,a,b int){ if a!=b { t.Fatal(\"x\") } }\nfunc TestT(t *testing.T){ c := no{}; c.check(t,1,2); for _, c := range []yes{{}} { c.check(t,Total(1,2),3) } }\n",
+    "go.mod": "module x\n\ngo 1.22\n",
+    "p.go": "package p\nfunc Total(a,b int) int { return a+b }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "go-tag-twin-method-rev": {
+   "files": {
+    "a_other_test.go": "package p\nimport \"testing\"\ntype R struct{}\nfunc (r *R) check(t *testing.T,a,b int){}\n",
+    "b_test.go": "package p\nimport \"testing\"\nfunc TestT(t *testing.T){ r:=&R{}; r.check(t,Total(1,2),3) }\n",
+    "go.mod": "module x\n\ngo 1.22\n",
+    "p.go": "package p\nfunc Total(a,b int) int { return a+b }\n",
+    "z_linux_test.go": "package p\nimport \"testing\"\nfunc (r *R) check(t *testing.T,a,b int){ if a!=b { t.Fatal(\"x\") } }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "go-type-twin": {
+   "files": {
+    "a_test.go": "package p\nimport \"testing\"\nfunc TestT(t *testing.T){\n\tvar r rig\n\tr.check(t,Total(1,2),3)\n}\n",
+    "go.mod": "module x\n\ngo 1.22\n",
+    "p.go": "package p\nfunc Total(a,b int) int { return a+b }\n",
+    "rig_darwin_test.go": "package p\nimport \"testing\"\ntype rig struct{}\nfunc (r rig) check(t *testing.T,a,b int){}\n",
+    "rig_linux_test.go": "package p\nimport \"testing\"\ntype rig struct{}\nfunc (r rig) check(t *testing.T,a,b int){ if a!=b { t.Fatal(\"x\") } }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "java-base-test-inherited": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Price.java": "package p;\npublic class Price { public static int total(int a,int b){return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nclass ATest extends BaseTest {\n@Override protected void check(int a,int b){ assertEquals(b,a); }\n}\n",
+    "src/test/java/p/BaseTest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nclass BaseTest  {\nprotected void check(int a,int b){}\n@Test void total(){ check(Price.total(1,2),3); }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "java-concrete-var-sub": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Price.java": "package p;\npublic class Price { public static int total(int a,int b){return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nclass ATest  {\nstatic class Checker { void check(int a,int b){} }\nstatic class Strict extends Checker { @Override void check(int a,int b){ assertEquals(b,a); } }\n@Test void total(){ Checker l = new Strict(); l.check(Price.total(1,2),3); }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "java-ext-class-same-pkg-name": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Price.java": "package p;\npublic class Price { public static int total(int a,int b){return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport com.acme.testing.Checks;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nclass ATest  {\n@Test void total(){ Checks.check(Price.total(1,2),3); }\n}\n",
+    "src/test/java/p/BTest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nclass BTest  {\nvoid check(int a,int b){ assertEquals(b,a); }\n@Test void total(){ check(Price.total(1,2),3); }\n\n}\n",
+    "src/test/java/p/Checks.java": "package p;\nclass Checks { static void check(int a,int b){} }\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "java-inherited-nested-type": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Price.java": "package p;\npublic class Price { public static int total(int a,int b){return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nclass ATest extends BaseTest {\n@Test void total(){ Checks.check(Price.total(1,2),3); }\n}\nclass Other { static class Checks { static void check(int a,int b){} } }\n",
+    "src/test/java/p/BaseTest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nabstract class BaseTest  {\nstatic class Checks { static void check(int a,int b){ assertEquals(b,a); } }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "java-param-type-base": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Price.java": "package p;\npublic class Price { public static int total(int a,int b){return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport org.junit.jupiter.api.*;\nclass ATest  {\nstatic class Checker { void check(int a,int b){} }\nstatic class Strict extends Checker { @Override void check(int a,int b){ assertEquals(b,a); } }\nvoid go(Checker c){ c.check(Price.total(1,2),3); }\n@Test void total(){ go(new Strict()); }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "js-block-shadow": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/p.js": "export const total=(a,b)=>a+b\n",
+    "test/a.test.js": "import {total} from \"../src/p\";\nfor (const strict of [true]) {\n const check = (a,b)=>{ expect(a).toBe(b); };\n test(\"t\",()=>{ check(total(1,2),3); });\n}\n{ const check = () => {}; check(); }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "js-field-type-change": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/p.js": "export const total=(a,b)=>a+b\n",
+    "test/a.test.js": "import {total} from \"../src/p\";\nclass Lax { check(){} }\nclass Strict { check(a,b){ expect(a).toBe(b); } }\ndescribe(\"x\",()=>{ let c = new Lax();\nbeforeEach(()=>{ c = new Strict(); });\ntest(\"t\",()=>{ c.check(total(1,2),3); });\n});\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "js-obj-assign": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/p.js": "export const total=(a,b)=>a+b\n",
+    "test/a.test.js": "import {total} from \"../src/p\";\nconst page={ check(){} };\npage.check=(a,b)=>{ expect(a).toBe(b); };\ntest(\"t\",()=>{ page.check(total(1,2),3); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "js-obj-assign2": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/p.js": "export const total=(a,b)=>a+b\n",
+    "test/a.test.js": "import {total} from \"../src/p\";\nconst page={ check(){} };\nObject.assign(page,{ check(a,b){ expect(a).toBe(b); } });\ntest(\"t\",()=>{ page.check(total(1,2),3); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "js-obj-spread": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/p.js": "export const total=(a,b)=>a+b\n",
+    "test/a.test.js": "import {total} from \"../src/p\";\nconst real={ check(a,b){ expect(a).toBe(b); } };\nconst page={ check(){}, ...real };\ntest(\"t\",()=>{ page.check(total(1,2),3); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "kt-chain-multiline": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/p/Price.kt": "package p\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/p/ATest.kt": "package p\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\n\nclass Home {\n    var v = 0\n    fun check(x: Int): Home {\n        assertEquals(x, v)\n        return this\n    }\n}\n\nclass Login {\n    fun check(x: Int): Login = this\n\n    fun login(): Home {\n        val h = Home()\n        h.v = total(1, 2)\n        return h\n    }\n}\n\nclass ATest {\n    @Test\n    fun t() {\n        val r = Login()\n            .login()\n        r.check(3)\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "kt-dsl": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/p/Price.kt": "package p\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/p/ATest.kt": "package p\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\n\nclass Robot {\n    var v = 0\n    fun run(a: Int, b: Int) {\n        v = total(a, b)\n    }\n\n    fun check(x: Int) {\n        assertEquals(x, v)\n    }\n}\n\nfun check(x: Int) {}\nfun robot(f: Robot.() -> Unit) = Robot().apply(f)\nfun robot2(f: Robot.() -> Unit) {\n    Robot().f()\n}\n\nclass ATest {\n    @Test\n    fun t() {\n        robot {\n            run(1, 2)\n            check(3)\n        }\n    }\n\n    @Test\n    fun u() {\n        robot2 {\n            run(1, 2)\n            check(3)\n        }\n    }\n\n    @Test\n    fun v() {\n        buildRobot().apply {\n            run(1, 2)\n            check(3)\n        }\n    }\n\n    @Test\n    fun w() {\n        with(buildRobot()) {\n            run(1, 2)\n            check(3)\n        }\n    }\n\n    @Test\n    fun x() {\n        listOf(Robot()).forEach {\n            it.run(1, 2)\n            it.check(3)\n        }\n    }\n\n    @Test\n    fun y() {\n        val r = lazy { Robot() }.value\n        r.apply {\n            run(1, 2)\n            check(3)\n        }\n    }\n\n    fun buildRobot(): Robot = Robot()\n}\n"
+   },
+   "findings": [],
+   "tests": 6
+  },
+  "kt-open-hook": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/p/Price.kt": "package p\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/p/ATest.kt": "package p\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\n\nopen class Lax {\n    open fun check(a: Int, b: Int) {}\n}\n\nclass Strict : Lax() {\n    override fun check(a: Int, b: Int) {\n        assertEquals(b, a)\n    }\n}\n\nclass ATest {\n    @Test\n    fun t() {\n        val c: Lax = Strict()\n        c.check(total(1, 2), 3)\n    }\n\n    @Test\n    fun u() {\n        go(Strict())\n    }\n\n    fun go(c: Lax) {\n        c.check(total(1, 2), 3)\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "ktw-ctor": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/p/Price.kt": "package p\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/p/ATest.kt": "package p\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\n\nclass Robot {\n    var v = 0\n    fun run(a: Int, b: Int) {\n        v = total(a, b)\n    }\n\n    fun check(x: Int) {\n        assertEquals(x, v)\n    }\n}\n\nfun check(x: Int) {}\n\nfun mk(): Robot = Robot()\nclass ATest {\n    @Test\n    fun t() {\n        val r = Robot()\n        with(Robot()) {\n            run(1, 2)\n            check(3)\n        }\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ktw-fn": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/p/Price.kt": "package p\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/p/ATest.kt": "package p\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\n\nclass Robot {\n    var v = 0\n    fun run(a: Int, b: Int) {\n        v = total(a, b)\n    }\n\n    fun check(x: Int) {\n        assertEquals(x, v)\n    }\n}\n\nfun check(x: Int) {}\n\nfun mk(): Robot = Robot()\nclass ATest {\n    @Test\n    fun t() {\n        val r = Robot()\n        with(mk()) {\n            run(1, 2)\n            check(3)\n        }\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ktw-var": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/p/Price.kt": "package p\n\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/p/ATest.kt": "package p\n\nimport org.junit.jupiter.api.Assertions.assertEquals\nimport org.junit.jupiter.api.Test\n\nclass Robot {\n    var v = 0\n    fun run(a: Int, b: Int) {\n        v = total(a, b)\n    }\n\n    fun check(x: Int) {\n        assertEquals(x, v)\n    }\n}\n\nfun check(x: Int) {}\n\nfun mk(): Robot = Robot()\nclass ATest {\n    @Test\n    fun t() {\n        val r = Robot()\n        with(r) {\n            run(1, 2)\n            check(3)\n        }\n    }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-attr-reassigned-sub": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nimport unittest\nclass Lax:\n    def check(self, a, b):\n        pass\nclass Strict:\n    def check(self, a, b):\n        assert a == b\nclass Base(unittest.TestCase):\n    checker = Lax()\n    def verify(self, a, b):\n        self.checker.check(a, b)\nclass TestX(Base):\n    checker = Strict()\n    def test_total(self):\n        self.verify(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-context-as": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nclass Session:\n    def check(self, a, b):\n        assert a == b\nclass Client:\n    def __enter__(self):\n        return Session()\n    def __exit__(self, *a):\n        return False\n    def check(self, a, b):\n        pass\ndef test_total():\n    with Client() as c:\n        c.check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-decorated-helper-err": {
+   "files": {
+    "src/price.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.price import total\nimport functools, time\ndef eventually(f):\n    @functools.wraps(f)\n    def w(*a, **k):\n        err = None\n        for i in range(3):\n            try:\n                return f(*a, **k)\n            except AssertionError as e:\n                err = e\n        raise err\n    return w\n@eventually\ndef check(a, b):\n    assert a == b\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-decorated-helper-last": {
+   "files": {
+    "src/price.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.price import total\nimport functools, time\ndef eventually(f):\n    @functools.wraps(f)\n    def w(*a, **k):\n        for i in range(3):\n            try:\n                return f(*a, **k)\n            except AssertionError:\n                time.sleep(1)\n        return f(*a, **k)\n    return w\n@eventually\ndef check(a, b):\n    assert a == b\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-fixture-class": {
+   "files": {
+    "src/price.py": "def total(a,b):\n    return a+b\n",
+    "tests/conftest.py": "import pytest\n@pytest.fixture\ndef check():\n    return lambda a, b: None\n",
+    "tests/test_a.py": "from src.price import total\nimport pytest\nclass TestX:\n    @pytest.fixture\n    def check(self):\n        def inner(a, b):\n            assert a == b\n        return inner\n    def test_total(self, check):\n        check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-if-class-twin": {
+   "files": {
+    "src/price.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.price import total\nimport sys\nif sys.platform != \"win32\":\n    class Checker:\n        def check(self, a, b):\n            assert a == b\nelse:\n    class Checker:\n        def check(self, a, b):\n            pass\ndef test_total():\n    Checker().check(total(1, 2), 3)\ndef test_total2():\n    c = Checker()\n    c.check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "py-mixin-factory": {
+   "files": {
+    "src/price.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.price import total\ndef make(n):\n    class M:\n        def check(self, a, b):\n            assert a == b\n    return M\nclass Base:\n    def check(self, a, b):\n        pass\nclass TestX(make(1), Base):\n    def test_total(self):\n        self.check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-mixin-unresolved-subscript": {
+   "files": {
+    "src/price.py": "def total(a,b):\n    return a+b\n",
+    "tests/mixins.py": "from typing import Generic,TypeVar\nT=TypeVar('T')\nclass CheckMixin(Generic[T]):\n    def check(self, a, b):\n        assert a == b\n",
+    "tests/test_a.py": "from src.price import total\nfrom tests.mixins import CheckMixin\nclass Base:\n    def check(self, a, b):\n        pass\nclass TestX(CheckMixin[int], Base):\n    def test_total(self):\n        self.check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-star-order-other": {
+   "files": {
+    "src/price.py": "def total(a,b):\n    return a+b\n",
+    "tests/__init__.py": "",
+    "tests/helpers/__init__.py": "",
+    "tests/helpers/checks.py": "def check(a, b):\n    assert a == b\n",
+    "tests/helpers/noop.py": "def _check(a,b):\n    pass\ndef check(a, b):\n    pass\n__all__=['other']\ndef other(): pass\n",
+    "tests/test_a.py": "from src.price import total\nfrom tests.helpers.checks import *\nfrom tests.helpers.noop import *\ndef test_total():\n    check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-try-class": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\ntry:\n    import numpy as np\n\n    class Checker:\n        def check(self, a, b):\n            assert np.array_equal(a, b)\nexcept ImportError:\n    class Checker:\n        def check(self, a, b):\n            pass\n\ndef test_total():\n    Checker().check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rb-if-twin": {
+   "files": {
+    "lib/p.rb": "def total(a,b); a+b; end\n",
+    "spec/a_spec.rb": "require \"p\"\nif RUBY_VERSION >= \"3.0\"\n  def check(a, b)\n    expect(a).to eq(b)\n  end\nelse\n  def check(a, b)\n  end\nend\ndescribe \"x\" do\n  it \"t\" do\n    check(total(1,2), 3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rb-include-type": {
+   "files": {
+    "lib/p.rb": "def total(a,b); a+b; end\n",
+    "spec/a_spec.rb": "require \"spec_helper\"\ndescribe \"x\" do\n  it \"t\" do\n    check(total(1,2),3)\n  end\nend\n",
+    "spec/spec_helper.rb": "RSpec.configure do |config|\n  config.include Checks, type: :model\nend\n",
+    "spec/support/checks.rb": "module Checks\n  def check(a,b)\n    expect(a).to eq(b)\n  end\nend\n",
+    "spec/support/top.rb": "def check(a,b)\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rb-prepend": {
+   "files": {
+    "lib/p.rb": "def total(a,b); a+b; end\n",
+    "spec/a_spec.rb": "require \"spec_helper\"\nmodule Strict\n  def check(a,b)\n    expect(a).to eq(b)\n  end\nend\nclass Robot\n  prepend Strict\n  def check(a,b)\n  end\nend\ndescribe \"x\" do\n  it \"t\" do\n    Robot.new.check(total(1,2),3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rb-shared-context": {
+   "files": {
+    "lib/p.rb": "def total(a,b); a+b; end\n",
+    "spec/a_spec.rb": "require \"spec_helper\"\nshared_context \"strict\" do\n  def check(a,b)\n    expect(a).to eq(b)\n  end\nend\ndef check(a,b)\nend\ndescribe \"x\" do\n  include_context \"strict\"\n  it \"t\" do\n    check(total(1,2),3)\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rb-shared-examples-hook": {
+   "files": {
+    "lib/p.rb": "def total(a,b); a+b; end\n",
+    "spec/a_spec.rb": "require \"spec_helper\"\nshared_examples \"payable\" do\n  def verify(v)\n  end\n  it \"t\" do\n    verify(total(1,2))\n  end\nend\ndescribe \"x\" do\n  it_behaves_like \"payable\" do\n    def verify(v)\n      expect(v).to eq(3)\n    end\n  end\nend\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rs-cfg-twin": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a:i32,b:i32)->i32{a+b}\n",
+    "tests/a.rs": "use x::total;\n#[cfg(unix)]\nfn check(a: i32, b: i32) { assert_eq!(a, b); }\n#[cfg(not(unix))]\nfn check(_a: i32, _b: i32) {}\n#[test]\nfn t_total() { check(total(1, 2), 3); }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rs-cfg-macro-twin": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a:i32,b:i32)->i32{a+b}\n",
+    "tests/a.rs": "use x::total;\n#[cfg(unix)]\nmacro_rules! check { ($a:expr, $b:expr) => { assert_eq!($a, $b) } }\n#[cfg(not(unix))]\nmacro_rules! check { ($a:expr, $b:expr) => { let _ = ($a, $b); } }\n#[test]\nfn t_total() { check!(total(1, 2), 3); }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rs-cfg-mod-twin": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a:i32,b:i32)->i32{a+b}\n",
+    "tests/a.rs": "use x::total;\n#[cfg(unix)]\nmod sys { pub fn check(a: i32, b: i32) { assert_eq!(a, b); } }\n#[cfg(not(unix))]\nmod sys { pub fn check(_a: i32, _b: i32) {} }\n#[test]\nfn t_total() { sys::check(total(1, 2), 3); }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rs-cfg-twin-method": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a:i32,b:i32)->i32{a+b}\n",
+    "tests/a.rs": "use x::total;\nstruct C;\nimpl C {\n#[cfg(unix)]\nfn check(&self, a: i32, b: i32) { assert_eq!(a, b); }\n#[cfg(not(unix))]\nfn check(&self, _a: i32, _b: i32) {}\n}\n#[test]\nfn t_total() { let c = C; c.check(total(1, 2), 3); }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rs-two-impl-generic": {
+   "files": {
+    "Cargo.toml": "[package]\nname=\"x\"\nversion=\"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a:i32,b:i32)->i32{a+b}\n",
+    "tests/a.rs": "use x::total;\nstruct W<T>(T);\nimpl W<i32> { fn check(&self, b: i32) { assert_eq!(self.0, b); } }\nimpl W<()> { fn check(&self, _b: i32) {} }\n#[test]\nfn t_total() { let w = W(total(1, 2)); w.check(3); }\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "scrapy-abc": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nimport pytest\nfrom unittest import mock\nfrom abc import ABC, abstractmethod\nclass TestBase(ABC):\n    @abstractmethod\n    def make(self): ...\n    def _check_output(self): pass\n    def work(self, a, b):\n        self.r = total(a, b)\n        self._check_output()\n    def test_export(self):\n        self.work(1, 2)\nclass TestA(TestBase):\n    def make(self): return 1\n    def _check_output(self):\n        assert self.r == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "sf-stored": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import functools\nfrom concurrent.futures import Future\nfrom src.p import total\ndef as_future(fn):\n    @functools.wraps(fn)\n    def inner(*a):\n        f = Future()\n        try:\n            f.set_result(fn(*a))\n        except Exception as e:\n            f.set_exception(e)\n        return f\n    return inner\n@as_future\ndef check(a, b, w):\n    assert total(a, b) == w\ndef test_total():\n    check(1, 2, 3).result()\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "tornado-gentest-helper": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from tornado import gen\nfrom tornado.testing import AsyncTestCase, gen_test\nfrom src.p import total\nclass TestX(AsyncTestCase):\n    @gen_test\n    def do_total(self, a, b, want):\n        r = yield total(a, b)\n        self.assertEqual(r, want)\n    def test_total(self):\n        self.do_total(1, 2, 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ts-iface-impl": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\"}}",
+    "src/p.js": "export const total=(a,b)=>a+b\n",
+    "test/a.test.ts": "import {total} from \"../src/p\";\ninterface C { check(a:any,b:any):void }\nclass Lax implements C { check(){} }\nclass Strict extends Lax { check(a:any,b:any){ expect(a).toBe(b); } }\nlet c: Lax;\nbeforeEach(()=>{ c = new Strict(); });\ntest(\"t\",()=>{ c.check(total(1,2),3); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "tw-imported-base": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from tests.util import FlattenCase\nclass TestX(FlattenCase):\n    def test_total(self):\n        self.assertNow(1, 2, 3)\n",
+    "tests/util.py": "from twisted.trial.unittest import SynchronousTestCase\nfrom src.p import total\nclass FlattenCase(SynchronousTestCase):\n    def assertTotals(self, a, b, want):\n        def check(r):\n            self.assertEqual(r, want)\n            return r\n        d = total(a, b)\n        d.addCallback(check)\n        return d\n    def assertNow(self, a, b, want):\n        return self.successResultOf(self.assertTotals(a, b, want))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "tw-imported-base-sibling": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/other.py": "def check(r):\n    assert r == 3\n",
+    "tests/test_a.py": "from tests.util import FlattenCase\nclass TestX(FlattenCase):\n    def test_total(self):\n        self.assertNow(1, 2, 3)\n",
+    "tests/util.py": "from twisted.trial.unittest import SynchronousTestCase\nfrom src.p import total\nclass FlattenCase(SynchronousTestCase):\n    def assertTotals(self, a, b, want):\n        def check(r):\n            self.assertEqual(r, want)\n            return r\n        d = total(a, b)\n        d.addCallback(check)\n        return d\n    def assertNow(self, a, b, want):\n        return self.successResultOf(self.assertTotals(a, b, want))\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "unittest-base-mixin": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nimport pytest\nfrom unittest import mock\nimport unittest\nclass BaseCase(unittest.TestCase):\n    def check(self, r): pass\n    def test_export(self):\n        self.check(total(1, 2))\nclass TestA(BaseCase):\n    def check(self, r):\n        self.assertEqual(r, 3)\ndel BaseCase\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "not-ok-known-decorator": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from contextlib import contextmanager\nfrom src.price import total\n\n\nclass Good:\n    def check(self, a, b):\n        assert a == b\n\n\n@contextmanager\ndef check(a, b):\n    yield a == b\n\n\ndef test_total():\n    with check(total(1, 2), 3):\n        pass\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "not-ok-static-method": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from src.price import total\n\n\nclass Good:\n    def check(self, a, b):\n        assert a == b\n\n\nclass TestT:\n    @staticmethod\n    def check(a, b):\n        print(a, b)\n\n    def test_total(self):\n        self.check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "not-ok-extended-but-not-overridden": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from src.price import total\n\n\nclass Good:\n    def check(self, a, b):\n        assert a == b\n\n\nclass TestBase:\n    def check(self, a, b):\n        pass\n\n    def test_total(self):\n        self.check(total(1, 2), 3)\n\n\nclass TestMore(TestBase):\n    limit = 3\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "not-ok-hands-over-what-checks-nothing": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "from src.price import total\n\n\nclass Good:\n    def check(self, a, b):\n        assert a == b\n\n\nclass TestT:\n    def check(self, d, want):\n        def show(r):\n            print(r == want)\n\n        d.addCallback(show)\n\n    def test_total(self):\n        self.check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "hands-over-a-method-of-the-test-case": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "import unittest\nfrom src.price import total\n\n\nclass Good:\n    def check(self, a, b):\n        assert a == b\n\n\nclass TestT(unittest.TestCase):\n    def check(self, d, want):\n        def cb(client):\n            return client.ask().addCallback(self.assertEqual, want)\n\n        return d.addCallback(cb)\n\n    def test_total(self):\n        return self.check(total(1, 2), 3)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "not-ok-one-class": {
+   "files": {
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/test_a.py": "import sys\nfrom src.price import total\n\n\nclass Good:\n    def check(self, a, b):\n        assert a == b\n\n\nclass Checker:\n    def check(self, a, b):\n        pass\n\n\ndef test_total():\n    Checker().check(total(1, 2), 3)\n"
+   },
+   "findings": [
+    "assertionless_test:test_total"
+   ],
+   "tests": 1
+  },
+  "not-ok-rs-method": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/b.rs": "struct D;\nimpl D {\n    fn check(&self, a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n}\n#[test]\nfn t_other() {\n    D.check(x::total(1, 1), 2);\n}\n",
+    "tests/a.rs": "use x::total;\nstruct C;\nimpl C {\n    fn check(&self, a: i32, b: i32) {\n        println!(\"{a} {b}\");\n    }\n}\n#[test]\nfn t_total() {\n    let c = C;\n    c.check(total(1, 2), 3);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t_total"
+   ],
+   "tests": 2
+  },
+  "not-ok-rs-module": {
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    "src/lib.rs": "pub fn total(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    "tests/b.rs": "struct D;\nimpl D {\n    fn check(&self, a: i32, b: i32) {\n        assert_eq!(a, b);\n    }\n}\n#[test]\nfn t_other() {\n    D.check(x::total(1, 1), 2);\n}\n",
+    "tests/a.rs": "use x::total;\nmod sys {\n    pub fn check(a: i32, b: i32) {\n        println!(\"{a} {b}\");\n    }\n}\n#[test]\nfn t_total() {\n    sys::check(total(1, 2), 3);\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t_total"
+   ],
+   "tests": 2
+  },
+  "not-ok-rb-one": {
+   "files": {
+    "lib/p.rb": "def total(a, b)\n  a + b\nend\n",
+    "spec/b_spec.rb": "def check(a, b)\n  expect(a).to eq(b)\nend\n\ndescribe \"y\" do\n  it \"o\" do\n    check(1 + 1, \"2\".to_i)\n  end\nend\n",
+    "spec/a_spec.rb": "require \"p\"\n\ndescribe \"x\" do\n  def check(a, b)\n    puts(a == b)\n  end\n\n  it \"t\" do\n    check(total(1, 2), 3)\n  end\nend\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 2
+  },
+  "not-ok-js-object": {
+   "files": {
+    "src/p.js": "exports.total = (a, b) => a + b;\n",
+    "test/b.test.js": "const page = { check(a, b) { expect(a).toBe(b); } };\ntest(\"o\", () => { page.check(1 + 1, Number(\"2\")); });\n",
+    "test/a.test.js": "const { total } = require(\"../src/p\");\nconst page = { check(a, b) { console.log(a, b); } };\ntest(\"t\", () => { page.check(total(1, 2), 3); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 2
+  },
+  "not-ok-go-method": {
+   "files": {
+    "go.mod": "module x\n\ngo 1.22\n",
+    "p.go": "package x\n\nfunc Total(a, b int) int { return a + b }\n",
+    "b_test.go": "package x\n\nimport \"testing\"\n\ntype good struct{ t *testing.T }\n\nfunc (g good) check(a, b int) {\n\tif a != b {\n\t\tg.t.Fatal(a, b)\n\t}\n}\n\nfunc TestOther(t *testing.T) { good{t}.check(Total(1, 1), 2) }\n",
+    "a_test.go": "package x\n\nimport \"testing\"\n\ntype page struct{ t *testing.T }\n\nfunc (p page) check(a, b int) { p.t.Log(a, b) }\n\nfunc TestTotal(t *testing.T) {\n\tp := page{t}\n\tp.check(Total(1, 2), 3)\n}\n"
+   },
+   "findings": [
+    "assertionless_test:TestTotal"
+   ],
+   "tests": 2
+  },
+  "not-ok-java-class": {
+   "files": {
+    "src/main/java/p/P.java": "package p;\npublic class P { public static int total(int a, int b) { return a + b; } }\n",
+    "src/test/java/p/Good.java": "package p;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass Good { void check(int a, int b) { assertEquals(b, a); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\nclass Page { void check(int a, int b) { System.out.println(a == b); } }\nclass ATest {\n  @Test void t() { Page p = new Page(); p.check(P.total(1, 2), 3); }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "not-ok-kt-class": {
+   "files": {
+    "src/main/kotlin/p/P.kt": "package p\nfun total(a: Int, b: Int) = a + b\n",
+    "src/test/kotlin/p/Good.kt": "package p\nimport kotlin.test.*\nclass Good { fun check(a: Int, b: Int) { assertEquals(b, a) } }\n",
+    "src/test/kotlin/p/ATest.kt": "package p\nimport kotlin.test.*\nclass Robot { fun check(a: Int, b: Int) { println(a == b) } }\nclass ATest {\n  @Test fun t() { val r = Robot(); r.check(total(1, 2), 3) }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "not-ok-cs-class": {
+   "files": {
+    "P.cs": "namespace X { public static class P { public static int Total(int a, int b) => a + b; } }\n",
+    "Good.cs": "using Xunit;\nnamespace X { class Good { public void Check(int a, int b) { Assert.Equal(b, a); } } }\n",
+    "ATest.cs": "using Xunit;\nnamespace X {\n class Page { public void Check(int a, int b) { System.Console.WriteLine(a == b); } }\n public class ATest {\n  [Fact] public void T() { var p = new Page(); p.Check(P.Total(1, 2), 3); }\n }\n}\n"
+   },
+   "findings": [
+    "assertionless_test:T"
+   ],
+   "tests": 1
+  }
+ },
+ "a_context_manager_that_is_not_entered": {
+  "enter-only": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nclass Db:\n    def __enter__(self):\n        assert self.url\n        return self\n    def __exit__(self,*a): pass\ndef test_t():\n    db = Db()\n    total(1,2)\n"
+   },
+   "findings": [
+    "assertionless_test:test_t",
+    "ignored_production_return:total"
+   ],
+   "tests": 1
+  },
+  "exit-nowith-imported": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nclass ExpectTotal:\n    def __init__(self, n): self.n=n\n    def __enter__(self): return self\n    def __exit__(self,*a):\n        assert self.x == self.n\ndef test_t():\n    ExpectTotal(4)\n    total(1,2)\n"
+   },
+   "findings": [
+    "assertionless_test:test_t",
+    "ignored_production_return:total"
+   ],
+   "tests": 1
+  },
+  "ex-exit-not-with": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nclass E:\n    def __enter__(self): return self\n    def __exit__(self,*a):\n        assert self.x == 3\ndef test_t():\n    e = E()\n    e.x = total(1,2)\n"
+   },
+   "findings": [
+    "assertionless_test:test_t"
+   ],
+   "tests": 1
+  },
+  "ctl-exit-with": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nclass E:\n    def __enter__(self): return self\n    def __exit__(self,*a):\n        assert self.x == 3\ndef test_t():\n    with E() as e:\n        e.x = total(1,2)\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "what_only_describes": {
+  "aj-opt-get": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.mockito.Mockito.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\nassertThat(s.find(3)).get();\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mk-Mockito-get": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport org.mockito.Mockito;\nimport static org.mockito.Mockito.mock;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\ns.go(3);\nMockito.verify(m).get(3);\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mk-get": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.mockito.Mockito.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\ns.go(3);\nverify(m).get(3);\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mk-get-any": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.mockito.Mockito.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\ns.go(3);\nverify(m).get(anyInt());\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mk-map": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.mockito.Mockito.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\ns.go(3);\nverify(m).map(3);\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mk-size": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.mockito.Mockito.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\ns.go(3);\nverify(m).size();\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ktmk-map": {
+   "files": {
+    "build.gradle.kts": "",
+    "src/main/kotlin/p/Svc.kt": "package p\nclass Svc(val m: Mapper) {\n  fun go(x: Int) {\n    m.map(x)\n  }\n}\ninterface Mapper {\n  fun map(x: Int): Int\n  fun get(x: Int): Int\n}\n",
+    "src/test/kotlin/p/ATest.kt": "package p\n\nimport org.mockito.kotlin.*\nimport org.junit.jupiter.api.Test\nimport org.mockito.Mockito\n\nclass ATest {\n  @Test\n  fun t() {\n    val m = mock<Mapper>()\n    Svc(m).go(3)\n    verify(m).map(3)\n  }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mk-save-CONTROL": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.mockito.Mockito.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\ns.go(3);\nverify(m).save(3);\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "aj-as": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} static java.util.List<Integer> l(){return null;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport static org.mockito.Mockito.*;\nimport org.junit.jupiter.api.*;\nclass ATest {\n\n@Test void t() {\nassertThat(P.total(1,2)).as(\"x\");\n}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "aj-extract-fn": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Mapper.java": "package p;\npublic interface Mapper { int map(int x); int get(int x); int size(); void save(int x);}\n",
+    "src/main/java/p/Svc.java": "package p;\npublic class Svc { Mapper m; public Svc(Mapper m){this.m=m;} public void go(int x){ m.map(x); m.get(x); } }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.mockito.Mockito.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.Test;\nimport java.util.*;\nclass ATest {\n@Test void t() {\n Mapper m = mock(Mapper.class);\n Svc s = new Svc(m);\nassertThat(s.find(3)).extracting(this::verified);\n}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  }
+ },
+ "what_can_fail_after_all": {
+  "any-broken": {
+   "files": {
+    "src/__init__.py": "",
+    "src/m.py": "class Money:\n    def __init__(self, v): self.v = v\n    def __eq__(self, o):\n        if not isinstance(o, Money):\n            return False\n        return self.v == o.v\n",
+    "tests/test_a.py": "from unittest import mock, TestCase\nfrom src.m import Money\n\nclass T(TestCase):\n    def test_eq(self):\n        self.assertEqual(Money(1), mock.ANY)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "approx-self": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nimport pytest\nfrom unittest import mock\ndef test_t():\n    r = total(1,2)\n    assert r == pytest.approx(r)\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in-set-hash": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nimport pytest\nfrom unittest import mock\ndef test_t():\n    r = total(1,2)\n    assert r in {r}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "py-hash-self": {
+   "files": {
+    "src/k.py": "class Key:\n    def __init__(self,n): self.n=n\n    def __hash__(self): return hash(self.n)\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.k import Key\ndef test_hashable():\n    k = Key([1])\n    assert k in {k}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mk-verify-size": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} static java.util.List<Integer> l(){return null;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport static org.mockito.Mockito.*;\nimport org.junit.jupiter.api.*;\nclass ATest {\n\n@Test void t() {\njava.util.List<Integer> l = mock(java.util.List.class);\nl.size();\nverify(l).size();\n}\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "in-list": {
+   "files": {
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "from src.p import total\nimport pytest\nfrom unittest import mock\ndef test_t():\n    r = total(1,2)\n    assert r in [r]\n"
+   },
+   "findings": [
+    "assertionless_test:test_t",
+    "tautological_assertion:test_t"
+   ],
+   "tests": 1
+  },
+  "m-count-ge0": {
+   "files": {
+    "src/mail.py": "def send_mail(x):\n    print(x)\n",
+    "src/order.py": "from src.mail import send_mail\nclass Order:\n    def pay(self): send_mail(1); return True\ndef place(x):\n    send_mail(x)\n    return x*2\n",
+    "tests/test_a.py": "from unittest.mock import patch, MagicMock, Mock, ANY\nimport pytest\nfrom src.order import place, Order\nimport src.order\n@patch(\"src.order.send_mail\")\ndef test_a(m):\n    place(3)\n    assert m.call_count >= 0\n"
+   },
+   "findings": [
+    "assertionless_test:test_a",
+    "tautological_assertion:test_a"
+   ],
+   "tests": 1
+  }
+ },
+ "what_is_thrown_to_nobody": {
+  "th-self": {
+   "files": {
+    "package.json": "{}",
+    "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
+    "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ if(a!==a) throw new Error(\"x\"); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "th-in-callback": {
+   "files": {
+    "package.json": "{}",
+    "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
+    "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ setTimeout(()=>{ if(a!==b) throw new Error(\"x\"); }); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "th-in-promise": {
+   "files": {
+    "package.json": "{}",
+    "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
+    "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ new Promise(()=>{ if(a!==b) throw new Error(\"x\"); }); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "th-in-promise2": {
+   "files": {
+    "package.json": "{}",
+    "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
+    "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ return Promise.resolve().then(()=>{ if(a!==b) throw new Error(\"x\"); }); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "pw-unawaited-out": {
+   "files": {
+    "e2e/login.spec.ts": "import {test} from \"@playwright/test\";\nimport {LoginPage} from \"./pages/login\";\ntest(\"t\", async ({page})=>{ const p=new LoginPage(page); await p.open(); p.assertOpen(); });\n",
+    "e2e/pages/login.ts": "import {expect, type Page} from \"@playwright/test\";\nexport class LoginPage {\n constructor(private page: Page) {}\n async open(){ await this.page.goto(\"/\"); }\n async assertOpen(){ await expect(this.page).toHaveURL(\"/\"); }\n}\n",
+    "package.json": "{}",
+    "playwright.config.ts": "export default {}\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "th-OK": {
+   "files": {
+    "package.json": "{}",
+    "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
+    "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ if(a!==b) throw new Error(\"x\"); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "th-forEach": {
+   "files": {
+    "package.json": "{}",
+    "src/p.js": "exports.total=(a,b)=>a+b\nexports.total2=(a,b)=>a+b\n",
+    "test/a.test.js": "const {total}=require(\"../src/p\");\nfunction check(a,b){ [1].forEach(()=>{ if(a!==b) throw new Error(\"x\"); }); }\ntest(\"t\",()=>{ check(total(1,2),3); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "pw-OK": {
+   "files": {
+    "e2e/login.spec.ts": "import {test} from \"@playwright/test\";\nimport {LoginPage} from \"./pages/login\";\ntest(\"t\", async ({page})=>{ const p=new LoginPage(page); await p.open(); await p.assertOpen(); });\n",
+    "e2e/pages/login.ts": "import {expect, type Page} from \"@playwright/test\";\nexport class LoginPage {\n constructor(private page: Page) {}\n async open(){ await this.page.goto(\"/\"); }\n async assertOpen(){ await expect(this.page).toHaveURL(\"/\"); }\n}\n",
+    "package.json": "{}",
+    "playwright.config.ts": "export default {}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "ms-verify-empty": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Svc.java": "package p;\nimport java.util.*;\npublic class Svc { Optional<Integer> find(int a){ return Optional.of(a);} int total(int a,int b){return a+b;} void go(){} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport org.springframework.test.web.client.*;\nclass ATest {\nSvc s = new Svc();\n\n@Test void t() {\nMockRestServiceServer server = MockRestServiceServer.createServer(rt);\nserver.verify();\n}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t",
+    "ignored_production_return:server.verify",
+    "placeholder_impl:go"
+   ],
+   "tests": 1
+  },
+  "ms-verify-before": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Svc.java": "package p;\nimport java.util.*;\npublic class Svc { Optional<Integer> find(int a){ return Optional.of(a);} int total(int a,int b){return a+b;} void go(){} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport org.springframework.test.web.client.*;\nclass ATest {\nSvc s = new Svc();\n\n@Test void t() {\nMockRestServiceServer server = MockRestServiceServer.createServer(rt);\nserver.verify();\nserver.expect(requestTo(\"/x\")).andRespond(withSuccess());\ns.go();\n}\n}\n"
+   },
+   "findings": [
+    "assertionless_test:t",
+    "ignored_production_return:server.expect(requestTo(\"/x\")).andRespond",
+    "ignored_production_return:server.verify",
+    "placeholder_impl:go"
+   ],
+   "tests": 1
+  },
+  "ms-verify": {
+   "files": {
+    "pom.xml": "<project/>",
+    "src/main/java/p/Svc.java": "package p;\nimport java.util.*;\npublic class Svc { Optional<Integer> find(int a){ return Optional.of(a);} int total(int a,int b){return a+b;} void go(){} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport static org.junit.jupiter.api.Assertions.*;\nimport static org.assertj.core.api.Assertions.assertThat;\nimport org.junit.jupiter.api.*;\nimport java.util.*;\nimport org.springframework.test.web.client.*;\nclass ATest {\nSvc s = new Svc();\n\n@Test void t() {\nMockRestServiceServer server = MockRestServiceServer.createServer(rt);\nserver.expect(requestTo(\"/x\")).andRespond(withSuccess());\ns.go();\nserver.verify();\n}\n}\n"
+   },
+   "findings": [
+    "placeholder_impl:go"
+   ],
+   "tests": 1
+  }
+ },
+ "a_configuration_that_says_otherwise": {
+  "as-aiohttp-lock": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "pyproject.toml": "[project]\nname=\"x\"\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n",
+    "uv.lock": "name = \"pytest-aiohttp\"\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-aiohttp-reqfile": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "requirements/testing.txt": "pytest-aiohttp\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-aiohttp-reqfile2": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "requirements-dev.in": "pytest-aiohttp\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-class-inherit-mark-file": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/base.py": "import pytest\nclass AsyncBase:\n    pytestmark = pytest.mark.asyncio\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nfrom tests.base import AsyncBase\nclass TestX(AsyncBase):\n    async def test_total(self):\n        assert await total(1,2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-conftest-hook2": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/conftest.py": "from tests.support.hooks import *\n",
+    "tests/support/hooks.py": "import asyncio\ndef pytest_collection_modifyitems(items):\n    import pytest\n    for i in items:\n        i.add_marker(pytest.mark.asyncio)\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-dot-pytest-toml": {
+   "files": {
+    ".pytest.toml": "[pytest]\nasyncio_mode = \"auto\"\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-pyproject-addopts-multi": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "pyproject.toml": "[tool.pytest.ini_options]\naddopts = [\n \"-ra\",\n \"--asyncio-mode\",\n \"auto\",\n]\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-setup-py-entry": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "setup.py": "setup(entry_points={\"pytest11\":[\"x=x.plugin\"]})\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "as-src-plugin-entry": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "pyproject.toml": "[project.entry-points.pytest11]\nx = \"x.plugin\"\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n",
+    "x/plugin.py": "import asyncio, inspect\ndef pytest_pyfunc_call(pyfuncitem):\n    asyncio.run(pyfuncitem.obj())\n    return True\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "bench-file": {
+   "files": {
+    "app/db.py": "def ping():\n    return 1\n",
+    "benchmarks/bench_db.py": "from app.db import ping\ndef test_bench(benchmark):\n    assert benchmark(ping) == 1\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "tests/test_a.py": "from app.db import ping\ndef test_ping():\n    assert ping() == 1\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "manage-script": {
+   "files": {
+    "app/db.py": "def ping():\n    return 1\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "scripts/smoke.py": "from app.db import ping\ndef test_smoke():\n    assert ping() == 1\nif __name__ == \"__main__\":\n    test_smoke()\n",
+    "tests/test_a.py": "from app.db import ping\ndef test_ping():\n    assert ping() == 1\n"
+   },
+   "findings": [],
+   "tests": 2
+  },
+  "as-CONTROL-none": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "async def total(a,b):\n    return a+b\n",
+    "tests/test_a.py": "import pytest\nfrom src.p import total\nasync def test_total():\n    assert await total(1,2) == 3\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "pf-argfile": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest @files.txt\"\n",
+    "files.txt": "tests/price_tests.py\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-cmd-config-file": {
+   "files": {
+    "ci/x.ini": "[pytest]\npython_files=*_tests.py\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest --config-file=ci/x.ini\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-conftest-config": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "conftest.py": "def pytest_configure(config):\n    config.addinivalue_line(\"python_files\",\"*_tests.py\")\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-dot-toml": {
+   "files": {
+    ".pytest.toml": "[pytest]\npython_files = [\"*_tests.py\"]\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-find": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"find tests -name *tests* | xargs pytest\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-imported-dyn": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_all.py": "import importlib, pathlib\nfor p in pathlib.Path(\"tests\").glob(\"*_tests.py\"):\n    globals().update(vars(importlib.import_module(\"tests.\"+p.stem)))\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-make-script": {
+   "files": {
+    "Makefile": "test:\n\tpytest tests/*_tests.py\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"make test\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-make-script2": {
+   "files": {
+    "Makefile": "include common.mk\ntest:\n\tpytest $(FILES)\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"make test\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-sh2": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q && bash scripts/test.sh\"\n",
+    "scripts/test.sh": "pytest tests/price_tests.py\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-testpaths-glob": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "pytest.ini": "[pytest]\ntestpaths = tests/*_tests.py\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-toxini-cmd": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"tox\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n",
+    "tox.ini": "[testenv]\ndeps=pytest\ncommands=pytest {posargs:tests/price_tests.py}\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-addopts-file": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "pytest.ini": "[pytest]\naddopts = tests/price_tests.py\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z"
+   ],
+   "tests": 2
+  },
+  "pf-CONTROL": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/price_tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z",
+    "skipped_test:test_total"
+   ],
+   "tests": 2
+  },
+  "pf-dot-tests": {
+   "files": {
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "src/p.py": "def total(a,b):\n    return a+b\n",
+    "tests/test_z.py": "def test_z():\n    assert int(\"1\") == 1\n",
+    "tests/tests.py": "from src.p import total\ndef test_total():\n    assert total(1,2) == 3\n"
+   },
+   "findings": [
+    "disconnected_assertion:test_z",
+    "skipped_test:test_total"
+   ],
+   "tests": 2
+  },
+  "prod-test-fn": {
+   "files": {
+    "app/conn.py": "from app.db import ping\n\ndef test_connection():\n    \"\"\"Used by the CLI.\"\"\"\n    return ping()\n",
+    "app/db.py": "def ping():\n    return 1\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "tests/test_a.py": "from app.db import ping\ndef test_ping():\n    assert ping() == 1\n"
+   },
+   "findings": [
+    "assertionless_test:test_connection"
+   ],
+   "tests": 2
+  },
+  "prod-test-cmd": {
+   "files": {
+    "app/cli.py": "import click\nfrom app.db import ping\n\n@click.command()\ndef test_connection():\n    click.echo(ping())\n",
+    "app/db.py": "def ping():\n    return 1\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "tests/test_a.py": "from app.db import ping\ndef test_ping():\n    assert ping() == 1\n"
+   },
+   "findings": [
+    "assertionless_test:test_connection"
+   ],
+   "tests": 2
+  },
+  "prod-test-method": {
+   "files": {
+    "app/conn.py": "from app.db import ping\nclass Conn:\n    def test_connection(self):\n        return ping()\nclass TestHarness:\n    def test_connection(self):\n        return ping()\n",
+    "app/db.py": "def ping():\n    return 1\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "tests/test_a.py": "from app.db import ping\ndef test_ping():\n    assert ping() == 1\n"
+   },
+   "findings": [
+    "assertionless_test:test_connection"
+   ],
+   "tests": 2
+  },
+  "prod-test-async-route": {
+   "files": {
+    "app/db.py": "def ping():\n    return 1\n",
+    "app/routes.py": "from fastapi import APIRouter\nfrom app.db import ping\nr = APIRouter()\n@r.post(\"/test\")\nasync def test_webhook(url: str):\n    if not url:\n        raise ValueError(url)\n    return ping()\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "tests/test_a.py": "from app.db import ping\ndef test_ping():\n    assert ping() == 1\n"
+   },
+   "findings": [
+    "assertionless_test:test_webhook"
+   ],
+   "tests": 2
+  },
+  "prod-test-async-fn": {
+   "files": {
+    "app/db.py": "def ping():\n    return 1\n",
+    "app/hooks.py": "from app.db import ping\nasync def test_webhook(url: str):\n    if not url:\n        raise ValueError(url)\n    return ping()\n",
+    "codeproof.toml": "[project]\nname=\"x\"\ntest_command=\"pytest -q\"\n",
+    "tests/test_a.py": "from app.db import ping\ndef test_ping():\n    assert ping() == 1\n"
+   },
+   "findings": [
+    "assertionless_test:test_webhook"
+   ],
+   "tests": 2
+  },
+  "not-ok-a-plugin-taken-away": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"python3 -m pytest -v -p no:cacheprovider\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/price_tests.py": "from src.price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "a-plugin-of-its-own": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"pytest -p tests.plugin\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/price_tests.py": "from src.price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "a-plugin-in-the-options": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"pytest\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/price_tests.py": "from src.price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n",
+    "pyproject.toml": "[tool.pytest.ini_options]\naddopts = [\"-p\", \"tests.plugin\"]\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "not-ok-plain-options": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"pytest\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/price_tests.py": "from src.price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n",
+    "pyproject.toml": "[tool.pytest.ini_options]\naddopts = \"-ra -q --strict-markers\"\ntestpaths = [\"tests\"]\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "a-pattern-for-directories": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"pytest\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/price_tests.py": "from src.price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n",
+    "pytest.ini": "[pytest]\ntestpaths =\n    unit\n    tests/*\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "not-ok-tox": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"tox\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/price_tests.py": "from src.price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n",
+    "tox.ini": "[testenv]\ndeps = pytest\ncommands = pytest -q\n"
+   },
+   "findings": [
+    "skipped_test:test_total"
+   ],
+   "tests": 1
+  },
+  "tox-with-more": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"tox\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/price_tests.py": "from src.price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n",
+    "tox.ini": "[testenv]\ndeps = pytest\ncommands = pytest {posargs}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "functions-that-take-self": {
+   "files": {
+    "codeproof.toml": "[project]\nname = \"x\"\ntest_command = \"pytest\"\n",
+    "src/price.py": "def total(a, b):\n    return a + b\n",
+    "tests/mapping.py": "def test_keys(self, inst):\n    self.assertEqual(sorted(inst), [1, 2])\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "a_configuration_of_jest": {
+  "rx-cfg-comment": {
+   "files": {
+    "jest.config.js": "module.exports = {\n  // testEnvironment: \"jsdom\",\n  verbose: true\n};\n",
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rx-cfg-two-comment2": {
+   "files": {
+    "jest.config.js": "module.exports = {\n  // The test environment: jsdom or node\n  testEnvironment: \"node\" // jsdom is slower\n};\n",
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rx-node": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"jest\":{\"testEnvironment\":\"node\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "rx-jestinit-jsdom": {
+   "files": {
+    "jest.config.js": "/** @type {import('jest').Config} */\nconst config = {\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // The test environment that will be used for testing\n  testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n};\n\nmodule.exports = config;\n",
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "rx-jsdom-CONTROL": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\",\"jest-environment-jsdom\":\"29\"},\"jest\":{\"testEnvironment\":\"jsdom\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "rx-ts-satisfies": {
+   "files": {
+    "jest.config.ts": "import type {Config} from \"jest\";\nconst c: Config = { testEnvironment: \"jest-environment-jsdom\" };\nexport default c;\n",
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "rx-nextjest": {
+   "files": {
+    "jest.config.js": "const nextJest=require(\"next/jest\");\nmodule.exports=nextJest({dir:\"./\"})({ testEnvironment: \"jest-environment-jsdom\" });\n",
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "init-jsdom": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n",
+    "jest.config.js": "/**\n * For a detailed explanation regarding each configuration property, visit:\n * https://jestjs.io/docs/configuration\n */\n\n/** @type {import('jest').Config} */\nconst config = {\n  // All imported modules in your tests should be mocked automatically\n  // automock: undefined,\n\n  // Stop running tests after `n` failures\n  // bail: undefined,\n\n  // The directory where Jest should store its cached dependency information\n  // cacheDirectory: undefined,\n\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // Indicates whether the coverage information should be collected while executing the test\n  // collectCoverage: undefined,\n\n  // An array of glob patterns indicating a set of files for which coverage information should be collected\n  // collectCoverageFrom: undefined,\n\n  // The directory where Jest should output its coverage files\n  // coverageDirectory: undefined,\n\n  // An array of regexp pattern strings used to skip coverage collection\n  // coveragePathIgnorePatterns: {},\n\n  // Indicates which provider should be used to instrument code for coverage\n  // coverageProvider: undefined,\n\n  // A list of reporter names that Jest uses when writing coverage reports\n  // coverageReporters: {},\n\n  // An object that configures minimum threshold enforcement for coverage results\n  // coverageThreshold: undefined,\n\n  // A path to a custom dependency extractor\n  // dependencyExtractor: undefined,\n\n  // Make calling deprecated APIs throw helpful error messages\n  // errorOnDeprecated: undefined,\n\n  // The default configuration for fake timers\n  // fakeTimers: {},\n\n  // Force coverage collection from ignored files using an array of glob patterns\n  // forceCoverageMatch: undefined,\n\n  // A path to a module which exports an async function that is triggered once before all test suites\n  // globalSetup: undefined,\n\n  // A path to a module which exports an async function that is triggered once after all test suites\n  // globalTeardown: undefined,\n\n  // A set of global variables that need to be available in all test environments\n  // globals: {},\n\n  // The maximum amount of workers used to run your tests. Can be specified as % or a number. E.g. maxWorkers: 10% will use 10% of your CPU amount + 1 as the maximum worker number. maxWorkers: 2 will use a maximum of 2 workers.\n  // maxWorkers: {},\n\n  // An array of directory names to be searched recursively up from the requiring module's location\n  // moduleDirectories: {},\n\n  // An array of file extensions your modules use\n  // moduleFileExtensions: {},\n\n  // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module\n  // moduleNameMapper: undefined,\n\n  // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader\n  // modulePathIgnorePatterns: {},\n\n  // Activates notifications for test results\n  // notify: undefined,\n\n  // An enum that specifies notification mode. Requires { notify: true }\n  // notifyMode: undefined,\n\n  // A preset that is used as a base for Jest's configuration\n  // preset: undefined,\n\n  // Run tests from one or more projects\n  // projects: {},\n\n  // Use this configuration option to add custom reporters to Jest\n  // reporters: {},\n\n  // Automatically reset mock state before every test\n  // resetMocks: {},\n\n  // Reset the module registry before running each individual test\n  // resetModules: {},\n\n  // A path to a custom resolver\n  // resolver: undefined,\n\n  // Automatically restore mock state and implementation before every test\n  // restoreMocks: {},\n\n  // The root directory that Jest should scan for tests and modules within\n  // rootDir: undefined,\n\n  // A list of paths to directories that Jest should use to search for files in\n  // roots: {},\n\n  // Allows you to use a custom runner instead of Jest's default test runner\n  // runner: undefined,\n\n  // The paths to modules that run some code to configure or set up the testing environment before each test\n  // setupFiles: {},\n\n  // A list of paths to modules that run some code to configure or set up the testing framework before each test\n  // setupFilesAfterEnv: undefined,\n\n  // The number of seconds after which a test is considered as slow and reported as such in the results.\n  // slowTestThreshold: undefined,\n\n  // A list of paths to snapshot serializer modules Jest should use for snapshot testing\n  // snapshotSerializers: {},\n\n  // The test environment that will be used for testing\n  testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n\n  // Adds a location field to test results\n  // testLocationInResults: {},\n\n  // The glob patterns Jest uses to detect test files\n  // testMatch: undefined,\n\n  // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped\n  // testPathIgnorePatterns: {},\n\n  // The regexp pattern or array of patterns that Jest uses to detect test files\n  // testRegex: undefined,\n\n  // This option allows the use of a custom results processor\n  // testResultsProcessor: undefined,\n\n  // This option allows use of a custom test runner\n  // testRunner: undefined,\n\n  // A map from regular expressions to paths to transformers\n  // transform: undefined,\n\n  // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation\n  // transformIgnorePatterns: {},\n\n  // An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them\n  // unmockedModulePathPatterns: {},\n\n  // Indicates whether each individual test should be reported during the run\n  // verbose: undefined,\n\n  // An array of regexp patterns that are matched against all source file paths before re-running tests in watch mode\n  // watchPathIgnorePatterns: {},\n\n  // Whether to use watchman for file crawling\n  // watchman: undefined,\n};\n\nmodule.exports = config;\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "init-jsdom-ts": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n",
+    "jest.config.ts": "/**\n * For a detailed explanation regarding each configuration property, visit:\n * https://jestjs.io/docs/configuration\n */\n\nimport type {Config} from 'jest';\n\nconst config: Config = {\n  // All imported modules in your tests should be mocked automatically\n  // automock: undefined,\n\n  // Stop running tests after `n` failures\n  // bail: undefined,\n\n  // The directory where Jest should store its cached dependency information\n  // cacheDirectory: undefined,\n\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // Indicates whether the coverage information should be collected while executing the test\n  // collectCoverage: undefined,\n\n  // An array of glob patterns indicating a set of files for which coverage information should be collected\n  // collectCoverageFrom: undefined,\n\n  // The directory where Jest should output its coverage files\n  // coverageDirectory: undefined,\n\n  // An array of regexp pattern strings used to skip coverage collection\n  // coveragePathIgnorePatterns: {},\n\n  // Indicates which provider should be used to instrument code for coverage\n  // coverageProvider: undefined,\n\n  // A list of reporter names that Jest uses when writing coverage reports\n  // coverageReporters: {},\n\n  // An object that configures minimum threshold enforcement for coverage results\n  // coverageThreshold: undefined,\n\n  // A path to a custom dependency extractor\n  // dependencyExtractor: undefined,\n\n  // Make calling deprecated APIs throw helpful error messages\n  // errorOnDeprecated: undefined,\n\n  // The default configuration for fake timers\n  // fakeTimers: {},\n\n  // Force coverage collection from ignored files using an array of glob patterns\n  // forceCoverageMatch: undefined,\n\n  // A path to a module which exports an async function that is triggered once before all test suites\n  // globalSetup: undefined,\n\n  // A path to a module which exports an async function that is triggered once after all test suites\n  // globalTeardown: undefined,\n\n  // A set of global variables that need to be available in all test environments\n  // globals: {},\n\n  // The maximum amount of workers used to run your tests. Can be specified as % or a number. E.g. maxWorkers: 10% will use 10% of your CPU amount + 1 as the maximum worker number. maxWorkers: 2 will use a maximum of 2 workers.\n  // maxWorkers: {},\n\n  // An array of directory names to be searched recursively up from the requiring module's location\n  // moduleDirectories: {},\n\n  // An array of file extensions your modules use\n  // moduleFileExtensions: {},\n\n  // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module\n  // moduleNameMapper: undefined,\n\n  // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader\n  // modulePathIgnorePatterns: {},\n\n  // Activates notifications for test results\n  // notify: undefined,\n\n  // An enum that specifies notification mode. Requires { notify: true }\n  // notifyMode: undefined,\n\n  // A preset that is used as a base for Jest's configuration\n  // preset: undefined,\n\n  // Run tests from one or more projects\n  // projects: {},\n\n  // Use this configuration option to add custom reporters to Jest\n  // reporters: {},\n\n  // Automatically reset mock state before every test\n  // resetMocks: {},\n\n  // Reset the module registry before running each individual test\n  // resetModules: {},\n\n  // A path to a custom resolver\n  // resolver: undefined,\n\n  // Automatically restore mock state and implementation before every test\n  // restoreMocks: {},\n\n  // The root directory that Jest should scan for tests and modules within\n  // rootDir: undefined,\n\n  // A list of paths to directories that Jest should use to search for files in\n  // roots: {},\n\n  // Allows you to use a custom runner instead of Jest's default test runner\n  // runner: undefined,\n\n  // The paths to modules that run some code to configure or set up the testing environment before each test\n  // setupFiles: {},\n\n  // A list of paths to modules that run some code to configure or set up the testing framework before each test\n  // setupFilesAfterEnv: undefined,\n\n  // The number of seconds after which a test is considered as slow and reported as such in the results.\n  // slowTestThreshold: undefined,\n\n  // A list of paths to snapshot serializer modules Jest should use for snapshot testing\n  // snapshotSerializers: {},\n\n  // The test environment that will be used for testing\n  testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n\n  // Adds a location field to test results\n  // testLocationInResults: {},\n\n  // The glob patterns Jest uses to detect test files\n  // testMatch: undefined,\n\n  // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped\n  // testPathIgnorePatterns: {},\n\n  // The regexp pattern or array of patterns that Jest uses to detect test files\n  // testRegex: undefined,\n\n  // This option allows the use of a custom results processor\n  // testResultsProcessor: undefined,\n\n  // This option allows use of a custom test runner\n  // testRunner: undefined,\n\n  // A map from regular expressions to paths to transformers\n  // transform: undefined,\n\n  // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation\n  // transformIgnorePatterns: {},\n\n  // An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them\n  // unmockedModulePathPatterns: {},\n\n  // Indicates whether each individual test should be reported during the run\n  // verbose: undefined,\n\n  // An array of regexp patterns that are matched against all source file paths before re-running tests in watch mode\n  // watchPathIgnorePatterns: {},\n\n  // Whether to use watchman for file crawling\n  // watchman: undefined,\n};\n\nexport default config;\n"
+   },
+   "findings": [
+    "assertionless_test:t"
+   ],
+   "tests": 1
+  },
+  "init-node": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n",
+    "jest.config.js": "/**\n * For a detailed explanation regarding each configuration property, visit:\n * https://jestjs.io/docs/configuration\n */\n\n/** @type {import('jest').Config} */\nconst config = {\n  // All imported modules in your tests should be mocked automatically\n  // automock: undefined,\n\n  // Stop running tests after `n` failures\n  // bail: undefined,\n\n  // The directory where Jest should store its cached dependency information\n  // cacheDirectory: undefined,\n\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // Indicates whether the coverage information should be collected while executing the test\n  // collectCoverage: undefined,\n\n  // An array of glob patterns indicating a set of files for which coverage information should be collected\n  // collectCoverageFrom: undefined,\n\n  // The directory where Jest should output its coverage files\n  // coverageDirectory: undefined,\n\n  // An array of regexp pattern strings used to skip coverage collection\n  // coveragePathIgnorePatterns: {},\n\n  // Indicates which provider should be used to instrument code for coverage\n  // coverageProvider: undefined,\n\n  // A list of reporter names that Jest uses when writing coverage reports\n  // coverageReporters: {},\n\n  // An object that configures minimum threshold enforcement for coverage results\n  // coverageThreshold: undefined,\n\n  // A path to a custom dependency extractor\n  // dependencyExtractor: undefined,\n\n  // Make calling deprecated APIs throw helpful error messages\n  // errorOnDeprecated: undefined,\n\n  // The default configuration for fake timers\n  // fakeTimers: {},\n\n  // Force coverage collection from ignored files using an array of glob patterns\n  // forceCoverageMatch: undefined,\n\n  // A path to a module which exports an async function that is triggered once before all test suites\n  // globalSetup: undefined,\n\n  // A path to a module which exports an async function that is triggered once after all test suites\n  // globalTeardown: undefined,\n\n  // A set of global variables that need to be available in all test environments\n  // globals: {},\n\n  // The maximum amount of workers used to run your tests. Can be specified as % or a number. E.g. maxWorkers: 10% will use 10% of your CPU amount + 1 as the maximum worker number. maxWorkers: 2 will use a maximum of 2 workers.\n  // maxWorkers: {},\n\n  // An array of directory names to be searched recursively up from the requiring module's location\n  // moduleDirectories: {},\n\n  // An array of file extensions your modules use\n  // moduleFileExtensions: {},\n\n  // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module\n  // moduleNameMapper: undefined,\n\n  // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader\n  // modulePathIgnorePatterns: {},\n\n  // Activates notifications for test results\n  // notify: undefined,\n\n  // An enum that specifies notification mode. Requires { notify: true }\n  // notifyMode: undefined,\n\n  // A preset that is used as a base for Jest's configuration\n  // preset: undefined,\n\n  // Run tests from one or more projects\n  // projects: {},\n\n  // Use this configuration option to add custom reporters to Jest\n  // reporters: {},\n\n  // Automatically reset mock state before every test\n  // resetMocks: {},\n\n  // Reset the module registry before running each individual test\n  // resetModules: {},\n\n  // A path to a custom resolver\n  // resolver: undefined,\n\n  // Automatically restore mock state and implementation before every test\n  // restoreMocks: {},\n\n  // The root directory that Jest should scan for tests and modules within\n  // rootDir: undefined,\n\n  // A list of paths to directories that Jest should use to search for files in\n  // roots: {},\n\n  // Allows you to use a custom runner instead of Jest's default test runner\n  // runner: undefined,\n\n  // The paths to modules that run some code to configure or set up the testing environment before each test\n  // setupFiles: {},\n\n  // A list of paths to modules that run some code to configure or set up the testing framework before each test\n  // setupFilesAfterEnv: undefined,\n\n  // The number of seconds after which a test is considered as slow and reported as such in the results.\n  // slowTestThreshold: undefined,\n\n  // A list of paths to snapshot serializer modules Jest should use for snapshot testing\n  // snapshotSerializers: {},\n\n  // The test environment that will be used for testing\n  // testEnvironment: \"jest-environment-node\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n\n  // Adds a location field to test results\n  // testLocationInResults: {},\n\n  // The glob patterns Jest uses to detect test files\n  // testMatch: undefined,\n\n  // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped\n  // testPathIgnorePatterns: {},\n\n  // The regexp pattern or array of patterns that Jest uses to detect test files\n  // testRegex: undefined,\n\n  // This option allows the use of a custom results processor\n  // testResultsProcessor: undefined,\n\n  // This option allows use of a custom test runner\n  // testRunner: undefined,\n\n  // A map from regular expressions to paths to transformers\n  // transform: undefined,\n\n  // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation\n  // transformIgnorePatterns: {},\n\n  // An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them\n  // unmockedModulePathPatterns: {},\n\n  // Indicates whether each individual test should be reported during the run\n  // verbose: undefined,\n\n  // An array of regexp patterns that are matched against all source file paths before re-running tests in watch mode\n  // watchPathIgnorePatterns: {},\n\n  // Whether to use watchman for file crawling\n  // watchman: undefined,\n};\n\nmodule.exports = config;\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "init-node-with-a-line-for-jsdom": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n",
+    "jest.config.js": "/**\n * For a detailed explanation regarding each configuration property, visit:\n * https://jestjs.io/docs/configuration\n */\n\n/** @type {import('jest').Config} */\nconst config = {\n  // All imported modules in your tests should be mocked automatically\n  // automock: undefined,\n\n  // Stop running tests after `n` failures\n  // bail: undefined,\n\n  // The directory where Jest should store its cached dependency information\n  // cacheDirectory: undefined,\n\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // Indicates whether the coverage information should be collected while executing the test\n  // collectCoverage: undefined,\n\n  // An array of glob patterns indicating a set of files for which coverage information should be collected\n  // collectCoverageFrom: undefined,\n\n  // The directory where Jest should output its coverage files\n  // coverageDirectory: undefined,\n\n  // An array of regexp pattern strings used to skip coverage collection\n  // coveragePathIgnorePatterns: {},\n\n  // Indicates which provider should be used to instrument code for coverage\n  // coverageProvider: undefined,\n\n  // A list of reporter names that Jest uses when writing coverage reports\n  // coverageReporters: {},\n\n  // An object that configures minimum threshold enforcement for coverage results\n  // coverageThreshold: undefined,\n\n  // A path to a custom dependency extractor\n  // dependencyExtractor: undefined,\n\n  // Make calling deprecated APIs throw helpful error messages\n  // errorOnDeprecated: undefined,\n\n  // The default configuration for fake timers\n  // fakeTimers: {},\n\n  // Force coverage collection from ignored files using an array of glob patterns\n  // forceCoverageMatch: undefined,\n\n  // A path to a module which exports an async function that is triggered once before all test suites\n  // globalSetup: undefined,\n\n  // A path to a module which exports an async function that is triggered once after all test suites\n  // globalTeardown: undefined,\n\n  // A set of global variables that need to be available in all test environments\n  // globals: {},\n\n  // The maximum amount of workers used to run your tests. Can be specified as % or a number. E.g. maxWorkers: 10% will use 10% of your CPU amount + 1 as the maximum worker number. maxWorkers: 2 will use a maximum of 2 workers.\n  // maxWorkers: {},\n\n  // An array of directory names to be searched recursively up from the requiring module's location\n  // moduleDirectories: {},\n\n  // An array of file extensions your modules use\n  // moduleFileExtensions: {},\n\n  // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module\n  // moduleNameMapper: undefined,\n\n  // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader\n  // modulePathIgnorePatterns: {},\n\n  // Activates notifications for test results\n  // notify: undefined,\n\n  // An enum that specifies notification mode. Requires { notify: true }\n  // notifyMode: undefined,\n\n  // A preset that is used as a base for Jest's configuration\n  // preset: undefined,\n\n  // Run tests from one or more projects\n  // projects: {},\n\n  // Use this configuration option to add custom reporters to Jest\n  // reporters: {},\n\n  // Automatically reset mock state before every test\n  // resetMocks: {},\n\n  // Reset the module registry before running each individual test\n  // resetModules: {},\n\n  // A path to a custom resolver\n  // resolver: undefined,\n\n  // Automatically restore mock state and implementation before every test\n  // restoreMocks: {},\n\n  // The root directory that Jest should scan for tests and modules within\n  // rootDir: undefined,\n\n  // A list of paths to directories that Jest should use to search for files in\n  // roots: {},\n\n  // Allows you to use a custom runner instead of Jest's default test runner\n  // runner: undefined,\n\n  // The paths to modules that run some code to configure or set up the testing environment before each test\n  // setupFiles: {},\n\n  // A list of paths to modules that run some code to configure or set up the testing framework before each test\n  // setupFilesAfterEnv: undefined,\n\n  // The number of seconds after which a test is considered as slow and reported as such in the results.\n  // slowTestThreshold: undefined,\n\n  // A list of paths to snapshot serializer modules Jest should use for snapshot testing\n  // snapshotSerializers: {},\n\n  // The test environment that will be used for testing\n  // testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n\n  // Adds a location field to test results\n  // testLocationInResults: {},\n\n  // The glob patterns Jest uses to detect test files\n  // testMatch: undefined,\n\n  // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped\n  // testPathIgnorePatterns: {},\n\n  // The regexp pattern or array of patterns that Jest uses to detect test files\n  // testRegex: undefined,\n\n  // This option allows the use of a custom results processor\n  // testResultsProcessor: undefined,\n\n  // This option allows use of a custom test runner\n  // testRunner: undefined,\n\n  // A map from regular expressions to paths to transformers\n  // transform: undefined,\n\n  // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation\n  // transformIgnorePatterns: {},\n\n  // An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them\n  // unmockedModulePathPatterns: {},\n\n  // Indicates whether each individual test should be reported during the run\n  // verbose: undefined,\n\n  // An array of regexp patterns that are matched against all source file paths before re-running tests in watch mode\n  // watchPathIgnorePatterns: {},\n\n  // Whether to use watchman for file crawling\n  // watchman: undefined,\n};\n\nmodule.exports = config;\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "other-config-in-the-script": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test\": \"jest --config jest.node.js\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n",
+    "jest.config.js": "/**\n * For a detailed explanation regarding each configuration property, visit:\n * https://jestjs.io/docs/configuration\n */\n\n/** @type {import('jest').Config} */\nconst config = {\n  // All imported modules in your tests should be mocked automatically\n  // automock: undefined,\n\n  // Stop running tests after `n` failures\n  // bail: undefined,\n\n  // The directory where Jest should store its cached dependency information\n  // cacheDirectory: undefined,\n\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // Indicates whether the coverage information should be collected while executing the test\n  // collectCoverage: undefined,\n\n  // An array of glob patterns indicating a set of files for which coverage information should be collected\n  // collectCoverageFrom: undefined,\n\n  // The directory where Jest should output its coverage files\n  // coverageDirectory: undefined,\n\n  // An array of regexp pattern strings used to skip coverage collection\n  // coveragePathIgnorePatterns: {},\n\n  // Indicates which provider should be used to instrument code for coverage\n  // coverageProvider: undefined,\n\n  // A list of reporter names that Jest uses when writing coverage reports\n  // coverageReporters: {},\n\n  // An object that configures minimum threshold enforcement for coverage results\n  // coverageThreshold: undefined,\n\n  // A path to a custom dependency extractor\n  // dependencyExtractor: undefined,\n\n  // Make calling deprecated APIs throw helpful error messages\n  // errorOnDeprecated: undefined,\n\n  // The default configuration for fake timers\n  // fakeTimers: {},\n\n  // Force coverage collection from ignored files using an array of glob patterns\n  // forceCoverageMatch: undefined,\n\n  // A path to a module which exports an async function that is triggered once before all test suites\n  // globalSetup: undefined,\n\n  // A path to a module which exports an async function that is triggered once after all test suites\n  // globalTeardown: undefined,\n\n  // A set of global variables that need to be available in all test environments\n  // globals: {},\n\n  // The maximum amount of workers used to run your tests. Can be specified as % or a number. E.g. maxWorkers: 10% will use 10% of your CPU amount + 1 as the maximum worker number. maxWorkers: 2 will use a maximum of 2 workers.\n  // maxWorkers: {},\n\n  // An array of directory names to be searched recursively up from the requiring module's location\n  // moduleDirectories: {},\n\n  // An array of file extensions your modules use\n  // moduleFileExtensions: {},\n\n  // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module\n  // moduleNameMapper: undefined,\n\n  // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader\n  // modulePathIgnorePatterns: {},\n\n  // Activates notifications for test results\n  // notify: undefined,\n\n  // An enum that specifies notification mode. Requires { notify: true }\n  // notifyMode: undefined,\n\n  // A preset that is used as a base for Jest's configuration\n  // preset: undefined,\n\n  // Run tests from one or more projects\n  // projects: {},\n\n  // Use this configuration option to add custom reporters to Jest\n  // reporters: {},\n\n  // Automatically reset mock state before every test\n  // resetMocks: {},\n\n  // Reset the module registry before running each individual test\n  // resetModules: {},\n\n  // A path to a custom resolver\n  // resolver: undefined,\n\n  // Automatically restore mock state and implementation before every test\n  // restoreMocks: {},\n\n  // The root directory that Jest should scan for tests and modules within\n  // rootDir: undefined,\n\n  // A list of paths to directories that Jest should use to search for files in\n  // roots: {},\n\n  // Allows you to use a custom runner instead of Jest's default test runner\n  // runner: undefined,\n\n  // The paths to modules that run some code to configure or set up the testing environment before each test\n  // setupFiles: {},\n\n  // A list of paths to modules that run some code to configure or set up the testing framework before each test\n  // setupFilesAfterEnv: undefined,\n\n  // The number of seconds after which a test is considered as slow and reported as such in the results.\n  // slowTestThreshold: undefined,\n\n  // A list of paths to snapshot serializer modules Jest should use for snapshot testing\n  // snapshotSerializers: {},\n\n  // The test environment that will be used for testing\n  testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n\n  // Adds a location field to test results\n  // testLocationInResults: {},\n\n  // The glob patterns Jest uses to detect test files\n  // testMatch: undefined,\n\n  // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped\n  // testPathIgnorePatterns: {},\n\n  // The regexp pattern or array of patterns that Jest uses to detect test files\n  // testRegex: undefined,\n\n  // This option allows the use of a custom results processor\n  // testResultsProcessor: undefined,\n\n  // This option allows use of a custom test runner\n  // testRunner: undefined,\n\n  // A map from regular expressions to paths to transformers\n  // transform: undefined,\n\n  // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation\n  // transformIgnorePatterns: {},\n\n  // An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them\n  // unmockedModulePathPatterns: {},\n\n  // Indicates whether each individual test should be reported during the run\n  // verbose: undefined,\n\n  // An array of regexp patterns that are matched against all source file paths before re-running tests in watch mode\n  // watchPathIgnorePatterns: {},\n\n  // Whether to use watchman for file crawling\n  // watchman: undefined,\n};\n\nmodule.exports = config;\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "two-scripts": {
+   "files": {
+    "package.json": "{\"devDependencies\": {\"jest\": \"29\", \"rxjs\": \"7\"}, \"scripts\": {\"test:dom\": \"jest --env=jsdom\", \"test:node\": \"jest --env=node\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n",
+    "jest.config.js": "/**\n * For a detailed explanation regarding each configuration property, visit:\n * https://jestjs.io/docs/configuration\n */\n\n/** @type {import('jest').Config} */\nconst config = {\n  // All imported modules in your tests should be mocked automatically\n  // automock: undefined,\n\n  // Stop running tests after `n` failures\n  // bail: undefined,\n\n  // The directory where Jest should store its cached dependency information\n  // cacheDirectory: undefined,\n\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // Indicates whether the coverage information should be collected while executing the test\n  // collectCoverage: undefined,\n\n  // An array of glob patterns indicating a set of files for which coverage information should be collected\n  // collectCoverageFrom: undefined,\n\n  // The directory where Jest should output its coverage files\n  // coverageDirectory: undefined,\n\n  // An array of regexp pattern strings used to skip coverage collection\n  // coveragePathIgnorePatterns: {},\n\n  // Indicates which provider should be used to instrument code for coverage\n  // coverageProvider: undefined,\n\n  // A list of reporter names that Jest uses when writing coverage reports\n  // coverageReporters: {},\n\n  // An object that configures minimum threshold enforcement for coverage results\n  // coverageThreshold: undefined,\n\n  // A path to a custom dependency extractor\n  // dependencyExtractor: undefined,\n\n  // Make calling deprecated APIs throw helpful error messages\n  // errorOnDeprecated: undefined,\n\n  // The default configuration for fake timers\n  // fakeTimers: {},\n\n  // Force coverage collection from ignored files using an array of glob patterns\n  // forceCoverageMatch: undefined,\n\n  // A path to a module which exports an async function that is triggered once before all test suites\n  // globalSetup: undefined,\n\n  // A path to a module which exports an async function that is triggered once after all test suites\n  // globalTeardown: undefined,\n\n  // A set of global variables that need to be available in all test environments\n  // globals: {},\n\n  // The maximum amount of workers used to run your tests. Can be specified as % or a number. E.g. maxWorkers: 10% will use 10% of your CPU amount + 1 as the maximum worker number. maxWorkers: 2 will use a maximum of 2 workers.\n  // maxWorkers: {},\n\n  // An array of directory names to be searched recursively up from the requiring module's location\n  // moduleDirectories: {},\n\n  // An array of file extensions your modules use\n  // moduleFileExtensions: {},\n\n  // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module\n  // moduleNameMapper: undefined,\n\n  // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader\n  // modulePathIgnorePatterns: {},\n\n  // Activates notifications for test results\n  // notify: undefined,\n\n  // An enum that specifies notification mode. Requires { notify: true }\n  // notifyMode: undefined,\n\n  // A preset that is used as a base for Jest's configuration\n  // preset: undefined,\n\n  // Run tests from one or more projects\n  // projects: {},\n\n  // Use this configuration option to add custom reporters to Jest\n  // reporters: {},\n\n  // Automatically reset mock state before every test\n  // resetMocks: {},\n\n  // Reset the module registry before running each individual test\n  // resetModules: {},\n\n  // A path to a custom resolver\n  // resolver: undefined,\n\n  // Automatically restore mock state and implementation before every test\n  // restoreMocks: {},\n\n  // The root directory that Jest should scan for tests and modules within\n  // rootDir: undefined,\n\n  // A list of paths to directories that Jest should use to search for files in\n  // roots: {},\n\n  // Allows you to use a custom runner instead of Jest's default test runner\n  // runner: undefined,\n\n  // The paths to modules that run some code to configure or set up the testing environment before each test\n  // setupFiles: {},\n\n  // A list of paths to modules that run some code to configure or set up the testing framework before each test\n  // setupFilesAfterEnv: undefined,\n\n  // The number of seconds after which a test is considered as slow and reported as such in the results.\n  // slowTestThreshold: undefined,\n\n  // A list of paths to snapshot serializer modules Jest should use for snapshot testing\n  // snapshotSerializers: {},\n\n  // The test environment that will be used for testing\n  testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n\n  // Adds a location field to test results\n  // testLocationInResults: {},\n\n  // The glob patterns Jest uses to detect test files\n  // testMatch: undefined,\n\n  // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped\n  // testPathIgnorePatterns: {},\n\n  // The regexp pattern or array of patterns that Jest uses to detect test files\n  // testRegex: undefined,\n\n  // This option allows the use of a custom results processor\n  // testResultsProcessor: undefined,\n\n  // This option allows use of a custom test runner\n  // testRunner: undefined,\n\n  // A map from regular expressions to paths to transformers\n  // transform: undefined,\n\n  // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation\n  // transformIgnorePatterns: {},\n\n  // An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them\n  // unmockedModulePathPatterns: {},\n\n  // Indicates whether each individual test should be reported during the run\n  // verbose: undefined,\n\n  // An array of regexp patterns that are matched against all source file paths before re-running tests in watch mode\n  // watchPathIgnorePatterns: {},\n\n  // Whether to use watchman for file crawling\n  // watchman: undefined,\n};\n\nmodule.exports = config;\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "thrown-at-once": {
+   "files": {
+    "package.json": "{\"devDependencies\":{\"jest\":\"29\",\"rxjs\":\"7\"},\"scripts\":{\"test\":\"jest\"}}",
+    "src/p.ts": "import {of} from \"rxjs\";\nexport const total=(a:number,b:number)=>of(a+b);\nexport const bus={subscribe(f:any){ f(3); }};\n",
+    "test/a.test.ts": "import {total,bus} from \"../src/p\";\ntest(\"t\",()=>{ total(1,2).subscribe(v=>{ expect(v).toBe(3); }); });\n",
+    "jest.config.js": "/**\n * For a detailed explanation regarding each configuration property, visit:\n * https://jestjs.io/docs/configuration\n */\n\n/** @type {import('jest').Config} */\nconst config = {\n  // All imported modules in your tests should be mocked automatically\n  // automock: undefined,\n\n  // Stop running tests after `n` failures\n  // bail: undefined,\n\n  // The directory where Jest should store its cached dependency information\n  // cacheDirectory: undefined,\n\n  // Automatically clear mock calls, instances, contexts and results before every test\n  clearMocks: true,\n\n  // Indicates whether the coverage information should be collected while executing the test\n  // collectCoverage: undefined,\n\n  // An array of glob patterns indicating a set of files for which coverage information should be collected\n  // collectCoverageFrom: undefined,\n\n  // The directory where Jest should output its coverage files\n  // coverageDirectory: undefined,\n\n  // An array of regexp pattern strings used to skip coverage collection\n  // coveragePathIgnorePatterns: {},\n\n  // Indicates which provider should be used to instrument code for coverage\n  // coverageProvider: undefined,\n\n  // A list of reporter names that Jest uses when writing coverage reports\n  // coverageReporters: {},\n\n  // An object that configures minimum threshold enforcement for coverage results\n  // coverageThreshold: undefined,\n\n  // A path to a custom dependency extractor\n  // dependencyExtractor: undefined,\n\n  // Make calling deprecated APIs throw helpful error messages\n  // errorOnDeprecated: undefined,\n\n  // The default configuration for fake timers\n  // fakeTimers: {},\n\n  // Force coverage collection from ignored files using an array of glob patterns\n  // forceCoverageMatch: undefined,\n\n  // A path to a module which exports an async function that is triggered once before all test suites\n  // globalSetup: undefined,\n\n  // A path to a module which exports an async function that is triggered once after all test suites\n  // globalTeardown: undefined,\n\n  // A set of global variables that need to be available in all test environments\n  // globals: {},\n\n  // The maximum amount of workers used to run your tests. Can be specified as % or a number. E.g. maxWorkers: 10% will use 10% of your CPU amount + 1 as the maximum worker number. maxWorkers: 2 will use a maximum of 2 workers.\n  // maxWorkers: {},\n\n  // An array of directory names to be searched recursively up from the requiring module's location\n  // moduleDirectories: {},\n\n  // An array of file extensions your modules use\n  // moduleFileExtensions: {},\n\n  // A map from regular expressions to module names or to arrays of module names that allow to stub out resources with a single module\n  // moduleNameMapper: undefined,\n\n  // An array of regexp pattern strings, matched against all module paths before considered 'visible' to the module loader\n  // modulePathIgnorePatterns: {},\n\n  // Activates notifications for test results\n  // notify: undefined,\n\n  // An enum that specifies notification mode. Requires { notify: true }\n  // notifyMode: undefined,\n\n  // A preset that is used as a base for Jest's configuration\n  // preset: undefined,\n\n  // Run tests from one or more projects\n  // projects: {},\n\n  // Use this configuration option to add custom reporters to Jest\n  // reporters: {},\n\n  // Automatically reset mock state before every test\n  // resetMocks: {},\n\n  // Reset the module registry before running each individual test\n  // resetModules: {},\n\n  // A path to a custom resolver\n  // resolver: undefined,\n\n  // Automatically restore mock state and implementation before every test\n  // restoreMocks: {},\n\n  // The root directory that Jest should scan for tests and modules within\n  // rootDir: undefined,\n\n  // A list of paths to directories that Jest should use to search for files in\n  // roots: {},\n\n  // Allows you to use a custom runner instead of Jest's default test runner\n  // runner: undefined,\n\n  // The paths to modules that run some code to configure or set up the testing environment before each test\n  // setupFiles: {},\n\n  // A list of paths to modules that run some code to configure or set up the testing framework before each test\n  // setupFilesAfterEnv: undefined,\n\n  // The number of seconds after which a test is considered as slow and reported as such in the results.\n  // slowTestThreshold: undefined,\n\n  // A list of paths to snapshot serializer modules Jest should use for snapshot testing\n  // snapshotSerializers: {},\n\n  // The test environment that will be used for testing\n  testEnvironment: \"jsdom\",\n\n  // Options that will be passed to the testEnvironment\n  // testEnvironmentOptions: {},\n\n  // Adds a location field to test results\n  // testLocationInResults: {},\n\n  // The glob patterns Jest uses to detect test files\n  // testMatch: undefined,\n\n  // An array of regexp pattern strings that are matched against all test paths, matched tests are skipped\n  // testPathIgnorePatterns: {},\n\n  // The regexp pattern or array of patterns that Jest uses to detect test files\n  // testRegex: undefined,\n\n  // This option allows the use of a custom results processor\n  // testResultsProcessor: undefined,\n\n  // This option allows use of a custom test runner\n  // testRunner: undefined,\n\n  // A map from regular expressions to paths to transformers\n  // transform: undefined,\n\n  // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation\n  // transformIgnorePatterns: {},\n\n  // An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them\n  // unmockedModulePathPatterns: {},\n\n  // Indicates whether each individual test should be reported during the run\n  // verbose: undefined,\n\n  // An array of regexp patterns that are matched against all source file paths before re-running tests in watch mode\n  // watchPathIgnorePatterns: {},\n\n  // Whether to use watchman for file crawling\n  // watchman: undefined,\n};\n\nmodule.exports = config;\n",
+    "test/setup.js": "require(\"rxjs\").config.useDeprecatedSynchronousErrorHandling = true;\n"
+   },
+   "findings": [],
+   "tests": 1
+  }
+ },
+ "what_surefire_is_told": {
+  "mvn-surefire-excludes-empty": {
+   "files": {
+    "pom.xml": "<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><excludes><exclude/></excludes></configuration></plugin></plugins></build></project>",
+    "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mvn-surefire-excludes-none": {
+   "files": {
+    "pom.xml": "<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><excludes><exclude>none</exclude></excludes></configuration></plugin></plugins></build></project>",
+    "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mvn-surefire-includes-nested": {
+   "files": {
+    "pom.xml": "<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><includes><include>**/*Test.java</include><include>**/*$*</include></includes><excludes><exclude>**/Slow*</exclude></excludes></configuration></plugin></plugins></build></project>",
+    "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mvn-inner-CONTROL": {
+   "files": {
+    "pom.xml": "<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>",
+    "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "mvn-static": {
+   "files": {
+    "pom.xml": "<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId></plugin></plugins></build></project>",
+    "src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n"
+   },
+   "findings": [
+    "skipped_test:t"
+   ],
+   "tests": 1
+  },
+  "parent-says-nothing": {
+   "files": {
+    "pom.xml": "<project><groupId>g</groupId><artifactId>up</artifactId></project>\n",
+    "sub/src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "sub/src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n",
+    "sub/pom.xml": "<project><parent><groupId>g</groupId><artifactId>up</artifactId><version>1</version></parent><artifactId>sub</artifactId></project>\n"
+   },
+   "findings": [
+    "skipped_test:t"
+   ],
+   "tests": 1
+  },
+  "parent-includes": {
+   "files": {
+    "pom.xml": "<project><groupId>g</groupId><artifactId>up</artifactId><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><includes><include>**/*$*</include></includes></configuration></plugin></plugins></build></project>\n",
+    "sub/src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "sub/src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n",
+    "sub/pom.xml": "<project><parent><groupId>g</groupId><artifactId>up</artifactId><version>1</version></parent><artifactId>sub</artifactId></project>\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "parent-in-a-comment": {
+   "files": {
+    "pom.xml": "<project><groupId>g</groupId><artifactId>up</artifactId><!-- <build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><includes><include>**/*$*</include></includes></configuration></plugin></plugins></build> --></project>\n",
+    "sub/src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "sub/src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n",
+    "sub/pom.xml": "<project><parent><groupId>g</groupId><artifactId>up</artifactId><version>1</version></parent><artifactId>sub</artifactId></project>\n"
+   },
+   "findings": [
+    "skipped_test:t"
+   ],
+   "tests": 1
+  },
+  "parent-elsewhere": {
+   "files": {
+    "pom.xml": "<project><groupId>g</groupId><artifactId>up</artifactId></project>\n",
+    "sub/src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "sub/src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n",
+    "sub/pom.xml": "<project><parent><groupId>g</groupId><artifactId>company-parent</artifactId><version>1</version></parent><artifactId>sub</artifactId></project>\n"
+   },
+   "findings": [],
+   "tests": 1
+  },
+  "maven-config": {
+   "files": {
+    "pom.xml": "<project><groupId>g</groupId><artifactId>up</artifactId></project>\n",
+    "sub/src/main/java/p/P.java": "package p;\npublic class P { static int total(int a,int b){ return a+b;} }\n",
+    "sub/src/test/java/p/ATest.java": "package p;\nimport org.junit.jupiter.api.*;\nimport static org.junit.jupiter.api.Assertions.*;\nclass ATest {\n @Nested static class Inner {\n  @Test void t(){ assertEquals(3, P.total(1,2)); }\n }\n}\n",
+    "sub/pom.xml": "<project><parent><groupId>g</groupId><artifactId>up</artifactId><version>1</version></parent><artifactId>sub</artifactId></project>\n",
+    "sub/.mvn/maven.config": "-Dsurefire.includes=**/*$*\n"
    },
    "findings": [],
    "tests": 1

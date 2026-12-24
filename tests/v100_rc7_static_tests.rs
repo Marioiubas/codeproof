@@ -177,11 +177,76 @@ fn a_python_helper_that_does_not_run_checks_nothing() {
     cases("python_helpers_that_run_nothing", 10);
 }
 
-// `len(r) > -1`, `r in [r]`, `r == ANY` and the like hold whatever `r` is.
+// `len(r) > -1`, `r in [r]` and the like hold whatever `r` is; `r == ANY`
+// asks for its `__eq__`.
 // @req(CP-75)
 #[test]
 fn a_check_that_always_holds_is_reported() {
     cases("checks_that_always_hold", 38);
+}
+
+// The nearest definition counted against a test although another one may run:
+// one under a condition, a decorated or overridden one, one of a class that
+// is mixed, patched or named twice. Only a proven one does now.
+// @req(CP-75)
+#[test]
+fn a_definition_counts_against_a_test_only_when_it_is_proven_to_run() {
+    cases("a_definition_that_is_not_proven_to_run", 65);
+}
+
+// A class was credited with what its `__enter__` and `__exit__` check
+// although no `with` ever entered it.
+// @req(CP-75)
+#[test]
+fn a_context_manager_is_judged_by_whether_it_is_entered() {
+    cases("a_context_manager_that_is_not_entered", 4);
+}
+
+// `verify(repo).get(3)` was taken for an assertion that only describes.
+// @req(CP-75)
+#[test]
+fn what_describes_an_assertion_checks_nothing_only_there() {
+    cases("what_only_describes", 10);
+}
+
+// `r == ANY` and `r in {r}` ask the value's own methods, which may be broken;
+// how often a mock was called is never below zero.
+// @req(CP-75)
+#[test]
+fn an_assertion_that_can_fail_is_no_tautology() {
+    cases("what_can_fail_after_all", 7);
+}
+
+// A helper that throws from a timer or a promise nobody awaits, a Playwright
+// helper that is not awaited and a mock server that expects nothing were
+// credited.
+// @req(CP-75)
+#[test]
+fn a_failure_that_reaches_nobody_is_no_check() {
+    cases("what_is_thrown_to_nobody", 11);
+}
+
+// Files and `async` tests that pytest does run were reported as skipped, for
+// what the configuration says was not all read.
+// @req(CP-75)
+#[test]
+fn a_test_is_not_run_only_when_all_that_is_configured_says_so() {
+    cases("a_configuration_that_says_otherwise", 32);
+}
+
+// `jest --init` writes "passed to the testEnvironment" in a comment, which
+// was read as a second environment; and one that is commented out counted.
+// @req(CP-75)
+#[test]
+fn a_comment_in_a_jest_configuration_says_nothing() {
+    cases("a_configuration_of_jest", 14);
+}
+
+// Surefire runs a static nested class that an `<include>` names.
+// @req(CP-75)
+#[test]
+fn what_surefire_is_told_to_include_is_run() {
+    cases("what_surefire_is_told", 10);
 }
 
 // Any import of TestNG switched the rule for private Jupiter tests off.
@@ -362,6 +427,63 @@ fn many_throws_in_one_helper_are_linear() {
         text.push_str("  }\n}\n");
         for i in 0..n {
             let _ = writeln!(text, "test('t{i}', () => {{ same(f({i}), {i}); }});");
+        }
+        repo.write("test/a.test.js", &text);
+    });
+}
+
+// What a call hands to other code, what is extended or patched, and how deep
+// a promise is, is asked about once for each.
+// @req(CP-75)
+#[test]
+fn what_makes_a_definition_uncertain_is_found_in_linear_time() {
+    scales("python, handed over", 400, |repo, n| {
+        let mut text = String::from("import unittest\n\n\nclass TestT(unittest.TestCase):\n");
+        for i in 0..n {
+            let _ = write!(
+                text,
+                "    def h{i}(self, d):\n        def cb(r):\n            self.h{}(r)\n\n        \
+                 d.addCallback(cb)\n\n    def test_{i}(self):\n        self.h{i}(f({i}))\n\n",
+                (i + 1) % n
+            );
+        }
+        repo.write("tests/test_a.py", &text);
+    });
+    scales("python, overridden", 300, |repo, n| {
+        for i in 0..n {
+            repo.write(
+                &format!("tests/test_{i}.py"),
+                &format!(
+                    "from tests.base import Base\n\n\nclass Test{i}(Base):\n    def check(self, a):\n        assert a\n\n    def test_{i}(self):\n        self.run_it(f({i}))\n"
+                ),
+            );
+        }
+        repo.write(
+            "tests/base.py",
+            "class Base:\n    def check(self, a):\n        pass\n\n    def run_it(self, a):\n        self.check(a)\n",
+        );
+    });
+    scales("java, servers", 300, |repo, n| {
+        let mut text = String::from(
+            "package p;\nimport org.junit.jupiter.api.*;\nimport org.springframework.test.web.client.*;\nclass ATest {\n",
+        );
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "  MockRestServiceServer s{i};\n  @Test void t{i}() {{ s{i}.expect(x({i})); go({i}); s{i}.verify(); }}"
+            );
+        }
+        text.push_str("}\n");
+        repo.write("src/test/java/p/ATest.java", &text);
+    });
+    scales("javascript, promises", 400, |repo, n| {
+        let mut text = String::new();
+        for i in 0..n {
+            let _ = writeln!(
+                text,
+                "function c{i}(a, b) {{ a{}; }}\ntest('t{i}', () => {{ c{i}(f({i}), {i}); }});",
+                ".then(() => { if (a !== b) throw new Error('x'); })".repeat(4)
+            );
         }
         repo.write("test/a.test.js", &text);
     });
