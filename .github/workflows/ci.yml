@@ -111,6 +111,13 @@ jobs:
             exit "$code"
           fi
 
+      - name: Build the test suite that the self-verify run executes
+        # So that `test_timeout_secs` limits the tests and not the compiler.
+        # `verify` gives its test command a clean environment: without
+        # CARGO_INCREMENTAL, which the cache action sets, cargo would build
+        # everything again.
+        run: env -u CARGO_INCREMENTAL cargo test --locked --no-run
+
       - name: Self-verify CodeProof with CodeProof
         # The report's "Test Suite" line carries how long verify's own test
         # run took; it goes to the job summary so its growth is visible.
